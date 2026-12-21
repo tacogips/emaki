@@ -80,38 +80,43 @@ journey_window_state :: proc(h: ^Host) -> (safe, visible: bool) {
  return !active && !key && !journey_focus_transition, visible
 }
 
+// Marks the journey failed, then latches the host failure.
+journey_fail :: proc(h: ^Host, msg: string) {
+ h.journey.phase = .Failed
+ fail(h, msg)
+}
+
 journey_tick :: proc(h: ^Host) {
  j := &h.journey
  if j.phase == .Done || j.phase == .Failed {return}
  safe, visible := journey_window_state(h)
- if !safe {j.phase = .Failed; fail(h, "journey window activated or became key"); return}
+ if !safe {journey_fail(h, "journey window activated or became key"); return}
  if now_ns() - j.start_ns > SMOKE_WATCHDOG_NS {
-  j.phase = .Failed
-  fail(h, "zoom journey watchdog expired")
+  journey_fail(h, "zoom journey watchdog expired")
   return
  }
  if j.info.id == 0 || !j.committed || !j.completed {return}
  status := window.poll_frame_capture(h.win, j.info.id)
  if status == .Pending {return}
- if status != .Ready {j.phase = .Failed; fail(h, "journey capture failed"); return}
+ if status != .Ready {journey_fail(h, "journey capture failed"); return}
  // AppKit can report occlusion before the first window ordering settles.
  // Retain the ready frame and focus witness until visibility or the watchdog.
  if !visible {return}
  image, taken := window.take_frame_capture(h.win, j.info.id, h.allocator)
- if taken != .Ok {j.phase = .Failed; fail(h, "journey capture take failed"); return}
+ if taken != .Ok {journey_fail(h, "journey capture take failed"); return}
  if image.info != j.info || len(image.bgra) != image.info.width * image.info.height * 4 {
   delete(image.bgra, h.allocator)
-  j.phase = .Failed; fail(h, "journey capture metadata mismatch"); return
+  journey_fail(h, "journey capture metadata mismatch"); return
  }
  name := fmt.tprintf("%s/%v.bgra", j.scratch, j.phase)
  if err := os.write_entire_file(name, image.bgra); err != nil {
   delete(image.bgra, h.allocator)
-  j.phase = .Failed; fail(h, "journey pixel export failed"); return
+  journey_fail(h, "journey pixel export failed"); return
  }
  record := fmt.tprintf("phase=%v sequence=%v generation=%v width=%v height=%v camera=%v metrics=%v\n", j.phase, image.info.sequence, j.generation, image.info.width, image.info.height, j.camera, j.metrics)
  if err := os.write_entire_file_from_string(fmt.tprintf("%s/%v.txt", j.scratch, j.phase), record); err != nil {
   delete(image.bgra, h.allocator)
-  j.phase = .Failed; fail(h, "journey record export failed"); return
+  journey_fail(h, "journey record export failed"); return
  }
  j.images[int(j.phase)] = image
  j.info = {}; j.committed = false; j.completed = false
@@ -133,7 +138,7 @@ journey_tick :: proc(h: ^Host) {
  case:
  }
  j.armed = false
- if !ok || j.receipts != 1 {j.phase = .Failed; fail(h, "journey input rejected"); return}
+ if !ok || j.receipts != 1 {journey_fail(h, "journey input rejected"); return}
 }
 
 // The terminal witness is evaluated after window.run has drained the host slots.

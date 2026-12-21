@@ -162,8 +162,10 @@ history_refresh :: proc(a: ^Adapter, size: f64) -> text.Error {
   for id in a.dirty_ids {if id == entry.id {dirty = true; break}}
   start := 0
   reached_end := false
+  has_rows := false
   for old in layout.rows {
    if old.entry_id != entry.id {continue}
+   has_rows = true
    // Complete paragraphs survive append. The final open paragraph is reshaped
    // only when the entry grew past it; content is append-only, so a row that
    // already ends at the content end is unchanged (e.g. after finish).
@@ -178,11 +180,7 @@ history_refresh :: proc(a: ^Adapter, size: f64) -> text.Error {
    start = old.end
    start += history_break_len(entry.content, start)
   }
-  if reached_end || (!dirty && start > 0) {continue}
-  if !dirty {
-   for old in layout.rows {if old.entry_id == entry.id {start = len(entry.content) + 1; break}}
-   if start > len(entry.content) {continue}
-  }
+  if reached_end || (!dirty && has_rows) {continue}
   for start <= len(entry.content) {
    end := start
    for end < len(entry.content) && history_break_len(entry.content, end) == 0 {end += 1}

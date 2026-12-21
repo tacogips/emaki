@@ -110,6 +110,66 @@ history_refresh_streams_and_retry :: proc(t: ^testing.T) {
 }
 
 @(test)
+history_refresh_interleaves_dirty_and_clean_rows :: proc(t: ^testing.T) {
+ c: composer.Controller
+ cfg := composer.config_default()
+ if !testing.expect(t, composer.controller_init(&c, cfg) == .None) {return}
+ a := Adapter{controller = &c, allocator = context.allocator, dirty_all = true}
+ a.dirty_ids = make([dynamic]u64, context.allocator)
+ history_layout_init(&a.history_layout, context.allocator)
+ defer {history_layout_destroy(&a.history_layout); delete(a.dirty_ids); composer.controller_destroy(&c)}
+ empty_a, e1, ok1 := start_stream(&a)
+ mid, e2, ok2 := start_stream(&a)
+ empty_b, e3, ok3 := start_stream(&a)
+ last, e4, ok4 := start_stream(&a)
+ testing.expect(t, ok1 && ok2 && ok3 && ok4 && e1 == .None && e2 == .None && e3 == .None && e4 == .None)
+ found, err, ok := append_by_id(&a, mid, "x\ny")
+ testing.expect(t, found && err == .None && ok)
+ found, err, ok = append_by_id(&a, last, "z")
+ testing.expect(t, found && err == .None && ok)
+ testing.expect_value(t, history_refresh(&a, 16), text.Error.None)
+ // Rows: empty_a, x, y, empty_b, z.
+ if !testing.expect_value(t, len(a.history_layout.rows), 5) {return}
+ rows: [5]^History_Row
+ for i in 0 ..< 5 {rows[i] = a.history_layout.rows[i]}
+ testing.expect(t, rows[0].entry_id == empty_a && rows[3].entry_id == empty_b)
+ copied := a.history_layout.copied_bytes
+ shaped := a.history_layout.shaped_bytes
+
+ // Only the middle entry is dirty; empty and unchanged neighbours keep their rows.
+ found, err, ok = append_by_id(&a, mid, "\nw")
+ testing.expect(t, found && err == .None && ok)
+ testing.expect_value(t, history_refresh(&a, 16), text.Error.None)
+ if !testing.expect_value(t, len(a.history_layout.rows), 6) {return}
+ testing.expect(t, a.history_layout.rows[0] == rows[0])
+ testing.expect(t, a.history_layout.rows[1] == rows[1])
+ testing.expect(t, a.history_layout.rows[2] == rows[2])
+ testing.expect(t, a.history_layout.rows[3].entry_id == mid)
+ testing.expect(t, a.history_layout.rows[4] == rows[3])
+ testing.expect(t, a.history_layout.rows[5] == rows[4])
+ testing.expect(t, a.history_layout.copied_bytes == copied + 1 && a.history_layout.shaped_bytes == shaped + 1)
+
+ // A refresh with nothing dirty reuses every row, including the empty ones.
+ copied = a.history_layout.copied_bytes
+ shaped = a.history_layout.shaped_bytes
+ before: [6]^History_Row
+ for i in 0 ..< 6 {before[i] = a.history_layout.rows[i]}
+ testing.expect_value(t, history_refresh(&a, 16), text.Error.None)
+ if !testing.expect_value(t, len(a.history_layout.rows), 6) {return}
+ for i in 0 ..< 6 {testing.expect(t, a.history_layout.rows[i] == before[i])}
+ testing.expect(t, a.history_layout.copied_bytes == copied && a.history_layout.shaped_bytes == shaped)
+
+ // Appending after a trailing break to an entry that ended with one adds an empty-start row.
+ found, err, ok = append_by_id(&a, last, "\n")
+ testing.expect(t, found && err == .None && ok)
+ testing.expect_value(t, history_refresh(&a, 16), text.Error.None)
+ if !testing.expect_value(t, len(a.history_layout.rows), 7) {return}
+ for i in 0 ..< 6 {testing.expect(t, a.history_layout.rows[i] == before[i])}
+ testing.expect(t, a.history_layout.rows[6].entry_id == last)
+ testing.expect(t, a.history_layout.copied_bytes == copied && a.history_layout.shaped_bytes == shaped)
+}
+
+@(test)
 history_break_len_recognizes_cr_forms :: proc(t: ^testing.T) {
  testing.expect_value(t, history_break_len("a\r\nb", 1), 2)
  testing.expect_value(t, history_break_len("a\rb", 1), 1)
