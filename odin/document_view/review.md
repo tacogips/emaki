@@ -47,3 +47,13 @@ From `document-view-workflow.log` (timestamp `2026-12-16 05:15:19`, newer than a
 - `snapshot.odin:261,265` and `snapshot.odin:307,311` still call `entry_of_line` twice per visible stream row (`block_at` then `block_end`); a combined lookup helper can avoid the second binary search in a future cleanup.
 - `check.py:21` docstring still says "six isolated single-production mutations" whereas `MUTATIONS` executes all 7 (including `refresh_equal`).
 - `check.py` is package-scoped by design; run repository-wide `mise run test` before final merge.
+
+## Capability review of Rust document_view.rs, blocks.rs and interaction.rs
+
+This section records evidence mappings only and gives no new verdict.
+
+- `interaction_test.odin` checks ordered selected text across entry blocks, reversed drags, flooring inside an emoji and inside Japanese scalars, EOF clamping, single generation advance and no-op repeats.
+- The same file checks line ranges and block IDs for entry and plain text sources, and that replacement clears selection and retires the published frame and block text.
+- The production paths for interaction.rs outside this package live in odin/document_host. Hit testing and drag dispatch are in `rows.odin` and `native/surface.odin`. Hop keys are in `hop.odin`. Clipboard writes are in `host.odin` and `native/clipboard.odin`. The text input handler is in `native/client.odin`. Their tests and approval are recorded in odin/document_host/review.md. No test in this package exercises them.
+- The native viewer in `odin/document_host/native/viewer.odin` composes a View with scroll events, and the workspace host composes the document host. Callers outside this package therefore compose the paint path.
+- Open. Media block identity is tested in `snapshot_test.odin` and typed block providers live in `odin/document_host/native/providers.odin`. Built-in image loading and fallback text, video block caching, the read-only canvas fallback and direct custom element registry wiring have no test cited here.
