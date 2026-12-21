@@ -32,6 +32,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from odin_snapshot import snapshot_odin
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reading_session"))
+import owned_scratch
+
 REPO = Path.cwd().resolve()
 STAGES = ("lean", "consumer", "debug", "speed", "native", "failures", "mutations")
 BUILD_TIMEOUT = 600
@@ -59,8 +62,7 @@ class Gate:
             p = self.evidence / f"{name}.log"
             p.write_text(f"# reading-media stage: {name}\n", encoding="utf-8")
             self.logs[name] = p
-        self.scratch = self.evidence / "_scratch"
-        self.scratch.mkdir(parents=True, exist_ok=True)
+        self.scratch = self._make_scratch()
         self.tmp = self.scratch / "tmp"
         self.tmp.mkdir(exist_ok=True)
         self.env = dict(os.environ)
@@ -68,6 +70,20 @@ class Gate:
         self.env["TMP"] = str(self.tmp)
         self.env["TEMP"] = str(self.tmp)
         self.env["MTL_DEBUG_LAYER"] = "1"
+
+    def _make_scratch(self):
+        """Private run.XXXXXXXX under the checkout's configured build root,
+        resolved by scripts/odin_paths.py. The gate owns it and removes it on
+        every exit path (cleanup()); it never lands in the checkout, a bare
+        /tmp or the evidence directory."""
+        try:
+            return owned_scratch.make_run(REPO)
+        except ValueError as err:
+            raise SystemExit(str(err))
+
+    def cleanup(self):
+        """Remove only this gate's run; returns an error string or None."""
+        return owned_scratch.remove_run(self.scratch, owned_scratch.build_root(REPO))
 
     def _fresh_evidence(self):
         home = Path(subprocess.check_output(
@@ -137,45 +153,32 @@ class Gate:
             if env_extra:
                 log.write(f"# env {env_extra}\n")
             log.flush()
-            if (len(argv) == 2 and Path(argv[0]).parent == self.scratch / "bin"
-                    and argv[1] != "resize"):
-                # Reading sessions require real active focus before accepting input.
-                # Use the same supervised handoff as the native session gate.
-                sys.path.insert(0, str(REPO / "tests/macos_activation"))
-                import foreground
+            # Every child, including native session binaries, is a direct bounded
+            # child: stdin closed, own process group, stdout and stderr captured.
+            # Finite sessions are unattended, so nothing is launched or activated.
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, env=env,
+                                        cwd=work, start_new_session=True, text=True)
+            except OSError as err:
+                log.write(f"\ncannot start: {err}\n")
+                code = "unstartable"
+                proc = None
+            if proc is not None:
                 try:
-                    if not hasattr(self, "launcher"):
-                        self.launcher = foreground.build(self.scratch)
-                    log.write(f"# foreground via {self.launcher}\n")
-                    result = foreground.run(self.launcher, argv, cwd=work, env=env, timeout=timeout)
-                    code = result.returncode
-                    out_text = (result.stdout + result.stderr).decode()
-                except subprocess.TimeoutExpired as error:
-                    code, out_text = "timeout", str(error)
-                except (OSError, subprocess.SubprocessError) as error:
-                    code, out_text = "unstartable", str(error)
-            else:
-                try:
-                    proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                                            stderr=subprocess.STDOUT, env=env,
-                                            cwd=work, start_new_session=True, text=True)
-                except OSError as err:
-                    log.write(f"\ncannot start: {err}\n")
-                    code = "unstartable"
-                    proc = None
-                if proc is not None:
+                    out_text, _ = proc.communicate(timeout=timeout)
+                    code = proc.returncode
+                except subprocess.TimeoutExpired:
+                    log.write(f"\ntimeout after {timeout}s: killing process group\n")
+                    log.flush()
                     try:
-                        out_text, _ = proc.communicate(timeout=timeout)
-                        code = proc.returncode
-                    except subprocess.TimeoutExpired:
-                        log.write(f"\ntimeout after {timeout}s: killing process group\n")
-                        log.flush()
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except OSError:
-                            pass
-                        out_text, _ = proc.communicate()
-                        code = "timeout"
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    out_text, _ = proc.communicate()
+                    code = "timeout"
+                if isinstance(code, int) and code < 0:
+                    log.write(f"\nkilled by signal {signal.Signals(-code).name}\n")
             log.write(out_text or "")
             if out_text and not out_text.endswith("\n"):
                 log.write("\n")
@@ -220,19 +223,27 @@ class Gate:
         # lean-odin, RAVEN_LEAN_SRC at the checkout. Works where the root
         # .raven symlink target is not writable, and audits identically.
         proj = self.scratch / "leanproj"
-        (proj / ".raven").mkdir(parents=True, exist_ok=True)
+        # Raven owns proj/.raven (a link into its home); never pre-create it.
+        proj.mkdir(parents=True, exist_ok=True)
         for name in ("tests", "lean-odin"):
             link = proj / name
             if link.is_symlink() or link.exists():
                 link.unlink()
             link.symlink_to(REPO / name, target_is_directory=True)
-        env = {"RAVEN_LEAN_SRC": str(REPO), "RAVEN_LEAN_OLEAN": str(proj / ".raven" / "olean")}
+        # RAVEN_BUILD_ROOT: the isolated project's Raven output lives in the
+        # owned scratch (removed with it); the checkout's Raven home is untouched.
+        env = {"RAVEN_LEAN_SRC": str(REPO), "RAVEN_LEAN_OLEAN": str(proj / ".raven" / "olean"),
+               **owned_scratch.raven_env(self.scratch)}
         for rel in ("tests/reading_session/Session.lean", "tests/reading_media/Provider.lean"):
             code, text = self.run_step("lean", [str(raven), "lean", "prove", rel],
                                        cwd=str(proj), env_extra=env, timeout=LEAN_TIMEOUT)
             if code == 0:
                 self.need("lean", "only propext/Classical.choice/Quot.sound" in text,
                           f"axiom audit line missing for {rel}")
+                problem = owned_scratch.link_problem(proj, self.scratch)
+                with open(self.logs["lean"], "a", encoding="utf-8") as f:
+                    f.write(f"# disposable .raven placement: {problem or 'under owned scratch'}\n")
+                self.need("lean", problem is None, problem or "")
 
     def audit_imports(self):
         stage = "consumer"
@@ -344,7 +355,7 @@ class Gate:
         original = target.read_bytes()
         orig_hash = hashlib.sha256(original).hexdigest()
         with open(self.logs[stage], "a", encoding="utf-8") as f:
-            f.write(f"# staged tree {staged} vendor->{REPO / 'vendor'} original sha256={orig_hash}\n")
+            f.write(f"# staged tree (owned scratch) original sha256={orig_hash}\n")
         # Clean baseline against the staged tree.
         clean_bin = self.build_consumer(stage, "consumer-staged-clean", collection, ["-o:none", "-debug"])
         if clean_bin is not None:
@@ -397,7 +408,8 @@ class Gate:
                 ok = last_cmd >= 0 and last_exit > last_cmd
             self.need(name, ok, f"stage log incomplete or not distinct: {p}")
         if self.failures:
-            self.say(f"GATE FAIL evidence={self.evidence}")
+            self.say(f"GATE FAIL evidence={self.evidence.name}")
+            self.say(f"  logs: {', '.join(n + '.log' for n in STAGES)}")
             for f in self.failures:
                 self.say(f"  {f}")
             return 1
@@ -409,7 +421,7 @@ class Gate:
         }
         (self.evidence / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        self.say(f"GATE PASS evidence={self.evidence} manifest={self.evidence / 'manifest.json'}")
+        self.say(f"GATE PASS evidence={self.evidence.name} manifest=manifest.json")
         return 0
 
 
@@ -417,19 +429,28 @@ def main():
     if platform.system() != "Darwin":
         print("reading-media gate requires macOS (Metal windows)", file=sys.stderr)
         return 1
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         gate = Gate()
     except SystemExit as err:
         print(str(err), file=sys.stderr)
         return 1
-    print(f"evidence: {gate.evidence}")
-    gate.stage_lean()
-    gate.stage_consumer()
-    gate.stage_debug()
-    gate.stage_speed()
-    gate.stage_native()
-    gate.stage_failures()
-    gate.stage_mutations()
+    cleanup_error = None
+    try:
+        print(f"evidence: {gate.evidence.name}", flush=True)
+        for stage in (gate.stage_lean, gate.stage_consumer, gate.stage_debug, gate.stage_speed,
+                      gate.stage_native, gate.stage_failures, gate.stage_mutations):
+            try:
+                stage()
+            except Exception as exc:  # a crashed stage is a failed stage
+                gate.fail(stage.__name__.removeprefix("stage_"), f"stage crashed: {exc!r}")
+    finally:
+        # Self-owned cleanup on every exit path; only this run is removed.
+        cleanup_error = gate.cleanup()
+        print("scratch: removed" if not cleanup_error else f"FAIL cleanup: {cleanup_error}", flush=True)
+    if cleanup_error:
+        print("manifest withheld: scratch cleanup failed", file=sys.stderr)
+        return 1
     return gate.finish()
 
 

@@ -72,8 +72,46 @@ Session_Sample :: struct {
 	stable:    bool,
 	drained:   bool,
 	clean:     bool,
-	active:    bool,
+	active:    bool, // actual native focus; evidence only, never a precondition
+	eligible:  bool, // unattended eligibility: inert process, window and delivery
 	fatal:     bool,
+}
+
+// Observed inputs of the unattended-eligibility decision. Every field is a
+// fact read from Gekko or the host at a service point; none is synthesized.
+Inert_Observation :: struct {
+	observed:        bool, // the owned native handle and dispatch state were read
+	process_inert:   bool, // accessory, inactive, no loop, no key or visible window
+	service_active:  bool, // the matching unattended service delivery is on the stack
+	depth_zero:      bool, // dispatch and draw depth zero, outside draw
+	visible:         bool,
+	key:             bool,
+	main:            bool,
+	effective_focus: bool, // Gekko's native effective focus
+	host_active:     bool, // the host's focus-hook record
+	panel_focused:   bool,
+}
+
+Inert_Verdict :: enum {
+	Unobserved, // eligibility not established yet; wait within the deadline
+	Eligible,
+	Violated, // an inertness input failed; latched for the rest of the run
+}
+
+// Pure decision. A violated safety input wins over missing observations; a
+// missing observation can never establish eligibility.
+@(private)
+session_inert_decide :: proc(o: Inert_Observation) -> Inert_Verdict {
+	if o.visible || o.key || o.main || o.effective_focus || o.host_active || o.panel_focused {
+		return .Violated
+	}
+	if o.observed && !o.process_inert {
+		return .Violated
+	}
+	if !o.observed || !o.service_active || !o.depth_zero {
+		return .Unobserved
+	}
+	return .Eligible
 }
 
 Session_Decision :: enum {
@@ -92,7 +130,7 @@ session_ticket_equal :: proc(a, b: Session_Ticket) -> bool {
 @(private)
 session_eligible :: proc(s: Session_State, x: Session_Sample) -> bool {
 	return(
-		x.stable && x.drained && x.clean && x.active &&
+		x.stable && x.drained && x.clean && x.eligible &&
 		session_ticket_equal(x.latest, x.retired) &&
 		x.retired.epoch == s.epoch &&
 		x.retired.gen == x.live_gen &&
@@ -284,7 +322,12 @@ Reading_Session :: struct {
 	start:                  time.Tick,
 	cause:                  Session_Cause,
 	latch_site:             string, // static label of the first latch; trace evidence only
-	seen_active:            bool,
+	seen_active:            bool, // legacy interactive focus gate; unused when unattended
+	seen_eligible:          bool, // unattended eligibility was established once
+	ever_focus:             bool, // actual focus of any kind was ever observed (evidence)
+	services:               u32, // positive unattended service observations
+	path:                   window.Present_Path, // Gekko's observed real target
+	inert_violated:         bool, // latched safety violation, retained through teardown
 	frozen:                 bool,
 	close_hooks:            int,
 	close_reason:           window.Reason,
@@ -468,7 +511,7 @@ run_reading_session :: proc(
 	sess.start = time.tick_now()
 	result, _ := run_window_impl(
 		p,
-		{title = title, width = 820, height = 720, activate = true},
+		{title = title, width = 820, height = 720, unattended = true},
 		{user = user, viewport = reading_viewport, media = media},
 		handler,
 		&sess,
@@ -478,6 +521,31 @@ run_reading_session :: proc(
 		trace_result(&sess, result)
 	}
 	return finished
+}
+
+// Read-only observation of the owned window, dispatch state and process.
+// Uses only Gekko's pinned observation procedures on the borrowed handle.
+@(private)
+session_observe_inert :: proc(h: ^Host, w: ^window.Window) -> Inert_Observation {
+	o: Inert_Observation
+	if w == nil || h.win != w || w.native_state.window == nil {
+		return o
+	}
+	ws := window.unattended_window_state(w)
+	ds := window.unattended_dispatch_state(w)
+	o = {
+		observed        = true,
+		process_inert   = window.unattended_process_inert(),
+		service_active  = ds.service_active,
+		depth_zero      = ds.depth == 0 && ds.draw_depth == 0 && !ds.in_draw,
+		visible         = ws.visible,
+		key             = ws.key,
+		main            = ws.main,
+		effective_focus = w.native_state.focus.effective,
+		host_active     = h.active,
+		panel_focused   = h.panel != nil && h.panel.focused,
+	}
+	return o
 }
 
 // The single finite decision point, called from service_tick after the
@@ -532,11 +600,55 @@ session_service :: proc(h: ^Host) {
 			sess.trace.deadline = {true, w.native_state.focus, w.metrics_stale, w.dirty, w.deferred_display}
 		}
 		sess.timed_out = true
+		if h.unattended {
+			// A deadline that wins first still records positive evidence
+			// of an inert window; focus is only ever observed here.
+			obs := session_observe_inert(h, w)
+			if obs.observed {
+				sess.services += 1
+			}
+			if obs.effective_focus || obs.host_active || obs.panel_focused || obs.key || obs.main {
+				sess.ever_focus = true
+			}
+		}
 		session_latch_at(sess, .Timeout, "service_timeout")
 		window.request_close(w)
 		return
 	}
-	if !sess.seen_active {
+	eligible := false
+	if h.unattended {
+		// Unattended: eligibility is observed, never granted. Actual focus
+		// stays false and is only evidence; h.active is never assigned here.
+		obs := session_observe_inert(h, w)
+		if obs.observed {
+			sess.services += 1
+			sess.path = window.unattended_target(w).path
+		}
+		if obs.effective_focus || obs.host_active || obs.panel_focused || obs.key || obs.main {
+			sess.ever_focus = true
+		}
+		switch session_inert_decide(obs) {
+		case .Violated:
+			sess.inert_violated = true
+			session_latch_at(sess, .Interrupted, "inert_violation")
+			window.request_close(w)
+			return
+		case .Unobserved:
+			return // never wait for focus; the deadline keeps running
+		case .Eligible:
+			eligible = true
+			if !sess.seen_eligible {
+				sess.seen_eligible = true
+				resample(h)
+				if h.failed || sess.state.failed || sess.frozen {
+					if !sess.frozen && !w.stopped {
+						window.request_close(w)
+					}
+					return
+				}
+			}
+		}
+	} else if !sess.seen_active {
 		// Gekko re-reads key/responder from the native objects on every
 		// focus sync, so its published state is ground truth even when
 		// the hook delivery itself was lost or deferred while busy.
@@ -558,6 +670,13 @@ session_service :: proc(h: ^Host) {
 	} else if !h.active {
 		return
 	}
+	when TEST_SERVICE_POINT {
+		// Native test build only: act on the exact owned window after the
+		// first handler returned and before another credit is spent.
+		if h.unattended && service_point_run(h, w) {
+			return
+		}
+	}
 	cm, cok := window.current_metrics(w)
 	sample := Session_Sample {
 		latest    = sess.state.latest,
@@ -572,6 +691,7 @@ session_service :: proc(h: ^Host) {
 		clean     = !h.panel.dirty && h.panel.acked == h.panel.generation &&
 			is_current(h.panel) && !h.frames.deferred && !w.dirty && !w.deferred_display,
 		active    = h.active,
+		eligible  = eligible || (!h.unattended && h.active),
 		fatal     = h.failed,
 	}
 	decision := session_observe(&sess.state, sample)
@@ -579,7 +699,7 @@ session_service :: proc(h: ^Host) {
 		if decision == .Dispatch_Key || decision == .Request_Close {
 			i := sess.trace.count
 			if i < len(sess.trace.records) {
-				sess.trace.records[i] = {sample, h.panel.acked, sess.state.epoch, decision == .Request_Close}
+				sess.trace.records[i] = {sample, h.panel.acked, sess.state.epoch, decision == .Request_Close, sess.path}
 				sess.trace.count += 1
 			}
 		}

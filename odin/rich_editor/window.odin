@@ -105,6 +105,7 @@ Host :: struct {
 	leaked:       bool,
 	err:          Error,
 	nested:       int,
+	unattended:   bool, // Gekko unattended_service delivery; no timers, no focus
 	session:      ^Reading_Session, // borrowed run-owned finite session, nil for ordinary runs
 	configure_err: Error, // last configure outcome seen by resample
 }
@@ -151,6 +152,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 	h.offscreen = config.backend != nil && layer.open != nil
 	h.read_key = read_key
 	h.session = sess
+	h.unattended = config.unattended
 
 	cfg := config
 	cfg.key_mode = .Text_Client
@@ -164,6 +166,9 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		draw    = host_draw,
 		quiesce = host_quiesce,
 		close   = host_close,
+	}
+	if cfg.unattended {
+		hooks.unattended_service = host_unattended_service
 	}
 	if read_key != nil {
 		cfg.key_mode = .Normal
@@ -444,6 +449,17 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	}
 	when TRACE_READING {
 		if !active {trace_focus_loss(h.session, w)}
+	}
+	if h.unattended && h.session != nil && active {
+		// An unattended run never acquires focus. Any acquisition, even a
+		// transient one followed by loss, is a latched safety violation.
+		h.session.ever_focus = true
+		if !h.session.state.closed && !h.session.frozen {
+			h.session.inert_violated = true
+			session_latch_at(h.session, .Interrupted, "focus_acquired")
+			fail(h, .Closed)
+		}
+		return
 	}
 	h.active = active
 	if h.in_handler {
@@ -916,6 +932,23 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
+	service_body(h)
+}
+
+// Unattended delivery from Gekko's own loop at safe depth zero: the same service
+// logic as the interactive timer, with no timer involved.
+host_unattended_service :: proc(w: ^window.Window, user: rawptr) {
+	h := (^Host)(user)
+	if h == nil || h.win != w {
+		return
+	}
+	h.ctx = context
+	NS.scoped_autoreleasepool()
+	service_body(h)
+}
+
+@(private)
+service_body :: proc(h: ^Host) {
 	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
@@ -958,7 +991,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 
 @(private)
 timer_ensure :: proc(h: ^Host) {
-	if !timer_needed(h) {
+	if h.unattended || !timer_needed(h) {
 		return
 	}
 	if h.timer != nil && h.timer_dead {

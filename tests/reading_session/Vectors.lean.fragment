@@ -16,7 +16,7 @@ def S (latest retired : Ticket) (live submitted finished completed errors : Nat)
   { latest := latest, retired := retired, liveGen := live,
     submitted := submitted, finished := finished, completed := completed,
     errors := errors, stable := stable, drained := drained, clean := clean,
-    active := active, fatal := fatal }
+    inert := active, fatal := fatal }
 
 -- An otherwise-eligible sample at one ticket.
 def G (epoch gen inc seq : Nat) : Sample :=

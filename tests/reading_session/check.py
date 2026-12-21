@@ -13,7 +13,11 @@ $READING_SESSION_EVIDENCE only when every stage passes.
 
 All scratch (binaries, isolated Raven project, traces) lives in one
 private temporary directory created for this invocation under the hashed
-Odin build root (scripts/odin_paths.py), and is removed afterwards.
+Odin build root (scripts/odin_paths.py), and is removed afterwards by
+owned_scratch.remove_run (shutil.rmtree of that run only, verified); a
+cleanup failure fails verification and withholds the manifest. The isolated
+project's Raven build root (RAVEN_BUILD_ROOT) is a private subdirectory of
+that run, so no proj-<hash> directory outlives the invocation.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import json
 import re
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from odin_snapshot import snapshot_odin
+import owned_scratch
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -48,7 +54,8 @@ VECTOR_TESTS = ",".join(
         "session_service_preserves_allocation", "session_refusals_and_isolation", "session_host_reentrancy",
         "session_service_waiting_wakeup", "session_host_draw_busy_deferred",
         "session_service_failed_requests_close", "session_post_handler_waiting_wakeup",
-        "session_post_handler_pin_loss_close",
+        "session_post_handler_pin_loss_close", "session_inert_decision",
+        "session_unattended_focus_violation_latches",
     ]
 )
 
@@ -78,28 +85,58 @@ def prepare_evidence() -> Path:
 
 
 def make_scratch() -> Path:
-    out = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "scripts" / "odin_paths.py")],
-        capture_output=True, text=True, timeout=60, check=True,
-    )
-    root = Path(out.stdout.strip())
-    if not root.is_absolute() or not root.is_dir():
-        raise ValueError("missing checkout-specific build directory")
-    try:
-        return Path(tempfile.mkdtemp(prefix="run.", dir=root))
-    except OSError:
-        # Sandboxed shells may only write under $TMPDIR (itself a private
-        # run directory inside the build root); fall back only there, and
-        # only when $TMPDIR really is inside the hashed build root.
-        # Scratch must never escape to a bare /tmp.
-        tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
-        if not tmpdir.is_relative_to(root):
-            raise
-        return Path(tempfile.mkdtemp(prefix="reading-session-run.", dir=tmpdir))
+    return owned_scratch.make_run(ROOT)
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Child:
+    """Result of one direct, bounded child execution."""
+
+    def __init__(self, code, signaled, timed_out, out, err):
+        self.code = code  # exit status, 124 on timeout, 127 when unstartable
+        self.signaled = signaled  # terminating signal name, if any
+        self.timed_out = timed_out
+        self.out = out
+        self.err = err
+
+    @property
+    def status(self) -> str:
+        if self.timed_out:
+            return "timeout (child group killed and reaped)"
+        if self.signaled:
+            return f"killed by signal {self.signaled}"
+        return f"exit {self.code}"
+
+
+def run_child(argv, *, cwd, env, timeout, merge=True) -> Child:
+    """Run argv directly as a supervised child: stdin closed, own session,
+    stdout and stderr captured, the whole group killed and reaped on timeout.
+    No launcher, no activation helper, no terminal."""
+    try:
+        proc = subprocess.Popen(
+            [str(a) for a in argv], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+            start_new_session=True)
+    except OSError as exc:
+        return Child(127, None, False, f"spawn failed: {exc}", "")
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        out, err = proc.communicate()
+    rc = proc.returncode
+    signaled = signal.Signals(-rc).name if rc is not None and rc < 0 else None
+    code = 124 if timed_out else (128 + -rc if signaled else rc)
+    decode = lambda b: (b or b"").decode("utf-8", errors="replace")
+    return Child(code, signaled, timed_out, decode(out), decode(err))
 
 
 class Stage:
@@ -119,29 +156,14 @@ class Stage:
         full_env = dict(os.environ)
         if env:
             full_env.update(env)
-        try:
-            proc = subprocess.run(
-                [str(c) for c in cmd], cwd=str(cwd or ROOT), env=full_env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=timeout,
-            )
-            self.note(proc.stdout or "")
-            self.note(f"exit={proc.returncode}")
-            if proc.returncode != 0:
-                self.ok = False
-            return proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            self.note(out)
-            self.note(f"timeout after {timeout}s (child killed and reaped by subprocess.run)")
-            self.note("exit=124")
+        child = run_child(cmd, cwd=cwd or ROOT, env=full_env, timeout=timeout)
+        self.note(child.out)
+        self.note(f"status: {child.status}")
+        self.note(f"exit={child.code}")
+        self.note(f"log={self.log_path.name}")
+        if child.code != 0:
             self.ok = False
-            return 124
-        except OSError as exc:
-            self.note(f"spawn failed: {exc}")
-            self.note("exit=127")
-            self.ok = False
-            return 127
+        return child.code
 
     def finish(self) -> bool:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,7 +173,9 @@ class Stage:
 
 def isolated_project(scratch: Path) -> Path:
     proj = scratch / "proj"
-    (proj / ".raven").mkdir(parents=True, exist_ok=True)
+    # Raven owns proj/.raven (a link into its home); a pre-created
+    # directory conflicts with the expected output.
+    proj.mkdir(parents=True, exist_ok=True)
     for name in ["odin", "vendor", "tests", "lean-odin"]:
         target = proj / name
         if not target.exists():
@@ -164,10 +188,26 @@ def raven_bin() -> Path:
     return ROOT / ".raven" / "raven"
 
 
+def proj_env(scratch: Path, proj: Path, **extra: str) -> dict[str, str]:
+    """Environment for the disposable project only: its Raven build root is a
+    private directory of the owned scratch. Nothing global is changed."""
+    env = {"MISE_TRUSTED_CONFIG_PATHS": str(proj), **owned_scratch.raven_env(scratch), **extra}
+    assert Path(env["RAVEN_BUILD_ROOT"]).is_absolute() and Path(env["RAVEN_BUILD_ROOT"]).parent == scratch
+    return env
+
+
+def check_link(st: Stage, scratch: Path, proj: Path) -> None:
+    problem = owned_scratch.link_problem(proj, scratch)
+    st.note(f"disposable .raven placement: {problem or 'under owned scratch'}")
+    if problem:
+        st.ok = False
+
+
 def stage_lean(scratch: Path, proj: Path) -> Stage:
     st = Stage("lean")
-    st.run([raven_bin(), "lean", "prove", HERE / "Session.lean"], cwd=proj,
-           env={"MISE_TRUSTED_CONFIG_PATHS": str(proj)}, timeout=900)
+    if st.run([raven_bin(), "lean", "prove", HERE / "Session.lean"], cwd=proj,
+              env=proj_env(scratch, proj), timeout=900) == 0:
+        check_link(st, scratch, proj)
     return st
 
 
@@ -181,7 +221,7 @@ def stage_vectors(scratch: Path, proj: Path) -> Stage:
         encoding="utf-8",
     )
     st.run([raven_bin(), "lean", "prove", concat], cwd=proj,
-           env={"MISE_TRUSTED_CONFIG_PATHS": str(proj)}, timeout=900)
+           env=proj_env(scratch, proj), timeout=900)
     out = scratch / "rich-editor-vectors"
     st.run(
         [shutil.which("odin") or "odin", "test", "odin/rich_editor", "-vet",
@@ -232,10 +272,11 @@ def stage_replay(scratch: Path, proj: Path) -> Stage:
             [raven_bin(), "quint", "test", "tests/reading_session/session.qnt",
              "safe", "100", "60", "12345"],
             cwd=proj,
-            env={"RAVEN_RUNNER": "tests/reading_session/replay",
-                 "MISE_TRUSTED_CONFIG_PATHS": str(proj)},
+            env=proj_env(scratch, proj, RAVEN_RUNNER="tests/reading_session/replay"),
             timeout=1200,
         )
+        if st.ok:
+            check_link(st, scratch, proj)
     return st
 
 
@@ -278,11 +319,12 @@ def stage_native(scratch: Path) -> Stage:
     if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
                "-p", "test_*evidence.py"], timeout=60) != 0:
         return st
-    sys.path.insert(0, str(ROOT / "tests/macos_activation"))
-    import foreground
-    helper = foreground.build(scratch)
-    st.note(f"built activation helper {helper}")
-    run_app(st, scratch, ROOT, False, helper)
+    if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
+               "-p", "test_owned_scratch.py"], timeout=60) != 0:
+        return st
+    # The driver is an unattended, invisible process: it is run directly as a
+    # bounded child with stdin closed. Nothing is activated, fronted or opened.
+    run_app(st, scratch, ROOT, False)
     if not st.ok:
         return st
     # Keep the deliberately pinned painter inside its own disposable process.
@@ -301,32 +343,27 @@ def stage_native(scratch: Path) -> Stage:
 			"""
     host.write_text(source.replace(anchor, hold + anchor))
     st.note(f"quarantine: hold one painter slot before teardown, source={sha256(host)}")
-    run_app(st, mirror, mirror, True, helper)
+    run_app(st, mirror, mirror, True)
     return st
 
 
-def run_app(st, scratch, project, pinned, helper):
-    import foreground
+def run_app(st, scratch, project, pinned):
     from native_evidence import audit_app
     exe = scratch / "EmakiReader"
     if st.run(["odin", "build", project / "tests/reading_session/native", "-vet",
-               "-define:EMAKI_TRACE_READING=true", f"-define:EMAKI_READER_PIN_CONTROL={str(pinned).lower()}",
+               "-define:EMAKI_TRACE_READING=true", "-define:EMAKI_TEST_SERVICE_POINT=true",
+               f"-define:EMAKI_READER_PIN_CONTROL={str(pinned).lower()}",
                f"-out:{exe}"], timeout=600) != 0:
         return
-    st.note(f"$ MTL_DEBUG_LAYER=1 {exe} (activation via {helper})")
-    try:
-        result = foreground.run(helper, [exe], timeout=180, cwd=ROOT,
-                                env=dict(os.environ, MTL_DEBUG_LAYER="1"))
-    except (OSError, subprocess.SubprocessError) as error:
-        st.ok = False
-        st.note(f"native execution failed: {error}")
-        return
-    status = result.returncode
-    output, diagnostics = result.stdout.decode(), result.stderr.decode()
+    st.note(f"$ MTL_DEBUG_LAYER=1 {exe} (direct child, stdin closed)")
+    child = run_child([exe], cwd=ROOT, env=dict(os.environ, MTL_DEBUG_LAYER="1"),
+                      timeout=180, merge=False)
+    output, diagnostics = child.out, child.err
     st.note(output)
     st.note(diagnostics)
-    st.note(f"exit={status}")
-    if status != 0:
+    st.note(f"status: {child.status}")
+    st.note(f"exit={child.code}")
+    if child.code != 0 or child.timed_out or child.signaled:
         st.ok = False
         return
     try:
@@ -404,12 +441,14 @@ def main() -> int:
     if not raven_bin().exists():
         print(f"raven binary missing at {raven_bin()}; build it first (mise run build:port-raven)", file=sys.stderr)
         return 2
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     evidence = prepare_evidence()
-    scratch = make_scratch()
-    print(f"scratch={scratch}")
-    print(f"evidence={evidence}")
+    print(f"evidence: {evidence.name}", flush=True)
+    scratch = None
     results: dict[str, Stage] = {}
     try:
+        scratch = make_scratch()
+        print("scratch: private run created", flush=True)
         proj = isolated_project(scratch)
         plan = [
             ("lean", lambda: stage_lean(scratch, proj)),
@@ -432,9 +471,24 @@ def main() -> int:
                 stage.note(f"stage crashed: {exc!r}")
             results[name] = stage
             ok = stage.finish()
-            print(f"stage {name}: {'ok' if ok else 'FAIL'} (log {stage.log_path})", flush=True)
+            print(f"stage {name}: {'ok' if ok else 'FAIL'} (log stages/{name}.log)", flush=True)
+            if not ok:
+                tail = [l for l in "\n".join(stage.lines).splitlines() if l.strip()][-12:]
+                print("\n".join("  | " + l[:200] for l in tail), flush=True)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        # Self-owned cleanup on every exit path, including gate failures,
+        # exceptions and initialization failure; only this run is removed.
+        cleanup_error = owned_scratch.remove_run(scratch, owned_scratch.build_root(ROOT))
+        print("scratch: removed" if not cleanup_error else f"FAIL cleanup: {cleanup_error}",
+              flush=True)
+    if cleanup_error:
+        print("manifest withheld: scratch cleanup failed", file=sys.stderr)
+        return 1
+    for name in STAGES:
+        if name not in results:
+            missing = Stage(name)
+            missing.ok = False
+            results[name] = missing
     failed = [name for name in STAGES if not results[name].ok]
     summary = "\n".join(
         f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in STAGES
@@ -455,7 +509,7 @@ def main() -> int:
     (evidence / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    print(f"manifest written: {evidence / 'manifest.json'}")
+    print("manifest written")
     return 0
 
 

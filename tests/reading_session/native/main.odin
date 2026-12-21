@@ -1,21 +1,21 @@
 #+build darwin
 package main
 
-// Real Darwin window driver for finite reading sessions. Each scenario
-// opens an actual activating window through run_reading_session, replaces
-// Japanese text through the production Reading_Handler path, and checks
-// the settled evidence recorded at every dispatch (clean panel with
-// acked == generation) plus the exact public result before return.
-// A runloop timer (never a handler) resizes or closes the window for the
-// resize and early-close scenarios. Exit status is nonzero on any failure;
-// check.py additionally bounds the whole process with a watchdog timeout.
+// Real Darwin driver for finite reading sessions. Each scenario runs through
+// run_reading_session, which is unattended: the window is created but never
+// ordered, fronted, key or visible, and no application loop, timer, event or
+// clipboard is involved. Japanese text is replaced through the production
+// Reading_Handler path, and the settled evidence recorded at every dispatch
+// (clean panel with acked == generation) plus the exact public result are
+// checked before return.
+// The resize and early-close scenarios act on the exact owned native window
+// through the rich_editor service-point fixture (native test build only) at a
+// safe unattended service point, never through keyWindow, titles or timers.
+// Exit status is nonzero on any failure; check.py bounds the whole process.
 
-import "base:intrinsics"
-import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import NS "core:sys/darwin/Foundation"
 import re "../../../odin/rich_editor"
 import typography "../../../odin/typography"
 
@@ -32,13 +32,10 @@ Driver :: struct {
 	fail_handler: bool,
 	next_text:    string,
 	confirm_text: string,
-	timer_mode:   int, // 0 none, 1 resize after first key, 2 close after first dispatch
-	timer_fired:  bool,
-	timer:        ^NS.Timer,
-	timer_block:  ^NS.Block,
 }
 
 driver: Driver
+point: re.Service_Point_Fixture
 failures: int
 
 check :: proc(cond: bool, label: string) {
@@ -99,97 +96,14 @@ handler :: proc(user: rawptr, p: ^re.Panel, key: re.Reading_Key) -> re.Error {
 	return .None
 }
 
-app_window :: proc() -> ^NS.Object {
-	cls := intrinsics.objc_find_class("NSApplication")
-	app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
-	if app == nil {
-		return nil
-	}
-	// NSApplication.windows includes auxiliary and previous windows in
-	// unspecified order. Only operate on this session's visible key window.
-	w := intrinsics.objc_send(^NS.Object, app, "keyWindow")
-	if w == nil || !intrinsics.objc_send(bool, w, "isVisible") {
-		return nil
-	}
-	title := intrinsics.objc_send(^NS.String, w, "title")
-	expected := "拡大" if driver.timer_mode == 1 else "早期終了"
-	if title == nil || title->odinString() != expected {
-		return nil
-	}
-	return w
+// Arm the fixture for the next finite run only; cleared right after it.
+point_arm :: proc(action: re.Service_Point_Action) {
+	point = {action = action, after_keys = 1}
+	re.test_service_point_install(&point)
 }
 
-timer_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	context = runtime.default_context()
-	d := &driver
-	if d.timer_fired {
-		return
-	}
-	switch d.timer_mode {
-	case 1:
-		if d.n_keys < 1 {
-			return
-		}
-		w := app_window()
-		if w == nil {
-			return
-		}
-		frame := intrinsics.objc_send(NS.Rect, w, "frame")
-		frame.size.width += 120
-		frame.size.height += 80
-		disp := true
-		intrinsics.objc_send(nil, w, "setFrame:display:", frame, disp)
-		fmt.printfln("  timer resized window to %.0fx%.0f", frame.size.width, frame.size.height)
-		d.timer_fired = true
-	case 2:
-		// Wait for a credited no-op rather than a wall-clock interval.
-		if d.n_keys == 0 {
-			return
-		}
-		w := app_window()
-		if w == nil {
-			return
-		}
-		fmt.printfln("  timer closing window early")
-		intrinsics.objc_send(nil, w, "close")
-		d.timer_fired = true
-	}
-}
-
-timer_arm :: proc(mode: int) {
-	driver.timer_mode = mode
-	driver.timer_fired = false
-	if mode == 0 {
-		return
-	}
-	blk := NS.Block_createLocalWithParam(&driver, timer_tick)
-	if blk == nil {
-		fmt.eprintln("timer block allocation failed")
-		failures += 1
-		return
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.005, true, auto_cast blk)
-	if t == nil {
-		fmt.eprintln("timer allocation failed")
-		failures += 1
-		return
-	}
-	t->retain()
-	driver.timer = t
-	driver.timer_block = blk
-}
-
-timer_stop :: proc() {
-	if driver.timer != nil {
-		driver.timer->invalidate()
-		driver.timer->release()
-		driver.timer = nil
-	}
-	if driver.timer_block != nil {
-		driver.timer_block->release()
-		driver.timer_block = nil
-	}
-	driver.timer_mode = 0
+point_clear :: proc() {
+	re.test_service_point_install(nil)
 }
 
 make_panel :: proc(p: ^re.Panel, text: string) -> bool {
@@ -288,21 +202,28 @@ main :: proc() {
 	check(r.last_sequence >= 1, "empty plan last sequence covers its presentation")
 	check_clean_panel(&panel, r, "empty-second-window")
 
-	// 3: external resize (runloop timer) between presentations.
+	// 3: resize of the owned invisible native window at a service point,
+	// after the first handler returned and before the next credit.
 	fmt.println("scenario resize")
 	reset_driver(next_text = "第二章・拡大\n　窓を広げました。")
 	keys2 := [2]re.Reading_Key{.Next, .Page_Down}
-	timer_arm(1)
+	point_arm(.Resize)
 	r = re.run_reading_session(&panel, "拡大", &driver, handler, keys2[:], 30000)
-	timer_stop()
-	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d timer_fired=%v", r.status, r.ok, r.safe, r.actions, r.presentations, driver.timer_fired)
-	check(driver.timer_fired, "resize timer fired")
+	point_clear()
+	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d", r.status, r.ok, r.safe, r.actions, r.presentations)
+	fmt.printfln("  bounds %.0fx%.0f -> %.0fx%.0f", point.bounds_before.size.width, point.bounds_before.size.height, point.bounds_after.size.width, point.bounds_after.size.height)
+	check(point.fired && point.owned && point.invisible, "resize acted on the owned invisible window")
+	check(point.bounds_changed, "resize changed the native bounds")
+	check(point.metrics_refreshed && point.credits_at_refresh == point.credits_at_fire, "resize refreshed metrics before the next credit")
 	check(r.status == .Success && r.ok && r.safe && r.actions == 2 && r.presentations == 3, "resize completes with fresh presentation")
 	expect_keys(keys2[:], "resize exact key order")
 	check(r.last_sequence >= 3, "resize last sequence covers presentations")
 	check(text_marker(re.state(&panel).content.text) == 4, "resize final Japanese text")
 	check(driver.edge_marker[1] == 4, "resize dispatch sees expanded text")
 	check_clean_panel(&panel, r, "resize")
+	if point.fired && point.owned && point.invisible && point.bounds_changed && point.metrics_refreshed {
+		fmt.printfln("SERVICE_POINT resize owned=true invisible=true keys=%d credits=%d changed=true refreshed=true refresh_credits=%d", point.keys_at_fire, point.credits_at_fire, point.credits_at_refresh)
+	}
 
 	// 4: handler rejection.
 	fmt.println("scenario handler-error")
@@ -324,21 +245,22 @@ main :: proc() {
 	check(driver.n_keys == 0, "timeout dispatches no key")
 	check(text_marker(re.state(&panel).content.text) == before_marker, "timeout leaves panel text untouched")
 
-	// 6: early native close while many no-op presentations remain.
+	// 6: native close of the owned invisible window at a service point while
+	// many no-op presentations remain.
 	fmt.println("scenario early-close")
 	reset_driver()
 	many: [256]re.Reading_Key
 	for i in 0 ..< 256 {
 		many[i] = .Page_Down
 	}
-	timer_arm(2)
+	point_arm(.Close)
 	r = re.run_reading_session(&panel, "早期終了", &driver, handler, many[:], 30000)
-	timer_stop()
-	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d timer_fired=%v", r.status, r.ok, r.safe, r.actions, r.presentations, driver.timer_fired)
-	check(driver.timer_fired, "close timer fired")
+	point_clear()
+	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d", r.status, r.ok, r.safe, r.actions, r.presentations)
+	check(point.fired && point.owned && point.invisible && point.close_sent, "close acted on the owned invisible window")
 	check(r.status == .Interrupted && !r.ok && r.safe, "early native close interrupts safe")
-	check(r.presentations > 0 && r.presentations < 257, "early close stopped before final presentation")
-	check(int(r.actions) == driver.n_keys && driver.n_keys > 0, "early close counts dispatched keys")
+	check(r.actions == 1 && r.presentations == 1, "early close counts 1 action and 1 credit")
+	check(int(r.actions) == driver.n_keys && driver.n_keys == 1 && driver.n_keys < len(many), "early close delivered a nonempty proper key prefix")
 	if driver.n_keys > 0 && driver.n_keys <= len(many) {
 		expect_keys(many[:driver.n_keys], "early close delivered prefix")
 		for i in 0 ..< driver.n_keys {
@@ -347,6 +269,9 @@ main :: proc() {
 		}
 	} else {
 		check(false, "early close bounded prefix")
+	}
+	if point.fired && point.owned && point.invisible && point.close_sent {
+		fmt.printfln("SERVICE_POINT close owned=true invisible=true keys=%d credits=%d sent=true", point.keys_at_fire, point.credits_at_fire)
 	}
 
 	// 7: safe destruction after every window has closed.

@@ -32,12 +32,12 @@ structure Sample where
   stable : Bool
   drained : Bool
   clean : Bool
-  active : Bool
+  inert : Bool -- unattended eligibility; never actual native focus
   fatal : Bool
   deriving Repr
 
 def eligible (s : State) (x : Sample) : Bool :=
-  x.stable && x.drained && x.clean && x.active &&
+  x.stable && x.drained && x.clean && x.inert &&
   x.latest == x.retired && x.retired.epoch == s.epoch &&
   x.retired.generation == x.liveGen && x.retired.inc != 0 &&
   s.lastSeq < x.retired.seq && x.retired.seq == x.submitted &&
@@ -171,5 +171,67 @@ theorem no_replay (n : Nat) (s : State) (es : List Event) (x : Sample)
     eligible (es.foldl (step n) s) x = false := by
   have bound := Nat.le_trans old (fence_monotone n s es)
   simp [eligible, Nat.not_lt.mpr bound]
+
+-- Unattended eligibility, separate from native observation. Mirrors
+-- `session_inert_decide`: a safety violation wins over missing observations
+-- and a missing observation can never establish eligibility.
+structure Obs where
+  observed : Bool
+  processInert : Bool
+  serviceActive : Bool
+  depthZero : Bool
+  visible : Bool
+  key : Bool
+  main : Bool
+  effectiveFocus : Bool
+  hostActive : Bool
+  panelFocused : Bool
+
+inductive Verdict where
+  | unobserved | eligible | violated
+  deriving DecidableEq, Repr
+
+def violation (o : Obs) : Bool :=
+  o.visible || o.key || o.main || o.effectiveFocus || o.hostActive ||
+  o.panelFocused || (o.observed && !o.processInert)
+
+def decide' (o : Obs) : Verdict :=
+  if violation o then .violated
+  else if !o.observed || !o.serviceActive || !o.depthZero then .unobserved
+  else .eligible
+
+theorem inert_success (o : Obs) (h : decide' o = .eligible) :
+    o.observed = true ∧ o.processInert = true ∧ o.serviceActive = true ∧
+    o.depthZero = true ∧ o.visible = false ∧ o.key = false ∧ o.main = false ∧
+    o.effectiveFocus = false ∧ o.hostActive = false ∧ o.panelFocused = false := by
+  unfold decide' violation at h
+  obtain ⟨a, b, c, d, e, f, g, k, l, m⟩ := o
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;>
+    cases g <;> cases k <;> cases l <;> cases m <;> simp_all
+
+theorem each_violation_denies (o : Obs)
+    (h : o.visible = true ∨ o.key = true ∨ o.main = true ∨
+      o.effectiveFocus = true ∨ o.hostActive = true ∨ o.panelFocused = true ∨
+      (o.observed = true ∧ o.processInert = false)) :
+    decide' o = .violated := by
+  unfold decide' violation
+  obtain ⟨a, b, c, d, e, f, g, k, l, m⟩ := o
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;>
+    cases g <;> cases k <;> cases l <;> cases m <;> simp_all
+
+theorem unobserved_never_eligible (o : Obs)
+    (h : o.observed = false ∨ o.serviceActive = false ∨ o.depthZero = false) :
+    decide' o ≠ .eligible := by
+  unfold decide' violation
+  obtain ⟨a, b, c, d, e, f, g, k, l, m⟩ := o
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;>
+    cases g <;> cases k <;> cases l <;> cases m <;> simp_all
+
+-- Focus alone never grants progress: the sample's `inert` flag is the sole gate.
+theorem no_progress_without_inert (n : Nat) (s : State) (x : Sample) (ok : Bool)
+    (hx : x.inert = false) (good : x.fatal = false) (noerr : x.errors = 0) :
+    (step n s (.observe x ok)).credits = s.credits := by
+  have no : eligible s x = false := by simp [eligible, hx]
+  simp [step, no, good, noerr]
 
 end ReadingSession

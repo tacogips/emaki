@@ -28,7 +28,7 @@ vec_sample :: proc(s: Session_State, seq: u32, gen: u64 = 7, inc: u64 = 3) -> Se
 	return Session_Sample {
 		latest = t, retired = t, live_gen = gen,
 		submitted = seq, finished = seq, completed = seq, errors = 0,
-		stable = true, drained = true, clean = true, active = true, fatal = false,
+		stable = true, drained = true, clean = true, eligible = true, fatal = false,
 	}
 }
 
@@ -122,7 +122,7 @@ session_vectors_gates :: proc(t: ^testing.T) {
 		case 0: x.stable = false
 		case 1: x.drained = false
 		case 2: x.clean = false
-		case 3: x.active = false
+		case 3: x.eligible = false
 		}
 		vec_run(t, &s, x, true, false, .None)
 		vec_expect(t, s, 0, 0, 4, 2, false, false)
@@ -239,7 +239,7 @@ session_vectors_traces :: proc(t: ^testing.T) {
 		stale3.stable = true
 		stale3.drained = true
 		stale3.clean = true
-		stale3.active = true
+		stale3.eligible = true
 	}
 	testing.expect_value(t, session_observe(&s, stale3), Session_Decision.None)
 	vec_expect(t, s, 1, 1, 2, 3, false, false)

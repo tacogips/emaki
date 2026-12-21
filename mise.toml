@@ -2112,3 +2112,13 @@ odin build tests/lasso_retained -vet -out:"$d/replay"
 "$d/replay" "$d/retryTest.itf.json"
 RAVEN_RUNNER=tests/lasso_retained .raven/raven quint test odin/lasso/retained.qnt safe 100 60 12345
 '''
+
+[tasks."verify:reading-session"]
+depends = ["build:port-raven"]
+description = "Verify unattended finite reading sessions: proofs, vectors, replay, native and mutation controls"
+run = "python -B tests/reading_session/check.py"
+
+[tasks."verify:reading-media"]
+depends = ["build:port-raven"]
+description = "Verify finite reading sessions with media fixtures, failures and mutation controls"
+run = "python -B tests/reading_media/check.py"

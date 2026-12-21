@@ -389,7 +389,7 @@ apply_tick :: proc(s: ^State, a: Action) -> bool {
 		stable    = s.metrics_ok && s.valid,
 		drained   = re.frames_drained(&s.frames),
 		clean     = !s.dirty && s.acked == s.gen && s.valid && !s.frames.deferred && !s.pending,
-		active    = s.active_slot,
+		eligible  = s.active_slot, // the model slot is unattended eligibility
 		fatal     = s.host_failed,
 	}
 	switch re.session_observe(st, sample) {
