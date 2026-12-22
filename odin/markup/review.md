@@ -69,6 +69,18 @@ All four blocking findings from the previous review have been cleanly resolved a
 - **Quoted typeset `aux_copy` ordering (`opaque.odin:317`):** For closed quoted typeset blocks, `aux_copy` stages `Request.text` into `st.chunks` before `emit_typeset_block` checks `limits.requests` / `limits.blocks` / `limits.cooked_bytes`. Cleanup on `.Output_Limit` frees `st.chunks` with zero leaks; only simultaneous OOM + output-limit precedence is affected.
 - **Documented limitations (`implementation.md`, `tests.md`):** Multi-line inline/display math inside a quote or list continuation retains raw continuation prefixes in `Request.text`, Quint replay does not assert exact block text or quoted regions (covered by native tests and consumer), and the pre-verify "unverified" status banner in `implementation.md`/`tests.md` reflects the command-refused implementation turn and is superseded by the fresh `.raven/markup-djot-check.log`.
 
+## Behavior mappings added after the reviews above, not yet reviewed
+
+These entries record facts for a later reviewer and carry no verdict.
+
+- Raster checks. `odin/typeset/migration_test.odin` applies the Rust `verify_rasters` assertions to the Rust raster examples through the real provider.
+- Visible content. The same file compares translated pages with hand written Typst documents under the Rust wrapper header. Rust pixels were not measured.
+- Engine and encoder. The pinned compiler process replaces the linked Typst crates, so PNG bytes are not compared. This is an intentional replacement.
+- Typst text. Rust compiled source as Typst markup. The closed grammar keeps quotes and dashes literal, which `typst_quotes_and_dashes_stay_literal_unlike_the_historical_markup` measures. Source inspection shows that list, enum and comment lines also stay literal. This is a behavior difference.
+- Accepted subset. Rust allowed layout calls such as `list`, `table` and `grid` and most MiTeX commands. The closed grammar shows them as source. This follows `odin/typeset/design.md` and is narrower than Rust.
+- Fonts. Rust added the macOS Hiragino face for CJK text. `run.odin` passes `--ignore-system-fonts` and no font path, so CJK glyphs inside typeset pages have no supplied font. This comes from source inspection and no test measures the output.
+- Inline math. The host composes the text reply, where Rust composed it inside `parse_with_inline_math`.
+
 ## Integrated path evidence added for the djot, lib and tests rows
 
 These mappings cover the new integrated tests. Their earlier verification runs with `mise run verify:markup` and `mise run verify:typeset` passed 50 of 50 markup tests and 52 of 52 typeset tests in `-o:none` and `-o:speed` with memory tracking, and an independent read only review approved them. This acceptfirst tree was not rerun by the author of this note.

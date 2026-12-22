@@ -51,13 +51,14 @@ TESTS_PER_FILE = {
     "process_test.odin": 21,
     "cache_test.odin": 6,
     "support_test.odin": 0,
+    "migration_test.odin": 3,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [
     "budget.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
     "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
     "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
-    "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
+    "migration_test.odin", "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
     "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
 ]
 MODEL = PKG / "typeset.qnt"

@@ -312,6 +312,26 @@ a `Limits` argument in `support_test.odin`, the exact-directory-set assertions i
 and the new tracker lines the consumer and replay must print. Reproduce with
 `mise run build:port-raven`, then `mise exec -- python -B odin/markup/check.py`.
 
+## Rust test map with production paths
+
+Markup tests live in `markup_test.odin`. Real compiler tests live in `odin/typeset/process_test.odin` (process) and `odin/typeset/migration_test.odin` (migration). `verify:markup` runs the first and `verify:typeset` runs the other two. `parse` and `image_targets` are in `odin/markup/markup.odin`, `render` in `odin/markup/render.odin`, and the compiler path starts at `odin/typeset/typeset.odin` `render` with `run.odin`.
+
+| Rust test | Production path | Independent expected output | Executed test |
+|---|---|---|---|
+| `djot_structure_anchors_and_styles` | `parse`, `image_targets` | hand written blocks, styles, line 2 and `photo.png` | `djot_structure_anchors_and_styles` |
+| `standalone_typeset_pages` | `parse`, typeset `render` | one 960 px raster each, pages of hand written Typst | process `original_standalone_typst_renders_one_page`, `original_standalone_latex_renders_one_page`, migration `historical_raster_examples_meet_the_original_raster_checks`, `historical_sources_match_hand_written_typst_pages` |
+| `rejected_inputs_remain_visible` | `parse`, typeset `render` | original source as fallback text, no launch, `After` at line 4 | process `rejected_inputs_remain_visible_without_launching` |
+| `djot_embeds_and_literal_code` | `parse`, `render`, host text route | five or four rasters, `formula`, literal `100pt` code at line 17 | `djot_embeds_and_literal_code`, process `original_mixed_djot_document_renders_five_rasters`, `inline_latex_can_be_replaced_by_a_host_text_route` |
+| `fenced_math_has_compact_dimensions_and_unclosed_source_is_visible` | `parse`, typeset `render` | width 1 to 300 and unclosed source at line 4 | process `fenced_math_is_compact_and_unclosed_latex_stays_visible` |
+| `images_without_alt_remain_visible` | `parse` | Image block with target `photo.png` | `images_without_alt_remain_visible` |
+| `explicit_page_break_is_preserved` | typeset `render` | two distinct ordered pages | process `explicit_page_break_makes_two_distinct_ordered_pages` |
+| `asset_discovery_skips_typeset_and_literal_content` | `image_targets` | only `real.png`, nothing for Typst | `asset_discovery_skips_typeset_and_literal_content` |
+| `embedded_drawing_uses_intrinsic_size_for_absolute_shapes` | typeset `render` | widths 192 and 960 with shape boxes and colors | process `absolute_drawing_is_cropped_with_the_historical_margins`, `relative_drawing_uses_the_fixed_page_width` |
+
+`render` returns the inline text reply and the host composes it into the paragraph. Rust `parse_with_inline_math` composed it inside the parser. The test helper `substituted` performs that step for the markup test.
+
+The migration tests hand the pinned compiler a document written in the test with the Rust wrapper header, bypassing the Odin translator, and compare decoded size and pixels with the translated page. Typst bodies are the Rust sources. LaTeX bodies are authored Typst equivalents, not MiTeX output. No Rust pixels or PNG bytes were measured, and no pixel identity with Rust is claimed.
+
 ## Integrated typeset mapping
 
-The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. No reviewer verdict covers this path, so the rows in `ODIN-PARITY.md` stay open.
+The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. The [review](review.md) records an independent approval of the process and cache tests. No review covers `migration_test.odin` yet.
