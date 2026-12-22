@@ -150,7 +150,7 @@ def main():
     before = digest(sources())
     package_checks()
     run(RAVEN, 'lean', 'prove', P / 'proofs/Verified.lean')
-    SUMMARY.append('lean: Verified.lean accepted (abstract selection only)')
+    SUMMARY.append('lean: Verified.lean accepted (abstract selection and weight decisions only)')
     run(RAVEN, 'quint', 'check', MODEL)
     run('quint', 'test', MODEL, '--backend', 'rust', '--seed=12345', '--match', '_run$',
         '--out-itf', D / '{test}.itf.json')
@@ -188,7 +188,7 @@ def main():
         print(' ', line)
     print('  log', LOG)
     print('Not verified here: bit equivalence with GPUI Into<Hsla>, final pixels, '
-          'native numeric weight axes, provider font ordering equal to GPUI.')
+          'native matching beyond the installed fonts of the Odin tests, provider font ordering equal to GPUI.')
 
 
 if __name__ == '__main__':

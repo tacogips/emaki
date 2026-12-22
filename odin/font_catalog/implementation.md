@@ -1,8 +1,10 @@
 # Font catalog implementation record
 
 This file records what exists and what is exercised. Every check below is owned
-by `mise run --jobs 1 verify:font-catalog`. The task passed in the recorded
-verification log, which is the only evidence of success.
+by `mise run --jobs 1 verify:font-catalog` or `mise run test:rich-layout`. Only
+a complete verification log is evidence of success. The first run of the numeric
+weight work failed on one Helvetica Neue expectation at weight 900. That
+expectation was corrected and a run after the correction is still pending.
 
 ## What was written
 
@@ -15,8 +17,13 @@ verification log, which is the only evidence of success.
   `native_catalog_get` and `enumerate_families`. `native_fonts_init`,
   `build_with` and `build_stage` gained one optional resolved family argument
   with a nil default, so `build` and `build_commands` keep their old path.
-* Weight is clamped before the planner. The planner still requests bold at 600
-  and above and italic independently. Numeric weight axes are not requested.
+* `odin/rich_layout/font_match.odin` matches the exact clamped f32 weight
+  inside one family, following
+  [the reviewed contract](../rich_layout/native-weight-design.md). It ranks
+  slant, distance, lower supported weight, normal width and PostScript name.
+* One rule refines that contract. Before the name tie break, a variable
+  candidate whose present coordinate is nearest to the supported weight wins.
+  This is meant to keep the regular and bold system faces at 400 and 700.
 * Explicit shaping sizes already clamp in `effective_font_size`. Save, load and
   save for 24, 0 and 800 is already covered by
   `tests/rich_layout_integration/persistence_test.odin` and was not duplicated.
@@ -49,17 +56,35 @@ verification log, which is the only evidence of success.
 * `fonts.rs` maps to `catalog.odin` and `rich_layout/font_catalog.odin`. Catalog
   procedures preserve NaN weights like GPUI `f32::clamp`. `build_catalog` rejects
   nonfinite weights before native use.
-* `native_test.odin` asserts that weights 100, 300, 500 and 599 share the regular
-  native face, that 700 and 800 share the bold face, and that the planner keeps
-  each numeric weight. This pins the loss of GPUI numeric weight axes and does
-  not claim equivalence.
+* `native_test.odin` expects Menlo Regular up to the 550 midpoint and Menlo
+  Bold above it, including 599.5.
+* `rich_layout/font_match_test.odin` checks ranking, table and axis rejection,
+  system font axis coordinates, cache keys, insertion failure and CF balance.
+* `tests/rich_layout_integration/weight_test.odin` checks Helvetica Neue faces,
+  system font advances, slots, spans, fallback, cached builds and the single
+  face family Monaco.
+* `Verified.lean` proves clamp, projection and nearest selection on scaled
+  naturals. It does not cover f32 arithmetic, slant, width or CoreText.
 
 ## Gaps
 
+* Weight distance ranks before width. A family without a normal width face near
+  the request can change width, as Helvetica Neue does at weight 900 by
+  selecting `HelveticaNeue-CondensedBlack`.
 * The Quint model uses a restricted token universe. Production chains are
   longer, and the model only agrees on installed names from that universe.
 * `to_hsla` is a mathematical fixture. Equality with GPUI `Into<Hsla>` is
   unverified because that conversion body is absent from the pinned source.
+* `rich_paint` recreates hidden system faces only from the regular, bold and
+  italic trait variants. Reading its source, a system font weight that needs
+  another axis coordinate, such as 500 or 600, is expected to fail to paint with
+  `Face_Substituted`. The default label, title and heading styles use those
+  weights. Varied named fonts may also fail to be recreated by name. The plan
+  face needs to carry the coordinate and the painter needs to apply it.
+* Restricted axis ranges, OS/2 fallback to the weight trait on a real font and
+  native creation failure have no native fixture.
+* Each uncached build enumerates the family once per distinct size, weight and
+  slant. No speed measurement was taken.
 * Native checks observe faces, glyph ids, advances and style colors in the plan.
   They do not observe final pixels. `rich_paint` is not exercised by the new
   tests, and its existing tests are unchanged.

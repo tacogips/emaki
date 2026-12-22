@@ -5,7 +5,8 @@ package font_catalog_tests
 // Headless CoreText observations of the catalog-aware build entry. No window,
 // painter or GPU exists. The tests observe resolved face PostScript names, glyph
 // ids, sizes, advances and the style colors carried by glyph-bearing pieces.
-// They do not observe final pixels or arbitrary numeric native weight axes.
+// They do not observe final pixels. Variable axis coordinates are checked in
+// odin/rich_layout/font_match_test.odin.
 
 import "base:runtime"
 import "core:math"
@@ -337,15 +338,10 @@ catalog_decisions_reach_native_faces_and_run_colors :: proc(tt: ^testing.T) {
 	slot_default := shape_of(tt, &w, catalog, {text = SAMPLE, weight = 400, foreground = black, sans_slot = true})
 	testing.expect(tt, slot_default.ok)
 
-	// Bold and italic controls on a family that supports both.
-	control := ""
-	for candidate in ([]string{"Menlo", "Helvetica Neue", "Arial", "Georgia"}) {
-		if canonical, hit, _ := fc.lookup(catalog, candidate); hit {
-			control = canonical
-			break
-		}
-	}
-	if !testing.expect(tt, len(control) > 0) {
+	// Weight and italic controls on Menlo, whose faces are Regular (400) and
+	// Bold (700). The nearest one wins and the lower one wins a midpoint.
+	control, control_hit, _ := fc.lookup(catalog, "Menlo")
+	if !testing.expect(tt, control_hit) {
 		return
 	}
 	regular := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = 400, foreground = black})
@@ -354,20 +350,19 @@ catalog_decisions_reach_native_faces_and_run_colors :: proc(tt: ^testing.T) {
 	heavy := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = 901, foreground = black})
 	light := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = 0, foreground = black})
 	italic := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = 400, italic = true, foreground = black})
-	testing.expect_value(tt, edge.face, regular.face)
+	testing.expect_value(tt, edge.face, bold.face)
 	testing.expect(tt, bold.face != regular.face)
 	testing.expect_value(tt, heavy.face, bold.face)
 	testing.expect_value(tt, light.face, regular.face)
 	testing.expect(tt, italic.face != regular.face)
-	// Known gap against GPUI FontWeight(f32). Only the bold switch at 600 reaches
-	// the native request, so intermediate numeric weights share one of two faces.
-	// This pins the loss. It must change if numeric weight axes are requested.
-	for mid in ([]f32{100, 300, 500, 599}) {
+	testing.expect_value(tt, regular.face, "Menlo-Regular")
+	testing.expect_value(tt, bold.face, "Menlo-Bold")
+	for mid in ([]f32{100, 300, 500, 550}) {
 		s := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = mid, foreground = black})
 		testing.expect_value(tt, s.face, regular.face)
 		testing.expect_value(tt, s.weight, mid)
 	}
-	for mid in ([]f32{700, 800}) {
+	for mid in ([]f32{550.5, 599, 700, 800}) {
 		s := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = mid, foreground = black})
 		testing.expect_value(tt, s.face, bold.face)
 		testing.expect_value(tt, s.weight, mid)

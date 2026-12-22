@@ -194,7 +194,9 @@ module catalog {
     s.cat >= -1 and s.cat < NCATS and s.slot >= 0 and s.slot <= 4
     and s.ovr >= -1 and s.ovr < NLISTS and s.named >= 0 and s.named < NLISTS
     and s.wi >= 0 and s.wi <= 6 and s.ci >= 0 and s.ci <= 4
-  val weight_ok: bool = s.w2 >= 200 and s.w2 <= 1800
+  // Expected half units per weight index, written without the clamp helper.
+  pure val EXPECTED_W2: List[int] = [200, 200, 1199, 1200, 1800, 1800, 1800]
+  val weight_ok: bool = s.w2 == EXPECTED_W2[s.wi]
   val sys_ok: bool = s.sys == (s.fam == 0)
   // A literal result exists only without a catalog, and an installed code only with one.
   val literal_ok: bool = (s.fam >= 1000) == (s.cat < 0 and s.fam != 0)
@@ -294,6 +296,23 @@ module catalog {
     .then(release)
     .then(set_catalog_to(5))
     .then(all { assert(s.fam == 11), step_nothing })
+
+  // Both sides of the old bold switch and both endpoints, across slot and italic.
+  run weight_run: bool =
+    init
+    .then(set_catalog_to(2))
+    .then(set_slot_to(1))
+    .then(set_weight_to(2))
+    .then(all { assert(s.w2 == 1199 and s.fam == 80), step_nothing })
+    .then(set_italic_to(true))
+    .then(set_weight_to(3))
+    .then(all { assert(s.w2 == 1200 and s.it), step_nothing })
+    .then(set_slot_to(3))
+    .then(set_weight_to(1))
+    .then(all { assert(s.w2 == 200 and s.fam == 10), step_nothing })
+    .then(set_italic_to(false))
+    .then(set_weight_to(4))
+    .then(all { assert(s.w2 == 1800 and not(s.it)), step_nothing })
 
   run style_run: bool =
     init

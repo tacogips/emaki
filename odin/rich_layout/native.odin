@@ -19,6 +19,7 @@ import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 import gt "../../vendor/gekko/text"
+import fc "../font_catalog"
 import t "../typography"
 
 foreign import coretext "system:CoreText.framework"
@@ -42,10 +43,6 @@ CG_Size :: struct {
 UTF8_ENCODING :: CF.StringEncoding(0x08000100)
 @(private = "file")
 NUMBER_FLOAT64 :: CF.Index(6)
-@(private = "file")
-TRAIT_ITALIC :: u32(1)
-@(private = "file")
-TRAIT_BOLD :: u32(2)
 @(private = "file")
 STATUS_RTL :: u32(1)
 
@@ -153,12 +150,13 @@ cf_string_length :: proc(text: rawptr) -> int {
 
 @(private)
 Font_Entry :: struct {
-	size:         f32,
-	bold, italic: bool,
-	font:         rawptr,
+	size:   f32,
+	weight: f32, // clamped request, exact
+	italic: bool,
+	font:   rawptr,
 }
 
-// Native_Fonts owns the base CTFont, the (size, bold, italic) variants and
+// Native_Fonts owns the base CTFont, the (size, weight, italic) variants and
 // the resolved faces seen in any shaped run. Face indices are stable for the
 // life of one build.
 @(private)
@@ -359,34 +357,24 @@ native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, reso
 	return .None
 }
 
-// font_for returns the (borrowed) CTFont of a size and trait set.
+// font_for returns the (borrowed) CTFont of a size, weight and slant. The key
+// is the exact clamped request, even when two requests select the same face.
 @(private)
-font_for :: proc(nf: ^Native_Fonts, size: f32, bold, italic: bool) -> (rawptr, Error) {
+font_for :: proc(nf: ^Native_Fonts, size, weight: f32, italic: bool) -> (rawptr, Error) {
+	if !finite32(weight) {
+		return nil, .Invalid_Data
+	}
+	wanted := fc.clamp_weight(weight)
 	for entry in nf.fonts {
-		if entry.size == size && entry.bold == bold && entry.italic == italic {
+		if entry.size == size && entry.weight == wanted && entry.italic == italic {
 			return entry.font, .None
 		}
 	}
-	sized := cf_made(ct_font_copy_attributes(nf.base, CG.Float(size), nil, nil))
-	if sized == nil {
-		return nil, .Native
+	font, err := match_font(nf.base, size, wanted, italic)
+	if err != .None {
+		return nil, err
 	}
-	font := sized
-	if bold || italic {
-		traits: u32
-		if bold {
-			traits |= TRAIT_BOLD
-		}
-		if italic {
-			traits |= TRAIT_ITALIC
-		}
-		traited := cf_made(ct_font_copy_traits(sized, CG.Float(size), nil, traits, TRAIT_BOLD | TRAIT_ITALIC))
-		if traited != nil {
-			cf_release(sized)
-			font = traited
-		}
-	}
-	if !push(&nf.fonts, Font_Entry{size, bold, italic, font}) {
+	if !push(&nf.fonts, Font_Entry{size, wanted, italic, font}) {
 		cf_release(font)
 		return nil, .Out_Of_Memory
 	}
@@ -761,7 +749,7 @@ apply_fonts :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, mutable: $M, runs: [
 			size = fragments[fragment_index].size
 		}
 		style := runs[run_index].style
-		font, font_err := font_for(nf, size, style.weight >= 600, style.italic)
+		font, font_err := font_for(nf, size, style.weight, style.italic)
 		if font_err != .None {
 			return font_err
 		}
