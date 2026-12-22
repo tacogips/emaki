@@ -107,4 +107,54 @@ theorem interleaved_non_target (a b : Nat) (x y : String) (f g : Bool)
     changeEntry b y g (changeEntry a x f e) = e := by
   simp [change_non_target, ha, hb]
 
+/- Equal panes. A rational height n / d is measured in units of 1 / (2 d), so the
+whole height is 2 n units and the shared edge is exactly n. -/
+inductive Pane where
+  | history | input
+  deriving DecidableEq, Repr
+
+def paneAt (n y : Nat) : Option Pane :=
+  if y < n then some .history else if y < 2 * n then some .input else none
+
+theorem history_owns (n y : Nat) : paneAt n y = some .history ↔ y < n := by
+  by_cases h1 : y < n <;> by_cases h2 : y < 2 * n <;> simp [paneAt, h1, h2] <;> omega
+
+theorem input_owns (n y : Nat) : paneAt n y = some .input ↔ n ≤ y ∧ y < 2 * n := by
+  by_cases h1 : y < n <;> by_cases h2 : y < 2 * n <;> simp [paneAt, h1, h2] <;> omega
+
+theorem outside_misses (n y : Nat) : paneAt n y = none ↔ 2 * n ≤ y := by
+  by_cases h1 : y < n <;> by_cases h2 : y < 2 * n <;> simp [paneAt, h1, h2] <;> omega
+
+theorem zero_height_misses (y : Nat) : paneAt 0 y = none := by
+  simp [paneAt]
+
+/-- Drawable rows: the history end is floored and the input takes the rest. -/
+def historyRows (p : Nat) : Nat := p / 2
+def inputRows (p : Nat) : Nat := p - historyRows p
+
+theorem rows_partition (p : Nat) : historyRows p + inputRows p = p := by
+  unfold inputRows historyRows; omega
+
+theorem spare_row_is_input (p : Nat) : inputRows p = historyRows p + p % 2 := by
+  unfold inputRows historyRows; omega
+
+/-- A focus request needs both AppKit acceptance and exact responder identity. -/
+def grant (accepted exactView : Bool) : Bool := accepted && exactView
+
+/-- Input needs logical focus and the native responder together. -/
+def effective (logical responder : Bool) : Bool := logical && responder
+
+theorem grant_requires_both (accepted exactView : Bool) :
+    grant accepted exactView = true ↔ accepted = true ∧ exactView = true := by
+  simp [grant]
+
+theorem rejected_grant_is_ineffective (accepted exactView responder : Bool)
+    (rejected : grant accepted exactView = false) :
+    effective (grant accepted exactView) responder = false := by
+  simp [effective, rejected]
+
+theorem effective_requires_both (logical responder : Bool) :
+    effective logical responder = true ↔ logical = true ∧ responder = true := by
+  simp [effective]
+
 end Composer

@@ -118,9 +118,9 @@ on_submitted :: proc(user: rawptr, event: composer.Submitted) {
 }
 
 // The window must never have become active or key while the journey ran.
-window_state :: proc(j: ^Journey) -> (safe, visible: bool) {
+window_state :: proc(a: ^native.Adapter) -> (safe, visible: bool) {
 	application := intrinsics.objc_send(^NS.Object, (^NS.Object)(intrinsics.objc_find_class("NSApplication")), "sharedApplication")
-	nw := (^NS.Object)(j.adapter.native.window)
+	nw := (^NS.Object)(a.native.window)
 	if application == nil || nw == nil {return false, false}
 	active := intrinsics.objc_send(bool, application, "isActive")
 	key := intrinsics.objc_send(^NS.Object, application, "keyWindow") != nil || intrinsics.objc_send(bool, nw, "isKeyWindow")
@@ -292,7 +292,7 @@ ime_call_insert :: proc(j: ^Journey, s: string) -> bool {
 tick :: proc(j: ^Journey) {
 	if j.step == .Done || j.step == .Failed {return}
 	a := &j.adapter
-	safe, visible := window_state(j)
+	safe, visible := window_state(a)
 	if !safe {fail(j, "window activated or became key"); return}
 	if now_ns() - j.start_ns > WATCHDOG_NS {fail(j, "watchdog expired"); return}
 	if !j.acted {
@@ -397,8 +397,10 @@ run :: proc(mode: composer.Mode, scratch: string) -> int {
 		nonactivating = true, capture_drawable = true,
 		key_mode = .Text_Client, installer = native.install_text_client,
 	}, hooks, &j.adapter)
-	witness_remove()
 	status := 0
+	// The equal pane window runs only after the custom scene journey completed.
+	if j.step == .Done && win.result_ok(result) {status = run_layout(mode)}
+	witness_remove()
 	if !win.result_ok(result) {
 		fmt.eprintfln("composer-journey: window run failed: %v", result.failure)
 		status = 1

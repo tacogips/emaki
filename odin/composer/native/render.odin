@@ -87,16 +87,25 @@ render_bind :: proc(a: ^Adapter, renderer: ^gm.Renderer) -> bool {
   return false
  }
  r.painter_ready = true
- if rl.workspace_init(&r.work, a.allocator) != .None {
+ if !ensure_workspace(a) {
   render_close(a)
   return false
  }
- r.work_ready = true
  ui.window_init(&r.scene_ui, a.allocator)
  r.ui_ready = true
  style := editor_scene.style_default()
  editor_scene.adapter_init(&r.code, 1, style)
  r.renderer = renderer
+ return true
+}
+
+// Layout needs no GPU, so scrolling may measure Rich rows before the first frame.
+@(private)
+ensure_workspace :: proc(a: ^Adapter) -> bool {
+ r := &a.render
+ if r.work_ready {return true}
+ if rl.workspace_init(&r.work, a.allocator) != .None {return false}
+ r.work_ready = true
  return true
 }
 
@@ -150,9 +159,24 @@ scene_pane :: proc(a: ^Adapter, id: ui.ID) -> (Pane, bool) {
 // Publish pane geometry used by IME queries and scrolling.
 @(private)
 sync_panes :: proc(a: ^Adapter) -> (history, editor_pane: Pane, ok: bool) {
- h, hok := scene_pane(a, a.history_target)
- e, eok := scene_pane(a, a.editor_target)
- if !hok || !eok {return {}, {}, false}
+ h, e: Pane
+ if a.scene == nil {
+  equal: bool
+  h, e, equal = equal_panes(a.layout_width, a.layout_height)
+  a.layout_empty = !equal
+  if !equal {
+   // Empty panes keep no hit target or viewport from the previous size.
+   a.history_target, a.editor_target = ui.NO_ID, ui.NO_ID
+   history_set_pane_metrics(&a.history_layout, 0, 0)
+   return {}, {}, false
+  }
+  a.history_target, a.editor_target = EQUAL_HISTORY_TARGET, EQUAL_EDITOR_TARGET
+ } else {
+  hok, eok: bool
+  h, hok = scene_pane(a, a.history_target)
+  e, eok = scene_pane(a, a.editor_target)
+  if !hok || !eok {return {}, {}, false}
+ }
  a.editor_x = e.x + PANE_PAD
  a.editor_y = e.y + PANE_PAD
  history_set_pane_metrics(&a.history_layout, h.h, e.h)
@@ -259,7 +283,7 @@ route_disposition :: proc(user: rawptr, sequence: u32, committed: bool) {
 route_resize :: proc(w: ^win.Window, user: rawptr, metrics: win.Metrics) {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil {return}
- repaint(a)
+ if !update_layout(a, metrics) {repaint(a)}
 }
 
 @(private)
@@ -311,12 +335,14 @@ make_sprite :: proc(a: ^Adapter, s: ^Slot, line: ^text.Line, rgba: [4]f32, scale
 @(private)
 paint_history_row :: proc(user: rawptr, v: History_Visible_Row) -> bool {
  c := (^Paint_Row_Context)(user)
- if v.row.shape.ct_line == nil {return true}
+ // The snapped pane may end a fraction above the logical history viewport.
+ bottom := min(v.clip_bottom, c.pane.h)
+ if v.row.shape.ct_line == nil || bottom <= v.clip_top {return true}
  sp, ok := make_sprite(c.a, c.slot, &v.row.shape, HISTORY_FOREGROUND, c.scale)
  if !ok {c.ok = false; return false}
  m := text.line_metrics(&v.row.shape)
  base := text.baseline_y(m, c.pane.y + v.y, v.row.height)
- clip := gm.Rect{c.pane.x, c.pane.y + v.clip_top, c.pane.w, v.clip_bottom - v.clip_top}
+ clip := gm.Rect{c.pane.x, c.pane.y + v.clip_top, c.pane.w, bottom - v.clip_top}
  _, aerr := append(c.draws, text.Draw{sprite = sp, baseline = {c.pane.x + PANE_PAD, base}, clip = clip})
  if aerr != nil {c.ok = false; return false}
  return true
@@ -330,6 +356,7 @@ paint_code_text :: proc(a: ^Adapter, s: ^Slot, eng: ^editor.Engine, pane: Pane, 
  row_h := f64(heightmap.text_height(editor.engine_heightmap(eng), 0))
  if !(row_h > 0) {return false}
  inner := Pane{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD}
+ if !(inner.w > 0) || !(inner.h > 0) {return true}
  clip := gm.Rect{inner.x, inner.y, inner.w, inner.h}
  start, row := 0, 0
  for {
@@ -372,7 +399,7 @@ code_measure :: proc(user: rawptr, row: uint, value: string, offset: uint) -> (f
 build_code_decorations :: proc(a: ^Adapter, eng: ^editor.Engine, pane: Pane, quads: ^[dynamic]gm.Quad) -> bool {
  r := &a.render
  c := a.controller
- focused := composer.controller_focused(c)
+ focused := native_focused(a)
  marked := composer.controller_marked(c)
  inner_w, inner_h := f32(pane.w - 2 * PANE_PAD), f32(pane.h - 2 * PANE_PAD)
  if !(inner_w > 0) || !(inner_h > 0) {return true}
@@ -453,38 +480,48 @@ rich_preedit_preview :: proc(a: ^Adapter, out: ^rich_commands.Rich_Commands) -> 
  return applied && err == .None
 }
 
+// One layout of the rich draft at the current offset, with the total row height.
+@(private)
+layout_rich :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, w, h: i32) -> (rl.View, f64, bool) {
+ r := &a.render
+ if !ensure_workspace(a) {return {}, 0, false}
+ size := a.editor_font_size if a.editor_font_size > 0 else DEFAULT_FONT_SIZE
+ content := rl.content(o)
+ r.layout_gen += 1
+ options := rl.Options{
+  inputs = rl.Inputs{
+   doc_version = rich_commands.revision(o),
+   font_key = u64(size * 100) + 1,
+   content_key = r.layout_gen,
+   viewport = rl.IRect{0, 0, w, h},
+   scroll_y = f32(a.editor_scroll_y),
+   wrap_width = w,
+   wrap = true,
+   marked = content.marked,
+   selection = content.selection,
+  },
+  font = typography.text_style(f32(size), 400),
+  cursor = .Bar,
+  foreground = rl.Color(EDITOR_FOREGROUND),
+ }
+ if rl.build_commands(&r.plan, &r.work, o, options) != .None {return {}, 0, false}
+ view := rl.view(&r.plan)
+ total: f64
+ for height in view.heights {total += f64(height)}
+ return view, total, true
+}
+
 // Lay out the rich draft for the editor pane, clamping scroll once the height is known.
 @(private)
 build_rich :: proc(a: ^Adapter, pane: Pane, o: ^rich_commands.Rich_Commands) -> (rl.View, bool) {
- r := &a.render
  w, h := i32(pane.w - 2 * PANE_PAD), i32(pane.h - 2 * PANE_PAD)
  if w <= 0 || h <= 0 {return {}, false}
- font_key := u64(a.editor_font_size * 100) + 1
  for _ in 0 ..< 2 {
-  content := rl.content(o)
-  r.layout_gen += 1
-  options := rl.Options{
-   inputs = rl.Inputs{
-    doc_version = rich_commands.revision(o),
-    font_key = font_key,
-    content_key = r.layout_gen,
-    viewport = rl.IRect{0, 0, w, h},
-    scroll_y = f32(a.editor_scroll_y),
-    wrap_width = w,
-    wrap = true,
-    marked = content.marked,
-    selection = content.selection,
-   },
-   font = typography.text_style(f32(a.editor_font_size), 400),
-   cursor = .Bar,
-   foreground = rl.Color(EDITOR_FOREGROUND),
-  }
-  if rl.build_commands(&r.plan, &r.work, o, options) != .None {return {}, false}
-  view := rl.view(&r.plan)
-  total: f64
-  for height in view.heights {total += f64(height)}
+  view, total, ok := layout_rich(a, o, w, h)
+  if !ok {return {}, false}
   a.editor_content_height = total
-  limit := max(0, total - f64(h))
+  // The equal layout never takes its limit from the truncated viewport.
+  limit := input_scroll_limit(total, pane.h, true) if a.scene == nil else max(0, total - f64(h))
   if a.editor_scroll_y <= limit {return view, true}
   a.editor_scroll_y = limit
  }
@@ -498,6 +535,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  if r.renderer == nil && !render_bind(a, f.renderer) {return false}
  if r.renderer != f.renderer {return false}
  drain_slots(a)
+ apply_layout(a, f.metrics)
  history_pane, editor_pane, panes_ok := sync_panes(a)
  target := gm.color_target(f.pass)
  if target == nil {return false}
@@ -543,17 +581,20 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
   return false
  }
 
- ctx := Paint_Row_Context{a = a, slot = s, pane = history_pane, draws = &history_draws, scale = scale, ok = true}
+ history_back, editor_back := history_pane, editor_pane
+ if a.scene == nil {history_back, editor_back = raster_panes(history_pane, editor_pane, logical.y, int(pixels.y))}
+
+ ctx := Paint_Row_Context{a = a, slot = s, pane = history_back, draws = &history_draws, scale = scale, ok = true}
  if !history_visit_visible(&a.history_layout, &ctx, paint_history_row) || !ctx.ok {return fail(a, s)}
 
  _, _ = append(&quads, gm.Quad{
-  bounds = {history_pane.x, history_pane.y, history_pane.w, history_pane.h},
-  clip = {history_pane.x, history_pane.y, history_pane.w, history_pane.h},
+  bounds = {history_back.x, history_back.y, history_back.w, history_back.h},
+  clip = {history_back.x, history_back.y, history_back.w, history_back.h},
   rgba = HISTORY_BACKGROUND_RGBA,
  })
  _, _ = append(&quads, gm.Quad{
-  bounds = {editor_pane.x, editor_pane.y, editor_pane.w, editor_pane.h},
-  clip = {editor_pane.x, editor_pane.y, editor_pane.w, editor_pane.h},
+  bounds = {editor_back.x, editor_back.y, editor_back.w, editor_back.h},
+  clip = {editor_back.x, editor_back.y, editor_back.w, editor_back.h},
   rgba = EDITOR_BACKGROUND,
  })
  decorations := make([dynamic]gm.Quad, a.allocator)
@@ -565,7 +606,9 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  rich_mode := composer.controller_mode(a.controller) == .Rich
  classes: []rp.Segment_Class
  defer if classes != nil {delete(classes, a.allocator)}
- if rich_mode {
+ // A Rich viewport that truncates to nothing is skipped; both backgrounds still draw.
+ rich_panel := rich_mode && i32(editor_pane.w - 2 * PANE_PAD) > 0 && i32(editor_pane.h - 2 * PANE_PAD) > 0
+ if rich_panel {
   o := &a.controller.riches[a.controller.rich_index]
   if composer.controller_marked(a.controller) {
    // The committed rich document does not hold the preedit; show it in a preview.
@@ -581,7 +624,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
   classes = cls
   if !cok {return fail(a, s)}
   cursor := EDITOR_FOREGROUND
-  if !composer.controller_focused(a.controller) {cursor[3] = 0}
+  if !native_focused(a) {cursor[3] = 0}
   bounds := gm.Rect{a.editor_x, a.editor_y, editor_pane.w - 2 * PANE_PAD, editor_pane.h - 2 * PANE_PAD}
   params := rp.Panel_Params{
    origin = {a.editor_x, a.editor_y},
@@ -596,7 +639,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
   handle, perr := rp.prepare_panel(&r.painter, frame, view, &params)
   if perr != .None {return fail(a, s)}
   panel = handle
- } else {
+ } else if !rich_mode {
   eng := &a.controller.engines[a.controller.engine_index]
   if !paint_code_text(a, s, eng, editor_pane, scale, &editor_draws) {return fail(a, s)}
   if !build_code_decorations(a, eng, editor_pane, &decorations) {return fail(a, s)}
@@ -609,7 +652,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  if len(history_draws) > 0 {
   encoded = text.emit_draws(&r.tp, enc, target, logical, history_draws[:]) == .None
  }
- if encoded && rich_mode {
+ if encoded && rich_panel {
   encoded = rp.encode_panel(&r.painter, panel, enc) == .None
  } else if encoded && len(editor_draws) > 0 {
   encoded = text.emit_draws(&r.tp, enc, target, logical, editor_draws[:]) == .None

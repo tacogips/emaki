@@ -11,7 +11,7 @@ Draft_Rect :: struct { x, y, width, height: f64 }
 Draft_Hit :: struct { byte_offset, utf16_offset: uint }
 
 draft_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, bool) {
- if a == nil || a.controller == nil || a.editor_font_size <= 0 {return {}, 0, false}
+ if a == nil || a.controller == nil || a.editor_font_size <= 0 || a.layout_empty && a.scene == nil {return {}, 0, false}
  value := composer.controller_preview(a.controller)
  if offset_utf16 > rich_commands.byte_to_utf16(value, uint(len(value))) {return {}, 0, false}
  target := rich_commands.utf16_to_byte(value, offset_utf16)
@@ -40,7 +40,7 @@ draft_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, 
 }
 
 draft_hit_test :: proc(a: ^Adapter, x, y: f64) -> (Draft_Hit, bool) {
- if a == nil || a.controller == nil || a.editor_font_size <= 0 {return {}, false}
+ if a == nil || a.controller == nil || a.editor_font_size <= 0 || a.layout_empty && a.scene == nil {return {}, false}
  value := composer.controller_preview(a.controller)
  start := 0
  top := a.editor_y - a.editor_scroll_y

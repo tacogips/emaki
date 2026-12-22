@@ -33,6 +33,10 @@ Adapter :: struct {
  scene: ^ui.Window,
  history_target, editor_target: ui.ID,
  scene_scale, editor_content_height: f64,
+ // Equal pane layout, used while no scene is configured.
+ layout_width, layout_height: f64,
+ layout_revision: u64,
+ layout_empty: bool,
  pointer_receipts, scroll_receipts, key_receipts, text_receipts: u64,
  // Counts every text-input callback so a key that produced none can be recognised.
  input_events: u64,
@@ -93,7 +97,7 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
   ime.session_destroy(&a.session)
   return false
  }
- if !intrinsics.objc_send(bool, native.window, "makeFirstResponder:", native.view) || intrinsics.objc_send(rawptr, native.window, "firstResponder") != rawptr(native.view) {
+ if !acquire_responder(native) {
   ime.detach(rawptr(native.view))
   ime.session_destroy(&a.session)
   return false
@@ -107,18 +111,28 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
  a.dirty_ids = make([dynamic]u64, allocator)
  history_layout_init(&a.history_layout, allocator)
  a.dirty_all = true
+ if a.editor_font_size <= 0 {a.editor_font_size = DEFAULT_FONT_SIZE}
+ // Metrics not yet published arrive through the resize hook or the first frame.
+ if metrics, ok := win.current_metrics(w); ok {apply_layout(a, metrics)}
  // The first frame must consume any history already present in the controller.
  repaint(a)
  return true
 }
 
+// AppKit must accept the request and name exactly this view.
+@(private)
+acquire_responder :: proc(native: win.Native) -> bool {
+ return intrinsics.objc_send(bool, native.window, "makeFirstResponder:", native.view) && intrinsics.objc_send(rawptr, native.window, "firstResponder") == rawptr(native.view)
+}
+
+// The composer's focus request: forwards focus to the attached editor view.
 set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if a == nil || a.controller == nil || a.busy {return false}
  a.busy = true
  defer a.busy = false
  granted := false
  if focused {
-  granted = intrinsics.objc_send(bool, a.native.window, "makeFirstResponder:", a.native.view) && intrinsics.objc_send(rawptr, a.native.window, "firstResponder") == rawptr(a.native.view)
+  granted = acquire_responder(a.native)
  }
  composer.controller_set_focus(a.controller, granted)
  repaint(a)
@@ -315,7 +329,7 @@ native_unmark :: proc "c" (view: rawptr, sel: NS.SEL) {
  context = runtime.default_context()
  a := native_adapter(view)
  if a != nil {a.input_events += 1}
- if a == nil || a.controller == nil || a.busy {return}
+ if a == nil || a.busy || !native_focused(a) {return}
  ok, err := composer.controller_commit_preedit(a.controller)
  if ok && err == .None {repaint(a)}
 }
@@ -325,7 +339,7 @@ native_cancel :: proc "c" (view: rawptr, sel: NS.SEL, sender: rawptr) {
  context = runtime.default_context()
  a := native_adapter(view)
  if a != nil {a.input_events += 1}
- if a == nil || a.controller == nil || a.busy {return}
+ if a == nil || a.busy || !native_focused(a) {return}
  composer.controller_cancel_preedit(a.controller)
  repaint(a)
 }
