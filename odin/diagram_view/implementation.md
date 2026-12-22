@@ -121,8 +121,8 @@ Keep the original tests unchanged; none was weakened.
    `oracle_label` gained `idx`/`count` for independent line placement). See `tests.md` for
    what remains open.
 
-Low findings: `miter_limit < 1` is rejected in `fields_valid` (`Bad_Input` at sidecar
-build). Docs refreshed. Open: the NUL-byte key collision of `element_labels`, nonfinite
+Low findings: `miter_limit < 1` was rejected in `fields_valid`. It is now accepted and
+`stroke_style_of` raises it to one, so every corner bevels. Docs refreshed. Open: the NUL-byte key collision of `element_labels`, nonfinite
 preview element validation, and the label tolerance (kept at 3, see `tests.md`).
 
 ## Behaviour and ownership

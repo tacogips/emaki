@@ -32,7 +32,6 @@ fields_valid :: proc(f: Style_Fields) -> bool {
 	if !finite_opt(f.opacity) || !finite_opt(f.miter_limit) || !finite_opt(f.dash_phase) || !finite_opt(f.font_size) {
 		return false
 	}
-	if m, ok := f.miter_limit.?; ok && m < 1.0 {return false} // paths.prepare rejects it later
 	if arr, ok := f.dash_array.?; ok {
 		for d in arr {
 			if !dg.is_finite(d) {return false}
@@ -360,7 +359,9 @@ stroke_style_of :: proc(f: ^Style_Fields, width_pt: f64, dash: []f64, phase: f64
 	case .Bevel:
 		s.join = .Bevel
 	}
-	if m, ok := f.miter_limit.?; ok {s.miter_limit = m}
+	// Gekko refuses a limit below one, where no corner can miter. One bevels every corner, so a
+	// document value such as 0.5 still draws.
+	if m, ok := f.miter_limit.?; ok {s.miter_limit = max(m, 1.0)}
 	s.dash = dash
 	s.phase = phase
 	return s

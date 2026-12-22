@@ -106,6 +106,29 @@ Open gaps, so the parity row stays unchecked.
 - The non-zero overlay rule for adjust handle diamonds has no independent expected pixels. It needs a test that selects one adjustable element and samples inside and outside the five point diamond, plus a hook that exercises the nonzero rule with two nested same-direction contours. Dash phase readbacks also remain open. The acceptance matrix breadth follow-up above remains open.
 - The Rust paint order has not been compared command by command with the Odin frame order.
 
+## Paint order, fill rule, dash and label evidence
+
+This section records evidence only and asserts no new reviewer verdict. It supersedes the earlier open gaps about the diamond fill rule, dash phase and paint order. The tests are in `paint_order_gpu_test.odin` and are awaiting a coordinator run.
+
+| Rust `paint_diagram` behaviour | Odin evidence |
+| --- | --- |
+| Grid, then items by (z, id), then previews, marquee and preview connector. Within an element each path fills then strokes, followed by slot labels, missing-shape name, outline, diamonds, eight squares, rotate square and ports. Within a connector the order is shaft, label, start head, end head | `frame_operations_follow_the_rust_paint_pass_one_by_one` expands the spans and compares every operation with a hand-written list of kind, color, fill rule and place |
+| `shape_fill` is even-odd and `nonzero_fill` paints diamonds and filled heads | The same test reads the rule of each prepared path, which `paths.prepare` received from `frame.odin`. This covers the convex diamond that pixels cannot tell apart |
+| Crossing and overlapping items, and a later item over an earlier selection | `crossing_connectors_and_an_element_paint_by_z_then_id`, `a_later_item_covers_an_earlier_selection_handle` and `grid_lies_under_items_and_previews_lie_over_them` |
+| Dash lengths scale with zoom. Marquee and preview connector dashes stay [4, 3] | `dash_phase_shifts_the_pattern_and_scales_with_zoom` and `marquee_and_preview_connector_dashes_stay_four_three_at_any_zoom` compare every pixel of a dash row with a hand-written table |
+| Selection squares rotate with the element and the outline joins them | `selection_squares_follow_rotation_and_outline_joins_them` |
+| Connector label over the shaft and under the heads, editing draft including an empty one, missing-shape name at 12 world points | `connector_label_paints_over_the_shaft_and_under_both_heads`, `editing_draft_replaces_the_stored_label_including_an_empty_draft` and `missing_shape_name_is_painted_at_twelve_world_points` |
+| A stroke miter limit below one draws | Rust hands the value to lyon unchecked. Odin used to reject the whole frame with `Bad_Input`. `stroke_style_of` now raises it to one and `a_miter_limit_below_one_bevels_the_corner_and_still_draws` reads back the bevelled corner |
+
+Accepted platform differences.
+
+- Text uses Core Graphics sprites in the system UI font or the sidecar family. Rust used the window text style font and GPUI line breaking, so glyph shapes and wrap points can differ. Odin wraps at whitespace and then at grapheme stops.
+- Arcs are chords of the local ellipse with at most 1/16 pixel error and follow element rotation and flips. Rust passed axis-aligned radii to `arc_to`, so a rotated elliptical arc can look different.
+- Visibility uses an index of conservative paint bounds instead of the hit-test index, so overhanging strokes, heads and labels of items just outside the view are still painted.
+- Colors are computed as straight RGBA and filled with a 4 by 4 sample lattice, so edge antialiasing differs from GPUI.
+
+Intended extensions from `design.md`, which change pixels compared with Rust. Odin connectors honor dash, cap and join, while Rust drew them solid with default stroke options. Open arrowheads use the connector cap and join. Elements and connectors honor `stroke_dash_offset` as the dash phase, which Rust ignored.
+
 ## Adjust diamond readback evidence
 
 This section records evidence only and asserts no new reviewer verdict. `single_selection_paints_the_diamond_handle_and_other_selections_do_not` in `geometry_gpu_test.odin` renders two adjustable elements through the production overlay. It reads back orange at the center and arm of the diamond for a single selection, red at the corner of the 5 point square, red when nothing or two elements are selected, and the diamond moving to a newly selected element. The diamond is convex, so no readback distinguishes `.Nonzero` from `.Even_Odd` and the rule passed in `build_selection` is not proven by pixels. The row stays unchecked.

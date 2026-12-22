@@ -93,6 +93,10 @@ independently of the oracle's source-over rounding, so 2 is not guaranteed.
 
 `each_arrowhead_kind_has_its_footprint_at_the_start_and_at_the_end_alone`, `absent_and_none_arrowheads_paint_nothing_beside_the_shaft` and `crow_foot_stem_shows_in_a_shaft_gap_where_open_has_none` render a width 4 connector on the offscreen Metal rig and sample whole-number world offsets from each tip. The expected ink and clear pixels are tabulated by hand from the Rust head geometry and never taken from routing or rendered output. The coordinator runs them with `test:diagram-view`.
 
+## paint_order_gpu_test.odin
+
+Paint order with per-path fill rules, dash phase and zoom, crossing and overlap order, rotated selection squares, label order and content, frame composition and a miter limit below one. Expected values are written by hand from the Rust `render.rs`. Label pixels come from a Gekko bitmap placed independently of the view. The mapping is in `review.md`. The coordinator runs it with `test:diagram-view`.
+
 ## render_contract_test.odin
 
 `handles_rotate_with_the_element_at_the_rust_values` checks the rotate handle at 50, -12 and the first resize handle at 0, 0 for a 100 by 40 element at zoom 2. It then checks 82, 20 after a 90 degree rotation. The literal values come from the Rust render.rs test and not from Odin code. The coordinator runs it with `test:diagram-view`.
