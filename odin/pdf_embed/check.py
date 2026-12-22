@@ -74,6 +74,7 @@ EXPECTED_TESTS = {
         "catalog_highlights_are_copied_replaced_and_validated",
         "catalog_and_reader_share_a_source_and_retire_independently",
         "catalog_layout_rejects_bad_geometry_and_keeps_the_slot_usable",
+        "catalog_layout_accepts_the_host_target_frame_for_an_offset_slot",
     ),
     "crop_test.odin": (
         "cropped_reader_books_retire_first_range_first",

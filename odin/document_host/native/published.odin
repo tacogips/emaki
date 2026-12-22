@@ -1028,7 +1028,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 // compositor. Views refer to the Surface and the temporary allocator. Consume
 // them before the next layout, input, resize or destruction. A media panel
 // requires the typed provider dispatch used by surface_encode_published.
-surface_published_panels :: proc(s: ^Surface) -> ([]Panel_View, Error) {
+surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Panel_View, Error) {
 	if s == nil || !s.ready || !s.prepared || !s.has_stamp {
 		return nil, .Layout
 	}
@@ -1066,7 +1066,7 @@ surface_published_panels :: proc(s: ^Surface) -> ([]Panel_View, Error) {
 		y0 := i32(y0f)
 		y1 := i32(y1f)
 		view.inputs.viewport = {0, y0, s.width, y1 - y0}
-		append(&panels, Panel_View{view = view, origin = {0, l_off}})
+		append(&panels, Panel_View{view = view, origin = {frame.origin.x, frame.origin.y + l_off}})
 	}
 	if has_media_panel {
 		media_view := rl.View {
@@ -1074,7 +1074,7 @@ surface_published_panels :: proc(s: ^Surface) -> ([]Panel_View, Error) {
 			media = s.pub_clip,
 			raw_media = s.pub_raw,
 		}
-		append(&panels, Panel_View{view = media_view})
+		append(&panels, Panel_View{view = media_view, origin = frame.origin})
 	}
 	if len(panels) == 0 {
 		return nil, .Layout
@@ -1085,19 +1085,19 @@ surface_published_panels :: proc(s: ^Surface) -> ([]Panel_View, Error) {
 // surface_encode_published encodes one panel per visible text line (view
 // viewport covering the pane translated by -L, origin at L) plus the final
 // media-only panel, all through typed provider dispatch.
-surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candidate: u32 = 0) -> (u64, Error) {
+surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candidate: u32 = 0, frame := Panel_Frame{}) -> (u64, Error) {
 	if s == nil || !s.ready || !s.attached || !s.prepared || !s.has_stamp {
 		return 0, .Layout
 	}
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
-	panels, perr := surface_published_panels(s)
+	panels, perr := surface_published_panels(s, frame)
 	if perr != .None {
 		return 0, perr
 	}
 	s.media_ctx.renderer = dst.renderer
-	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare)
+	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare, frame)
 	if err != .None {
 		if err == .Busy {
 			return 0, .Busy

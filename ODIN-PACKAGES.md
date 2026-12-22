@@ -227,3 +227,15 @@ a private scratch tree. There is no operating system sandbox. Read
 
 `mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the
 pinned `typst@0.15.1`.
+
+## Mounted PDF panel
+
+`odin/document_pdf` mounts `pdf_embed` on the native document path. One Darwin `Panel` owns a
+`document_host` surface, the embed host and the draw state. It loads the Markdown "pdf-page" and
+"pdf-book" slots, lays them out in document coordinates and paints them through the custom
+block provider into the composited frame, so no renderer is duplicated. `Panel_Frame` in
+`document_host/native` carries the panel origin and ancestor clip, `Block_Request.target` gives
+the provider the live color target and `pdf_embed.Host_Target` lets a book use that target.
+Edit, undo, revision, scale and pan advance a monotone generation. A frame displays only after
+a current successful completion, and hide, close and invalid resources retire handles and fall
+back. Run `mise run verify:document-pdf` for the checks.

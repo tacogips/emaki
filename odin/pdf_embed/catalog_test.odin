@@ -364,6 +364,54 @@ catalog_and_reader_share_a_source_and_retire_independently :: proc(t: ^testing.T
 }
 
 @(test)
+catalog_layout_accepts_the_host_target_frame_for_an_offset_slot :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env) {
+		return
+	}
+	defer env_destroy(t, &env)
+	h, tok, ok := ready_catalog(t, &env, 44, false)
+	if !ok {
+		return
+	}
+	// A slot away from the target corner, at 1x and 2x of a 320 by 240 point target.
+	slot := Rect{40, 30, 200, 120}
+	for scale in 1 ..= 2 {
+		target := Host_Target {
+			logical = {320, 240},
+			pixels  = {320 * scale, 240 * scale},
+			clip    = Rect{0, 0, 320, 240},
+		}
+		testing.expect_value(t, layout(&env.e, tok, slot, slot, f64(scale), target), Error.None)
+		s := slot_of(&env.e, tok)
+		testing.expect(t, s != nil && s.has_layout && s.slot_rect == slot, "the pane stays the slot rectangle")
+		testing.expect(t, s != nil && s.host_target == Maybe(Host_Target)(target), "the host target is retained")
+		before := s.paint_gen
+		testing.expect_value(t, layout(&env.e, tok, slot, slot, f64(scale), target), Error.None)
+		testing.expect_value(t, s.paint_gen, before)
+	}
+	// A different target of the same slot retires prepared frames.
+	s := slot_of(&env.e, tok)
+	before := s.paint_gen
+	other := Host_Target{logical = {320, 240}, pixels = {640, 480}, clip = Rect{0, 0, 160, 240}}
+	testing.expect_value(t, layout(&env.e, tok, slot, slot, 2, other), Error.None)
+	testing.expect(t, s.paint_gen != before, "a changed host target advances the paint generation")
+	// Bad targets are refused and leave no layout.
+	bad := other
+	bad.pixels = {0, 480}
+	testing.expect_value(t, layout(&env.e, tok, slot, slot, 2, bad), Error.Invalid)
+	testing.expect(t, s.host_target == Maybe(Host_Target)(other), "a refused host target keeps the previous one")
+	bad = other
+	bad.logical = {f64(test_nan()), 240}
+	testing.expect_value(t, layout(&env.e, tok, slot, slot, 2, bad), Error.Invalid)
+	// Without a host target the synthesized behavior is unchanged.
+	testing.expect_value(t, layout(&env.e, tok, slot, slot, 2), Error.None)
+	s = slot_of(&env.e, tok)
+	testing.expect(t, s.host_target == nil, "absent parameters keep the synthesized target")
+	testing.expect_value(t, release(&env.e, h), Error.None)
+}
+
+@(test)
 catalog_layout_rejects_bad_geometry_and_keeps_the_slot_usable :: proc(t: ^testing.T) {
 	env: Env
 	if !env_init(t, &env) {

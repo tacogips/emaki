@@ -123,24 +123,61 @@ catalog_highlights :: proc(s: ^Slot, hs: []page.Page_Highlight) -> Error {
 	return catalog_error(cv.set_highlights(s.catalog, hs))
 }
 
+// Host_Target is the caller's target frame for a catalog slot: logical size, pixel size and
+// inherited clip, all in the same space as the slot rectangle.
+Host_Target :: struct {
+	logical: [2]f64,
+	pixels:  [2]int,
+	clip:    Rect,
+}
+
+@(private)
+host_target_valid :: proc(t: Host_Target) -> bool {
+	for v in t.logical {
+		if !(v > 0) || v - v != 0 || v > CATALOG_MAX_EDGE {
+			return false
+		}
+	}
+	for v in t.pixels {
+		if v <= 0 || v > int(CATALOG_MAX_EDGE) {
+			return false
+		}
+	}
+	return rect_finite(t.clip)
+}
+
 // catalog_layout sets the pane to the slot and the target clip to the host clip. The scale
 // is the device pixel ratio of the target.
 @(private)
-catalog_layout :: proc(s: ^Slot, slot, clip: Rect, scale: f64) -> Error {
-	if !(scale > 0) || scale > CATALOG_MAX_EDGE {
-		return .Invalid
-	}
-	lx := max(f64(slot.x) + f64(slot.w), 1)
-	ly := max(f64(slot.y) + f64(slot.h), 1)
-	if lx > CATALOG_MAX_EDGE || ly > CATALOG_MAX_EDGE || lx * scale > CATALOG_MAX_EDGE || ly * scale > CATALOG_MAX_EDGE {
-		return .Invalid
-	}
-	px := max(int(lx * scale + 0.999999), 1)
-	py := max(int(ly * scale + 0.999999), 1)
-	target := rd.Frame_Params {
-		logical = {lx, ly},
-		pixels = {px, py},
-		clip = {f64(clip.x), f64(clip.y), f64(max(clip.w, 0)), f64(max(clip.h, 0))},
+catalog_layout :: proc(s: ^Slot, slot, clip: Rect, scale: f64, host: Maybe(Host_Target) = nil) -> Error {
+	target: rd.Frame_Params
+	if ht, has := host.?; has {
+		// The caller's host target frame: the pane stays the slot rectangle while the
+		// reader frame matches the real target for any slot placement and drawable ratio.
+		if !host_target_valid(ht) {
+			return .Invalid
+		}
+		target = rd.Frame_Params {
+			logical = ht.logical,
+			pixels = ht.pixels,
+			clip = {f64(ht.clip.x), f64(ht.clip.y), f64(max(ht.clip.w, 0)), f64(max(ht.clip.h, 0))},
+		}
+	} else {
+		if !(scale > 0) || scale > CATALOG_MAX_EDGE {
+			return .Invalid
+		}
+		lx := max(f64(slot.x) + f64(slot.w), 1)
+		ly := max(f64(slot.y) + f64(slot.h), 1)
+		if lx > CATALOG_MAX_EDGE || ly > CATALOG_MAX_EDGE || lx * scale > CATALOG_MAX_EDGE || ly * scale > CATALOG_MAX_EDGE {
+			return .Invalid
+		}
+		px := max(int(lx * scale + 0.999999), 1)
+		py := max(int(ly * scale + 0.999999), 1)
+		target = rd.Frame_Params {
+			logical = {lx, ly},
+			pixels = {px, py},
+			clip = {f64(clip.x), f64(clip.y), f64(max(clip.w, 0)), f64(max(clip.h, 0))},
+		}
 	}
 	pane := cv.Bounds{f64(slot.x), f64(slot.y), f64(slot.w), f64(slot.h)}
 	if err := cv.set_viewport(s.catalog, pane, target); err != .None {

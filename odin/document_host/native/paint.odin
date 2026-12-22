@@ -50,6 +50,16 @@ encode_document_media :: proc(
 	return encode_document_panels(painter, dst, []Panel_View{{view = view}}, clear, media)
 }
 
+// Panel_Frame places a whole published document in target space. The zero
+// value is the identity frame with no ancestor clip and reproduces the
+// previous output exactly. origin translates every panel. When has_clip is
+// set, clip is the target-space pane and ancestor clip for every panel.
+Panel_Frame :: struct {
+	origin:   [2]f64,
+	clip:     gpu.Rect,
+	has_clip: bool,
+}
+
 Overlay_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool
 
 // Overlay_Preflight_Proc uploads/pins overlay resources before any
@@ -67,6 +77,7 @@ encode_document_panels :: proc(
 	overlay: Overlay_Proc = nil,
 	overlay_user: rawptr = nil,
 	overlay_preflight: Overlay_Preflight_Proc = nil,
+	frame_clip: Panel_Frame = {},
 ) -> (rp.Frame_Handle, rp.Error) {
 	if len(panels) == 0 {
 		return {}, .Bad_Input
@@ -93,7 +104,7 @@ encode_document_panels :: proc(
 		params := rp.Panel_Params {
 			origin      = pv.origin,
 			bounds      = bounds,
-			clip        = bounds,
+			clip        = frame_clip.clip if frame_clip.has_clip else bounds,
 			composition = rp.Color{0.2, 0.2, 0.9, 1},
 			cursor      = rp.Color{0, 0, 0, 1},
 			content_key = pv.view.inputs.content_key,

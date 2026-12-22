@@ -138,6 +138,7 @@ Slot :: struct {
 	has_catalog:   bool,
 	catalog_cap:   cv.Capture_Id, // child capture of the active gesture
 	scale:         f64, // catalog book: device pixel ratio of the last layout
+	host_target:   Maybe(Host_Target), // catalog book: caller target frame of the last layout
 	vis_failed:    bool, // the child refused a visibility transition: fail closed
 	target_page:   u32, // book: chosen absolute page
 	pending_target: bool, // book: choice waits for visibility and layout
@@ -770,7 +771,7 @@ set_tool :: proc(e: ^Embeds, t: Token, tool: rd.Tool) -> Error {
 // layout provides the slot rectangle and the visible clip in logical points.
 // A page fits its crop inside the slot. A changed geometry cancels a capture.
 // The scale is the device pixel ratio of the target and only a catalog book uses it.
-layout :: proc(e: ^Embeds, t: Token, slot: Rect, clip: Rect, scale: f64 = 1) -> Error {
+layout :: proc(e: ^Embeds, t: Token, slot: Rect, clip: Rect, scale: f64 = 1, host: Maybe(Host_Target) = nil) -> Error {
 	if err := enter(e); err != .None {
 		return err
 	}
@@ -785,16 +786,17 @@ layout :: proc(e: ^Embeds, t: Token, slot: Rect, clip: Rect, scale: f64 = 1) -> 
 		return .Invalid
 	}
 	if s.kind == .Pdf_Book {
-		if s.has_layout && s.slot_rect == slot && s.clip == clip && (!s.has_catalog || s.scale == scale) {
+		if s.has_layout && s.slot_rect == slot && s.clip == clip && (!s.has_catalog || (s.scale == scale && s.host_target == host)) {
 			return .None
 		}
 		cancel_capture(s)
 		v := rect_intersect(slot, clip)
 		if s.has_catalog {
-			if cerr := catalog_layout(s, slot, clip, scale); cerr != .None {
+			s.paint_gen += 1 // a changed host target frame retires prepared frames
+			if cerr := catalog_layout(s, slot, clip, scale, host); cerr != .None {
 				return cerr
 			}
-			s.slot_rect, s.clip, s.content, s.scale = slot, clip, v, scale
+			s.slot_rect, s.clip, s.content, s.scale, s.host_target = slot, clip, v, scale, host
 			s.has_layout = true
 			if s.pending_target && catalog_ready(s) {
 				apply_target(s)

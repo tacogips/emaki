@@ -51,7 +51,7 @@ ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 NS = "Emaki.DocumentHost"
 # Requirements of design.md and review.md that no code or evidence yet satisfies. The gate must
 # not report "complete" while any remain; remove an entry only together with the check that proves it.
-# native_render is credited only after both modes pass all 17 native tests (Host-derived
+# native_render is credited only after both modes pass all 18 native tests (Host-derived
 # surface geometry, typed providers, client adapter, independent/bidi probes), the two
 # tracked 1x/2x readbacks, the settlement replay marker, and the ordered window-smoke
 # evidence with submission counters; see native_render() below.
@@ -883,7 +883,7 @@ def draw_traces():
 
 
 def native_render():
-    """Credit native_render only on complete GPU evidence in both modes: all 17 native
+    """Credit native_render only on complete GPU evidence in both modes: all 18 native
     tests, tracked 1x/2x readbacks, settlement replay, and the finite window smoke."""
     global DRAW_TRACES_CACHE
     if DRAW_TRACES_CACHE is None:
@@ -893,7 +893,7 @@ def native_render():
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
-        finished(proc.stdout, f"native -o:{mode}", 17)
+        finished(proc.stdout, f"native -o:{mode}", 18)
         rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
                           proc.stdout, re.MULTILINE)
         if ("Metal API Validation Enabled" not in proc.stdout or "Memory tracking is enabled" not in proc.stdout

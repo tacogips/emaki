@@ -32,6 +32,9 @@ Block_Request :: struct {
 	renderer:      ^gpu.Renderer,
 	encoder:       ^gpu.Encoder,
 	media:         rp.Media_Request,
+	// Live color target of the frame being encoded, borrowed for this call.
+	// Nil in synthetic requests.
+	target:        ^gpu.Texture,
 }
 
 Image_Provider :: #type proc(user: rawptr, request: ^Block_Request, image: rich.Image) -> Provider_Result
@@ -164,6 +167,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Dra
 			renderer      = media.renderer if media.renderer != nil else ctx.renderer,
 			encoder       = enc,
 			media         = media.request,
+			target        = media.target,
 		}
 		return emit_placeholder(&request)
 	}
@@ -184,6 +188,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Dra
 		renderer      = media.renderer if media.renderer != nil else ctx.renderer,
 		encoder       = enc,
 		media         = media.request,
+		target        = media.target,
 	}
 	result: Provider_Result
 	switch provider_action_for(s.providers, el) {
