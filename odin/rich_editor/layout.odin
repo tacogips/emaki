@@ -99,6 +99,7 @@ snapshot_of :: proc(p: ^Panel) -> Snapshot {
 lose_focus :: proc(p: ^Panel, r: ^Result) -> Error {
 	p.dragging = false
 	p.has_pref = false
+	blocks_cancel(p)
 	r.input_changed = true
 	if p.comp.active {
 		return accept_composition(p, r, true)
@@ -146,6 +147,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 	completed := false
 	defer {
 		p.slots_current = completed
+		if !completed {blocks_cancel(p)}
 		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	if src := p.source_previews; p.source_mode && src.resolve != nil {

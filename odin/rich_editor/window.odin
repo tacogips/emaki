@@ -621,6 +621,8 @@ drain_slots :: proc(h: ^Host) {
 				settled_ok = false
 				h.leaked = true
 				fail(h, .Paint)
+			} else {
+				retire_block_frame(h.panel, {hs.token.owner, hs.token.slot, hs.token.gen})
 			}
 		}
 		res := frames_complete(&h.frames, i, hs.inc)

@@ -77,10 +77,21 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	case .Down:
 		pointer_down(p, event, &r, &media_changed)
 	case .Drag:
-		pointer_drag(p, event, &r)
+		if gesture_live(p) && p.focused {
+			r.handled = true
+			media_changed, r.err = blocks_drag(p, event.x, event.y)
+		} else {
+			pointer_drag(p, event, &r)
+		}
 	case .Up:
 		r.handled = true
 		p.dragging = false
+		if gesture_live(p) && p.focused {
+			published: bool
+			published, r.err = blocks_up(p, event.x, event.y)
+			r.changed |= published
+			media_changed = true
+		}
 	case .Scroll:
 		scroll_event(p, event, &r)
 	case .Select:
@@ -112,6 +123,10 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			r.err = accept_composition(p, &r, true)
 		}
 	case .Cancel:
+		if blocks_cancel(p) {
+			r.handled = true
+			media_changed = true
+		}
 		if input_open(p) {
 			r.handled = true
 			ime_cancel(p, &r)
@@ -504,8 +519,8 @@ pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result, media_changed: ^bool) {
 		r.request_focus = true // never steal focus on hover or scroll; only a primary down asks
 		return
 	}
-	offer_media := !p.comp.active && ev.mods & {.Shift,.Control,.Option,.Command} == {} &&
-		p.media_attached && p.media_observer.press != nil
+	plain := !p.comp.active && ev.mods & {.Shift,.Control,.Option,.Command} == {}
+	offer_media := plain && p.media_attached && p.media_observer.press != nil
 	if !resolve_composition(p, r) {return}
 	if err := ensure_layout(p); err != .None {
 		r.err = merge(r.err, err)
@@ -514,6 +529,13 @@ pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result, media_changed: ^bool) {
 	if offer_media {
 		o := p.media_observer
 		if handled, changed := o.press(o.user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen, ev.x, ev.y); handled {
+			p.dragging = false
+			media_changed^ = changed
+			return
+		}
+	}
+	if plain && p.blocks != nil {
+		if handled, changed := blocks_press(p, ev.x, ev.y); handled {
 			p.dragging = false
 			media_changed^ = changed
 			return

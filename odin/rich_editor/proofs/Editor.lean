@@ -630,3 +630,30 @@ theorem source_offsets_stable (prior suffix : List Line) (row : Line) (extra : N
     simp only [List.cons_append, totals, ih, Nat.add_assoc]
 
 end SourcePreview
+
+namespace Emaki.Blocks
+-- Model of the editable canvas gesture in blocks.odin. `held` is the live
+-- capture (zero while idle), `taken` and `live` are document identities.
+-- Executable tests, not this model, bind it to production.
+def release (held taken live incoming : Nat) : Nat × Bool :=
+  if incoming ≠ 0 ∧ held = incoming ∧ taken = live then (0, true) else (held, false)
+
+theorem replaced_document_cannot_publish (held taken live incoming : Nat)
+    (h : taken ≠ live) : (release held taken live incoming).2 = false := by
+  simp [release, h]
+
+theorem revoked_capture_cannot_publish (taken live incoming : Nat) :
+    release 0 taken live incoming = (0, false) := by
+  unfold release
+  split
+  · omega
+  · rfl
+
+theorem capture_commits_once (capture document : Nat) (h : capture ≠ 0) :
+    release capture document document capture = (0, true) ∧
+    release (release capture document document capture).1 document document capture =
+      (0, false) := by
+  have first : release capture document document capture = (0, true) := by
+    simp [release, h]
+  exact ⟨first, by rw [first]; exact revoked_capture_cannot_publish _ _ _⟩
+end Emaki.Blocks

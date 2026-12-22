@@ -53,5 +53,7 @@ abort_slot :: proc(h: ^Host, frame: rp.Frame_Handle) {
 		h.frame_debt = frame
 		h.leaked = true
 		fail(h,.Paint)
+	} else {
+		retire_block_frame(h.panel,frame)
 	}
 }

@@ -1,0 +1,720 @@
+#+build darwin
+#+test
+package rich_editor
+
+// Editable blocks through the real panel: layout, dispatch, encode_frame and offscreen
+// readback. Coordinates, save contents and labels are stated independently of blocks.odin.
+
+import "base:runtime"
+import "core:strings"
+import "core:testing"
+import codec "../rich_codec"
+import rc "../rich_commands"
+import rich "../rich"
+import rp "../rich_paint"
+import d "../drawing"
+import eh "../element_host"
+import "../page"
+import pf "../page_images/fixtures"
+import rf "../../tests/render_frame"
+import gt "../../vendor/gekko/gputest"
+import gpu "../../vendor/gekko/gpu"
+import NS "core:sys/darwin/Foundation"
+
+@(private = "file")
+block_viewport :: proc(focused := true) -> Viewport {
+	box := gpu.Rect{10, 20, 300, 260}
+	return {bounds = box, clip = box, metrics = test_metrics(1, LOGICAL.x, LOGICAL.y), focused = focused}
+}
+
+@(private = "file")
+relayout :: proc(t: ^testing.T, f: ^Fixture) -> bool {
+	return testing.expect_value(t, layout(&f.p), Error.None)
+}
+
+@(private = "file")
+insert :: proc(t: ^testing.T, f: ^Fixture, media: []rich.Media_Kind) -> bool {
+	for item, i in media {
+		if i > 0 && !testing.expect(t, dispatch(&f.p, {kind = .Insert, text = "\n"}).changed) {return false}
+		if !testing.expect(t, dispatch(&f.p, {kind = .Insert_Element, media = item}).changed) {return false}
+	}
+	if !relayout(t, f) {return false}
+	if !testing.expect_value(t, scroll_to_offset(&f.p, 0), Error.None) {return false}
+	return relayout(t, f)
+}
+
+@(private = "file")
+setup :: proc(t: ^testing.T, f: ^Fixture, b: ^Blocks, config: Block_Config, media: []rich.Media_Kind) -> bool {
+	if !fixture_init(t, f, "") {return false}
+	if !testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None) {return false}
+	if !testing.expect_value(t, attach_blocks(&f.p, b, config), Error.None) {return false}
+	return insert(t, f, media)
+}
+
+@(private = "file")
+teardown :: proc(t: ^testing.T, f: ^Fixture) {
+	testing.expect_value(t, close_blocks(&f.p), Error.None)
+	fixture_destroy(t, f)
+}
+
+// Window rectangle of the nth laid out media slot.
+@(private = "file")
+slot_at :: proc(f: ^Fixture, n: int) -> gpu.Rect {
+	view, ok := view(&f.p)
+	if !ok || n >= len(view.raw_media) {return {}}
+	r := view.raw_media[n].rect
+	return {10 + f64(r.x), 20 + f64(r.y), f64(r.w), f64(r.h)}
+}
+
+@(private = "file")
+press :: proc(f: ^Fixture, kind: Kind, x, y: f64) -> Result {
+	return dispatch(&f.p, {kind = kind, x = x, y = y})
+}
+
+// A two point pen stroke between slot-local points.
+@(private = "file")
+stroke :: proc(t: ^testing.T, f: ^Fixture, slot: int, from, to: [2]f64) {
+	s := slot_at(f, slot)
+	press(f, .Down, s.x + from.x, s.y + from.y)
+	press(f, .Drag, s.x + to.x, s.y + to.y)
+	testing.expect(t, press(f, .Up, s.x + to.x, s.y + to.y).changed)
+	relayout(t, f)
+}
+
+@(private = "file")
+saved_json :: proc(t: ^testing.T, f: ^Fixture) -> string {
+	dst: codec.Encoded
+	if !testing.expect_value(t, save_document(&f.p, &dst), Error.None) {return ""}
+	defer codec.encoded_destroy(&dst)
+	return strings.clone(string(dst.bytes), context.temp_allocator)
+}
+
+@(private = "file")
+decode_saved :: proc(t: ^testing.T, f: ^Fixture, env: ^codec.Doc_Envelope) -> []d.Canvas_Doc {
+	e := codec.decode(env, saved_json(t, f))
+	if !testing.expect_value(t, e.code, codec.Error.None) {return nil}
+	return codec.view(env).canvases
+}
+
+@(private = "file")
+points :: proc(t: ^testing.T, canvas: ^d.Canvas_Doc, shape: int) -> []d.Pt {
+	items := d.shapes(canvas)
+	if !testing.expect(t, shape < len(items)) {return nil}
+	path, ok := items[shape].kind.(d.Freehand)
+	testing.expect(t, ok)
+	return path.points
+}
+
+// encode_frame, commit, completion and block retirement, then readback.
+@(private = "file")
+shot :: proc(t: ^testing.T, rig: ^Rig, f: ^Fixture) -> (img: Shot, ok: bool) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	if !relayout(t, f) {return}
+	capture: rf.Frame
+	if !start_frame(t, rig, &capture, 1) {return}
+	defer rf.release(&capture)
+	frame, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {})
+	if !testing.expect_value(t, err, Error.None) {return}
+	token, serr := rp.submit(&rig.painter, frame)
+	if !testing.expect_value(t, serr, rp.Error.None) {return}
+	status := rf.finish(&capture, true)
+	testing.expect_value(t, rp.complete(&rig.painter, token), rp.Error.None)
+	retire_block_frame(&f.p, frame)
+	if !testing.expect_value(t, status, gt.Status.Ok) {return}
+	bytes, read := gt.take_bgra(&capture.work, context.temp_allocator)
+	if !testing.expect_value(t, read, gt.Status.Ok) {return}
+	for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}
+	return {w = capture.size.x, h = capture.size.y, px = bytes}, true
+}
+
+// Stroke pixels near a slot-local point. The canvas grid is not blue enough to count.
+@(private = "file")
+blue_at :: proc(img: Shot, slot: gpu.Rect, x, y: f64) -> int {
+	px, py := int(slot.x + x), int(slot.y + y)
+	return count_where(img, {px - 2, py - 2, px + 3, py + 3}, bluish)
+}
+
+@(test)
+editable_canvas_publishes_one_stroke_and_keeps_preview_private :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 7, title = "Plan"}}) {return}
+	defer teardown(t, &f)
+	s := slot_at(&f, 0)
+	testing.expect_value(t, s.height, 200)
+	blank, ok := shot(t, &rig, &f)
+	if !ok {return}
+	testing.expect_value(t, blue_at(blank, s, 100, 70), 0)
+	before := state(&f.p)
+	clean := saved_json(t, &f)
+
+	down := press(&f, .Down, s.x + 50, s.y + 40)
+	testing.expect(t, down.handled && !down.changed && !down.selection_changed)
+	drag := press(&f, .Drag, s.x + 150, s.y + 100)
+	testing.expect(t, drag.handled && drag.redraw && !drag.changed && !drag.selection_changed)
+	testing.expect(t, !state(&f.p).dragging)
+	testing.expect_value(t, saved_json(t, &f), clean)
+	preview, pok := shot(t, &rig, &f)
+	if !pok {return}
+	testing.expect(t, blue_at(preview, s, 100, 70) > 0)
+
+	up := press(&f, .Up, s.x + 150, s.y + 100)
+	testing.expect(t, up.changed)
+	testing.expect(t, state(&f.p).history == before.history)
+	env: codec.Doc_Envelope
+	defer codec.destroy(&env)
+	canvases := decode_saved(t, &f, &env)
+	if !testing.expect_value(t, len(canvases), 1) {return}
+	testing.expect_value(t, canvases[0].title, "Plan")
+	testing.expect_value(t, len(d.shapes(&canvases[0])), 1)
+	path := points(t, &canvases[0], 0)
+	if testing.expect_value(t, len(path), 2) {
+		testing.expect_value(t, path[0], d.Pt{50, 40})
+		testing.expect_value(t, path[1], d.Pt{150, 100})
+	}
+	testing.expect(t, !press(&f, .Up, s.x + 150, s.y + 100).changed)
+
+	saved := saved_json(t, &f)
+	testing.expect_value(t, load_document(&f.p, saved), Error.None)
+	reopened, rok := shot(t, &rig, &f)
+	if !rok {return}
+	testing.expect(t, blue_at(reopened, slot_at(&f, 0), 100, 70) > 0)
+	testing.expect_value(t, saved_json(t, &f), saved)
+}
+
+@(test)
+editable_canvas_anchors_share_the_first_pool_row :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	f: Fixture
+	b: Blocks
+	if !fixture_init(t, &f, "") {return}
+	defer teardown(t, &f)
+	if !testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None) {return}
+	for title, i in ([]string{"First", "Second"}) {
+		seed: d.Canvas_Doc
+		testing.expect_value(t, d.canvas_init(&seed, 7, title), d.Error.None)
+		defer d.canvas_destroy(&seed)
+		_, e := d.add_shape(&seed, d.Line{{0, f32(i)}, {1, f32(i)}}, {})
+		testing.expect_value(t, e, d.Error.None)
+		testing.expect_value(t, rc.append_canvas(&f.p.cmds, &seed), rc.Error.None)
+	}
+	if !testing.expect_value(t, attach_blocks(&f.p, &b, {}), Error.None) {return}
+	if !insert(t, &f, {rich.Canvas{canvas_id = 7, title = "a"}, rich.Canvas{canvas_id = 7, title = "b"}}) {return}
+	first, second := slot_at(&f, 0), slot_at(&f, 1)
+	testing.expect(t, second.y >= first.y + first.height)
+	stroke(t, &f, 0, {20, 10}, {80, 30})
+	img, ok := shot(t, &rig, &f)
+	if !ok {return}
+	testing.expect(t, blue_at(img, slot_at(&f, 0), 50, 20) > 0)
+	testing.expect(t, blue_at(img, slot_at(&f, 1), 50, 20) > 0)
+	env: codec.Doc_Envelope
+	defer codec.destroy(&env)
+	canvases := decode_saved(t, &f, &env)
+	if !testing.expect_value(t, len(canvases), 2) {return}
+	testing.expect_value(t, canvases[0].title, "First")
+	testing.expect_value(t, len(d.shapes(&canvases[0])), 2)
+	testing.expect_value(t, canvases[1].title, "Second")
+	testing.expect_value(t, len(d.shapes(&canvases[1])), 1)
+}
+
+@(test)
+editable_canvas_missing_row_is_appended_once_and_survives_undo :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 9, title = "Fresh"}}) {return}
+	defer teardown(t, &f)
+	env: codec.Doc_Envelope
+	testing.expect_value(t, len(decode_saved(t, &f, &env)), 0)
+	codec.destroy(&env)
+	stroke(t, &f, 0, {10, 10}, {40, 20})
+	stroke(t, &f, 0, {10, 50}, {40, 60})
+	testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)
+	removed: codec.Doc_Envelope
+	testing.expect_value(t, len(decode_saved(t, &f, &removed)), 0)
+	codec.destroy(&removed)
+	testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)
+	restored: codec.Doc_Envelope
+	defer codec.destroy(&restored)
+	canvases := decode_saved(t, &f, &restored)
+	if !testing.expect_value(t, len(canvases), 1) {return}
+	testing.expect_value(t, canvases[0].title, "Fresh")
+	testing.expect_value(t, len(d.shapes(&canvases[0])), 2)
+}
+
+@(test)
+editable_canvas_revokes_held_gestures :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 3, title = "Held"}}) {return}
+	defer teardown(t, &f)
+	s := slot_at(&f, 0)
+	clean := saved_json(t, &f)
+	begin :: proc(t: ^testing.T, f: ^Fixture, s: gpu.Rect) {
+		relayout(t, f)
+		testing.expect(t, press(f, .Down, s.x + 20, s.y + 20).handled)
+		press(f, .Drag, s.x + 60, s.y + 60)
+		testing.expect(t, gesture_live(&f.p))
+	}
+	late :: proc(t: ^testing.T, f: ^Fixture, s: gpu.Rect, clean: string) {
+		testing.expect(t, !gesture_live(&f.p))
+		testing.expect(t, !press(f, .Up, s.x + 90, s.y + 90).changed)
+		testing.expect_value(t, saved_json(t, f), clean)
+	}
+
+	// Anchor removal and restoration without an intervening layout.
+	begin(t, &f, s)
+	testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)
+	testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)
+	late(t, &f, s, clean)
+
+	// Identical bytes still replace the document.
+	begin(t, &f, s)
+	testing.expect_value(t, load_document(&f.p, clean), Error.None)
+	late(t, &f, s, clean)
+
+	// A rejected load preserves the live gesture.
+	begin(t, &f, s)
+	testing.expect(t, load_document(&f.p, "{") != .None)
+	testing.expect(t, gesture_live(&f.p))
+	testing.expect(t, dispatch(&f.p, {kind = .Cancel}).handled)
+	late(t, &f, s, clean)
+
+	begin(t, &f, s)
+	testing.expect_value(t, configure(&f.p, block_viewport(false), f.style).err, Error.None)
+	late(t, &f, s, clean)
+	testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None)
+
+	// Modified presses and presses outside the slot never start a drawing.
+	relayout(t, &f)
+	dispatch(&f.p, {kind = .Down, x = s.x + 20, y = s.y + 20, mods = {.Shift}})
+	testing.expect(t, !gesture_live(&f.p))
+	press(&f, .Up, s.x + 20, s.y + 20)
+	relayout(t, &f)
+	press(&f, .Down, s.x + 20, s.y + s.height + 5)
+	testing.expect(t, !gesture_live(&f.p))
+}
+
+@(private = "file")
+Chart_Log :: struct {
+	mounts, retires, draws, notices: int,
+	rev, id, token:                  u64,
+	width:                           u32,
+	payload_ok:                      bool,
+	labels:                          [dynamic]string,
+}
+
+@(private = "file")
+chart_draw :: proc(user: rawptr, kind, payload: string, request: eh.Request) -> (eh.Result, eh.Error) {
+	return {}, .Callback
+}
+@(private = "file")
+chart_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) -> (rawptr, eh.Error) {
+	(^Chart_Log)(user).mounts += 1
+	return user, .None
+}
+@(private = "file")
+chart_element :: proc(user: rawptr, ctx: eh.Context, slot: rawptr, request: eh.Request) -> (eh.Result, eh.Error) {
+	log := (^Chart_Log)(user)
+	log.draws += 1
+	log.rev, log.id, log.width = ctx.rev, ctx.key.id, request.width
+	log.payload_ok = ctx.key.kind == "chart" && ctx.key.payload == "1,2,3"
+	return {tag = .Token, token = 77}, .None
+}
+@(private = "file")
+chart_retire :: proc(user, slot: rawptr) {(^Chart_Log)(user).retires += 1}
+@(private = "file")
+chart_document :: proc(user: rawptr, h: eh.Host, rev: u64, keys: []eh.Key) {(^Chart_Log)(user).notices += 1}
+
+@(private = "file")
+red_token :: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, token: u64) -> bool {
+	(^Chart_Log)(user).token = token
+	quads := [1]gpu.Quad{{bounds = draw.slot, clip = draw.clip, rgba = {1, 0, 0, 1}}}
+	gpu.emit_quads(draw.renderer, enc, draw.logical, draw.pixels, quads[:], nil)
+	return true
+}
+
+@(private = "file")
+log_label :: proc(user: rawptr, id: u64, label: string) {
+	log := (^Chart_Log)(user)
+	append(&log.labels, strings.clone(label, context.temp_allocator))
+}
+
+@(private = "file")
+red :: proc(p: [4]int) -> bool {return p[0] > 240 && p[1] < 20 && p[2] < 20}
+@(private = "file")
+green :: proc(p: [4]int) -> bool {return p[1] > 240 && p[0] < 20 && p[2] < 20}
+
+@(private = "file")
+inside :: proc(r: gpu.Rect) -> Box {
+	return {int(r.x), int(r.y), int(r.x + r.width), min(int(r.y + r.height), 280)}
+}
+
+@(test)
+editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	log: Chart_Log
+	defer delete(log.labels)
+	renderer := eh.Renderer {
+		user = &log, draw = chart_draw, mount = chart_mount, draw_element = chart_element,
+		retire = chart_retire, document = chart_document,
+	}
+	registry: eh.Registry
+	if !testing.expect_value(t, eh.init(&registry, context.allocator), eh.Error.None) {return}
+	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
+	testing.expect_value(t, eh.register(&registry, "chart", &renderer), eh.Error.None)
+	config := Block_Config{registry = &registry, tokens = {&log, red_token}, label_user = &log, labeled = log_label}
+	f: Fixture
+	b: Blocks
+	media := []rich.Media_Kind{rich.Custom{kind = "chart", payload = "1,2,3"}, rich.Custom{kind = "nope", payload = "x"}}
+	if !setup(t, &f, &b, config, media) {return}
+	img, ok := shot(t, &rig, &f)
+	if !ok {return}
+	id := rc.elements(&f.p.cmds)[0].id
+	testing.expect(t, log.mounts == 1 && log.draws == 1 && log.payload_ok && log.token == 77)
+	testing.expect_value(t, log.id, id)
+	testing.expect_value(t, log.rev, 1)
+	testing.expect_value(t, log.width, u32(slot_at(&f, 0).width))
+	testing.expect(t, count_where(img, inside(slot_at(&f, 0)), red) > 1000)
+	testing.expect_value(t, count_where(img, inside(slot_at(&f, 1)), red), 0)
+	testing.expect(t, ink_in(img, inside(slot_at(&f, 1))) > 0)
+	if testing.expect_value(t, len(log.labels), 1) {
+		testing.expect_value(t, log.labels[0], "Unsupported element: nope")
+	}
+
+	// Caret movement is not a new report. Removal and redo at one revision keep the mount.
+	notices := log.notices
+	dispatch(&f.p, key("left"))
+	testing.expect_value(t, log.notices, notices)
+	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)}
+	testing.expect_value(t, len(rc.elements(&f.p.cmds)), 0)
+	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)}
+	testing.expect_value(t, scroll_to_offset_after_layout(t, &f), Error.None)
+	if _, again := shot(t, &rig, &f); !again {return}
+	testing.expect(t, log.mounts == 1 && log.retires == 0 && log.draws == 2)
+
+	// A successful load of the same bytes is a new revision with a new mount.
+	saved := saved_json(t, &f)
+	testing.expect_value(t, load_document(&f.p, saved), Error.None)
+	testing.expect_value(t, log.retires, 1)
+	if _, again := shot(t, &rig, &f); !again {return}
+	testing.expect(t, log.mounts == 2 && log.rev == 2)
+	teardown(t, &f)
+	testing.expect_value(t, log.retires, 2)
+}
+
+@(private = "file")
+scroll_to_offset_after_layout :: proc(t: ^testing.T, f: ^Fixture) -> Error {
+	if !relayout(t, f) {return .Layout}
+	return scroll_to_offset(&f.p, 0)
+}
+
+@(private = "file")
+Image_Log :: struct {
+	png:    []byte,
+	calls:  int,
+	labels: [dynamic]string,
+}
+
+@(private = "file")
+resolve_image :: proc(user: rawptr, src: string) -> ([]byte, bool) {
+	log := (^Image_Log)(user)
+	log.calls += 1
+	switch src {
+	case "good.png": return log.png, true
+	case "broken.png": return transmute([]byte)string("not an image"), true
+	}
+	return nil, false
+}
+
+@(private = "file")
+image_label :: proc(user: rawptr, id: u64, label: string) {
+	log := (^Image_Log)(user)
+	append(&log.labels, strings.clone(label, context.temp_allocator))
+}
+
+@(test)
+editable_images_paint_or_fall_back_with_verbatim_alt :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	rgba := [4]byte{0, 255, 0, 255}
+	log := Image_Log{png = pf.png(1, 1, 6, rgba[:])}
+	defer delete(log.png)
+	defer delete(log.labels)
+	config := Block_Config{images = {&log, resolve_image}, label_user = &log, labeled = image_label}
+	f: Fixture
+	b: Blocks
+	media := []rich.Media_Kind {
+		rich.Image{src = "good.png", alt = "unused"},
+		rich.Image{src = "broken.png", alt = "Käse 😀"},
+		rich.Image{src = "missing.png", alt = ""},
+	}
+	if !setup(t, &f, &b, config, media) {return}
+	defer teardown(t, &f)
+	img, ok := shot(t, &rig, &f)
+	if !ok {return}
+	first := slot_at(&f, 0)
+	testing.expect_value(t, pixel(img, int(first.x) + 150, int(first.y) + 100), [4]int{0, 255, 0, 255})
+	testing.expect_value(t, count_where(img, inside(slot_at(&f, 1)), green), 0)
+	testing.expect(t, ink_in(img, inside(slot_at(&f, 1))) > 0)
+	if testing.expect_value(t, len(log.labels), 1) {
+		testing.expect_value(t, log.labels[0], "Image unavailable: Käse 😀")
+	}
+	testing.expect_value(t, scroll_to_offset(&f.p, 1000), Error.None)
+	clear(&log.labels)
+	if _, again := shot(t, &rig, &f); !again {return}
+	testing.expect(t, len(log.labels) > 0 && log.labels[len(log.labels) - 1] == "Image unavailable: ")
+	// One resolution per source until a successful load.
+	testing.expect_value(t, log.calls, 3)
+}
+
+@(private = "file")
+fail_media :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {return false}
+
+@(test)
+editable_drawings_stay_pinned_until_retirement :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	f: Fixture
+	b: Blocks
+	media := []rich.Media_Kind{rich.Canvas{canvas_id = 4, title = "Pinned"}, rich.Video{src = "absent.mov"}}
+	if !setup(t, &f, &b, {}, media) {return}
+	defer fixture_destroy(t, &f)
+
+	// A later provider failure discards the drawing already recorded.
+	{
+		capture: rf.Frame
+		if !start_frame(t, &rig, &capture, 1) {return}
+		defer rf.release(&capture)
+		_, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {draw = fail_media})
+		testing.expect(t, err != .None)
+		testing.expect_value(t, len(b.drawings), 1)
+		testing.expect_value(t, b.drawings[0].state, Drawing_State.Free)
+	}
+
+	capture: rf.Frame
+	if !start_frame(t, &rig, &capture, 1) {return}
+	defer rf.release(&capture)
+	frame, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {})
+	if !testing.expect_value(t, err, Error.None) {return}
+	testing.expect_value(t, close_blocks(&f.p), Error.Busy)
+	testing.expect_value(t, destroy(&f.p), Error.Busy)
+	stale := frame
+	stale.gen += 1
+	retire_block_frame(&f.p, stale)
+	testing.expect_value(t, close_blocks(&f.p), Error.Busy)
+	testing.expect_value(t, rp.abort(&rig.painter, frame), rp.Error.None)
+	retire_block_frame(&f.p, frame)
+	retire_block_frame(&f.p, frame)
+	testing.expect_value(t, close_blocks(&f.p), Error.None)
+	testing.expect(t, b.self == nil && f.p.blocks == nil)
+	testing.expect_value(t, close_blocks(&f.p), Error.None)
+}
+
+@(test)
+editable_attach_unwinds_every_allocation_failure :: proc(t: ^testing.T) {
+	state := Fail_State{backing = context.allocator}
+	f: Fixture
+	if !fixture_init(t, &f, "", 1, true, fail_allocator(&state)) {return}
+	defer fixture_destroy(t, &f)
+	if !testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None) {return}
+	media := []rich.Media_Kind {
+		rich.Canvas{canvas_id = 1, title = "One"},
+		rich.Image{src = "missing.png", alt = "a"},
+		rich.Custom{kind = "nope", payload = "p"},
+	}
+	if !insert(t, &f, media) {return}
+	registry: eh.Registry
+	if !testing.expect_value(t, eh.init(&registry, context.allocator), eh.Error.None) {return}
+	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
+	log: Image_Log
+	config := Block_Config{registry = &registry, images = {&log, resolve_image}}
+	b: Blocks
+	failures := 0
+	for n in 1 ..< 200 {
+		state.count, state.fail_at = 0, n
+		e := attach_blocks(&f.p, &b, config)
+		state.fail_at = 0
+		if e == .None {
+			testing.expect_value(t, close_blocks(&f.p), Error.None)
+			break
+		}
+		failures += 1
+		if !testing.expect_value(t, e, Error.Allocation) {break}
+		testing.expect(t, b.self == nil && f.p.blocks == nil)
+	}
+	testing.expect(t, failures > 3)
+}
+
+@(private = "file")
+Raster_Log :: struct {
+	mounts, retires: int,
+	width:           u32,
+}
+
+@(private = "file")
+raster_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) -> (rawptr, eh.Error) {
+	(^Raster_Log)(user).mounts += 1
+	return user, .None
+}
+
+// An owned 100x50 raster at crop offset (20, 40), colored by the payload.
+@(private = "file")
+raster_element :: proc(user: rawptr, ctx: eh.Context, slot: rawptr, request: eh.Request) -> (eh.Result, eh.Error) {
+	(^Raster_Log)(user).width = request.width
+	bm, res := page.bitmap_init(100, 50, request.allocator)
+	if res != .None {return {}, .Out_Of_Memory}
+	rgba := [4]u8{255, 0, 0, 255}
+	if ctx.key.payload == "green-payload" {rgba = {0, 255, 0, 255}}
+	for i := 0; i < len(bm.pixels); i += 4 {copy(bm.pixels[i:i + 4], rgba[:])}
+	pdf := eh.Pdf_Pixels{bitmap = bm, lo = 0, hi = 1, meta = {width = 612, height = 792}, crop = {20, 40, 120, 90}}
+	return {tag = .Pdf, pdf = pdf}, .None
+}
+
+@(private = "file")
+raster_retire :: proc(user, slot: rawptr) {(^Raster_Log)(user).retires += 1}
+
+@(test)
+editable_custom_pixels_follow_crop_and_replaced_payload :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	log: Raster_Log
+	renderer := eh.Renderer {
+		user = &log, draw = chart_draw, mount = raster_mount, draw_element = raster_element, retire = raster_retire,
+	}
+	registry: eh.Registry
+	if !testing.expect_value(t, eh.init(&registry, context.allocator), eh.Error.None) {return}
+	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
+	testing.expect_value(t, eh.register(&registry, "raster", &renderer), eh.Error.None)
+	f: Fixture
+	b: Blocks
+	media := []rich.Media_Kind{rich.Custom{kind = "raster", payload = "green-payload"}}
+	if !setup(t, &f, &b, {registry = &registry}, media) {return}
+	defer teardown(t, &f)
+	img, ok := shot(t, &rig, &f)
+	if !ok {return}
+	s := slot_at(&f, 0)
+	testing.expect_value(t, log.width, u32(s.width))
+	testing.expect(t, green(pixel(img, int(s.x) + 70, int(s.y) + 65)))
+	testing.expect(t, !green(pixel(img, int(s.x) + 10, int(s.y) + 20)))
+	testing.expect(t, !green(pixel(img, int(s.x) + 135, int(s.y) + 65)))
+
+	id := rc.elements(&f.p.cmds)[0].id
+	replaced, _ := strings.replace_all(saved_json(t, &f), "green-payload", "red-payload", context.temp_allocator)
+	testing.expect_value(t, load_document(&f.p, replaced), Error.None)
+	testing.expect_value(t, rc.elements(&f.p.cmds)[0].id, id)
+	testing.expect_value(t, log.retires, 1)
+	next, nok := shot(t, &rig, &f)
+	if !nok {return}
+	s = slot_at(&f, 0)
+	testing.expect(t, red(pixel(next, int(s.x) + 70, int(s.y) + 65)))
+	testing.expect_value(t, count_where(next, inside(s), green), 0)
+	testing.expect_value(t, log.mounts, 2)
+}
+
+@(test)
+editable_image_source_replaced_under_one_id_drops_old_pixels :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	rgba := [4]byte{0, 255, 0, 255}
+	log := Image_Log{png = pf.png(1, 1, 6, rgba[:])}
+	defer delete(log.png)
+	defer delete(log.labels)
+	config := Block_Config{images = {&log, resolve_image}, label_user = &log, labeled = image_label}
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, config, {rich.Image{src = "good.png", alt = "swap"}}) {return}
+	defer teardown(t, &f)
+	img, ok := shot(t, &rig, &f)
+	if !ok {return}
+	testing.expect(t, count_where(img, inside(slot_at(&f, 0)), green) > 1000)
+	id := rc.elements(&f.p.cmds)[0].id
+	replaced, _ := strings.replace_all(saved_json(t, &f), "good.png", "gone.png", context.temp_allocator)
+	testing.expect_value(t, load_document(&f.p, replaced), Error.None)
+	testing.expect_value(t, rc.elements(&f.p.cmds)[0].id, id)
+	next, nok := shot(t, &rig, &f)
+	if !nok {return}
+	testing.expect_value(t, count_where(next, inside(slot_at(&f, 0)), green), 0)
+	if testing.expect_value(t, len(log.labels), 1) {
+		testing.expect_value(t, log.labels[0], "Image unavailable: swap")
+	}
+}
+
+// The window adapter's abort path must release the drawings its frame recorded.
+@(test)
+editable_window_abort_retires_block_drawings :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 5, title = "Window"}}) {return}
+	defer fixture_destroy(t, &f)
+	h := new(Host)
+	defer free(h)
+	h.panel = &f.p
+	painter_error := rp.painter_init(&h.painter, gt.renderer(&rig.fixture), &rig.tp, context.allocator)
+	if !testing.expect_value(t, painter_error, rp.Error.None) {return}
+	defer testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
+	capture: rf.Frame
+	if !start_frame(t, &rig, &capture, 1) {return}
+	defer rf.release(&capture)
+	frame, _, err := encode_frame(&f.p, &h.painter, capture.cmd, capture.pass, LOGICAL, {})
+	if !testing.expect_value(t, err, Error.None) {return}
+	testing.expect_value(t, close_blocks(&f.p), Error.Busy)
+	abort_slot(h, frame)
+	testing.expect(t, !h.leaked)
+	testing.expect_value(t, close_blocks(&f.p), Error.None)
+}
+
+@(test)
+editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 6, title = "Save"}}) {return}
+	defer teardown(t, &f)
+	stroke(t, &f, 0, {10, 10}, {40, 20})
+	expected := saved_json(t, &f)
+	state := Fail_State{backing = context.allocator}
+	failures := 0
+	for n in 1 ..< 500 {
+		state.count, state.fail_at = 0, n
+		dst: codec.Encoded
+		e := save_document(&f.p, &dst, fail_allocator(&state))
+		state.fail_at = 0
+		if e == .None {
+			testing.expect_value(t, string(dst.bytes), expected)
+			codec.encoded_destroy(&dst)
+			break
+		}
+		failures += 1
+		testing.expect_value(t, len(dst.bytes), 0)
+		if !testing.expect_value(t, e, Error.Allocation) {break}
+	}
+	testing.expect(t, failures > 0)
+	testing.expect_value(t, saved_json(t, &f), expected)
+}
+
+@(test)
+editable_blocks_refuse_source_panels :: proc(t: ^testing.T) {
+	style, ok := test_style(t)
+	if !ok {return}
+	p: Panel
+	if !testing.expect_value(t, init_source(&p, "", style), Error.None) {return}
+	defer testing.expect_value(t, destroy(&p), Error.None)
+	b: Blocks
+	testing.expect_value(t, attach_blocks(&p, &b, {}), Error.Invalid)
+}

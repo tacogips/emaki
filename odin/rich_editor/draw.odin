@@ -22,13 +22,14 @@ Media_Encode :: struct {
 ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bool {
 	p := (^Panel)(user)
 	scope := p.media_encode
-	if !scope.active || p.busy == 0 || scope.generation != p.generation || !p.media_attached {return false}
+	if !scope.active || p.busy == 0 || scope.generation != p.generation {return false}
 	for el in rc.elements(owner(p)) {
 		if el.id != req.id {continue}
-		if _, video := el.media.(rich.Video); video {
+		if _, video := el.media.(rich.Video); video && p.media_attached && p.media_observer.draw_video != nil {
 			o := p.media_observer
 			return o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen)
 		}
+		if claimed, ok := blocks_draw(p, el, enc, req); claimed {return ok}
 		return scope.fallback.draw == nil || scope.fallback.draw(scope.fallback.user, enc, req)
 	}
 	return false
@@ -61,7 +62,7 @@ encode_frame :: proc(
 	p.busy += 1
 	defer p.busy -= 1
 	provider := media
-	if p.media_attached && p.media_observer.draw_video != nil {
+	if p.blocks != nil || p.media_attached && p.media_observer.draw_video != nil {
 		p.media_encode = {active = true, generation = p.generation, fallback = media}
 		provider = {user = p, draw = ordered_media}
 	}
@@ -92,8 +93,14 @@ encode_frame :: proc(
 	eerr := rp.encode_panel(painter, handle, enc)
 	gm.end_overlay(enc)
 	if eerr != .None {
-		if rp.abort(painter, f) != .None && debt != nil {debt^ = true; return f,0,.GPU} // a poisoned frame can only be aborted
+		if rp.abort(painter, f) != .None { // a poisoned frame can only be aborted
+			blocks_pin(p, f) // unresolved debt keeps its drawings
+			if debt != nil {debt^ = true; return f,0,.GPU}
+		} else {
+			blocks_discard(p)
+		}
 		return {}, 0, paint_error(eerr)
 	}
+	blocks_pin(p, f)
 	return f, gen, .None
 }

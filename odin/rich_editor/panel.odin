@@ -159,6 +159,7 @@ Panel :: struct {
 	media_observer: Media_Observer,
 	media_encode: Media_Encode,
 	media_attached: bool,
+	blocks:        ^Blocks, // editable block attachment, borrowed until close_blocks
 	cmds:         rc.Rich_Commands,
 	preview:       rc.Rich_Commands,
 	comp:          Composition,
@@ -228,7 +229,7 @@ destroy :: proc(p: ^Panel) -> Error {
 	if p == nil || !p.ready {
 		return .None
 	}
-	if p.busy != 0 || p.adapters != 0 || p.media_attached {
+	if p.busy != 0 || p.adapters != 0 || p.media_attached || p.blocks != nil {
 		return .Busy
 	}
 	discard_preview(p)
@@ -308,7 +309,8 @@ save_document :: proc(p: ^Panel, dst: ^codec.Encoded, allocator := context.alloc
 	if p.input_dead {return .Native}
 	p.busy += 1
 	defer p.busy -= 1
-	e := rc.to_json(&p.cmds, dst, allocator)
+	changed := p.blocks != nil && p.blocks.changes != 0
+	e := blocks_to_json(p, dst, allocator) if changed else rc.to_json(&p.cmds, dst, allocator)
 	#partial switch e.code {
 	case .None: return .None
 	case .Out_Of_Memory: return .Allocation
@@ -337,6 +339,7 @@ load_document :: proc(p: ^Panel, input: string) -> Error {
 	p.dragging = false
 	p.has_pref = false
 	p.scroll_y = 0
+	blocks_reload(p)
 	bump(p, true)
 	return .None
 }
@@ -423,6 +426,7 @@ bump :: proc(p: ^Panel, replaced := false) {
 	visual_damage(p)
 	p.layout_gen += 1
 	p.built = false
+	blocks_sync(p)
 }
 
 // Caller must check generation_ok before causing damage.
