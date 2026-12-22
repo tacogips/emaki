@@ -71,7 +71,7 @@ All four blocking findings from the previous review have been cleanly resolved a
 
 ## Integrated path evidence added for the djot, lib and tests rows
 
-These mappings record new tests only. They are not a verdict and they were not run when written.
+These mappings cover the new integrated tests. Their earlier verification runs with `mise run verify:markup` and `mise run verify:typeset` passed 50 of 50 markup tests and 52 of 52 typeset tests in `-o:none` and `-o:speed` with memory tracking, and an independent read only review approved them. This acceptfirst tree was not rerun by the author of this note.
 
 - `odin/typeset/cache_test.odin` `every_fixture_request_matches_direct_cold_and_warm` covers every request of seven fixtures and the alt free image blocks of `tests/typeset/fixtures/altfree.dj`. It maps the Rust `images_without_alt_remain_visible` and the per fixture raster checks to the integrated document, render and cache path.
 - `odin/typeset/process_test.odin` `latex_page_layout_matches_an_independent_typst_document` maps the Rust standalone LaTeX page to decoded pixels compared with an authored Typst page and ink bands.
