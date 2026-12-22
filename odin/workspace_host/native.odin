@@ -121,17 +121,30 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
 	   frame.pass == nil || frame.command_buffer == nil {return false}
 	defer service_ensure(ws)
-	if !observe_inert(ws,w,app.native,.Draw) {fail(ws,.Component);return false}
+	ok, idx := workspace_strip_frame(w,ws,app,frame)
+	// The strip encoder and its frame scope have ended. The movie joins the
+	// same command, or the whole command is abandoned.
+	if ok && idx >= 0 && video_append(ws,frame.renderer,frame.command_buffer,frame.pass,idx) {
+		ws.published = false
+		if !sw.host_defer_frame(h) {fail(ws,.Render);return false}
+	}
+	return ok
+}
+
+// idx is the encoded strip slot, or -1 when this turn encoded none.
+workspace_strip_frame :: proc(w: ^win.Window, ws: ^Workspace, app: ^sw.App, frame: win.Frame) -> (ok: bool, idx: int) {
+	h := &app.host
+	if !observe_inert(ws,w,app.native,.Draw) {fail(ws,.Component);return false,-1}
 	if !admit_draw_metrics(w,app,frame.metrics) {
-		return !ws.failed && !ws.closed && sw.host_defer_frame(h)
+		return !ws.failed && !ws.closed && sw.host_defer_frame(h), -1
 	}
 	if ws.frame.valid || has_ime_pin(ws) {
 		ws.retry_display = !ws.metrics_suspended
-		return sw.host_defer_frame(h)
+		return sw.host_defer_frame(h), -1
 	}
 	metrics := sw.metrics_in(frame.metrics)
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
-	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false}
+	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false,-1}
 	defer {
 		frame_end(ws)
 		if !h.busy {service_text_client(ws)}
@@ -143,18 +156,19 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 			sw.native_release_abandoned(app)
 		}
 	}
-	if ws.closed || ws.failed {return false}
+	if ws.closed || ws.failed {return false,-1}
+	if !h.busy && video_gate(ws,frame.renderer) {return sw.host_defer_frame(h), -1}
 	now := sw.now_ms(app)
-	attempt, idx := sw.host_begin_attempt(h,now,frame.sequence,metrics)
+	attempt, slot := sw.host_begin_attempt(h,now,frame.sequence,metrics)
 	switch attempt {
 	case .Skip,.Suspend,.Nested,.Defer:
-		if sw.host_defer_frame(h) {return true}
+		if sw.host_defer_frame(h) {return true,-1}
 	case .Failed:
 	case .Go:
-		if sw.native_encode_attempt(app,w,frame,idx,now) {return true}
+		if sw.native_encode_attempt(app,w,frame,slot,now) {return true,slot}
 	}
 	fail(ws,.Render)
-	return false
+	return false,-1
 }
 
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
@@ -332,6 +346,11 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	   (native.view != nil && ime.bound_session(rawptr(native.view)) != nil) {
 		close_fatal("IME still attached")
 	}
+	// The movie releases while the borrowed renderer is still alive.
+	if video_box(ws) != nil {
+		sw.drain_for_close(app)
+		if !video_shutdown(ws) {close_fatal("video still live")}
+	}
 	sw.native_close(w,user,native,reason)
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
 	if app.leaked {close_fatal("strip destruction refused")}
@@ -367,7 +386,7 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 		if slot.block != nil || slot.live {return false}
 	}
 	for b in ws.boxes[:ws.nboxes] {
-		if b != nil && (b.registered || b.bridge_up || b.session_attached || b.lease_debt != 0) {return false}
+		if b != nil && (b.registered || b.bridge_up || b.session_attached || b.lease_debt != 0 || b.video != nil) {return false}
 	}
 	return true
 }

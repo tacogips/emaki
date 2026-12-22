@@ -2117,6 +2117,11 @@ if "$d/replay" --stall-renewed; then echo "a renewing poll was accepted as Stall
 python3 -B "$p/wake_replay/controls.py" "$d/replay" "$d"
 '''
 
+[tasks."verify:workspace-video"]
+description = "Check inline workspace video proofs, replay, native playback and the consumer option"
+depends = ["build:port-raven"]
+run = "python -B tests/workspace_host/video/check.py"
+
 [tasks."verify:diagram-camera"]
 description = "Replay identical logical zooms with Bukko and Nodetto camera conventions"
 depends = ["test:diagram"]

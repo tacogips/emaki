@@ -3,12 +3,20 @@ package workspace_options
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import video "emaki:editor_video/decisions"
 
 Mode :: enum {Interactive, Offscreen, Smoke}
 Options :: struct {
 	mode: Mode,
-	path, focus: string,
+	path, focus, video: string,
 	vim: bool,
+}
+
+// An absolute local MOV or MP4 name. The caller checks the file itself.
+movie_path :: proc(path: string) -> bool {
+	if !video.supported_key(path, false, "") || len(path) < 4 {return false}
+	suffix := path[len(path)-4:]
+	return strings.equal_fold(suffix, ".mov") || strings.equal_fold(suffix, ".mp4")
 }
 
 // Borrow argv. The caller resolves the exact title against live panes.
@@ -35,6 +43,13 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 				if title == "" || strings.has_prefix(title, "-") || !utf8.valid_string(title) {return}
 				opts.focus = "Draw" if title == "Canvas" else title
 				continue
+			case "--video":
+				i += 1
+				if opts.video != "" || i >= len(args) {return}
+				value := args[i]
+				if strings.has_prefix(value, "-") || !movie_path(value) {return}
+				opts.video = value
+				continue
 			case "--smoke", "--offscreen":
 				if opts.mode != .Interactive {return}
 				opts.mode = .Smoke if arg == "--smoke" else .Offscreen
@@ -45,6 +60,12 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 		}
 		if opts.path != "" {return}
 		opts.path = arg
+	}
+	// Smoke scripts fix the pane contents. Offscreen Reader and Catalog use a
+	// book-only capture that has no movie pane.
+	if opts.video != "" {
+		if opts.mode == .Smoke {return}
+		if opts.mode == .Offscreen && (opts.focus == "Reader" || opts.focus == "Catalog") {return}
 	}
 	return opts, true
 }

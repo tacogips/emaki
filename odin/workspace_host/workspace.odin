@@ -106,6 +106,9 @@ Config :: struct {
 	// title in display order, or "" to ignore. Nil selects spec order.
 	title_for_digit: proc(user: rawptr, digit: int) -> string,
 	user:            rawptr,
+	// Optional local movie shown in the Rich pane as an inline video element.
+	// init copies it. It needs a Rich pane. The caller validates the path.
+	video:           string,
 }
 
 Window_Options :: struct {
@@ -275,7 +278,10 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if s.kind == .Reader && (cfg.book.table == nil || i+1 >= len(specs) || specs[i+1].kind != .Catalog) {return .Invalid}
 		if s.kind == .Catalog && (i == 0 || specs[i-1].kind != .Reader) {return .Invalid}
 	}
+	if cfg.video != "" && .Rich not_in seen {return .Invalid}
 	ws^ = Workspace{allocator = allocator, cfg = cfg}
+	// Replaced by an owned copy below. Unwind must never free the caller string.
+	ws.cfg.video = ""
 	completed := false
 	defer if !completed {
 		init_unwind(ws)
@@ -285,6 +291,11 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		return .Allocation
 	}
 	ws.specs = allocated
+	video, video_ok := clone_str(cfg.video, allocator)
+	if !video_ok {
+		return .Allocation
+	}
+	ws.cfg.video = video
 	for &dst, i in ws.specs {
 		src := specs[i]
 		// Do not put borrowed strings in the owned array: a later clone can
@@ -362,6 +373,7 @@ init_unwind :: proc(ws: ^Workspace) {
 		delete(s.diagram_ops, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
+	delete(ws.cfg.video, ws.allocator)
 	ws^ = Workspace{}
 }
 
@@ -423,6 +435,7 @@ destroy :: proc(ws: ^Workspace) -> Error {
 		delete(s.diagram_ops, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
+	delete(ws.cfg.video, ws.allocator)
 	ws^ = Workspace{}
 	return .None
 }

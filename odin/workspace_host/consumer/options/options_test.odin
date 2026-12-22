@@ -57,8 +57,46 @@ source_buffer_precedes_io :: proc(t: ^testing.T) {
 	testing.expect_value(t, text, "")
 }
 
-// The Rust CLI accepted --video and --images. The Odin consumer has neither,
-// so they are usage errors rather than silent no-ops.
+@(test)
+video_option :: proc(t: ^testing.T) {
+	for args in ([][]string{
+		{"--video", "/a/clip.mov", "--focus", "Rich", "n.odin"},
+		{"n.odin", "--offscreen", "--video", "/a/CLIP.MP4"},
+		{"--video", "/a/b.Mov", "--offscreen", "--focus", "Code"},
+		{"--focus", "Reader", "--video", "/a/clip.mov"},
+		{"--video", "/a/clip.mov", "--", "-notes.md"},
+	}) {
+		opts, ok := parse(args)
+		testing.expect(t, ok && movie_path(opts.video))
+	}
+	long := make([]u8, 4097)
+	defer delete(long)
+	for &c in long {c = 'a'}
+	long[0] = '/'
+	copy(long[4093:], ".mov")
+	_, too_long := parse([]string{"--video", string(long)})
+	testing.expect(t, !too_long)
+	copy(long[4092:], ".mov")
+	at_limit, fits := parse([]string{"--video", string(long[:4096])})
+	testing.expect(t, fits && len(at_limit.video) == 4096)
+	for bad in ([][]string{
+		{"--video"}, {"--video", ""}, {"--video", "--vim"}, {"--video", "-x.mov"},
+		{"--video", "/a.mov", "--video", "/b.mov"}, {"--video", "a.mov"}, {"--video", "//h/a.mov"},
+		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.avi"},
+		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"}, {"--video", "/mov"},
+		{"--video", "/a.mov", "--smoke"}, {"--smoke", "--video", "/a.mov"},
+		{"--video", "/a.mov", "--offscreen", "--focus", "Reader"},
+		{"--focus", "Catalog", "--offscreen", "--video", "/a.mov"},
+	}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	literal, ok := parse([]string{"--", "--video"})
+	testing.expect(t, ok && literal.path == "--video" && literal.video == "")
+}
+
+// The Rust CLI also accepted --images. The Odin consumer does not, and a
+// relative movie name stays a usage error.
 @(test)
 unported_switches_are_usage_errors :: proc(t: ^testing.T) {
 	for bad in ([][]string{

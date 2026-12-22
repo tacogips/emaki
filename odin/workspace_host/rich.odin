@@ -94,6 +94,7 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	m, valid := rich_metrics_now(b, pl)
 	if !valid {return false}
 	clip_r := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	clip_r = video_clip(b, pl, clip_r)
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
 		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
@@ -112,6 +113,14 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	}
 	if rich_editor.layout(&b.panel) != .None {
 		return false
+	}
+	// One insertion for the pane lifetime. Undo removes it and redo restores it.
+	if b.video != nil && !b.video_inserted {
+		b.video_inserted = true
+		if !video_insert(b, vp) {
+			fail(b.ws, .Component)
+			return false
+		}
 	}
 	return true
 }
@@ -337,5 +346,5 @@ rich_retire :: proc(b: ^Pane_Box) -> bool {
 		if err != .None {return rich_cleanup_failure(b)}
 		b.bridge_up = false
 	}
-	return true
+	return video_release(b)
 }

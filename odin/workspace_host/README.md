@@ -56,6 +56,46 @@ Rich composition. The focused Rich pane attaches its native text session
 after the host publishes matching layout and window metrics. A focus loss
 or resize invalidates queries immediately, including during key delivery.
 
+## Inline video
+
+`--video PATH` adds one movie block after the first line of the Rich pane.
+Build the consumer as above, then run it with an absolute path to your own file.
+
+```sh
+"$d/workspace" --video /absolute/clip.mov --focus Rich notes.rs
+```
+
+Click the triangle below the picture to play or pause. Click the bar to seek.
+The picture area shows a plain matte until the first play or seek. Command-Z
+removes the block and Command-Shift-Z restores it. Add `--offscreen` to play,
+seek and exit without a window.
+
+The path must name a local regular file ending in `.mov` or `.mp4`. A symlink
+is refused as the final component and allowed in parent directories. A usage
+error exits with status 2 and an unreadable file exits with status 1.
+`--video` cannot be combined with `--smoke`, or with offscreen Reader or
+Catalog focus.
+
+Limitations
+
+* Only H.264 video that AVFoundation decodes from a local MOV or MP4 works.
+  There is no audio.
+* The file and its volume must stay unchanged while the workspace is open.
+* The pane border clips 2 points from each side of the block. A click in that
+  strip does nothing, so the bar stops just short of the exact end.
+* The movie is hidden while the strip animates or other content covers it.
+  A window too large for the 64 MiB scratch capture shows the matte.
+* A video frame that cannot be submitted abandons that window frame. A paused
+  movie then shows the matte until the next seek or other change to the pane.
+* A decode failure in an interactive window prints one diagnostic and keeps
+  the block. It is not retried.
+
+`mise run verify:workspace-video` generates its own color frame clip. It does
+not cover an activated window, physical input, allocation failure injection,
+two video frames held in flight at once, renderer replacement, rotated movies
+or MP4 playback. The replay checks the shape of each trace itself and does not
+use generated decoders.
+
 ## Integration dependencies
 
 The [design review](design-review.md) records the historical Gekko pin

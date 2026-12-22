@@ -3,6 +3,7 @@ package emaki_workspace_host
 
 import eh "../element_host"
 import pb "../pdf_bridge"
+import wv "./video"
 
 import "base:runtime"
 import sw "../strip_window"
@@ -94,7 +95,9 @@ Pane_Box :: struct {
 	releasable:  bool,
 	retiring, cleanup_failed: bool,
 	destroyed:   bool,
-	slots:       [2]Ticket_Slot,
+	video:       ^wv.Mount, // Rich pane with Config.video only
+	video_inserted: bool,
+	slots:      [2]Ticket_Slot,
 	renderer:    ^gm.Renderer,
 	tp:          ^gtext.Painter,
 	paths_painter: paths.Painter,
@@ -174,6 +177,7 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 		err = document_init(b, spec)
 	case .Rich:
 		err = rich_init(b, spec)
+		if err == .None {err = video_attach(b)}
 	case .Draw:
 		err = draw_init(b, spec)
 	case .Reader, .Catalog:
@@ -224,6 +228,8 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			_ = rich_editor.bridge_destroy(&b.bridge)
 			b.bridge_up = false
 		}
+		// The panel stays alive while the movie still has outstanding work.
+		if !video_release(b, true) {return}
 		rich_destroy_painters(b)
 		if b.panel_ready {
 			_ = rich_editor.destroy(&b.panel)

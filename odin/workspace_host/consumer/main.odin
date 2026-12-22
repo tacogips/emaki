@@ -19,8 +19,12 @@ main :: proc() {
 run :: proc(args: []string) -> int {
 	opts, valid := opt.parse(args)
 	if !valid {
-		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--smoke | --offscreen] [--] [FILE]")
+		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--video PATH] [--smoke | --offscreen] [--] [FILE]")
 		return 2
+	}
+	if opts.video != "" && !movie_readable(opts.video) {
+		fmt.eprintln("cannot open video: it must be a readable local regular file and not a symlink")
+		return 1
 	}
 	scratch: []u8
 	if opts.path != "" {scratch = make([]u8, opt.MAX_BYTES+1)}
@@ -56,7 +60,9 @@ run :: proc(args: []string) -> int {
 		if !known {fmt.eprintfln("unknown pane %q, opening Code", opts.focus)}
 	}
 	if opts.mode == .Offscreen {
-		if reading {
+		if opts.video != "" {
+			if !video_offscreen(specs,opts.video,opts.focus) {return 1}
+		} else if reading {
 			if doc.state == nil || !book_offscreen(specs,&doc) {return 1}
 		} else if !offscreen(specs[:],opts.focus) {return 1}
 		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
@@ -64,7 +70,7 @@ run :: proc(args: []string) -> int {
 	}
 	smoke: Smoke
 	ws: host.Workspace
-	cfg := host.Config{requested_title=opts.focus,user=&smoke}
+	cfg := host.Config{requested_title=opts.focus,user=&smoke,video=opts.video}
 	if doc.state != nil {cfg.book = pdf.page_source(doc); cfg.embeds = demo.provider(&doc)}
 	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
 	if e := host.init(&ws, cfg, specs[:]); e != .None {

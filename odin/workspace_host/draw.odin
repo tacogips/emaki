@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import pb "../pdf_bridge"
+import wv "./video"
 
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
@@ -141,6 +142,8 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 		return s.rp_ok
 	}
 	media: rich_paint.Media_Provider
+	// Outlives prepare and encode_panel, which call the provider.
+	scope: Video_Media
 	if b.ws.cfg.embeds.acquire != nil {
 		view, ok := rich_editor.view(&b.panel)
 		if ok {
@@ -154,6 +157,10 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 		}
 	}
 	defer pb.end_media(b.embeds[s.phys])
+	if b.video != nil {
+		scope = {box = b, fallback = media}
+		media = {user = &scope, draw = video_media}
+	}
 	ph, perr := rich_editor.prepare(&b.panel, painter, handle, media)
 	if perr != .None {
 		_ = rich_paint.abort(painter, handle)
@@ -191,6 +198,7 @@ rich_retire_proc :: proc(user: rawptr) {
 		s.rp_ok = false
 	}
 	if b.has_tier && b.tier == .Offscreen {embed_drop(b,s.phys)}
+	if b.video != nil {wv.retire(b.video, s.phys, s.incarnation, outcome != .Discard, outcome == .Success)}
 	ticket_finish(b, s)
 }
 
