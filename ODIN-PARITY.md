@@ -244,9 +244,9 @@ Run `mise run verify:page-images` on macOS. The [port decisions](odin/page_image
 
 ## examples
 
-- [ ] `examples/tauri-editor/src-tauri/build.rs`
-- [ ] `examples/tauri-editor/src-tauri/src/lib.rs`
-- [ ] `examples/tauri-editor/src-tauri/src/main.rs`
+- [ ] `examples/tauri-editor/src-tauri/build.rs` → [Odin](examples/file_editor/main.odin) · [tests](tests/file_editor/tauri_rows_test.odin) · [review](tests/file_editor/tauri_rows_review.md). Open. Native compile and link under the gate replace tauri_build, but no gate log exists for the new tests and no GUI launch is exercised.
+- [ ] `examples/tauri-editor/src-tauri/src/lib.rs` → [Odin](odin/file_editor/session.odin) · [tests](tests/file_editor/tauri_rows_test.odin) · [review](tests/file_editor/tauri_rows_review.md). Open. The seven commands, CLI grant, UTF-8 rejection, named paths, discard guard and relaunch have tests mapped in the review, with deliberate grant and Save As differences. No gate log exists for them yet.
+- [ ] `examples/tauri-editor/src-tauri/src/main.rs` → [Odin](examples/file_editor/main.odin) · [tests](tests/file_editor/tauri_rows_test.odin) · [review](tests/file_editor/tauri_rows_review.md). Open. The macOS example replaces the Windows subsystem entry. No gate log exists and no GUI start is exercised.
 
 ## test
 
