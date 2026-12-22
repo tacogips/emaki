@@ -335,3 +335,98 @@ original_fixtures_render_identically_direct_cold_and_warm :: proc(t: ^testing.T)
 	}
 	expect_clean(t, &cfg, before)
 }
+
+// Every request of every fixture, including the rejected and malformed ones and
+// the alt free images around a drawing, must come out of the real document and
+// render path identically when rendered directly, cold through the cache and
+// warm from the cache.
+@(test)
+every_fixture_request_matches_direct_cold_and_warm :: proc(t: ^testing.T) {
+	cfg, ok := real_config(t)
+	if !ok {
+		return
+	}
+	cache, cok := new_cache(t)
+	if !cok {
+		return
+	}
+	defer mc.destroy(&cache)
+	cases := [?]Fixture_Case {
+		{"mixed.dj", .Djot},
+		{"fenced_math.dj", .Djot},
+		{"drawing_relative.dj", .Djot},
+		{"altfree.dj", .Djot},
+		{"broken_div.dj", .Djot},
+		{"pagebreak.typ", .Typst},
+		{"newcommand.tex", .Latex},
+	}
+	expected_requests := [?]int{5, 1, 1, 1, 1, 1, 1}
+	before := stats_snapshot()
+	for c, ci in cases {
+		doc, text, pok := parse_fixture(t, c.name, c.format)
+		if !pok {
+			continue
+		}
+		defer delete(text)
+		defer m.destroy(&doc)
+		count := len(m.requests(&doc))
+		testing.expectf(t, count == expected_requests[ci], "%s has %d requests", c.name, count)
+		for i in 0 ..< count {
+			d := direct(&cfg, &doc, i)
+			cold, cf, _ := cached(&cfg, &cache, &doc, i)
+			warm, wf, wi := cached(&cfg, &cache, &doc, i)
+			testing.expect_value(t, d.err, m.Error.None)
+			testing.expect_value(t, cf, mc.Failure.None)
+			testing.expect_value(t, wf, mc.Failure.None)
+			testing.expectf(t, !wi.launched, "%s request %d warm launch", c.name, i)
+			dv, cv, wv := m.view(&d.res), m.view(&cold), m.view(&warm)
+			testing.expectf(t, dv.status == cv.status && dv.status == wv.status, "%s request %d status", c.name, i)
+			testing.expectf(t, dv.text == cv.text && dv.text == wv.text, "%s request %d fallback text", c.name, i)
+			testing.expectf(t, len(dv.pages) == len(cv.pages) && len(dv.pages) == len(wv.pages), "%s request %d page count", c.name, i)
+			if len(dv.pages) == len(cv.pages) && len(dv.pages) == len(wv.pages) {
+				for p in 0 ..< len(dv.pages) {
+					testing.expectf(
+						t,
+						string(dv.pages[p].png) == string(cv.pages[p].png) && string(dv.pages[p].png) == string(wv.pages[p].png),
+						"%s request %d page %d bytes",
+						c.name,
+						i,
+						p,
+					)
+				}
+			}
+			// the malformed region and the recursive macro stay visible text, never pages
+			if c.name == "broken_div.dj" || c.name == "newcommand.tex" {
+				testing.expectf(t, dv.status == .Rejected && len(dv.pages) == 0 && dv.text != "", "%s stays visible", c.name)
+			} else {
+				testing.expectf(t, dv.status == .Pages && len(dv.pages) >= 1, "%s request %d renders", c.name, i)
+			}
+			m.result_destroy(&d.res)
+			m.result_destroy(&cold)
+			m.result_destroy(&warm)
+		}
+	}
+	// alt free images keep their order and targets around the drawing and are not requests
+	adoc, atext, aok := parse_fixture(t, "altfree.dj")
+	if aok {
+		defer delete(atext)
+		defer m.destroy(&adoc)
+		bs := m.blocks(&adoc)
+		testing.expect_value(t, len(bs), 3)
+		if len(bs) == 3 {
+			testing.expect_value(t, bs[0].kind, m.Kind.Image)
+			testing.expect_value(t, bs[0].target, "photo.png")
+			testing.expect_value(t, bs[0].text, "")
+			testing.expect_value(t, bs[1].kind, m.Kind.Typeset)
+			testing.expect_value(t, bs[2].kind, m.Kind.Image)
+			testing.expect_value(t, bs[2].target, "after.png")
+		}
+		targets := m.image_targets(&adoc)
+		testing.expect_value(t, len(targets), 2)
+		if len(targets) == 2 {
+			testing.expect_value(t, targets[0], "photo.png")
+			testing.expect_value(t, targets[1], "after.png")
+		}
+	}
+	expect_clean(t, &cfg, before)
+}

@@ -1,0 +1,7 @@
+![](photo.png)
+
+::: typst
+#rect(width: 20pt, height: 10pt, fill: blue)
+:::
+
+![](after.png)

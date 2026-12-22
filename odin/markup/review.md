@@ -68,3 +68,11 @@ All four blocking findings from the previous review have been cleanly resolved a
 
 - **Quoted typeset `aux_copy` ordering (`opaque.odin:317`):** For closed quoted typeset blocks, `aux_copy` stages `Request.text` into `st.chunks` before `emit_typeset_block` checks `limits.requests` / `limits.blocks` / `limits.cooked_bytes`. Cleanup on `.Output_Limit` frees `st.chunks` with zero leaks; only simultaneous OOM + output-limit precedence is affected.
 - **Documented limitations (`implementation.md`, `tests.md`):** Multi-line inline/display math inside a quote or list continuation retains raw continuation prefixes in `Request.text`, Quint replay does not assert exact block text or quoted regions (covered by native tests and consumer), and the pre-verify "unverified" status banner in `implementation.md`/`tests.md` reflects the command-refused implementation turn and is superseded by the fresh `.raven/markup-djot-check.log`.
+
+## Integrated path evidence added for the djot, lib and tests rows
+
+These mappings record new tests only. They are not a verdict and they were not run when written.
+
+- `odin/typeset/cache_test.odin` `every_fixture_request_matches_direct_cold_and_warm` covers every request of seven fixtures and the alt free image blocks of `tests/typeset/fixtures/altfree.dj`. It maps the Rust `images_without_alt_remain_visible` and the per fixture raster checks to the integrated document, render and cache path.
+- `odin/typeset/process_test.odin` `latex_page_layout_matches_an_independent_typst_document` maps the Rust standalone LaTeX page to decoded pixels compared with an authored Typst page and ink bands.
+- Residual mismatch is that Rust raster bytes are not reproduced because the typesetting engine was replaced by the pinned Typst compiler.

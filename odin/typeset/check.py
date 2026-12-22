@@ -48,8 +48,8 @@ SEED = "194"
 TESTS_PER_FILE = {
     "grammar_test.odin": 13,
     "core_test.odin": 12,
-    "process_test.odin": 20,
-    "cache_test.odin": 5,
+    "process_test.odin": 21,
+    "cache_test.odin": 6,
     "support_test.odin": 0,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())

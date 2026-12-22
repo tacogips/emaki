@@ -835,3 +835,84 @@ cancellation_flag_kills_the_child_and_cancels :: proc(t: ^testing.T) {
 	testing.expect_value(t, delta.reaped, u64(1))
 	expect_clean(t, &cfg, before)
 }
+
+// Maximal runs of rows that contain ink, as first and last row pairs.
+ink_bands :: proc(img: Image) -> [dynamic][2]int {
+	bands: [dynamic][2]int
+	in_band := false
+	for y in 0 ..< img.height {
+		row := false
+		for x in 0 ..< img.width {
+			if img.rgba[(y * img.width + x) * 4] < 128 {
+				row = true
+				break
+			}
+		}
+		if row && !in_band {
+			append(&bands, [2]int{y, y})
+		} else if row {
+			bands[len(bands) - 1][1] = y
+		}
+		in_band = row
+	}
+	return bands
+}
+
+render_page_image :: proc(t: ^testing.T, cfg: ^Config, src: string, format: m.Format) -> (img: Image, ok: bool) {
+	doc, dok := parse_text(t, src, format)
+	if !dok {
+		return {}, false
+	}
+	defer m.destroy(&doc)
+	r := direct(cfg, &doc, 0)
+	defer m.result_destroy(&r.res)
+	if !expect_pages(t, &r, 1) {
+		return {}, false
+	}
+	return page_image(t, &r.res, 0)
+}
+
+// The decoded LaTeX page is compared with an independently authored Typst
+// document and laid out as a heading band above a text band at the page margin.
+@(test)
+latex_page_layout_matches_an_independent_typst_document :: proc(t: ^testing.T) {
+	cfg, ok := real_config(t)
+	if !ok {
+		return
+	}
+	before := stats_snapshot()
+	latex := "\\documentclass{article}\n\\begin{document}\n\\section{Orbit}\nA \\textbf{command} and \\emph{environment}.\n\\end{document}"
+	typst := "= Orbit\n\nA *command* and _environment_.\n"
+	plain := "\\documentclass{article}\n\\begin{document}\n\\section{Orbit}\nA command and environment.\n\\end{document}"
+	li, lok := render_page_image(t, &cfg, latex, .Latex)
+	ti, tok := render_page_image(t, &cfg, typst, .Typst)
+	pi, pok := render_page_image(t, &cfg, plain, .Latex)
+	if lok && tok && pok {
+		testing.expect_value(t, li.width, 960)
+		testing.expect_value(t, li.width, ti.width)
+		testing.expect_value(t, li.height, ti.height)
+		testing.expect(t, string(li.rgba) == string(ti.rgba), "LaTeX page equals the authored Typst page")
+		testing.expect(t, string(li.rgba) != string(pi.rgba), "bold and emphasis change the pixels")
+		bands := ink_bands(li)
+		defer delete(bands)
+		testing.expect_value(t, len(bands), 2)
+		if len(bands) == 2 {
+			testing.expect(t, bands[0][0] >= 24 && bands[0][0] <= 64, "heading starts at the page margin")
+			testing.expect(t, bands[1][0] > bands[0][1], "the paragraph lies below the heading")
+			testing.expect(t, li.height > bands[1][1], "no ink beyond the page")
+		}
+		for x in 0 ..< li.width {
+			testing.expect(t, li.rgba[x * 4] >= 128, "top row is blank")
+		}
+	}
+	if lok {
+		image_destroy(&li, context.allocator)
+	}
+	if tok {
+		image_destroy(&ti, context.allocator)
+	}
+	if pok {
+		image_destroy(&pi, context.allocator)
+	}
+	expect_clean(t, &cfg, before)
+}
