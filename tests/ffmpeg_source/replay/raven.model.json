@@ -1,0 +1,7 @@
+{
+  "spec": "odin/ffmpeg_source/stream.qnt",
+  "module": "stream",
+  "package": "main",
+  "prefix": "stream",
+  "action": { "vars": ["op", "arg"] }
+}

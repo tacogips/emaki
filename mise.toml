@@ -2198,6 +2198,11 @@ depends = ["build:port-raven"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = "python -B odin/pdf_embed/check.py"
 
+[tasks."verify:ffmpeg-source"]
+description = "Verify the opt-in FFmpeg frame source with the local ffmpeg and ffprobe: proof, vectors, process and pixel tests, consumer, closures, model replay and controls"
+depends = ["build:port-raven"]
+run = "python -B tests/ffmpeg_source/check.py"
+
 [tasks."test:core-oracle"]
 description = "Compare the seeded format, vim, diff, rich and canvas rows of the Rust lean_oracle.rs with the Lean interpreter in debug and speed builds"
 run = "sh tests/core_oracle/check.sh"
