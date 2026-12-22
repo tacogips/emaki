@@ -21,7 +21,7 @@ PROVIDERS = {'codex-agent': 'codexAdditionalArgs',
              'claude-code-agent': 'claudeAdditionalArgs'}
 ASTRA = ('gpt-6.3-astra', 'codex-agent')
 NEON = ('gemini-4-neon', 'antigravity-agent')
-SONNET = ('claude-sonnet-5-5', 'claude-code-agent')
+SONNET = ('claude-sonnet-5-6', 'claude-code-agent')
 # Initial design: Astra once. Independent reviews: Neon. Revision, proof
 # authoring, implementation, optimization, tests and fixes: Sonnet.
 ROLES = {'design': ASTRA, 'design-review': NEON, 'review': NEON, 'design-revision': SONNET,

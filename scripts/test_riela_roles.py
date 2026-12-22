@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = {'design': ('gpt-6.3-astra', 'codex-agent', 'codexAdditionalArgs'),
          'design-review': ('gemini-4-neon', 'antigravity-agent', 'antigravityAdditionalArgs'),
          'review': ('gemini-4-neon', 'antigravity-agent', 'antigravityAdditionalArgs'),
-         'design-revision': ('claude-sonnet-5-5', 'claude-code-agent', 'claudeAdditionalArgs'),
-         'implement': ('claude-sonnet-5-5', 'claude-code-agent', 'claudeAdditionalArgs'),
-         'test': ('claude-sonnet-5-5', 'claude-code-agent', 'claudeAdditionalArgs'),
-         'optimize': ('claude-sonnet-5-5', 'claude-code-agent', 'claudeAdditionalArgs')}
+         'design-revision': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
+         'implement': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
+         'test': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
+         'optimize': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs')}
 
 
 class Work(unittest.TestCase):
@@ -120,7 +120,7 @@ class MutationMatrix(Work):
             'wrong-backend': lambda b: self.edit_node(b, 'review', executionBackend='codex-agent'),
             'wrong-effort': lambda b: self.edit_node(b, 'test', effort='high'),
             'missing-effort': lambda b: self.edit_node(b, 'design', effort=None),
-            'swapped-reviewer': lambda b: self.edit_node(b, 'design-review', model='claude-sonnet-5-5',
+            'swapped-reviewer': lambda b: self.edit_node(b, 'design-review', model='claude-sonnet-5-6',
                                                          executionBackend='claude-code-agent'),
             'legacy-muse': lambda b: self.edit_node(b, 'implement', executionBackend='muse-agent'),
             'foreign-key': lambda b: self.edit_node(b, 'implement', variables={'codexAdditionalArgs': []}),

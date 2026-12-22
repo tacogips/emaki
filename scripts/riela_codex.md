@@ -70,7 +70,7 @@ launch checks and recovery. All agents use medium effort.
 | --- | --- | --- | --- |
 | Initial design, once | gpt-6.3-astra | codex-agent | codexAdditionalArgs |
 | design-review and review | gemini-4-neon | antigravity-agent | antigravityAdditionalArgs |
-| design-revision, proof authoring, implement, optimize, test, fixes | claude-sonnet-5-5 | claude-code-agent | claudeAdditionalArgs |
+| design-revision, proof authoring, implement, optimize, test, fixes | claude-sonnet-5-6 | claude-code-agent | claudeAdditionalArgs |
 
 If the runner finds an existing design, it starts at `design-revision`.
 Nothing routes back to the initial design. Where a proof command exists

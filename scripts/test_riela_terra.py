@@ -31,7 +31,7 @@ class Fallback(unittest.TestCase):
                 if path.parents[1].name == "pdf-bridge":
                     # Current migration roles: Sonnet implements and tests.
                     self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
-                                     ("claude-code-agent", "claude-sonnet-5-5", "medium"))
+                                     ("claude-code-agent", "claude-sonnet-5-6", "medium"))
                     continue
                 if path.parents[1].name == "reader-interrupt":
                     self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),

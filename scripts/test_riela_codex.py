@@ -1436,7 +1436,7 @@ exec(sys.argv.pop(1))
         self.assertEqual(design_entry(dest, self.root), 'design-revision')
         node = json.loads((dest / 'nodes/node-design-revision.json').read_text())
         self.assertEqual((node['executionBackend'], node['model'], node['effort']),
-                         ('claude-code-agent', 'claude-sonnet-5-5', 'medium'))
+                         ('claude-code-agent', 'claude-sonnet-5-6', 'medium'))
         graph = json.loads((dest / 'workflow.json').read_text())
         steps = {step['id']: step for step in graph['steps']}
         self.assertEqual(steps['design-revision']['transitions'], steps['design']['transitions'])
@@ -1493,7 +1493,7 @@ exec(sys.argv.pop(1))
         check_models(dest)
         node = json.loads((dest / 'nodes/node-optimize.json').read_text())
         self.assertEqual((node['executionBackend'], node['model'], node['effort']),
-                         ('claude-code-agent', 'claude-sonnet-5-5', 'medium'))
+                         ('claude-code-agent', 'claude-sonnet-5-6', 'medium'))
         graph = json.loads((dest / 'workflow.json').read_text())
         graph['steps'][-1]['transitions'][0]['toStepId'] = 'review'
         write(dest / 'workflow.json', graph)
@@ -1514,7 +1514,7 @@ exec(sys.argv.pop(1))
         self.assertIn('Use file tools only. Do not invoke the shell.', text)
         self.assertNotIn('Use the local shell', text)
         self.assertNotIn('Codex', text)
-        self.assertIn('claude-sonnet-5-5: preserve test cases.', text)
+        self.assertIn('claude-sonnet-5-6: preserve test cases.', text)
         self.assertNotIn('museAdditionalArgs', json.loads((dest / node).read_text())['variables'])
         check_models(dest)
 
