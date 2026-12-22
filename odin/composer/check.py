@@ -85,6 +85,17 @@ def main():
         run('odin', 'test', P / 'native', '-collection:emaki=odin', '-vet', f'-o:{mode}',
             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
             f'-out:{D / ("composer-native-" + mode)}')
+    # Live journey in a real non-activating window for both kinds. It asserts Return,
+    # modified Return, marked text commit and discard, pointer focus and scroll routing,
+    # and fails if the window ever becomes active or key.
+    for mode in ('none', 'speed'):
+        journey = D / f'composer-journey-{mode}'
+        run('odin', 'build', P / 'journey', '-collection:emaki=odin', '-vet',
+            f'-o:{mode}', '-define:EMAKI_NATIVE_JOURNEY=true', f'-out:{journey}')
+        for kind in ('code', 'rich'):
+            scratch = D / f'journey-{mode}-{kind}'
+            scratch.mkdir()
+            run(journey, '--native-composer-journey', kind, scratch)
 
 
 if __name__ == '__main__':

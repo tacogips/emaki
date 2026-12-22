@@ -19,6 +19,8 @@ import "core:time"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import composer ".."
+import document "../../document"
+import ime "../../../vendor/gekko/ime"
 import native "../native"
 import gm "../../../vendor/gekko/gpu"
 import ui "../../../vendor/gekko/ui"
@@ -39,7 +41,8 @@ CHUNK_B :: "𠮷b"
 CAPTURE_RETRIES :: 5
 COMMAND_FLAG :: u64(1 << 20)
 
-Step :: enum u8 { Initial, Empty, Typed, Submitted, Streamed, Finished, Done, Failed }
+// The steps after Finished assert their end state in perform from the product itself.
+Step :: enum u8 { Initial, Empty, Typed, Submitted, Streamed, Finished, Newline, Modified, Marked, Committed, Discarded, Pointer, Scrolled, Done, Failed }
 
 Journey :: struct {
 	adapter:         native.Adapter, // must stay first: Gekko hands the adapter back as the user pointer
@@ -180,9 +183,109 @@ perform :: proc(j: ^Journey) -> bool {
 	case .Finished:
 		found, ok := native.finish_by_id(&j.adapter, j.stream_id)
 		return ok && found
+	case .Newline:
+		// Plain Return is a newline edit and never a submission.
+		count := composer.controller_history_count(c)
+		return win.send_synthetic_key(w, .Down, 0, "a") && win.send_synthetic_key(w, .Down, 36, "\r") &&
+			composer.controller_draft(c) == "a\n" && j.submitted_count == 1 && composer.controller_history_count(c) == count
+	case .Modified:
+		// Command Return submits exactly once and an empty draft submits nothing.
+		count := composer.controller_history_count(c)
+		if !win.send_synthetic_key(w, .Down, 36, "\r", COMMAND_FLAG) {return false}
+		if j.submitted_count != 2 || j.submitted_text != "a\n" || len(composer.controller_draft(c)) != 0 || composer.controller_history_count(c) != count + 1 {return false}
+		// Command Enter submits a non-empty draft once and then an empty draft submits nothing.
+		if !win.send_synthetic_key(w, .Down, 0, "b") || composer.controller_draft(c) != "b" {return false}
+		if !win.send_synthetic_key(w, .Down, 76, "\r", COMMAND_FLAG) {return false}
+		if j.submitted_count != 3 || j.submitted_text != "b" || len(composer.controller_draft(c)) != 0 || composer.controller_history_count(c) != count + 2 {return false}
+		return win.send_synthetic_key(w, .Down, 76, "\r", COMMAND_FLAG) && j.submitted_count == 3 && composer.controller_history_count(c) == count + 2
+	case .Marked:
+		// Marked text is only a preview. Command Return is deferred even with a draft and insertText commits it.
+		count := composer.controller_history_count(c)
+		if !win.send_synthetic_key(w, .Down, 0, "d") || composer.controller_draft(c) != "d" {return false}
+		if !ime_call_mark(j, "に") || !composer.controller_marked(c) || composer.controller_draft(c) != "d" || composer.controller_preview(c) != "dに" {return false}
+		if !win.send_synthetic_key(w, .Down, 36, "\r", COMMAND_FLAG) || j.submitted_count != 3 || !composer.controller_marked(c) || composer.controller_draft(c) != "d" || composer.controller_history_count(c) != count {return false}
+		if !ime_call_insert(j, "日") {return false}
+		return !composer.controller_marked(c) && composer.controller_draft(c) == "d日" && j.submitted_count == 3 && composer.controller_history_count(c) == count
+	case .Committed:
+		// unmarkText commits the current composition as it stands.
+		if !ime_call_mark(j, "ほ") || !composer.controller_marked(c) || composer.controller_draft(c) != "d日" {return false}
+		intrinsics.objc_send(nil, (^NS.Object)(j.adapter.native.view), "unmarkText")
+		return !composer.controller_marked(c) && composer.controller_draft(c) == "d日ほ"
+	case .Discarded:
+		// Escape and cancelOperation: both discard the composition and leave the draft.
+		if !ime_call_mark(j, "z") || !composer.controller_marked(c) || !win.send_synthetic_key(w, .Down, 53, "\x1b") {return false}
+		if composer.controller_marked(c) || composer.controller_draft(c) != "d日ほ" {return false}
+		if !ime_call_mark(j, "q") || !composer.controller_marked(c) {return false}
+		intrinsics.objc_send(nil, (^NS.Object)(j.adapter.native.view), "cancelOperation:", rawptr(nil))
+		return !composer.controller_marked(c) && composer.controller_draft(c) == "d日ほ" && j.submitted_count == 3
+	case .Pointer:
+		a := &j.adapter
+		draft := composer.controller_draft(c)
+		// A press over the history never grants focus. A press over the editor grants it and places the cursor.
+		composer.controller_set_focus(c, false)
+		if !win.send_synthetic_mouse(w, .Down, 100, 50) || composer.controller_focused(c) {return false}
+		editor_y := HISTORY_H + native.PANE_PAD + 2
+		if !win.send_synthetic_mouse(w, .Down, a.editor_x, editor_y) || !composer.controller_focused(c) {return false}
+		if intrinsics.objc_send(rawptr, a.native.window, "firstResponder") != rawptr(a.native.view) {return false}
+		if document.selection_from(composer.controller_selection(c)) != 0 || document.selection_to(composer.controller_selection(c)) != 0 {return false}
+		if !win.send_synthetic_mouse(w, .Down, 600, editor_y) {return false}
+		end := uint(len(draft))
+		if document.selection_from(composer.controller_selection(c)) != end || document.selection_to(composer.controller_selection(c)) != end {return false}
+		// Overflow the history so the next step can scroll it.
+		id, err, ok := native.start_stream(a)
+		if !ok || err != .None {return false}
+		for _ in 0 ..< 40 {
+			found, aerr, aok := native.append_by_id(a, id, "line\n")
+			if !aok || !found || aerr != .None {return false}
+		}
+		return true
+	case .Scrolled:
+		a := &j.adapter
+		layout := &a.history_layout
+		if native.history_content_height(layout) <= layout.history_height {return false}
+		limit := native.history_content_height(layout) - layout.history_height
+		at := [2]f64{100, 50}
+		sign := i32(60)
+		if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok {return false}
+		if layout.scroll_y == 0 {
+			sign = -sign
+			if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok {return false}
+		}
+		if layout.scroll_y <= 0 || a.editor_scroll_y != 0 {return false}
+		// The editor pane never moves the history, and the content fits its pane.
+		before := layout.scroll_y
+		at = {100, HISTORY_H + 40}
+		if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok || layout.scroll_y != before || a.editor_scroll_y != 0 {return false}
+		at = {100, 50}
+		if _, ok := win.send_synthetic_scroll(w, sign * 1000, 0, &at); !ok || layout.scroll_y != limit {return false}
+		if _, ok := win.send_synthetic_scroll(w, -sign * 1000, 0, &at); !ok || layout.scroll_y != 0 {return false}
+		return a.editor_scroll_y == 0
 	case .Done, .Failed:
 	}
 	return false
+}
+
+ns_string :: proc(s: string) -> ^NS.Object {
+	return (^NS.Object)(NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding))
+}
+
+// Call the installed text input protocol on the real view, as the system input context does.
+ime_call_mark :: proc(j: ^Journey, s: string) -> bool {
+	str := ns_string(s)
+	if str == nil {return false}
+	defer intrinsics.objc_send(nil, str, "release")
+	units := intrinsics.objc_send(NS.UInteger, str, "length")
+	intrinsics.objc_send(nil, (^NS.Object)(j.adapter.native.view), "setMarkedText:selectedRange:replacementRange:", str,
+		NS._NSRange{units, 0}, NS._NSRange{NS.UInteger(ime.NOT_FOUND), 0})
+	return true
+}
+
+ime_call_insert :: proc(j: ^Journey, s: string) -> bool {
+	str := ns_string(s)
+	if str == nil {return false}
+	defer intrinsics.objc_send(nil, str, "release")
+	intrinsics.objc_send(nil, (^NS.Object)(j.adapter.native.view), "insertText:replacementRange:", str, NS._NSRange{NS.UInteger(ime.NOT_FOUND), 0})
+	return true
 }
 
 // Runs after every committed or abandoned frame, on the main thread.
@@ -237,7 +340,7 @@ tick :: proc(j: ^Journey) {
 	if err := os.write_entire_file_from_string(fmt.tprintf("%s/%v.txt", j.scratch, j.step), record); err != nil {fail(j, "record export failed"); return}
 	j.retries = 0
 	j.acted = false
-	if j.step == .Finished {j.step = .Done; win.request_close(a.window); return}
+	if j.step == .Scrolled {j.step = .Done; win.request_close(a.window); return}
 	j.step = Step(int(j.step) + 1)
 	win.request_display(a.window)
 }
