@@ -370,6 +370,16 @@ surface_index_at_point :: proc(s: ^Surface, x, y: f64) -> (int, bool) {
 	return index_at_point(&s.layout, s.host, x, y)
 }
 
+// surface_selection_anchor returns the assigned selection anchor of the Host
+// in UTF-16 units. The drag flag is not consulted: Up clears it.
+surface_selection_anchor :: proc(s: ^Surface) -> (u64, bool) {
+	snap, ok := dh.snapshot(s.host)
+	if !ok {
+		return 0, false
+	}
+	return byte_to_units16(s.host, snap.selection.anchor), true
+}
+
 // surface_pointer routes window-space pointer phases through the prepared
 // plan into the Host selection. Down focuses and anchors, Drag extends,
 // Up applies once more and releases the anchor.
@@ -399,8 +409,9 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 			from_u := byte_to_units16(s.host, slot.marker_from)
 			to_u := byte_to_units16(s.host, slot.marker_to)
 			r: dh.Result
-			if shift && s.has_anchor {
-				anchor_u := u64(s.drag_anchor)
+			if anchor_u, extend := surface_selection_anchor(s); shift && extend {
+				s.drag_anchor = int(anchor_u)
+				s.has_anchor = true
 				far_u := to_u if anchor_u <= from_u else from_u
 				lo, hi := min(anchor_u, far_u), max(anchor_u, far_u)
 				r = dh.set_selection16(s.host, {location = lo, length = hi - lo}, anchor_u > far_u)
@@ -424,7 +435,10 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 	switch phase {
 	case .Down:
 		dh.dispatch(s.host, dh.Focus(true))
-		if shift && s.has_anchor {
+		if anchor_u, extend := surface_selection_anchor(s); shift && extend {
+			// The engine selection anchor is authoritative, so a Shift press
+			// extends after a release, keyboard selection, wrap or scroll.
+			s.drag_anchor = int(anchor_u)
 			lo, hi := min(s.drag_anchor, idx), max(s.drag_anchor, idx)
 			s.has_anchor = true
 			r := dh.set_selection16(s.host, {location = u64(lo), length = u64(hi - lo)}, idx < s.drag_anchor)

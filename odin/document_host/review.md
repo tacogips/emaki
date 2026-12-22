@@ -57,3 +57,21 @@
 ## Final verdict
 
 **APPROVED** — All four prior blocking findings, the `83cc014` shared row-window boundary refactor, and the disclosed `odin/document_view/snapshot.odin` accessor are verified against `odin/document_host/design.md`, `odin/document_host/proofs/Verified.lean`, and the fresh 155-command `.raven/document-host-workflow.log` (`status: "complete"`, exit `0`). No blocking defects remain.
+
+## Wrapped row viewer mapping for interaction.rs
+
+This section maps a new test and records no verdict. `tests/document_viewer/wrapped_anchor_test.odin` runs the real unattended viewer on a 40 paragraph Japanese and astral document that wraps each paragraph into several rows. It finds the first two wrap starts by clicking down the left edge, then checks each `selectedRange` and copy against a UTF-16 slice cut from the fixed text.
+
+| Rust outcome (`interaction.rs`) | Odin check |
+|---|---|
+| `mouse_down` anchors on the wrapped row | click at the row start reads the wrap start location |
+| `mouse_move` drag, within and across wraps | row drag stays inside the row and a cross-row drag starts at 0 and reaches the next wrap |
+| Shift-click extends from `engine.selection().anchor` (`mouse_down`, lines 74 to 83) | `surface_pointer` in `odin/document_host/native/surface.odin` now reads the anchor from the assigned Host selection snapshot, converted to UTF-16 units, not from the drag flag that Up clears. The test runs Down-Up on the first wrapped row, then Shift Down-Up on the second and expects the first row start as the range start and a range reaching the second wrap. It also runs a reversed Shift-click above the anchor (range ends at the anchor), a Shift-click after a keyboard Shift-Right selection (anchor kept) and a Drag phase after release that leaves the selection unchanged. Media slot Shift-clicks use the same anchor source. Copy compares each range to a UTF-16 slice |
+| Shift-Right takes one scalar | copy equals the scalar at the wrapped start, one or two UTF-16 units |
+| Command-J hop and label keys | the jump lands within 24 units of the wrapped caret |
+| read-only edit attempts | insertText, setMarkedText, unmarkText, Delete and Return keep the range, leave no marked text and Select All copies the whole document |
+| `scroll` | a scrolled top row reads a later range and scrolling back restores location 0 |
+
+Two further tests in the same file use a real `native.Surface` without a window or GPU and a local copy sink. `surface_shift_click_extends_from_assigned_anchor_and_rejects_stale_layout` uses three fixed rows and runs Down-Up then Shift Down-Up (forward, reversed, after a keyboard Shift-Right), a Drag after Up that leaves the selection unchanged, and `invalidate_rows` between a completed click and the Shift press: the press returns `Needs_Layout`, keeps the selection and does not take focus, and after `surface_prepare_published` the same Shift press extends from the original anchor. `surface_shift_click_on_media_markers_uses_assigned_anchor` covers text then Shift on a marker slot (forward), marker then Shift on the first marker (reversed), marker then Shift on text, and a Drag after release, comparing selection and copied text with the fixed marker range.
+
+Scrolling between a click and a Shift-click on the real Surface is not exercised here and stays unchecked. The tests were written without a run. The verification gate owns its result. Hop target choice on a wrapped row is bounded, not matched to an exact word.
