@@ -116,6 +116,10 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 	if p == nil || w == nil || !w.ready {
 		return .Invalid_Data
 	}
+	// Checked before staging so an exhausted owner changes nothing.
+	if p.revision == max(u64) {
+		return .Overflow
+	}
 	if err := validate(data, options); err != .None {
 		return err
 	}
@@ -131,6 +135,8 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 	}
 	old, old_allocator, was_live := p.data, p.allocator, p.live
 	p.data, p.allocator, p.live = stage, a, true
+	p.revision += 1
+	p.invalidated = false
 	if was_live {
 		plan_data_destroy(&old, old_allocator)
 	}
@@ -281,14 +287,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 
 	line_from: uint
 	for {
-		line_to := uint(len(stage.text))
-		next_from := line_to
-		more := false
-		if found := strings.index_byte(stage.text[line_from:], '\n'); found >= 0 {
-			line_to = line_from + uint(found)
-			next_from = line_to + 1
-			more = true
-		}
+		line_to, more := next_line(stage.text, line_from)
 		builder.line_from = line_from
 		if err := layout_line(&builder, R{line_from, line_to}); err != .None {
 			return err
@@ -297,7 +296,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		if !more {
 			break
 		}
-		line_from = next_from
+		line_from = line_to + 1
 	}
 
 	if err := finalize(stage, &builder, inputs); err != .None {

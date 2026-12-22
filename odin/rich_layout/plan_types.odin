@@ -136,6 +136,9 @@ Plan :: struct {
 	allocator: A,
 	data:      Plan_Data,
 	live:      bool,
+	// Publication stamp of this owner and its revocation. See surface.odin.
+	revision:    u64,
+	invalidated: bool,
 }
 
 // Workspace holds reusable scratch capacity only. Each build starts logically

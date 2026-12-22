@@ -185,8 +185,124 @@ main :: proc() {
 	for body in ([]string{"ab","a\tb","a日b","a😀b","e\u0301\t字"}) {
 		span_cases(&s,body)
 	}
+	surface_cases(&s)
 	assert(len(s.data) == 0)
-	fmt.println("Matched 1024 Rust rich rows including markers, tab boundaries, wrapping, caret and IME geometry")
+	fmt.println("Matched 1024 Rust rich rows including markers, tab boundaries, wrapping, caret and IME geometry and 256 surface publication traces")
+}
+
+take_rect :: proc(s: ^v.Stream) -> l.IRect {
+	out: l.IRect
+	out.x = i32(num(s))
+	out.y = i32(num(s))
+	out.w = i32(num(s))
+	out.h = i32(num(s))
+	return out
+}
+
+frame_check :: proc(s: ^v.Stream, p: ^l.Plan, live: l.Inputs) {
+	out, present, err := l.plan_frame(p, live, context.temp_allocator)
+	assert(err == .None)
+	check(s, present)
+	if !present {return}
+	check(s, out.revision)
+	check(s, len(out.targets))
+	for target in out.targets {
+		box := l.to_hit_box(target.rect)
+		for x in box {check(s, x)}
+		check(s, int(target.kind == .Block))
+		check(s, target.id)
+		check(s, target.bytes.from)
+		check(s, target.bytes.to)
+	}
+}
+
+// Publication, stamps and revocation come from the production build. The
+// geometry is then replaced by the shared synthetic rows so that no font
+// measurement takes part in the comparison.
+publish :: proc(s: ^v.Stream, p: ^l.Plan, w: ^l.Workspace, body: string, viewport: l.IRect, rows: []l.Visual_Row, media: []l.Media) -> u64 {
+	options := l.Options{
+		inputs = {viewport = viewport, wrap_width = 160},
+		font = {size = 16, weight = 400, line_height = 20},
+	}
+	assert(l.build(p, w, {text = body}, options) == .None)
+	p.data.view.visible = rows
+	p.data.view.media = media
+	stamp, current := l.current_revision(p, p.data.view.inputs)
+	assert(current)
+	check(s, stamp)
+	return stamp
+}
+
+surface_case :: proc(s: ^v.Stream, w: ^l.Workspace) {
+	a := context.temp_allocator
+	defer free_all(a)
+	body := text(s)
+	viewport := take_rect(s)
+	raw := make([]l.Visual_Row, num(s), a)
+	for &row in raw {
+		row.line = num(s)
+		row.rect = take_rect(s)
+		row.runs = make([]l.Geom_Run, num(s), a)
+		for &run in row.runs {
+			run.bytes.from = num(s)
+			run.bytes.to = num(s)
+			run.rect = take_rect(s)
+			run.composing = num(s) != 0
+		}
+	}
+	media := make([]l.Media, num(s), a)
+	for &item in media {
+		item.id = v.take(s)
+		item.rect = take_rect(s)
+	}
+	drift := num(s)
+	rows, err := l.clip_rows(raw, viewport, a)
+	assert(err == .None)
+
+	p: l.Plan
+	defer l.plan_destroy(&p)
+	frame_check(s, &p, {})
+	first := publish(s, &p, w, body, viewport, rows, media)
+	live := p.data.view.inputs
+	frame_check(s, &p, live)
+	changed := live
+	switch drift {
+	case 0:
+		changed.doc_version += 1
+	case 1:
+		changed.scroll_y += 1
+	case 2:
+		changed.viewport.w += 1
+	case 3:
+		changed.wrap_width += 1
+	case 4:
+		changed.fold_version += 1
+	case 5:
+		changed.font_key += 1
+	case:
+		changed.marked = {true, {0, 1}}
+	}
+	check(s, l.is_revision_current(&p, first, changed))
+	frame_check(s, &p, changed)
+	second := publish(s, &p, w, body, viewport, rows, media)
+	check(s, l.is_revision_current(&p, first, live))
+	check(s, l.is_revision_current(&p, second, live))
+	l.invalidate(&p)
+	l.invalidate(&p)
+	check(s, l.is_revision_current(&p, second, live))
+	frame_check(s, &p, live)
+	publish(s, &p, w, body, viewport, rows, media)
+	frame_check(s, &p, live)
+}
+
+surface_cases :: proc(s: ^v.Stream) {
+	w: l.Workspace
+	assert(l.workspace_init(&w, context.allocator) == .None)
+	defer l.workspace_destroy(&w)
+	for i in 0 ..< 256 {
+		s.index = i
+		surface_case(s, &w)
+	}
 }
 
 span_cases :: proc(s: ^v.Stream, body: string) {

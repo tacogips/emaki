@@ -30,9 +30,9 @@ inputs_equal :: proc(lhs, rhs: Inputs) -> bool {
 }
 
 // is_current reports whether the plan was built for exactly these live inputs.
-// An absent plan always misses.
+// An absent or invalidated plan always misses.
 is_current :: proc(p: ^Plan, live: Inputs) -> bool {
-	if p == nil || !p.live {
+	if p == nil || !p.live || p.invalidated {
 		return false
 	}
 	return inputs_equal(p.data.view.inputs, live)

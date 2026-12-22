@@ -150,6 +150,7 @@ fn main() {
     for text in ["ab", "a\tb", "a日b", "a😀b", "e\u{301}\t字"] {
         out.text_span_cases(text);
     }
+    out.surface_cases();
     std::io::stdout().write_all(&out.0).unwrap();
 }
 
@@ -173,4 +174,119 @@ impl Out {
             }
         }
     }
+}
+
+// Publication traces through the original frame, is_current and invalidate.
+impl Out {
+    fn frame(&mut self, frame: Option<layout::LassoFrame>) {
+        self.n(frame.is_some() as usize);
+        let Some(frame) = frame else { return };
+        self.n(frame.revision as usize);
+        self.n(frame.targets.len());
+        for target in frame.targets {
+            let b = target.hit_box;
+            for v in [b.x0, b.y0, b.x1, b.y1] { self.n(v as usize); }
+            match target.kind {
+                layout::TargetKind::TextSpan { block_id, from, to } => {
+                    for v in [0, block_id as usize, from, to] { self.n(v); }
+                }
+                layout::TargetKind::MediaElement { id } => {
+                    for v in [1, id as usize, 0, 0] { self.n(v); }
+                }
+            }
+        }
+    }
+
+    fn surface_cases(&mut self) {
+        let mut state = 91u32;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((state >> 8) as usize) % n
+        };
+        let pieces = ["ab", "猫😀", "", "。 x", "e\u{301}"];
+        for i in 0..256 {
+            let text = (0..1 + next(4)).map(|_| pieces[next(pieces.len())])
+                .collect::<Vec<_>>().join("\n");
+            let mut starts = vec![0];
+            starts.extend(text.match_indices('\n').map(|(p, _)| p + 1));
+            self.text(&text);
+            let viewport = IRect { x: next(40) as i32 - 10, y: next(20) as i32 - 5,
+                                   w: next(200) as i32, h: next(100) as i32 };
+            self.rect(viewport);
+            let mut rows = Vec::new();
+            let count = next(4);
+            self.n(count);
+            for _ in 0..count {
+                let line = next(starts.len());
+                let rect = boxed(&mut next);
+                let run_count = next(4);
+                self.n(line);
+                self.rect(rect);
+                self.n(run_count);
+                let mut runs = Vec::new();
+                for _ in 0..run_count {
+                    let from = next(text.len() + 4);
+                    let to = from + next(6);
+                    let rect = boxed(&mut next);
+                    let composing = next(4) == 0;
+                    self.range(from..to);
+                    self.rect(rect);
+                    self.n(composing as usize);
+                    runs.push(layout::GeomRun { byte_range: from..to, rect, composing });
+                }
+                rows.push(layout::VisualRow { line, wrap_index: 0, byte_range: 0..0, rect, runs });
+            }
+            let mut media = Vec::new();
+            let count = next(3);
+            self.n(count);
+            for _ in 0..count {
+                let id = next(1000);
+                let rect = boxed(&mut next);
+                self.n(id);
+                self.rect(rect);
+                media.push((id as u64, rect));
+            }
+            let drift = i % 7;
+            self.n(drift);
+
+            let inputs = layout::LayoutInputs { doc_version: 0, scroll_y: 0, viewport,
+                wrap_width: 160, fold_version: 0, font_key: 0, ime_marked_range: None };
+            let mut changed = inputs.clone();
+            match drift {
+                0 => changed.doc_version += 1,
+                1 => changed.scroll_y += 1,
+                2 => changed.viewport.w += 1,
+                3 => changed.wrap_width += 1,
+                4 => changed.fold_version += 1,
+                5 => changed.font_key += 1,
+                _ => changed.ime_marked_range = Some(0..1),
+            }
+            let rows = layout::clip_rows(rows, viewport);
+            let block_of = |line: usize| (line as u64, starts[line]);
+            let mut surface = layout::SurfaceState::default();
+            self.frame(surface.frame(&inputs, &block_of));
+            let first = surface.publish(inputs.clone(), 0, rows.clone(), media.clone());
+            self.n(first as usize);
+            self.frame(surface.frame(&inputs, &block_of));
+            self.n(surface.is_current(first, &changed) as usize);
+            self.frame(surface.frame(&changed, &block_of));
+            let second = surface.publish(inputs.clone(), 0, rows.clone(), media.clone());
+            self.n(second as usize);
+            self.n(surface.is_current(first, &inputs) as usize);
+            self.n(surface.is_current(second, &inputs) as usize);
+            surface.invalidate();
+            surface.invalidate();
+            self.n(surface.is_current(second, &inputs) as usize);
+            self.frame(surface.frame(&inputs, &block_of));
+            let third = surface.publish(inputs.clone(), 0, rows, media);
+            self.n(third as usize);
+            self.frame(surface.frame(&inputs, &block_of));
+        }
+    }
+}
+
+// A random box, sometimes at the signed limit so hit boxes saturate.
+fn boxed(next: &mut impl FnMut(usize) -> usize) -> IRect {
+    let x = if next(8) == 0 { i32::MAX - next(5) as i32 } else { next(200) as i32 - 50 };
+    IRect { x, y: next(120) as i32 - 30, w: next(100) as i32, h: next(30) as i32 }
 }

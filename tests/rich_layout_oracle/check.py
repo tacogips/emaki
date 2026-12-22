@@ -17,14 +17,21 @@ def item(src, name):
 
 def generate(work):
     layout = original("layout")
-    # Keep the original snapshot publisher and IME queries. Omit unrelated
-    # hit-target conversion and the window-owned native font cache.
-    pure = ("use std::ops::Range;\n"
-            + layout[layout.index("#[derive"):layout.index("    pub fn to_hit_box")]
-            + "}\n" + layout[layout.index("#[derive",layout.index("    pub fn to_hit_box")):layout.index("pub fn snapshot_to_targets")]
-            + layout[layout.index("#[derive(Debug, Default)]"):layout.index("    /// Takes ownership")]
-            + layout[layout.index("    pub fn publish("):layout.index("    pub fn frame(")]
-            + layout[layout.index("    pub fn is_current("):])
+    # Keep the original hit boxes, targets, surface publication, frame and IME
+    # queries. Core lasso types become data-only shims and the window-owned
+    # native font cache is omitted.
+    shims = """
+pub struct HitBox { pub x0: i32, pub y0: i32, pub x1: i32, pub y1: i32 }
+pub enum TargetKind {
+    TextSpan { block_id: u64, from: usize, to: usize },
+    MediaElement { id: u64 },
+}
+pub struct LassoTarget { pub hit_box: HitBox, pub kind: TargetKind }
+pub struct LassoFrame { pub revision: u64, pub targets: Vec<LassoTarget> }
+"""
+    pure = ("use std::ops::Range;\n" + shims
+            + layout[layout.index("#[derive"):layout.index("    /// Takes ownership")]
+            + layout[layout.index("    pub fn publish("):])
     (work/"layout.rs").write_text(pure.replace("    text_cache: TextShapeCache,", ""))
     tabs = original("text_rows")
     (work/"text_rows.rs").write_text("use std::ops::Range;\n"

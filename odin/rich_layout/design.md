@@ -187,9 +187,9 @@ character_index_window :: proc(p: ^Plan, live: Inputs, point, origin: Point) -> 
   and builds into other Plans cannot affect it. Never read caller text
   after return. The caller may pass prior view data during replacement.
 * Reuse scratch capacity only. Each build starts logically empty. No
-  semantic cache, publication protocol, controller/heightmap write,
-  painting, GPU setup, event handling or window creation. SurfaceState
-  publication/invalidation belongs to the host. A new stateful cache would
+  semantic cache, controller/heightmap write, painting, GPU setup, event
+  handling or window creation. [Surface publication](frame-design.md) adds a
+  revision and invalidation flag to Plan. A new stateful cache would
   require a separately reviewed Quint init and transitions, Raven safety
   check and real Odin replay of all operations and observables including
   failure, invalidation, stale installs and eviction before acceptance.

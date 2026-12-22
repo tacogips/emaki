@@ -772,4 +772,66 @@ theorem isect_idem_w (x1 w1 x2 w2 : Nat) :
   unfold isectW isectX
   omega
 
+/-! ## Surface publication (frame-design.md)
+
+`build_with`, `invalidate` and `is_revision_current`: a counter bounded by
+`m` (`max(u64)` in Odin) and a validity flag. Arithmetic and freshness
+decisions only, under the assumption that staging succeeds. Input equality,
+storage and borrows are covered by the Odin tests. -/
+
+/-- The checked successor of a stamp. -/
+def successor (m n : Nat) : Option Nat := if n < m then some (n + 1) else none
+
+/-- A successor is strictly later and never passes the limit. -/
+theorem successor_strict (m n k : Nat) (h : successor m n = some k) : n < k ∧ k ≤ m := by
+  unfold successor at h
+  split at h
+  · simp only [Option.some.injEq] at h
+    omega
+  · simp at h
+
+structure Surface where
+  stamp : Nat
+  valid : Bool
+
+def publish (m : Nat) (s : Surface) : Surface :=
+  match successor m s.stamp with
+  | some k => ⟨k, true⟩
+  | none => s
+
+def revoke (s : Surface) : Surface := ⟨s.stamp, false⟩
+
+def fresh (s : Surface) (r : Nat) : Prop := s.valid = true ∧ r = s.stamp
+
+theorem publish_advances (m : Nat) (s : Surface) (h : s.stamp < m) :
+    publish m s = ⟨s.stamp + 1, true⟩ := by
+  have hz : successor m s.stamp = some (s.stamp + 1) := by
+    unfold successor
+    rw [ite_eq_left h]
+  unfold publish
+  rw [hz]
+
+/-- An exhausted owner keeps its stamp and validity, revoked or not. -/
+theorem publish_exhausted (m : Nat) (s : Surface) (h : m ≤ s.stamp) : publish m s = s := by
+  have hz : successor m s.stamp = none := by
+    unfold successor
+    rw [ite_eq_right (show ¬ s.stamp < m by omega)]
+  unfold publish
+  rw [hz]
+
+/-- After a successful publication no earlier stamp is current. -/
+theorem earlier_excluded (m : Nat) (s : Surface) (r : Nat) (h : s.stamp < m)
+    (hr : r ≤ s.stamp) : ¬ fresh (publish m s) r := by
+  rw [publish_advances m s h]
+  intro hf
+  have he : r = s.stamp + 1 := hf.2
+  omega
+
+/-- Revocation removes every stamp and does not reset the counter. -/
+theorem revoked_never_fresh (s : Surface) (r : Nat) : ¬ fresh (revoke s) r := by
+  intro hf
+  exact Bool.false_ne_true hf.1
+
+theorem revoke_keeps_stamp (s : Surface) : (revoke s).stamp = s.stamp := rfl
+
 end Emaki.RichLayoutOdin
