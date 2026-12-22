@@ -50,6 +50,9 @@ TESTS_PER_FILE = {
     "core_test.odin": 12,
     "process_test.odin": 21,
     "cache_test.odin": 6,
+    "cache_flight_test.odin": 6,
+    "png_format_test.odin": 4,
+    "multiline_test.odin": 2,
     "support_test.odin": 0,
     "migration_test.odin": 3,
 }
@@ -58,6 +61,7 @@ REQUIRED_FILES = [
     "budget.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
     "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
     "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
+    "cache_flight_test.odin", "png_format_test.odin", "multiline_test.odin",
     "migration_test.odin", "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
     "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
 ]

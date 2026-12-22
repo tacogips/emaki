@@ -6,6 +6,8 @@ package typeset
 // zlib framing, deflate stream, Adler-32, row filters and the terminal IEND
 // all check out and nothing follows IEND. The decode output size is fixed by
 // the header, so a stream that is shorter or longer than the image is invalid.
+// Non-interlaced gray, RGB and their alpha forms at 8 or 16 bits and indexed
+// color at 1, 2, 4 or 8 bits are accepted, with PLTE and tRNS checked.
 
 import "base:runtime"
 
@@ -21,13 +23,20 @@ Png_Error :: enum {
 	Bad_Checksum,
 	Bad_Filter,
 	Trailing,
+	Bad_Palette, // an indexed pixel names no PLTE entry
 	Limit,
 	Oom,
 }
 
 Png_Info :: struct {
 	width, height: u32,
-	channels:      int,
+	channels:      int, // samples per pixel
+	depth:         u8, // bits per sample
+	ctype:         u8,
+	colors:        int, // PLTE entries, zero without one
+	palette:       [256][4]u8, // RGBA with tRNS alpha applied
+	keyed:         bool, // gray or RGB tRNS names one transparent color
+	key:           [3]u16,
 }
 
 @(private = "file")
@@ -370,8 +379,7 @@ paeth :: proc "contextless" (a, b, c: int) -> int {
 // Reverses the row filters in place. raw holds h rows of one filter byte
 // followed by stride sample bytes.
 @(private = "file")
-unfilter :: proc "contextless" (raw: []u8, w, h, channels: int) -> bool {
-	stride := w * channels
+unfilter :: proc "contextless" (raw: []u8, stride, h, bpp: int) -> bool {
 	row_len := stride + 1
 	for y in 0 ..< h {
 		base := y * row_len
@@ -384,8 +392,8 @@ unfilter :: proc "contextless" (raw: []u8, w, h, channels: int) -> bool {
 		switch ft {
 		case 0:
 		case 1:
-			for x in channels ..< stride {
-				cur[x] += cur[x - channels]
+			for x in bpp ..< stride {
+				cur[x] += cur[x - bpp]
 			}
 		case 2:
 			if y > 0 {
@@ -396,8 +404,8 @@ unfilter :: proc "contextless" (raw: []u8, w, h, channels: int) -> bool {
 		case 3:
 			for x in 0 ..< stride {
 				left, up := 0, 0
-				if x >= channels {
-					left = int(cur[x - channels])
+				if x >= bpp {
+					left = int(cur[x - bpp])
 				}
 				if y > 0 {
 					up = int(prior[x])
@@ -407,13 +415,13 @@ unfilter :: proc "contextless" (raw: []u8, w, h, channels: int) -> bool {
 		case 4:
 			for x in 0 ..< stride {
 				left, up, ul := 0, 0, 0
-				if x >= channels {
-					left = int(cur[x - channels])
+				if x >= bpp {
+					left = int(cur[x - bpp])
 				}
 				if y > 0 {
 					up = int(prior[x])
-					if x >= channels {
-						ul = int(prior[x - channels])
+					if x >= bpp {
+						ul = int(prior[x - bpp])
 					}
 				}
 				cur[x] += u8(paeth(left, up, ul))
@@ -423,6 +431,26 @@ unfilter :: proc "contextless" (raw: []u8, w, h, channels: int) -> bool {
 		}
 	}
 	return true
+}
+
+// Sample i of one unfiltered row. Samples below 8 bits are packed from the
+// high bit down and 16 bit samples are big endian.
+@(private = "file")
+sample :: proc "contextless" (row: []u8, i: int, depth: u8) -> u16 {
+	switch depth {
+	case 16:
+		return u16(row[2 * i]) << 8 | u16(row[2 * i + 1])
+	case 8:
+		return u16(row[i])
+	}
+	bit := i * int(depth)
+	return u16(row[bit / 8] >> (8 - depth - u8(bit % 8))) & ((u16(1) << depth) - 1)
+}
+
+// Bytes of one row without its filter byte.
+@(private = "file")
+row_stride :: proc "contextless" (info: Png_Info) -> int {
+	return (int(info.width) * info.channels * int(info.depth) + 7) / 8
 }
 
 // Validates and decodes one PNG. On success raw holds the unfiltered scanlines
@@ -440,6 +468,7 @@ png_decode :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, raw: []
 	table := crc_table()
 	pos := len(SIGNATURE)
 	seen_ihdr, seen_idat, idat_done, seen_iend := false, false, false, false
+	seen_trns := false
 	idat_len := 0
 	// First pass: structure, CRCs and the IDAT size.
 	for pos < len(data) && !seen_iend {
@@ -474,11 +503,19 @@ png_decode :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, raw: []
 			if !dims_ok(u64(info.width), u64(info.height)) {
 				return {}, nil, .Limit
 			}
-			if depth != 8 || comp != 0 || filt != 0 || lace != 0 {
+			if comp != 0 || filt != 0 || lace != 0 {
 				return {}, nil, .Unsupported
 			}
+			depth_ok := depth == 8 || depth == 16
+			if ctype == 3 {
+				depth_ok = depth == 1 || depth == 2 || depth == 4 || depth == 8
+			}
+			if !depth_ok {
+				return {}, nil, .Unsupported
+			}
+			info.depth, info.ctype = depth, ctype
 			switch ctype {
-			case 0:
+			case 0, 3:
 				info.channels = 1
 			case 2:
 				info.channels = 3
@@ -490,22 +527,51 @@ png_decode :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, raw: []
 				return {}, nil, .Unsupported
 			}
 		case "IDAT":
-			if !seen_ihdr || idat_done {
+			if !seen_ihdr || idat_done || (info.ctype == 3 && info.colors == 0) {
 				return {}, nil, .Bad_Chunk
 			}
 			seen_idat = true
 			idat_len += length
+		case "PLTE":
+			if !seen_ihdr || seen_idat || seen_trns || info.colors != 0 || info.ctype == 0 || info.ctype == 4 {
+				return {}, nil, .Bad_Chunk
+			}
+			if length == 0 || length % 3 != 0 || length > 3 * len(info.palette) {
+				return {}, nil, .Bad_Chunk
+			}
+			if info.ctype == 3 && length / 3 > int(1) << info.depth {
+				return {}, nil, .Bad_Chunk
+			}
+			info.colors = length / 3
+			for i in 0 ..< info.colors {
+				info.palette[i] = {body[3 * i], body[3 * i + 1], body[3 * i + 2], 255}
+			}
+		case "tRNS":
+			if !seen_ihdr || seen_idat || seen_trns {
+				return {}, nil, .Bad_Chunk
+			}
+			seen_trns = true
+			switch {
+			case info.ctype == 3 && info.colors > 0 && length <= info.colors:
+				for i in 0 ..< length {
+					info.palette[i][3] = body[i]
+				}
+			case (info.ctype == 0 && length == 2) || (info.ctype == 2 && length == 6):
+				info.keyed = true
+				for i in 0 ..< length / 2 {
+					info.key[i] = u16(body[2 * i]) << 8 | u16(body[2 * i + 1])
+				}
+			case:
+				return {}, nil, .Bad_Chunk
+			}
 		case "IEND":
 			if !seen_ihdr || !seen_idat || length != 0 {
 				return {}, nil, .Bad_Chunk
 			}
 			seen_iend = true
 		case:
-			if !seen_ihdr || typ[0] & 0x20 == 0 && name != "PLTE" {
+			if !seen_ihdr || typ[0] & 0x20 == 0 {
 				return {}, nil, .Bad_Chunk // unknown critical chunk or one before the header
-			}
-			if name == "PLTE" && (seen_idat || length % 3 != 0 || length == 0) {
-				return {}, nil, .Bad_Chunk
 			}
 			if seen_idat {
 				idat_done = true
@@ -522,9 +588,21 @@ png_decode :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, raw: []
 	if pos != len(data) {
 		return {}, nil, .Trailing
 	}
-	size, sok := raw_size(u64(info.width), u64(info.height), u64(info.channels))
-	if !sok {
-		return {}, nil, .Limit
+	stride := row_stride(info)
+	size: u64
+	if info.depth == 8 {
+		sok: bool
+		size, sok = raw_size(u64(info.width), u64(info.height), u64(info.channels))
+		if !sok {
+			return {}, nil, .Limit
+		}
+	} else {
+		// dims_ok already bounds both factors, so the product cannot wrap
+		body := u64(stride) * u64(info.height)
+		if body > MAX_DECODE_RGBA || u64(info.height) > MAX_FILTER_BYTES {
+			return {}, nil, .Limit
+		}
+		size = body + u64(info.height)
 	}
 	// Second pass: gather the IDAT payloads into one stream.
 	stream, serr := make([]u8, idat_len, a)
@@ -550,9 +628,21 @@ png_decode :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, raw: []
 		delete(buf, a)
 		return {}, nil, e
 	}
-	if !unfilter(buf, int(info.width), int(info.height), info.channels) {
+	bpp := max(1, info.channels * int(info.depth) / 8)
+	if !unfilter(buf, stride, int(info.height), bpp) {
 		delete(buf, a)
 		return {}, nil, .Bad_Filter
+	}
+	if info.ctype == 3 {
+		for y in 0 ..< int(info.height) {
+			row := buf[y * (stride + 1) + 1:]
+			for x in 0 ..< int(info.width) {
+				if int(sample(row, x, info.depth)) >= info.colors {
+					delete(buf, a)
+					return {}, nil, .Bad_Palette
+				}
+			}
+		}
 	}
 	return info, buf, .None
 }
@@ -567,7 +657,8 @@ png_validate :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, err: 
 	return i, .None
 }
 
-// Decodes to tightly packed RGBA8 for consumers and tests. The result is owned
+// Decodes to tightly packed RGBA8 for consumers and tests. A 16 bit sample
+// keeps its high byte and a tRNS key compares the full sample. The result is owned
 // by the caller and released with delete(rgba, a).
 png_rgba :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, rgba: []u8, err: Png_Error) {
 	i, raw, e := png_decode(data, a)
@@ -580,18 +671,32 @@ png_rgba :: proc(data: []u8, a: runtime.Allocator) -> (info: Png_Info, rgba: []u
 	if merr != nil {
 		return {}, nil, .Oom
 	}
+	stride := row_stride(i)
+	shift := u16(8) if i.depth == 16 else u16(0)
 	for y in 0 ..< h {
-		row := raw[y * (w * ch + 1) + 1:]
+		row := raw[y * (stride + 1) + 1:]
 		for x in 0 ..< w {
-			px := row[x * ch:x * ch + ch]
 			o := out[(y * w + x) * 4:]
+			if i.ctype == 3 {
+				c := i.palette[sample(row, x, i.depth)]
+				o[0], o[1], o[2], o[3] = c[0], c[1], c[2], c[3]
+				continue
+			}
+			v: [4]u16
+			px: [4]u8
+			for k in 0 ..< ch {
+				v[k] = sample(row, x * ch + k, i.depth)
+				px[k] = u8(v[k] >> shift)
+			}
 			switch ch {
 			case 1:
-				o[0], o[1], o[2], o[3] = px[0], px[0], px[0], 255
+				o[0], o[1], o[2] = px[0], px[0], px[0]
+				o[3] = 0 if i.keyed && v[0] == i.key[0] else 255
 			case 2:
 				o[0], o[1], o[2], o[3] = px[0], px[0], px[0], px[1]
 			case 3:
-				o[0], o[1], o[2], o[3] = px[0], px[1], px[2], 255
+				o[0], o[1], o[2] = px[0], px[1], px[2]
+				o[3] = 0 if i.keyed && v[0] == i.key[0] && v[1] == i.key[1] && v[2] == i.key[2] else 255
 			case:
 				o[0], o[1], o[2], o[3] = px[0], px[1], px[2], px[3]
 			}

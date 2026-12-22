@@ -4,7 +4,7 @@ package typeset
 // The typed Typst grammar. A line oriented parser with a forward only cursor
 // admits headings, paragraphs with strong and emphasized spans and inline math,
 // display math lines, explicit page breaks and the six drawing calls with
-// literal labels. Every accepted construct is re-emitted from a fixed
+// literal labels. A drawing call's argument list may span lines. Every accepted construct is re-emitted from a fixed
 // template. Anything else is rejected before a process exists.
 
 Unit :: enum u8 {
@@ -281,9 +281,55 @@ Args :: struct {
 	npts:      int,
 }
 
+// Whitespace inside a shape argument list, which may continue over lines. A
+// carriage return counts only as part of a line break.
+arg_ws :: proc "contextless" (c: ^Cur) {
+	for c.i < len(c.s) {
+		switch c.s[c.i] {
+		case ' ', '\t', '\n':
+			c.i += 1
+		case '\r':
+			if c.i + 1 >= len(c.s) || c.s[c.i + 1] != '\n' {
+				return
+			}
+			c.i += 1
+		case:
+			return
+		}
+	}
+}
+
+// The source of the shape call on the line at start. When its argument list
+// closes on a later line the statement runs to the end of that line. An
+// unclosed list stays a single line, which parse_args then rejects. next is the
+// position of the following line.
+shape_statement :: proc "contextless" (src: string, start, eol: int) -> (stmt: string, next: int) {
+	depth := 0
+	scan: for i in start ..< len(src) {
+		switch src[i] {
+		case '(':
+			depth += 1
+		case ')':
+			depth -= 1
+			if depth <= 0 {
+				end := i
+				for end < len(src) && src[end] != '\n' {
+					end += 1
+				}
+				return trim_hws(src[start:end]), end + 1
+			}
+		case '\n':
+			if depth == 0 {
+				break scan
+			}
+		}
+	}
+	return trim_hws(src[start:eol]), eol + 1
+}
+
 parse_args :: proc(e: ^Emitter, c: ^Cur, kind: Shape_Kind, a: ^Args) -> bool {
 	for {
-		cur_ws(c)
+		arg_ws(c)
 		ch := cur_peek(c)
 		if ch == ')' {
 			c.i += 1
@@ -297,16 +343,16 @@ parse_args :: proc(e: ^Emitter, c: ^Cur, kind: Shape_Kind, a: ^Args) -> bool {
 				return reject(e)
 			}
 			c.i += 1
-			cur_ws(c)
+			arg_ws(c)
 			x := parse_num(e, c, true) or_return
-			cur_ws(c)
+			arg_ws(c)
 			if cur_peek(c) != ',' {
 				return reject(e)
 			}
 			c.i += 1
-			cur_ws(c)
+			arg_ws(c)
 			y := parse_num(e, c, true) or_return
-			cur_ws(c)
+			arg_ws(c)
 			if cur_peek(c) != ')' {
 				return reject(e)
 			}
@@ -328,12 +374,12 @@ parse_args :: proc(e: ^Emitter, c: ^Cur, kind: Shape_Kind, a: ^Args) -> bool {
 			if !found || key not_in SHAPE_ALLOWED[kind] || key in a.have {
 				return reject(e)
 			}
-			cur_ws(c)
+			arg_ws(c)
 			if cur_peek(c) != ':' {
 				return reject(e)
 			}
 			c.i += 1
-			cur_ws(c)
+			arg_ws(c)
 			switch key {
 			case .Width, .Length:
 				a.nums[key] = parse_len(e, c, true) or_return
@@ -350,17 +396,17 @@ parse_args :: proc(e: ^Emitter, c: ^Cur, kind: Shape_Kind, a: ^Args) -> bool {
 			case .Stroke:
 				n := parse_len(e, c, false) or_return
 				a.nums[key] = n
-				cur_ws(c)
+				arg_ws(c)
 				if cur_peek(c) == '+' {
 					c.i += 1
-					cur_ws(c)
+					arg_ws(c)
 					a.stroke_c = parse_color(e, c) or_return
 					a.has_color = true
 				}
 			}
 			a.have += {key}
 		}
-		cur_ws(c)
+		arg_ws(c)
 		switch cur_peek(c) {
 		case ',':
 			c.i += 1
@@ -807,6 +853,7 @@ parse_typst :: proc(e: ^Emitter, src: string, math_only: bool) -> bool {
 		for eol < len(src) && src[eol] != '\n' {
 			eol += 1
 		}
+		start := pos
 		line := trim_hws(src[pos:eol])
 		pos = eol + 1
 		if len(line) == 0 {
@@ -878,7 +925,10 @@ parse_typst :: proc(e: ^Emitter, src: string, math_only: bool) -> bool {
 				if !found {
 					return reject(e)
 				}
-				emit_shape(e, &c, kind) or_return
+				stmt, next := shape_statement(src, start, eol)
+				pos = next
+				call := Cur{stmt, c.i}
+				emit_shape(e, &call, kind) or_return
 			}
 		case line[0] == '$' && len(line) >= 4 && line[1] == ' ' && line[len(line) - 1] == '$' && line[len(line) - 2] == ' ':
 			end_para(e, &para, &in_para) or_return

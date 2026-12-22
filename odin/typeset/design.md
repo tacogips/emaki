@@ -71,8 +71,8 @@ The implementation, tests, proofs, Quint model, replay package, consumer and `ch
 
 Recorded gaps.
 
-* Shape arguments are parsed on a single line only. Multi-line argument lists are rejected.
-* The PNG decoder accepts 8-bit, non-interlaced types 0, 2, 4 and 6. Palette and 16-bit images are refused as Unsupported.
+* A shape argument list may span lines and is re-emitted on one line. Labels and `#text` calls stay on one line.
+* The PNG decoder accepts non-interlaced types 0, 2, 4 and 6 at 8 or 16 bits and type 3 at 1, 2, 4 or 8 bits, with tRNS alpha. A 16 bit sample keeps its high byte. Interlaced images and grayscale below 8 bits are refused as Unsupported.
 * The prelaunch layout estimates are conservative bounds, so some documents that Typst could lay out are rejected.
 * Post-exit checks cannot bound compiler work or disk use. The deadline, the closed grammar and the generated page and area bounds are the only controls. There is no operating system sandbox.
 * The Lean theorems state the arithmetic contracts over unbounded naturals. That the Odin parser and driver call them as stated rests on the native tests, the exhaustive flight walk and the Quint replay.

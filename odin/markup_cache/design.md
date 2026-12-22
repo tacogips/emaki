@@ -23,7 +23,11 @@ render     :: proc(c: ^Cache, d: ^m.Document, index: int, p: Provider) -> (m.Res
 invalidate :: proc(c: ^Cache) -> Failure
 close      :: proc(c: ^Cache)
 destroy    :: proc(c: ^Cache) -> Failure
+init_bounded   :: proc(c: ^Cache, a: A, l: Limits) -> Failure
+joined_readers :: proc(c: ^Cache) -> int
 ```
+
+`init_bounded` behaves as init with budgets that may only be tighter than the production ones, and eviction uses the same admission plan. `joined_readers` reports under the index mutex how many renders are attached to the pending flight. It is an observation that can be stale on return and it changes no state.
 
 Initialize a zero owner once at a stable address. In order, init(nil,a) returns Closed, a live owner returns Busy unchanged, and a zero owner with a.procedure == nil returns Out_Of_Memory without calling new. Reject either an allocator error or st == nil (even with .None) as Out_Of_Memory, leaving the handle zero. Publish the pointer only after full initialization. Require the allocator to report failed nonempty allocations with an error for markup as well. Zero/nil handles otherwise act closed after index validation. Close is idempotent and destroy on nil or zero returns None. Never copy a live owner. An external consumer parses with `m.parse(src,a,format)`, iterates `m.requests(&doc)`, calls `cache.render(&c,&doc,i,p)`, reads `m.view(&r)`, and calls `m.result_destroy(&r)` once. Use the same host routine behind a plain `m.Provider` for direct `m.render` comparisons. A host with ordinary callbacks can return their reply with Outcome.Reply. This extra tag separates worker and resource failures without overloading markup.Status. No private field access, including in the consumer.
 
