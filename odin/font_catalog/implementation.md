@@ -42,6 +42,10 @@ verification log, which is the only evidence of success.
 * `color.rs` maps to `color.odin`. Component and alpha channels are checked in
   `catalog_test.odin`. Odin rejects nonfinite and out of range components that GPUI
   passes through, so this stays an open gap.
+  `color_boundaries_are_inclusive_and_neighbors_reject` pins the exact bounds and
+  the zero projection on rejection. `color_projection_round_trips_on_a_grid`
+  checks the projection against an independent HSL inverse. Neither proves
+  equality with GPUI.
 * `fonts.rs` maps to `catalog.odin` and `rich_layout/font_catalog.odin`. Catalog
   procedures preserve NaN weights like GPUI `f32::clamp`. `build_catalog` rejects
   nonfinite weights before native use.

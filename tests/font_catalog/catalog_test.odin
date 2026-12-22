@@ -316,6 +316,73 @@ color_projection_fixtures :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, got[3], f32(1))
 }
 
+// rgb_from_hsl is the textbook sector inverse, written independently of to_hsla.
+rgb_from_hsl :: proc(h, s, l: f64) -> [3]f64 {
+	c := (1 - abs(2 * l - 1)) * s
+	sector := h * 6
+	x := c * (1 - abs(sector - 2 * math.floor(sector / 2) - 1))
+	m := l - c / 2
+	rgb: [3]f64
+	switch int(math.floor(sector)) {
+	case 0:
+		rgb = {c, x, 0}
+	case 1:
+		rgb = {x, c, 0}
+	case 2:
+		rgb = {0, c, x}
+	case 3:
+		rgb = {0, x, c}
+	case 4:
+		rgb = {x, 0, c}
+	case:
+		rgb = {c, 0, x}
+	}
+	return {rgb[0] + m, rgb[1] + m, rgb[2] + m}
+}
+
+@(test)
+color_projection_round_trips_on_a_grid :: proc(tt: ^testing.T) {
+	levels := [?]f32{0, 0.125, 0.25, 0.5, 0.75, 1}
+	alphas := [?]f32{0, 0.375, 1}
+	for r in levels {
+		for g in levels {
+			for b in levels {
+				for a in alphas {
+					got, st := fc.to_hsla({r, g, b, a})
+					testing.expect_value(tt, st, fc.Status.Ok)
+					testing.expect_value(tt, got[3], a)
+					testing.expectf(tt, got[0] >= 0 && got[0] < 1 && got[1] >= 0 && got[1] <= 1 && got[2] >= 0 && got[2] <= 1, "out of range %v for %v", got, [3]f32{r, g, b})
+					back := rgb_from_hsl(f64(got[0]), f64(got[1]), f64(got[2]))
+					want := [3]f32{r, g, b}
+					for i in 0 ..< 3 {
+						testing.expectf(tt, abs(f32(back[i]) - want[i]) <= 1e-5, "rgb %v round trip gave %v", want, back)
+					}
+				}
+			}
+		}
+	}
+}
+
+@(test)
+color_boundaries_are_inclusive_and_neighbors_reject :: proc(tt: ^testing.T) {
+	below := transmute(f32)u32(0x80000001) // smallest negative subnormal
+	above := transmute(f32)(transmute(u32)f32(1) + 1) // next float above one
+	negative_zero := transmute(f32)u32(0x80000000)
+	testing.expect_value(tt, fc.validate_color({negative_zero, 0, 1, 1}), fc.Status.Ok)
+	for slot in 0 ..< 4 {
+		for bad in ([2]f32{below, above}) {
+			color := fc.Rgba{0.5, 0.5, 0.5, 0.5}
+			color[slot] = bad
+			testing.expect_value(tt, fc.validate_color(color), fc.Status.Invalid_Color)
+			_, st := fc.to_hsla(color)
+			testing.expect_value(tt, st, fc.Status.Invalid_Color)
+		}
+	}
+	// A rejected input yields a zero projection, never partial channels.
+	out, _ := fc.to_hsla({above, 0, 0, 1})
+	testing.expect_value(tt, out, fc.Hsla{})
+}
+
 @(test)
 color_rejects_invalid_input :: proc(tt: ^testing.T) {
 	nan := math.nan_f32()
