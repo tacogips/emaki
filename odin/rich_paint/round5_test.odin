@@ -29,6 +29,7 @@ build_content :: proc(
 	cursor := rl.Cursor.Bar,
 	size: f32 = 16,
 	line_height: f32 = 20,
+	scroll_y: f32 = 0,
 ) -> (
 	rl.View,
 	bool,
@@ -38,7 +39,7 @@ build_content :: proc(
 		return {}, false
 	}
 	options := rl.Options {
-		inputs = rl.Inputs{viewport = viewport, wrap_width = viewport.w, wrap = true},
+		inputs = rl.Inputs{viewport = viewport, scroll_y = scroll_y, wrap_width = viewport.w, wrap = true},
 		font = t_.Text_Style_Spec{size = size, weight = 400, line_height = line_height, family = font},
 		cursor = cursor,
 		foreground = rl.Color{0, 0, 0, 1},
