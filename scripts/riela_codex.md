@@ -70,7 +70,8 @@ launch checks and recovery. All agents use medium effort.
 | --- | --- | --- | --- |
 | Initial design, once | gpt-6.3-astra | codex-agent | codexAdditionalArgs |
 | design-review and review | gemini-4-neon | antigravity-agent | antigravityAdditionalArgs |
-| design-revision, proof authoring, implement, optimize, test, fixes | claude-sonnet-5-6 | claude-code-agent | claudeAdditionalArgs |
+| design-revision with proof authoring (editor, workspace-write, never approves) | gemini-4-neon | antigravity-agent | antigravityAdditionalArgs |
+| implement, optimize, test, fixes | claude-sonnet-5-6 | claude-code-agent | claudeAdditionalArgs |
 
 If the runner finds an existing design, it starts at `design-revision`.
 Nothing routes back to the initial design. Where a proof command exists
@@ -132,7 +133,7 @@ The runner checks the local Riela execution lock before querying session
 status. It waits during active execution, suspension and transient status
 failures. A stale running session must be unowned on two consecutive checks.
 An empty or interrupted first event can restart at design revision only
-when the launcher recorded the child exit. Cancellation stops that job. Failed or incomplete results restart at Sonnet
+when the launcher recorded the child exit. Cancellation stops that job. Failed or incomplete results restart at Neon
 design revision or Neon review (always revision for proof workflows), with delays from 15 seconds to five minutes.
 Current definitions never fall back to legacy Muse or Terra defaults, even after a quota or timeout failure.
 Fresh verification and approval are mandatory for every replacement session.

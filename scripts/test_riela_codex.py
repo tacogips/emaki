@@ -1425,7 +1425,7 @@ exec(sys.argv.pop(1))
             node = f'nodes/node-{name}.json'
             self.assertEqual((src / node).read_bytes(), (dest / node).read_bytes())
 
-    def test_existing_design_and_rejections_use_sonnet(self):
+    def test_existing_design_and_rejections_use_neon_revision(self):
         dest = self.root / generate('hako', self.root)
         self.assertEqual(design_entry(dest, self.root), 'design')
         graph = json.loads((dest / 'workflow.json').read_text())
@@ -1435,8 +1435,8 @@ exec(sys.argv.pop(1))
         (evidence / 'design.md').write_text('existing invariant')
         self.assertEqual(design_entry(dest, self.root), 'design-revision')
         node = json.loads((dest / 'nodes/node-design-revision.json').read_text())
-        self.assertEqual((node['executionBackend'], node['model'], node['effort']),
-                         ('claude-code-agent', 'claude-sonnet-5-6', 'medium'))
+        self.assertEqual((node['executionBackend'], node['model'], node['effort'], node['agentSandbox']),
+                         ('antigravity-agent', 'gemini-4-neon', 'medium', 'workspace-write'))
         graph = json.loads((dest / 'workflow.json').read_text())
         steps = {step['id']: step for step in graph['steps']}
         self.assertEqual(steps['design-revision']['transitions'], steps['design']['transitions'])
@@ -1471,7 +1471,7 @@ exec(sys.argv.pop(1))
         split_design(dest, graph)
         self.assertEqual(graph['steps'][-2]['transitions'][1]['toStepId'], 'design-revision')
         self.assertEqual(graph['steps'][-1]['transitions'], [dict(toStepId='prove')])
-        # The initial design reaches the proof command only through Sonnet revision.
+        # The initial design reaches the proof command only through Neon revision.
         self.assertEqual(graph['steps'][0]['transitions'], [dict(toStepId='design-revision')])
 
     def test_optimization_requires_terra_then_tests_and_verification(self):

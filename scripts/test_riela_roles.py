@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = {'design': ('gpt-6.3-astra', 'codex-agent', 'codexAdditionalArgs'),
          'design-review': ('gemini-4-neon', 'antigravity-agent', 'antigravityAdditionalArgs'),
          'review': ('gemini-4-neon', 'antigravity-agent', 'antigravityAdditionalArgs'),
-         'design-revision': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
+         'design-revision': ('gemini-4-neon', 'antigravity-agent', 'antigravityAdditionalArgs'),
          'implement': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
          'test': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs'),
          'optimize': ('claude-sonnet-5-6', 'claude-code-agent', 'claudeAdditionalArgs')}
@@ -91,13 +91,16 @@ class RoleTable(Work):
                     continue
                 self.assert_nodes(bundle)
 
-    def test_committed_pdf_bridge_routes_design_through_sonnet_before_proof(self):
+    def test_committed_pdf_bridge_routes_design_through_neon_revision_before_proof(self):
         bundle = ROOT / '.riela/workflows/pdf-bridge'
         check_models(bundle)
         self.assert_nodes(bundle)
         steps = {s['id']: s for s in json.loads((bundle / 'workflow.json').read_text())['steps']}
         self.assertEqual(steps['design']['transitions'], [{'toStepId': 'design-revision'}])
         self.assertEqual(steps['design-revision']['transitions'], [{'toStepId': 'prove'}])
+        node = json.loads((bundle / 'nodes/node-design-revision.json').read_text())
+        self.assertEqual(node['agentSandbox'], 'workspace-write')
+        self.assertIn('Never approve the design', (bundle / 'prompts/design-revision.md').read_text())
         text = (bundle / 'prompts/design-revision.md').read_text()
         self.assertIn('proofs/PdfBridge.lean', text)
         self.assertNotIn('proofs/PdfBridge.lean', (bundle / 'prompts/design.md').read_text().split('Do not write')[0])
@@ -139,6 +142,29 @@ class MutationMatrix(Work):
         for label, mutate in cases.items():
             with self.subTest(label), self.assertRaises((ValueError, KeyError)):
                 self.rejected(mutate)
+
+    def test_former_revision_profile_is_rejected(self):
+        bundle = self.pdf_bridge()
+        self.edit_node(bundle, 'design-revision', model='claude-sonnet-5-6', executionBackend='claude-code-agent')
+        with self.assertRaisesRegex(ValueError, 'design-revision: expected gemini-4-neon on antigravity-agent'):
+            check_models(bundle)
+
+    def test_revision_editor_limits(self):
+        cases = {
+            'design-revision: expected workspace-write': dict(agentSandbox='read-only'),
+            'design-revision: foreign provider argument key': dict(variables={'claudeAdditionalArgs': []}),
+            'design-revision: invalid --add-dir': dict(
+                variables={'antigravityAdditionalArgs': ['--add-dir', str(self.root)]}),
+        }
+        for message, fields in cases.items():
+            with self.subTest(message):
+                bundle = self.pdf_bridge()
+                self.edit_node(bundle, 'design-revision', **fields)
+                with self.assertRaisesRegex(ValueError, message):
+                    check_models(bundle)
+        bundle = self.pdf_bridge()
+        self.edit_node(bundle, 'design-revision', variables={'antigravityAdditionalArgs': []})
+        check_models(bundle)
 
     def test_graph_bindings(self):
         def route(step, index, target):

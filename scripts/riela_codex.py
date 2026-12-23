@@ -22,9 +22,10 @@ PROVIDERS = {'codex-agent': 'codexAdditionalArgs',
 ASTRA = ('gpt-6.3-astra', 'codex-agent')
 NEON = ('gemini-4-neon', 'antigravity-agent')
 SONNET = ('claude-sonnet-5-6', 'claude-code-agent')
-# Initial design: Astra once. Independent reviews: Neon. Revision, proof
-# authoring, implementation, optimization, tests and fixes: Sonnet.
-ROLES = {'design': ASTRA, 'design-review': NEON, 'review': NEON, 'design-revision': SONNET,
+# Initial design: Astra once. Design revision with its proof authoring: Neon, an
+# editing step that never approves. Independent reviews: separate Neon steps.
+# Implementation, optimization, tests and fixes: Sonnet.
+ROLES = {'design': ASTRA, 'design-review': NEON, 'review': NEON, 'design-revision': NEON,
          'implement': SONNET, 'test': SONNET, 'optimize': SONNET}
 MODELS = {ident: role[0] for ident, role in ROLES.items() if ident != 'optimize'}
 WRITE_ROLES = ('implement', 'test', 'optimize')
@@ -174,10 +175,14 @@ def provider_variables(variables):
             if k not in LEGACY_ARGS and k not in PROVIDERS.values()}
 
 
+EDITOR_ONLY = ('This is an editing step. Never approve the design; the separate design-review step '
+               'decides.')
+
+
 def split_design(target, graph):
     """Astra has no incoming edge. Revisions repeat the original proof path.
 
-    With a proof command the initial design reaches it through Sonnet
+    With a proof command the initial design reaches it through Neon
     design-revision, which authors the proof files.
     """
     steps = {s['id']: s for s in graph['steps']}
@@ -189,12 +194,13 @@ def split_design(target, graph):
     revision = 'design-revision'
     node_file = 'nodes/node-design-revision.json'
     prompt_file = 'prompts/design-revision.md'
-    spec.update(id=revision, promptTemplateFile=prompt_file, **agent_fields(revision))
+    spec.update(id=revision, promptTemplateFile=prompt_file, agentSandbox='workspace-write',
+                **agent_fields(revision))
     spec['variables'] = provider_variables(spec.get('variables', {}))
     write(target / node_file, spec)
     (target / prompt_file).write_text(normalize_scratch(
         'Revise the existing design using the latest proof or review findings. '
-        'Preserve resolved decisions and address all outstanding findings.\n' +
+        'Preserve resolved decisions and address all outstanding findings. ' + EDITOR_ONLY + '\n' +
         re.sub(r'(?i)gpt-6\.3-astra|\bastra\b', MODELS[revision], prompt)))
     graph['nodes'].append(dict(id=revision, nodeFile=node_file))
     graph['steps'].append(dict(steps['design'], id=revision, nodeId=revision))
@@ -287,6 +293,8 @@ def check_node(ident, spec, item=None):
         raise ValueError(f'{ident}: expected {model} on {backend}')
     if spec.get('effort') != EFFORT:
         raise ValueError('expected medium reasoning effort')
+    if ident == 'design-revision' and spec.get('agentSandbox') != 'workspace-write':
+        raise ValueError(f'{ident}: expected workspace-write')
     if any(key in spec for key in ('muse', 'antigravity', 'contributorMode', 'args', 'additionalArgs')):
         raise ValueError(f'{ident}: foreign provider settings')
     variables = spec.get('variables', {})
@@ -540,6 +548,8 @@ def prepare(src, root):
             raise ValueError(f'unexpected worker {ident}')
         assigned.add(ident)
         spec.update(agent_fields(ident))
+        if ident == 'design-revision':
+            spec['agentSandbox'] = 'workspace-write'
         for key in ('muse', 'antigravity', 'contributorMode'):
             spec.pop(key, None)
         spec['variables'] = provider_variables(spec.get('variables', {}))

@@ -59,7 +59,7 @@ def inspect(name, sid, cwd, env):
 
 
 def next_entry(name, attempt, cwd, env, proof=False):
-    """Choose the re-entry step. Never Astra: an interrupted job re-enters through Sonnet revision
+    """Choose the re-entry step. Never Astra: an interrupted job re-enters through Neon revision
     or Neon review. Workflows with proof gates rebuild their session-bound prerequisites from revision."""
     sid = session(name, attempt, cwd)
     if sid is None:
