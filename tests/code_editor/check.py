@@ -32,6 +32,7 @@ HOST_TESTS = ["emaki_workspace_host." + name for name in (
     "code_hop_select_cancel_and_repeat", "code_hop_stale_invalid_and_trivial", "code_hop_precedes_vim",
     "code_command_enter_submits", "code_hop_cancelled_by_blur_and_offscreen",
     "code_hop_stale_badges_are_cancelled", "code_hop_chords_reject_extra_modifiers",
+    "code_hop_cmd_j_through_host_key", "non_code_cmd_j_preserves_focus_pane_down",
 )]
 PIXEL_TESTS = [
     "main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x",

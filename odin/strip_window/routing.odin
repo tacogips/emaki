@@ -395,8 +395,32 @@ strip_shortcut :: proc "contextless" (k: Key_In) -> ctl.Key {
 	return .Other
 }
 
+// Command-J is Focus_Pane_Down on the strip, except when a mounted Code_Editor pane has
+// effective focus in Normal mode, where it belongs to the editor (word Hop).
+@(private = "file")
+code_claims_cmd_j :: proc(h: ^Host, ch: ctl.Chord) -> (ri: int, ok: bool) {
+	action, is_chord := ctl.chord_action(ch)
+	if !is_chord || action != .Focus_Pane_Down || !h.active || !h.fchild_has {
+		return -1, false
+	}
+	snap, snap_ok := ctl.snapshot(&h.ctl)
+	if !snap_ok || snap.mode.kind != .Normal {
+		return -1, false
+	}
+	i := find_rec(h, h.fchild)
+	if i < 0 || !h.recs[i].has_tier || h.recs[i].tier == .Offscreen {
+		return -1, false
+	}
+	if h.recs[i].kind != .Code_Editor || h.recs[i].ops.event == nil {
+		return -1, false
+	}
+	return i, true
+}
+
 // A key down. Chords go to the controller first (a consumed shortcut produces no text);
-// unconsumed keys and permitted text reach the effective focused child once each.
+// unconsumed keys and permitted text reach the effective focused child once each. The one
+// exception is code_claims_cmd_j: that chord goes only to the child, even if it declines,
+// so a repeat during a live Hop session never moves focus.
 host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
 	if !host_accepting(h) || !host_enter(h) {
 		return false
@@ -406,6 +430,10 @@ host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
 	ch := ctl.Chord {
 		key  = strip_shortcut(k),
 		mods = ctl_mods(k.mods),
+	}
+	if ri, claimed := code_claims_cmd_j(h, ch); claimed {
+		ev := Key_Event{key = ch.key, code = k.code, mods = k.mods, is_repeat = k.is_repeat, shortcut = k.shortcut}
+		return child_event(h, &h.recs[ri], ev).handled
 	}
 	res := ctl.key(&h.ctl, ch, h.active)
 	consumed := res.consumed

@@ -36,10 +36,10 @@ visibility_matches_decision :: proc(t: ^testing.T) {
 	testing.expect_value(t,b.lease_debt,0)
 }
 
-pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind, allocator := context.allocator, second := false) -> bool {
+pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind, allocator := context.allocator, second := false, second_kind := Kind.Document) -> bool {
 	specs := [2]Pane_Spec{
 		{kind=kind,title="Pointer",width=strip.proportion(1,2),doc_text="select this document text"},
-		{kind=.Document,title="Other",width=strip.proportion(1,2),doc_text="other document text"},
+		{kind=second_kind,title="Other",width=strip.proportion(1,2),doc_text="other document text"},
 	}
 	if !testing.expect_value(t,init(ws,{},specs[:1+int(second)],allocator),Error.None) {return false}
 	h := &app.host

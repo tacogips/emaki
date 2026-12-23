@@ -418,9 +418,9 @@ check_vim :: proc() {
 	expect(ed.engine_set_vim_enabled(e, false) == .None)
 }
 
+// Native delivery: performKeyEquivalent: reaches the focused Code pane through host_key.
 start_hop :: proc() {
-	_ = host.code_key(box(CODE), sw.Key_Event{code = 38, mods = {.Command}, shortcut = 'j'})
-	expect(host.code_hop_active(box(CODE)))
+	expect(equivalent(38, "j") && host.code_hop_active(box(CODE)))
 }
 
 check_hop :: proc() {
@@ -428,16 +428,16 @@ check_hop :: proc() {
 	set_document("aa bb cc dd", {0, 0})
 	before := snapshot()
 	probe.reaction = .Commit
-	// The strip owns Command-J (Focus_Pane_Down), so native delivery does not
-	// start Hop. See code_input_review.md. Start it through the pane key route.
-	expect(equivalent(38, "j") && !host.code_hop_active(box(CODE)) && unchanged(before))
 	start_hop()
+	expect(unchanged(before))
 	interpreted := probe.interpreted
 	key(53, "\x1b")
 	expect(!host.code_hop_active(box(CODE)) && probe.interpreted == interpreted && unchanged(before))
 	start_hop()
 	mark("x")
 	expect(!host.code_hop_active(box(CODE)) && composing())
+	// A composition keeps Command chords away from the pane.
+	expect(!equivalent(38, "j") && !host.code_hop_active(box(CODE)) && composing())
 	cancel()
 }
 

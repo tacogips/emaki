@@ -6,14 +6,12 @@ import "core:testing"
 import ce "../code_editor"
 import "../document"
 import ed "../editor"
+import strip "../strip"
 import sw "../strip_window"
 
-// Command-J is also the strip Focus_Pane_Down chord, which host_key offers to
-// the strip before the pane. These tests therefore start Hop through code_key,
-// the pane entry point that dispatch_pane_event calls, and send every later key
-// through host_key. Whether the strip lets Command-J reach a Code pane is a
-// separate design requirement recorded in code_input_review.md.
-HOP_CHORD :: sw.Key_Event{code=38,shortcut='j',mods={.Command}}
+// Command-J is also the strip Focus_Pane_Down chord. host_key gives it to a focused
+// Code pane, so these tests start Hop and send every later key through host_key.
+HOP_KEY_IN :: sw.Key_In{code=38,shortcut='j',mods={.Command}}
 
 hop_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, seed: string) -> bool {
 	if !pointer_fixture(t,ws,app,.Code) {return false}
@@ -34,12 +32,10 @@ code_hop_select_cancel_and_repeat :: proc(t: ^testing.T) {
 	b := ws.boxes[0]
 	h,e := &app.host,&b.eng
 	rev := ed.engine_revision(e)
-	start := code_key(b,HOP_CHORD)
-	testing.expect(t,start.handled && start.damage && code_hop_active(b))
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,1) && code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{0,0})
 	// A repeated chord neither restarts nor jumps and does not edit.
-	again := code_key(b,HOP_CHORD)
-	testing.expect(t,!again.handled && code_hop_active(b))
+	testing.expect(t,!sw.host_key(h,HOP_KEY_IN,1) && code_hop_active(b))
 	// A non-text key leaves the session live and never moves the caret.
 	testing.expect(t,!sw.host_key(h,{code=124},2))
 	testing.expect(t,code_hop_active(b))
@@ -49,7 +45,7 @@ code_hop_select_cancel_and_repeat :: proc(t: ^testing.T) {
 	testing.expect(t,!code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{0,0})
 	// The second label jumps to the second word start.
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,4))
 	testing.expect(t,sw.host_key(h,{text="s"},4))
 	testing.expect(t,!code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{6,6})
@@ -57,12 +53,12 @@ code_hop_select_cancel_and_repeat :: proc(t: ^testing.T) {
 	testing.expect_value(t,ed.engine_text(e),"ab cd ef")
 	// The first label jumps to the first word start.
 	ed.engine_set_selection(e,{0,0})
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,5))
 	testing.expect(t,sw.host_key(h,{text="a"},5))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{3,3})
 	// A key outside the labels cancels and is not inserted.
 	ed.engine_set_selection(e,{0,0})
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,6))
 	testing.expect(t,sw.host_key(h,{text="q"},6))
 	testing.expect(t,!code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{0,0})
@@ -83,7 +79,7 @@ code_hop_stale_invalid_and_trivial :: proc(t: ^testing.T) {
 	h,e := &app.host,&b.eng
 	// An edit between start and key makes the session stale. The key is
 	// consumed and the jump never happens.
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,1))
 	_,err := ed.engine_insert_text(e,"x")
 	testing.expect_value(t,err,ed.Error.None)
 	testing.expect(t,sw.host_key(h,{text="a"},2))
@@ -91,7 +87,7 @@ code_hop_stale_invalid_and_trivial :: proc(t: ^testing.T) {
 	testing.expect_value(t,ed.engine_text(e),"xab cd ef")
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{1,1})
 	// An invalid scalar cancels and is consumed.
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,3))
 	testing.expect(t,code_hop_active(b))
 	reply,owned := code_hop_text(b,"\xff")
 	testing.expect(t,owned && reply.handled && !code_hop_active(b))
@@ -104,8 +100,7 @@ code_hop_stale_invalid_and_trivial :: proc(t: ^testing.T) {
 	_,err = ed.engine_insert_text(e,"ab cd")
 	testing.expect_value(t,err,ed.Error.None)
 	ed.engine_set_selection(e,{0,0})
-	reply = code_key(b,HOP_CHORD)
-	testing.expect(t,reply.handled && !code_hop_active(b))
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,4) && !code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{3,3})
 	// No target cancels at once and changes nothing.
 	ed.engine_select_all(e)
@@ -113,8 +108,7 @@ code_hop_stale_invalid_and_trivial :: proc(t: ^testing.T) {
 	testing.expect_value(t,err,ed.Error.None)
 	ed.engine_set_selection(e,{0,0})
 	rev := ed.engine_revision(e)
-	reply = code_key(b,HOP_CHORD)
-	testing.expect(t,reply.handled && !code_hop_active(b))
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,5) && !code_hop_active(b))
 	testing.expect_value(t,ed.engine_selection(e),document.Selection{0,0})
 	testing.expect_value(t,ed.engine_revision(e),rev)
 	testing.expect(t,!ws.failed)
@@ -132,7 +126,7 @@ code_hop_precedes_vim :: proc(t: ^testing.T) {
 	h,e := &app.host,&b.eng
 	if !testing.expect_value(t,ed.engine_set_vim_enabled(e,true),ed.Error.None) {return}
 	rev := ed.engine_revision(e)
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,1))
 	testing.expect(t,sw.host_key(h,{text="s"},2))
 	snap,present := ed.engine_vim_snapshot(e)
 	testing.expect(t,present && snap.mode == .Normal)
@@ -143,7 +137,7 @@ code_hop_precedes_vim :: proc(t: ^testing.T) {
 	testing.expect(t,sw.host_key(h,{code=34,text="i"},3))
 	snap,_ = ed.engine_vim_snapshot(e)
 	testing.expect(t,snap.mode == .Insert)
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,3))
 	testing.expect(t,code_hop_active(b))
 	testing.expect(t,sw.host_key(h,{code=53},4))
 	snap,_ = ed.engine_vim_snapshot(e)
@@ -200,9 +194,9 @@ code_command_enter_submits :: proc(t: ^testing.T) {
 	testing.expect_value(t,rec.calls,4)
 	// A live hop session owns the key first, as in Rust.
 	ed.engine_set_selection(e,{1,1})
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,7))
 	testing.expect(t,code_hop_active(b))
-	_ = code_key(b,enter)
+	_ = sw.host_key(h,{code=36,mods={.Command}},8)
 	testing.expect_value(t,rec.calls,4)
 	testing.expect(t,!ws.failed)
 }
@@ -217,7 +211,7 @@ code_hop_cancelled_by_blur_and_offscreen :: proc(t: ^testing.T) {
 	if !hop_fixture(t,&ws,&app,"ab cd ef") {return}
 	b := ws.boxes[0]
 	h,e := &app.host,&b.eng
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,1))
 	testing.expect(t,code_hop_active(b))
 	pane_focus(b.host_id,b,false)
 	testing.expect(t,!code_hop_active(b))
@@ -225,7 +219,7 @@ code_hop_cancelled_by_blur_and_offscreen :: proc(t: ^testing.T) {
 	testing.expect(t,sw.host_key(h,{text="a"},2))
 	testing.expect_value(t,ed.engine_text(e),"aab cd ef")
 	ed.engine_set_selection(e,{0,0})
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,3))
 	testing.expect(t,code_hop_active(b))
 	pane_visibility(b.host_id,b,.Offscreen)
 	testing.expect(t,!code_hop_active(b))
@@ -242,7 +236,7 @@ code_hop_stale_badges_are_cancelled :: proc(t: ^testing.T) {
 	if !hop_fixture(t,&ws,&app,"ab cd ef") {return}
 	b := ws.boxes[0]
 	e := &b.eng
-	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,sw.host_key(&app.host,HOP_KEY_IN,1))
 	testing.expect(t,ce.hop_badges_visible(&b.hop,e,true,false))
 	testing.expect(t,!ce.hop_badges_visible(&b.hop,e,false,false))
 	testing.expect(t,!ce.hop_badges_visible(&b.hop,e,true,true))
@@ -277,4 +271,95 @@ code_hop_chords_reject_extra_modifiers :: proc(t: ^testing.T) {
 			testing.expect(t,!code_hop_active(b))
 		}
 	}
+}
+
+// Code on top of a Document in one column, so a leaked Focus_Pane_Down would be visible.
+// The chord resolves through the layout and the hardware fallback like other shortcuts.
+@(test)
+code_hop_cmd_j_through_host_key :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code,second=true) {return}
+	b := ws.boxes[0]
+	h,e := &app.host,&b.eng
+	code_id := h.recs[0].id
+	// Stacking pulls the right pane into the focused column and activates it, so step back up.
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_focus_column(0),1),sw.Host_Status.Ok) {return}
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_consume_right_into_focused(),1),sw.Host_Status.Ok) {return}
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_focus_pane_step(-1),1),sw.Host_Status.Ok) {return}
+	if !testing.expect(t,h.fchild_has && h.fchild == code_id) {return}
+	ed.engine_select_all(e)
+	_,err := ed.engine_insert_text(e,"ab cd ef")
+	testing.expect_value(t,err,ed.Error.None)
+	ed.engine_set_selection(e,{0,0})
+	rev := ed.engine_revision(e)
+
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,2) && code_hop_active(b))
+	testing.expect(t,!sw.host_key(h,HOP_KEY_IN,3) && code_hop_active(b))
+	testing.expect_value(t,h.fchild,code_id)
+	testing.expect(t,sw.host_key(h,{text="s"},4) && !code_hop_active(b))
+	testing.expect_value(t,ed.engine_selection(e),document.Selection{6,6})
+	testing.expect_value(t,ed.engine_text(e),"ab cd ef")
+	testing.expect_value(t,ed.engine_revision(e),rev)
+
+	// No layout data, then a layout that puts j on another key.
+	for k in ([2]sw.Key_In{{code=38,mods={.Command}},{code=8,shortcut='j',mods={.Command}}}) {
+		ed.engine_set_selection(e,{0,0})
+		testing.expect(t,sw.host_key(h,k,5) && code_hop_active(b))
+		testing.expect(t,sw.host_key(h,{code=53},6) && !code_hop_active(b))
+	}
+	// Another letter on the physical J key, and every extra modifier.
+	others := [?]sw.Key_In{
+		{code=38,shortcut='q',mods={.Command}},
+		{code=38,shortcut='j',mods={.Command,.Shift}},
+		{code=38,shortcut='j',mods={.Command,.Option}},
+		{code=38,shortcut='j',mods={.Command,.Control}},
+	}
+	for k in others {
+		testing.expectf(t,!sw.host_key(h,k,7) && !code_hop_active(b),"%v started hop",k)
+		testing.expect_value(t,h.fchild,code_id)
+	}
+	// An inactive window takes neither meaning.
+	sw.host_focus(h,false,8)
+	testing.expect(t,!sw.host_key(h,HOP_KEY_IN,9) && !code_hop_active(b))
+	sw.host_focus(h,true,10)
+	testing.expect_value(t,h.fchild,code_id)
+	// In Overview the chord belongs to the strip.
+	testing.expect(t,sw.host_key(h,{code=31,mods={.Command}},11))
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,12) && !code_hop_active(b))
+	testing.expect(t,sw.host_key(h,{code=31,mods={.Command}},13))
+	testing.expect_value(t,h.fchild,h.recs[1].id)
+	testing.expect_value(t,ed.engine_revision(e),rev)
+	testing.expect(t,!ws.failed)
+}
+
+// A focused Document keeps Command-J as Focus_Pane_Down. Command-K still leaves a
+// Code pane, which cancels its live session.
+@(test)
+non_code_cmd_j_preserves_focus_pane_down :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document,second=true,second_kind=.Code) {return}
+	b := ws.boxes[1]
+	h := &app.host
+	document_id,code_id := h.recs[0].id,h.recs[1].id
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_focus_column(0),1),sw.Host_Status.Ok) {return}
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_consume_right_into_focused(),1),sw.Host_Status.Ok) {return}
+	if !testing.expect_value(t,sw.host_command(h,strip.cmd_focus_pane_step(-1),1),sw.Host_Status.Ok) {return}
+	if !testing.expect(t,h.fchild_has && h.fchild == document_id) {return}
+	// The fixture gives a Code pane no text, and a Hop without targets ends at once.
+	_,err := ed.engine_insert_text(&b.eng,"ab cd ef")
+	testing.expect_value(t,err,ed.Error.None)
+	ed.engine_set_selection(&b.eng,{0,0})
+
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,2))
+	testing.expect_value(t,h.fchild,code_id)
+	testing.expect(t,!code_hop_active(b))
+	testing.expect(t,sw.host_key(h,HOP_KEY_IN,3) && code_hop_active(b))
+	testing.expect(t,sw.host_key(h,{code=40,mods={.Command}},4))
+	testing.expect_value(t,h.fchild,document_id)
+	testing.expect(t,!code_hop_active(b))
+	testing.expect(t,!ws.failed)
 }

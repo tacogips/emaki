@@ -52,6 +52,6 @@ The Code pane has no marked text state in the host, so committed text is the onl
 
 The Hop label overlay is not drawn in the Code pane. Rust rendered each label at its target. The host selects and jumps by key but shows no labels.
 
-Command-J is the strip chord `Focus_Pane_Down`, and `host_key` offers every chord to the strip before the pane. The tests start Hop through `code_key`. Delivery of Command-J to a focused Code pane through `host_key` is therefore not proven. A design decision must say whether Hop or the strip owns the chord before this row can close.
+Command-J is also the strip chord `Focus_Pane_Down`. `host_key` gives it to a focused, mounted Code pane outside Overview and to the strip otherwise, as set out in `code_hop_cmdj_design.md`. The tests start Hop through `host_key`.
 
 Command-Enter reaches the pane through `host_key` and is tested there. The workspace consumer must supply `Observer.submitted` to act on it.

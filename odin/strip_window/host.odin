@@ -79,6 +79,7 @@ Pane_Rec :: struct {
 	used:       bool,
 	dying:      bool, // detached: waiting for in-flight references to retire before destroy
 	id:         Pane_Id,
+	kind:       carousel.Pane_Kind,
 	user:       rawptr,
 	ops:        Pane_Ops,
 	refs:       int, // custom operations in unretired slots
@@ -774,6 +775,7 @@ host_add_pane :: proc(h: ^Host, reg: Registration, now: u64) -> (id: Pane_Id, st
 	h.recs[h.nrecs] = Pane_Rec {
 		used = true,
 		id   = res.id,
+		kind = reg.kind,
 		user = reg.user,
 		ops  = reg.ops,
 	}

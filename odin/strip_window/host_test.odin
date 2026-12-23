@@ -682,3 +682,91 @@ layout_shortcuts_precede_physical_letters :: proc(t: ^testing.T) {
 	testing.expect(t,host_key(h,{code=123,mods={.Command},shortcut=-1},8))
 	testing.expect_value(t,focus_column(r),u64(0))
 }
+
+// Two panes stacked in one column with the first focused, mounted by one committed frame.
+rig_stack :: proc(t: ^testing.T, kinds: [2]ctl.Pane_Kind) -> ^Rig {
+	r := rig_new(t)
+	if r == nil {
+		return nil
+	}
+	h := &r.host
+	host_resize(h, TEST_METRICS, 0)
+	for kind, i in kinds {
+		p := &r.probes[i]
+		p.logs = make([dynamic]Probe_Log)
+		id, st := host_add_pane(
+			h,
+			Registration{kind = kind, title = "t", width = strip.proportion(1, 3), user = p, ops = probe_ops()},
+			0,
+		)
+		testing.expect_value(t, st, Host_Status.Ok)
+		r.ids[i] = id
+	}
+	testing.expect_value(t, host_command(h, strip.cmd_focus_column(0), 0), Host_Status.Ok)
+	testing.expect_value(t, host_command(h, strip.cmd_consume_right_into_focused(), 0), Host_Status.Ok)
+	// Stacking activates the pulled-in pane, so step back up to the first.
+	testing.expect_value(t, host_command(h, strip.cmd_focus_pane_step(-1), 0), Host_Status.Ok)
+	host_focus(h, true, 0)
+	a, _ := rig_draw(r, 0, 1)
+	testing.expect_value(t, a, Attempt.Go)
+	rig_finish(r, 1)
+	testing.expect(t, h.fchild_has && h.fchild == r.ids[0])
+	return r
+}
+
+// Command-J leaves the strip only for a focused Code_Editor pane in Normal mode.
+@(test)
+cmd_j_routes_to_code_editor_and_preserves_strip_elsewhere :: proc(t: ^testing.T) {
+	cmd_j := Key_In{code = 38, mods = {.Command}}
+	cmd_o := Key_In{code = 31, mods = {.Command}}
+	{
+		r := rig_stack(t, {.Code_Editor, .Custom})
+		if r == nil {
+			return
+		}
+		defer rig_free(r)
+		h, code := &r.host, &r.probes[0]
+		// The editor gets the chord and keeps focus even when it declines it.
+		before := probe_count(code, .Event)
+		testing.expect(t, !host_key(h, cmd_j, 1))
+		testing.expect_value(t, probe_count(code, .Event), before + 1)
+		testing.expect_value(t, h.fchild, r.ids[0])
+		// Overview keeps the strip meaning.
+		testing.expect(t, host_key(h, cmd_o, 2))
+		before = probe_count(code, .Event)
+		testing.expect(t, host_key(h, cmd_j, 3))
+		testing.expect_value(t, probe_count(code, .Event), before)
+		testing.expect(t, host_key(h, cmd_o, 4))
+		testing.expect_value(t, h.fchild, r.ids[1])
+	}
+	{
+		r := rig_stack(t, {.Custom, .Code_Editor})
+		if r == nil {
+			return
+		}
+		defer rig_free(r)
+		h, other, code := &r.host, &r.probes[0], &r.probes[1]
+		before, code_before := probe_count(other, .Event), probe_count(code, .Event)
+		testing.expect(t, host_key(h, cmd_j, 1))
+		testing.expect_value(t, h.fchild, r.ids[1])
+		testing.expect_value(t, probe_count(other, .Event), before)
+		testing.expect_value(t, probe_count(code, .Event), code_before)
+	}
+	{
+		r := rig_stack(t, {.Code_Editor, .Custom})
+		if r == nil {
+			return
+		}
+		defer rig_free(r)
+		h, code := &r.host, &r.probes[0]
+		ri := find_rec(h, r.ids[0])
+		if !testing.expect(t, ri >= 0) {
+			return
+		}
+		// An unmounted editor claims nothing, so the strip consumes the chord.
+		h.recs[ri].tier = .Offscreen
+		before := probe_count(code, .Event)
+		testing.expect(t, host_key(h, cmd_j, 1))
+		testing.expect_value(t, probe_count(code, .Event), before)
+	}
+}
