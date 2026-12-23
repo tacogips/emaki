@@ -275,11 +275,39 @@ fixture_render :: proc(state: rawptr, pg, width_px, height_px: u32, cancel: ^pag
 	if res != .None {
 		return {}, {}, res
 	}
-	for y in 0 ..< int(height_px) {
-		for x in 0 ..< int(width_px) {
-			px := fixture_pixel(pg, width_px, height_px, x, y)
-			o := (y * int(width_px) + x) * 4
-			copy(bm.pixels[o:o + 4], px[:])
+	// Apart from the center marker, all rows of a vertical half are identical, so build
+	// the first row of each half and copy it. fixture_pixel stays the independent oracle.
+	colors := QUADRANT_COLORS
+	w, h := int(width_px), int(height_px)
+	stride := w * 4
+	mid_x, mid_y := (w + 1) / 2, (h + 1) / 2
+	for y in 0 ..< h {
+		if cancel != nil && page.cancel_token_is_cancelled(cancel^) {
+			page.bitmap_destroy(&bm)
+			intrinsics.atomic_add(&f.cancelled, 1)
+			return {}, page.Render_Error{kind = .Cancelled}, .None
+		}
+		row := bm.pixels[y * stride:][:stride]
+		qy, first := 0, 0
+		if y >= mid_y {
+			qy, first = 1, mid_y
+		}
+		if y != first {
+			copy(row, bm.pixels[first * stride:][:stride])
+			continue
+		}
+		for x in 0 ..< w {
+			qx := 0 if x < mid_x else 1
+			copy(row[x * 4:][:4], colors[(qy * 2 + qx + int(pg)) % 4][:])
+		}
+	}
+	// Stamped after the row copies, so the marker is never repeated into other rows.
+	if w >= 9 && h >= 9 {
+		marker := [4]u8{u8(30 + width_px % 200), 128, 128, 255}
+		for y in h / 2 - 2 ..= h / 2 + 2 {
+			for x in w / 2 - 2 ..= w / 2 + 2 {
+				copy(bm.pixels[y * stride + x * 4:][:4], marker[:])
+			}
 		}
 	}
 	return bm, {}, .None

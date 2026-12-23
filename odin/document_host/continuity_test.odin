@@ -1,3 +1,4 @@
+#+test
 package document_host
 
 import "core:testing"

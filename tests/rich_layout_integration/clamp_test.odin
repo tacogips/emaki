@@ -512,7 +512,8 @@ adjacent_floats_clamp_only_outside_the_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, l.effective_font_size({}, 401), f32(401))
 }
 
-// Native bold starts at weight 600. Explicit span values replace inherited ones.
+// Menlo has weights 400 and 700. A weight of 550 ties to Regular or Italic, and
+// anything above it selects Bold. Explicit span values replace inherited ones.
 @(test)
 clamped_sizes_preserve_weight_and_style :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -534,7 +535,13 @@ clamped_sizes_preserve_weight_and_style :: proc(t: ^testing.T) {
 		weight:       f32,
 		italic, bold: bool,
 	}
-	bases := [3]Base{{599.5, false, false}, {600, false, true}, {600, true, true}}
+	bases := [5]Base {
+		{550, false, false},
+		{550.5, false, true},
+		{599.5, false, true},
+		{600, false, true},
+		{600, true, true},
+	}
 	// Rows per size: inherited, italic, bold italic, both false, bold only.
 	stored := [2]f32{0, 800}
 	heights := [2]f32{24, 600}

@@ -261,40 +261,41 @@ module viewer_source {
   action step = {
     nondet e = EVENTS.oneOf()
     nondet vers = Set(0, 1, 2, 3, 4, 5, MAXV).oneOf()
-    nondet m = Set(true, true, true, false).oneOf()
-    nondet b = Set(false, false, false, true).oneOf()
+    // Weighted booleans use integer draws, since a Set drops repeated values.
+    nondet mk = 0.to(3).oneOf()
+    nondet bk = 0.to(3).oneOf()
     nondet bt = Set(false, true).oneOf()
     nondet ln = 0.to(4).oneOf()
     nondet off = 0.to(25).oneOf()
-    nondet sr = 0.to(6).oneOf()
-    nondet cu = Set(true, true, false).oneOf()
+    nondet sr = 0.to(12).oneOf()
+    nondet ck = 0.to(2).oneOf()
     nondet gn = 0.to(5).oneOf()
     nondet gv = 1.to(40).oneOf()
     nondet gt = 0.to(70).oneOf()
     nondet ah = Set(false, true).oneOf()
     nondet aid = 1.to(2).oneOf()
     nondet arel = 0.to(3).oneOf()
-    nondet eh = Set(false, true, true).oneOf()
+    nondet ek = 0.to(2).oneOf()
     nondet eid = 1.to(2).oneOf()
     nondet ef = 0.to(3).oneOf()
     nondet ec = 0.to(3).oneOf()
-    nondet af = Set(false, true, true, true).oneOf()
+    nondet afk = 0.to(3).oneOf()
     nondet ast = 0.to(20).oneOf()
     nondet aln = 0.to(8).oneOf()
     nondet aof = 0.to(9).oneOf()
-    nondet hf = Set(false, true, true, true).oneOf()
+    nondet hfk = 0.to(3).oneOf()
     nondet hst = 0.to(20).oneOf()
     nondet hln = 0.to(8).oneOf()
     nondet hof = 0.to(9).oneOf()
-    // Commit and publish mostly reuse live values so that long transactions are reachable.
-    val serialPick = if (sr == 6) serial else sr
+    // Publication reuses the live serial 7 times in 13 and otherwise draws 0 to 5.
+    val serialPick = if (sr >= 6) serial else sr
     ev(e, {
-      version: vers, metricsOk: m, busy: b,
+      version: vers, metricsOk: mk != 0, busy: bk == 0,
       anc: { bottom: bt, line: ln, off: off, hasE: ah, id: aid, rel: arel },
-      serial: serialPick, current: cu, n: gn, vp: gv, top: gt,
-      eHas: eh, eId: eid, eFirst: ef, eCount: ec,
-      saF: af, saStart: ast, saEnd: ast + aln, saOff: aof,
-      shF: hf, shStart: hst, shEnd: hst + hln, shOff: hof
+      serial: serialPick, current: ck != 0, n: gn, vp: gv, top: gt,
+      eHas: ek != 0, eId: eid, eFirst: ef, eCount: ec,
+      saF: afk != 0, saStart: ast, saEnd: ast + aln, saOff: aof,
+      shF: hfk != 0, shStart: hst, shEnd: hst + hln, shOff: hof
     })
   }
 

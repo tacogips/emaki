@@ -5,9 +5,11 @@ package pdf_reader
 // Exercise real painters and page uploads through a Gekko offscreen fixture.
 // The gate requires a GPU and checks completed pixels and ticket retirement.
 
+import "core:mem"
 import "core:testing"
 import "core:time"
 import gt "../../vendor/gekko/gputest"
+import page "../page"
 import pc "../pdf_cache"
 import gfx "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
@@ -464,4 +466,87 @@ test_image_painter_reinit_preserves_live_resources :: proc(t: ^testing.T) {
 	before := rig.gpu.image_painter
 	testing.expect_value(t, gpu_init(&rig.gpu, rig_renderer(&rig), &rig.pp, &rig.tp), Error.Bad_Input)
 	testing.expect(t, rig.gpu.ready && rig.gpu.image_painter == before)
+}
+
+// ---------------------------------------------------------------------------------------
+// The row-copying fixture renderer against its per-pixel oracle
+
+// Compares every (x, y) of xs x ys and reports the first mismatch only.
+@(private = "file")
+check_fixture_pixels :: proc(t: ^testing.T, bm: page.Rgba_Bitmap, pg: u32, xs, ys: []int) {
+	for y in ys {
+		for x in xs {
+			want := fixture_pixel(pg, bm.width, bm.height, x, y)
+			o := (y * int(bm.width) + x) * 4
+			got := [4]u8{bm.pixels[o], bm.pixels[o + 1], bm.pixels[o + 2], bm.pixels[o + 3]}
+			if got != want {
+				testing.expectf(t, false, "page %d size %dx%d pixel (%d, %d): got %v want %v", pg, bm.width, bm.height, x, y, got, want)
+				return
+			}
+		}
+	}
+}
+
+// Both edges, the quadrant split and both sides of the 5 x 5 center marker along one axis.
+@(private = "file")
+boundary_offsets :: proc(n: int) -> [15]int {
+	c, mid := n / 2, (n + 1) / 2
+	return {0, 1, c - 3, c - 2, c - 1, c, c + 1, c + 2, c + 3, mid - 2, mid - 1, mid, mid + 1, n - 2, n - 1}
+}
+
+@(test)
+test_fixture_render_matches_pixel_oracle :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	alloc := begin_track(&tr)
+	defer end_track(t, &tr)
+	f: Fixture
+
+	// Every pixel of small odd and even sizes on both sides of the 9 x 9 marker cutoff.
+	small := [?][2]u32{{1, 1}, {2, 2}, {8, 8}, {8, 9}, {9, 8}, {9, 9}, {10, 10}, {11, 12}, {12, 11}, {15, 17}, {16, 18}}
+	all: [18]int
+	for i in 0 ..< len(all) {
+		all[i] = i
+	}
+	// Boundary offsets of large even and odd sizes.
+	large := [?][2]u32{{600, 800}, {601, 801}, {1200, 1600}}
+
+	// Pages 0 .. 3 cover the four palette rotations and page 4 wraps around.
+	for pg in u32(0) ..< 5 {
+		for size in small {
+			bm, rerr, res := fixture_render(&f, pg, size.x, size.y, nil, alloc)
+			defer page.bitmap_destroy(&bm)
+			if !testing.expect_value(t, res, page.Resource_Error.None) ||
+			   !testing.expect_value(t, rerr.kind, page.Render_Error{}.kind) ||
+			   !testing.expect_value(t, len(bm.pixels), int(size.x * size.y) * 4) {
+				return
+			}
+			check_fixture_pixels(t, bm, pg, all[:size.x], all[:size.y])
+		}
+		for size in large {
+			bm, rerr, res := fixture_render(&f, pg, size.x, size.y, nil, alloc)
+			defer page.bitmap_destroy(&bm)
+			if !testing.expect_value(t, res, page.Resource_Error.None) ||
+			   !testing.expect_value(t, rerr.kind, page.Render_Error{}.kind) ||
+			   !testing.expect_value(t, len(bm.pixels), int(size.x * size.y) * 4) {
+				return
+			}
+			xs := boundary_offsets(int(size.x))
+			ys := boundary_offsets(int(size.y))
+			check_fixture_pixels(t, bm, pg, xs[:], ys[:])
+		}
+	}
+
+	// A cancelled render releases its bitmap and reports the cancellation.
+	tok, tres := page.cancel_token_create(alloc)
+	if !testing.expect_value(t, tres, page.Resource_Error.None) {
+		return
+	}
+	defer page.cancel_token_release(&tok)
+	page.cancel_token_cancel(tok)
+	bm, rerr, res := fixture_render(&f, 0, 600, 800, &tok, alloc)
+	defer page.bitmap_destroy(&bm)
+	testing.expect_value(t, res, page.Resource_Error.None)
+	testing.expect_value(t, rerr.kind, page.Render_Error{kind = .Cancelled}.kind)
+	testing.expect(t, bm.pixels == nil, "a cancelled render returns no pixels")
+	testing.expect_value(t, f.cancelled, 1)
 }
