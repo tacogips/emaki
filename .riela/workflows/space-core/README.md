@@ -40,6 +40,8 @@ platform imports, GPU calls, nested vendor trees or new dependencies.
 ## Reviewed contract and evidence
 
 Astra writes design.md and executable proofs before any Odin implementation.
+A failed proof or rejected review goes to design-revision (gemini-4-neon on
+antigravity-agent), and the result passes the proof command and review again.
 Model the actual ordering and pick algorithms in proofs/Space.lean. Prove
 termination/progress on cycles, permutation with no duplicates and foremost
 eligible hit agreement. Include nontrivial evaluated examples for overlap,

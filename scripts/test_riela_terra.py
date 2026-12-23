@@ -100,6 +100,26 @@ class Fallback(unittest.TestCase):
                 else:
                     self.assertEqual(target.read_bytes(), node.read_bytes())
 
+    def test_launch_refuses_a_route_back_to_initial_design(self):
+        with private_run() as tmp:
+            workflow = Path(tmp) / "flow"
+            workflow.mkdir()
+            log = Path(tmp) / "run.jsonl"
+
+            def graph(target):
+                (workflow / "workflow.json").write_text(json.dumps(
+                    {"steps": [{"id": "design-review", "transitions": [{"toStepId": target}]}]}))
+
+            with mock.patch.object(rt.subprocess, "run") as launch:
+                graph("design")
+                with self.assertRaisesRegex(SystemExit, "design-revision"):
+                    rt.run("flow", Path(tmp), log)
+                launch.assert_not_called()
+                self.assertFalse(log.exists())
+                graph("design-revision")
+                rt.run("flow", Path(tmp), log)
+                launch.assert_called_once()
+
     def test_watch_underscored_workflow(self):
         with private_run() as tmp:
             log = Path(tmp) / "run.jsonl"

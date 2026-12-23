@@ -1474,6 +1474,24 @@ exec(sys.argv.pop(1))
         # The initial design reaches the proof command only through Neon revision.
         self.assertEqual(graph['steps'][0]['transitions'], [dict(toStepId='design-revision')])
 
+    def test_committed_proof_bundles_convert_to_the_initial_proof_path(self):
+        # On disk the initial design goes straight to the proof command; rejections go to revision.
+        for name in ('audio-tail', 'reader-interrupt', 'space-core', 'space-editor', 'space-paint'):
+            with self.subTest(name=name):
+                source = ROOT / '.riela/workflows' / name
+                before = (source / 'workflow.json').read_bytes()
+                committed = {s['id']: s for s in json.loads(before)['steps']}
+                self.assertEqual(committed['design']['transitions'], [dict(toStepId='prove')])
+                target = self.root / ('converted-' + name)
+                target.mkdir()
+                converted = prepare(source, target)
+                steps = {s['id']: s for s in json.loads((converted / 'workflow.json').read_text())['steps']}
+                self.assertEqual(steps['design']['transitions'], [dict(toStepId='design-revision')])
+                self.assertEqual(steps['design-revision']['transitions'], [dict(toStepId='prove')])
+                self.assertEqual(steps['prove']['transitions'][1]['toStepId'], 'design-revision')
+                self.assertEqual(steps['design-review']['transitions'][1]['toStepId'], 'design-revision')
+                self.assertEqual((source / 'workflow.json').read_bytes(), before)
+
     def test_optimization_requires_terra_then_tests_and_verification(self):
         src = self.root / generate('soko', self.root)
         graph = json.loads((src / 'workflow.json').read_text())

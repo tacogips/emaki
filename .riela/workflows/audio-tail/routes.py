@@ -17,12 +17,14 @@ def run(action, *extra):
 assert json.loads(run("validate").stdout)["valid"]
 steps = ["design", "prove", "design-review", "implement", "test", "verify", "review", "accepted"]
 inspection = json.loads(run("inspect").stdout)
-assert set(inspection["stepIds"]) == set(steps)
+assert set(inspection["stepIds"]) == set(steps) | {"design-revision"}
 yes = {"when":{"approved":True}, "payload":{"passed":True,"accepted":True}}
 no = {"when":{"approved":False}, "payload":{"passed":False}}
-good = dict.fromkeys(steps,yes)
+good = dict.fromkeys(inspection["stepIds"],yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("prove","design-review","verify","review")})
-expected = steps[:2] + steps[:3] + steps[:6] + steps[3:7] + steps[3:]
+# A failed proof and a rejected review each go through revision and prove again.
+revise = ["design-revision", "prove", "design-review"]
+expected = steps[:2] + revise + ["design-revision"] + steps[1:6] + steps[3:7] + steps[3:]
 with scratch_run() as tmp:
     path = Path(tmp)/"scenario.json"
     for scenario, order in [(good,steps), (retry,expected), (dict(good,review=[no]*20),None)]:

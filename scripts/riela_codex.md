@@ -76,7 +76,10 @@ launch checks and recovery. All agents use medium effort.
 If the runner finds an existing design, it starts at `design-revision`.
 Nothing routes back to the initial design. Where a proof command exists
 (PDF Bridge), the initial design goes through `design-revision`, which writes
-the Lean and Quint files, then the command proves them before review. Reviewers
+the Lean and Quint files, then the command proves them before review. Tracked
+proof bundles may send their initial design straight to the proof command when
+launched directly; conversion restores the path through `design-revision`.
+Their rejections and proof failures always go to `design-revision`. Reviewers
 write findings or approval only. A session ending alone does not establish
 approval. The review rule still blocks only on evidenced P0/P1 issues.
 

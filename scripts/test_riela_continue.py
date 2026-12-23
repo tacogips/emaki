@@ -24,7 +24,8 @@ def expired(entry):
 
 class Continuation(unittest.TestCase):
     def test_checkpoint(self):
-        for step in ("design", "design-review", "implement", "test", "verify", "review", "accepted"):
+        for step in ("design", "design-revision", "design-review", "implement", "test", "verify",
+                     "review", "accepted"):
             expected = "verify" if step in ("accepted", "review") else step
             self.assertEqual(restart("flow", expired(step)), ("flow-session-9", expected))
 
@@ -33,6 +34,9 @@ class Continuation(unittest.TestCase):
             self.assertEqual(restart("flow", expired(step), has_proof_gate=True),
                              ("flow-session-9", "prove"))
         self.assertIsNone(restart("flow", expired("prove")))
+        # An interrupted revision resumes itself and then reaches the proof command.
+        self.assertEqual(restart("flow", expired("design-revision"), has_proof_gate=True),
+                         ("flow-session-9", "design-revision"))
         self.assertEqual(restart("flow", expired("review"), has_proof_gate=True),
                          ("flow-session-9", "verify"))
         cancelled = expired("prove")
@@ -103,6 +107,37 @@ class Follow(unittest.TestCase):
             finally:
                 os.chdir(original)
 
+
+    def test_interrupted_design_resumes_in_revision_when_declared(self):
+        # These graphs have no nodes, so they do not satisfy the current role policy.
+        for steps, expected in ((("design", "design-revision"), "design-revision"), (("design",), "design")):
+            with self.subTest(steps=steps), scratch_run() as directory:
+                original = Path.cwd()
+                os.chdir(directory)
+                try:
+                    workflow = Path(".riela/workflows/flow")
+                    workflow.mkdir(parents=True)
+                    (workflow / "workflow.json").write_text(json.dumps({
+                        "workflowId": "flow", "loop": {"kind": "design-implement-review"},
+                        "steps": [{"id": step} for step in steps],
+                    }))
+                    Path(".raven").mkdir()
+                    log = Path(".raven/previous.jsonl").resolve()
+                    log.write_text("".join(json.dumps(e) + "\n" for e in expired("design")))
+                    info = ["riela workflow run flow", f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
+
+                    def launch(cmd, stdout, stderr):
+                        self.assertEqual(cmd[cmd.index("--entry-step") + 1], expected)
+                        return subprocess.CompletedProcess(cmd, 0)
+
+                    with patch("riela_continue.subprocess.check_output", side_effect=info), \
+                         patch("riela_continue.os.kill", side_effect=ProcessLookupError), \
+                         patch("riela_continue.subprocess.run", side_effect=launch) as run:
+                        with self.assertRaises(SystemExit):
+                            follow("flow", 333)
+                    run.assert_called_once()
+                finally:
+                    os.chdir(original)
 
     def test_foreign_live_workflow_is_rejected(self):
         with patch("riela_continue.subprocess.check_output",

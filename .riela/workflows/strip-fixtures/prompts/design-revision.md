@@ -1,0 +1,11 @@
+# Design revision
+
+Revise the existing design after a rejection. Read the latest design-review.md findings and any reported failure first, address each one and preserve earlier fixes. Edit only the design documents and design proofs assigned below; implementation, tests and verification named there are context only. Never approve the design; the separate design-review step decides.
+
+# Move carousel and sprite cache test rendering behind Gekko
+
+Own ONLY odin/strip_window/gpu_test.odin, odin/strip_window/example/gpu_test.odin, odin/sprite_cache/native_test.odin, odin/sprite_cache/consumer/consumer_test.odin and evidence under tests/strip-fixtures. Never edit production, other tests, inventory, gate scripts, vendor, or workflows. Replace all direct native rendering and readback in these four test harnesses with public Gekko gputest and gpu operations. Use working drawing harnesses as examples. No local Metal wrappers, native device calls, direct backend types, skips, mocks replacing real GPU paths or weakened tolerances. Preserve every actual test including 1x/2x image probes, pane comparisons, independent CPU oracle, warm texture reuse, callbacks and consumer checks. Keep commands, pixels, texture lifetime and frame completion ordered correctly, including failures. If the public API lacks a necessary capability document the exact blocker. No new state machine or production algorithms. Map every existing test to evidence. External verification runs both modes for all packages with Metal validation and memory checks and scans for native references. Require actual named tests to run. Coordinator manages inventory and final verification.
+
+Use tests/strip-fixtures/ for all new design, review and evidence documents. Read prior review and .raven/strip-fixtures-check.log on retries. Follow AGENTS.md, odin-coding and odin-package-design. No git writes. Keep scratch under .raven, never in the home directory. No dependencies outside existing submodules. If your own commands are refused keep writing the assigned files and mark checks unverified. The command node runs verification independently.
+
+Write only design.md. Inspect current source. Specify public API, invariants, cases, ownership, failure precedence, implementation map, test matrix, evidence and proof correspondence. Resolve design-review.md on retries.

@@ -142,7 +142,7 @@ def restart(name, events, retried=None, *, has_proof_gate=False):
         return session, "prove"
     if entry in ("review", "accepted"):
         entry = "verify"
-    if entry in ("design", "design-review", "implement", "test", "verify"):
+    if entry in ("design", "design-revision", "design-review", "implement", "test", "verify"):
         return session, entry
 
 
@@ -213,6 +213,7 @@ def follow(name, pid, *, terminal=None):
     if graph["workflowId"] != name or graph["loop"]["kind"] != "design-implement-review":
         raise ValueError("unsupported workflow")
     has_proof_gate = any(step["id"] == "prove" for step in graph["steps"])
+    has_revision = any(step["id"] == "design-revision" for step in graph["steps"])
     original = signature(source)
     state = Path(".raven") / ("continue-" + name)
     state.mkdir(exist_ok=True)
@@ -257,8 +258,8 @@ def follow(name, pid, *, terminal=None):
                 report(state, "no automatic continuation", log)
                 return
             session, entry = pending
-            if entry == "design" and current_policy(source):
-                entry = "design-revision"  # never repeat the one-time Astra design
+            if entry == "design" and has_revision:
+                entry = "design-revision"  # never repeat the one-time initial design
             retried = entry if worker_timeout(name, events) else None
             claim = state / session
             if fallback:

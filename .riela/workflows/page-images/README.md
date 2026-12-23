@@ -9,7 +9,9 @@ python3 -B .riela/workflows/page-images/routes.py
 python3 -B scripts/riela_terra.py page-images
 ```
 
-Astra designs, Neon reviews the design, Muse Ember 1.1 implements and tests.
+Astra writes the initial design once, Neon reviews the design, Muse Ember 1.1
+implements and tests. A rejected design goes to design-revision (gemini-4-neon
+on antigravity-agent) and then back to the independent design review.
 The command node runs native tests and the package checks. Neon reviews
 the evidence and returns any findings for repair. Inspect the last
 session result and require explicit acceptance. The route tests exercise

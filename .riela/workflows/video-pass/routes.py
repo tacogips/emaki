@@ -13,12 +13,13 @@ def run(action, *extra):
 assert json.loads(run("validate").stdout)["valid"]
 steps = ["design", "design-review", "implement", "test", "verify", "review", "accepted"]
 inspection = json.loads(run("inspect").stdout)
-assert set(inspection["stepIds"]) == set(steps)
+assert set(inspection["stepIds"]) == set(steps) | {"design-revision"}
 yes = {"when":{"approved":True}, "payload":{"passed":True,"accepted":True}}
 no = {"when":{"approved":False}, "payload":{"passed":False}}
-good = dict.fromkeys(steps,yes)
+good = dict.fromkeys(inspection["stepIds"],yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("design-review","verify","review")})
-expected = steps[:2] + steps[:5] + steps[2:6] + steps[2:]
+# A rejected design goes to revision and then back to the independent review.
+expected = steps[:2] + ["design-revision"] + steps[1:5] + steps[2:6] + steps[2:]
 Path(".raven").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=".raven") as tmp:
     path = Path(tmp)/"scenario.json"

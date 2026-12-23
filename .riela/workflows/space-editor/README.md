@@ -43,6 +43,8 @@ explicitly. This check cannot establish live keyboard or GPU presentation.
 ## Evidence and review
 
 Astra writes design.md, proofs/SpaceEditor.lean and editor.qnt first.
+A failed proof or rejected review goes to design-revision (gemini-4-neon on
+antigravity-agent), and the result passes the proof command and review again.
 Prove substantive ownership and coordinate or snapshot invariants. State
 the mathematical domain and check the numerical implementation against
 independent evaluated vectors. Model focus, capture, removal, reuse,

@@ -187,6 +187,9 @@ def split_design(target, graph):
     """
     steps = {s['id']: s for s in graph['steps']}
     if 'design-revision' in steps:
+        # A bundle split on disk may still send its initial design straight to the proof.
+        if 'prove' in steps and steps['design']['transitions'] == [dict(toStepId='prove')]:
+            steps['design']['transitions'] = [dict(toStepId='design-revision')]
         return
     initial = next(n for n in graph['nodes'] if n['id'] == 'design')
     spec = json.loads((target / initial['nodeFile']).read_text())
@@ -568,8 +571,8 @@ def prepare(src, root):
             text += REVIEWER_PROOFS
         prompt.write_text(review_policy(ident, normalize_scratch(text)))
         write(path, spec)
+    split_design(target, graph)
     if 'design-revision' not in steps:
-        split_design(target, graph)
         assigned.add('design-revision')
     if 'prove' in steps:
         initial = json.loads((target / 'nodes/node-design.json').read_text())

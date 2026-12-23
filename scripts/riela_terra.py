@@ -110,7 +110,15 @@ def retry_entry(workflow, failed_step):
     return failed_step
 
 
+def check_routes(workflow):
+    """Rejections must reach design-revision, never the initial designer again."""
+    graph = json.loads((workflow / "workflow.json").read_text())
+    if any(edge["toStepId"] == "design" for step in graph["steps"] for edge in step.get("transitions", [])):
+        raise SystemExit("workflow routes back to the initial design; use design-revision")
+
+
 def run(name, definitions, log, *extra):
+    check_routes(Path(definitions) / name)
     print("Riela", name, *extra, "log", log, flush=True)
     with log.open("x") as output:
         return subprocess.run(["riela", "workflow", "run", name, "--workflow-definition-dir",

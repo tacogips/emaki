@@ -42,6 +42,8 @@ headless editing stage. The next stage owns native window events and IME.
 ## Evidence and review
 
 Astra writes design.md, proofs/SpacePaint.lean and paint.qnt first.
+A failed proof or rejected review goes to design-revision (gemini-4-neon on
+antigravity-agent), and the result passes the proof command and review again.
 A changed contract requires a new proof gate and design review.
 
 Ember writes production Odin, consumer/main.odin, replay/main.odin,
