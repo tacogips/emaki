@@ -77,23 +77,31 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	case .Down:
 		pointer_down(p, event, &r, &media_changed)
 	case .Drag:
-		if gesture_live(p) && p.focused {
+		if gesture_live(p) {
 			r.handled = true
-			media_changed, r.err = blocks_drag(p, event.x, event.y)
+			held := p.blocks.gesture.stamp // the callee may clear the held storage
+			media_changed, r.err = blocks_drag(p, held, event.x, event.y)
 		} else {
 			pointer_drag(p, event, &r)
 		}
 	case .Up:
 		r.handled = true
 		p.dragging = false
-		if gesture_live(p) && p.focused {
+		if gesture_live(p) {
+			// Events carry no capture identity: native order is assumed.
 			published: bool
-			published, r.err = blocks_up(p, event.x, event.y)
+			held := p.blocks.gesture.stamp // the release clears the held storage
+			published, media_changed, r.err = blocks_release(p, held, event.x, event.y)
 			r.changed |= published
-			media_changed = true
 		}
 	case .Scroll:
-		scroll_event(p, event, &r)
+		if handled, changed, err := blocks_wheel(p, event); handled {
+			r.handled = true
+			r.err = err
+			media_changed = changed
+		} else {
+			scroll_event(p, event, &r)
+		}
 	case .Select:
 		if input_open(p) {
 			r.handled = true
@@ -511,6 +519,8 @@ hit_byte :: proc(p: ^Panel, x, y: f64) -> (uint, bool) {
 
 @(private)
 pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result, media_changed: ^bool) {
+	// A replacement press revokes the held canvas gesture wherever it lands.
+	if blocks_cancel(p) {media_changed^ = true}
 	if !p.vp_valid || !inside_text_clip(p, ev.x, ev.y) {
 		return
 	}
@@ -535,9 +545,10 @@ pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result, media_changed: ^bool) {
 		}
 	}
 	if plain && p.blocks != nil {
-		if handled, changed := blocks_press(p, ev.x, ev.y); handled {
+		if handled, changed, err := blocks_press(p, ev.x, ev.y); handled {
 			p.dragging = false
-			media_changed^ = changed
+			r.err = merge(r.err, err)
+			media_changed^ |= changed
 			return
 		}
 	}

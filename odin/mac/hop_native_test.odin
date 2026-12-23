@@ -15,6 +15,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:unicode/utf8"
 import "core:testing"
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
@@ -84,6 +85,23 @@ h_equivalent :: proc(view: rawptr, chars: string, code: u16, flags: u64, repeat 
 	defer ns_release(cs)
 	ev := AK.Event.keyEventWithType(.KeyDown, NS.Point{0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(flags), 0, 0, nil, cs, cs, repeat, code)
 	return intrinsics.objc_send(bool, (^NS.Object)(view), "performKeyEquivalent:", ev)
+}
+
+// Types the complete Rust code of the nearest live target, one key event per rune.
+// The code is copied first because every key mutates the session.
+@(private = "file")
+h_type_first_code :: proc(view: rawptr, h: ^Host) {
+	code := hop.session_code(&h.hop.s, 0)
+	buf: [64]u8
+	n := 0
+	for r in code {
+		enc, w := utf8.encode_rune(r)
+		copy(buf[n:], enc[:w])
+		n += w
+	}
+	for i := 0; i < n; i += 1 {
+		h_key(view, string(buf[i:i + 1]), 0, 0)
+	}
 }
 
 @(private = "file")
@@ -346,16 +364,30 @@ hop_mode_script :: proc(t: ^testing.T, f: ^Fixture, vim_on: bool) {
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	h_probe.interprets = 0 // ordinary deliveries above are the editor's own business
 
+	// ---- a Word miss while Choosing is one feed that ends the session, not a host cancel -----
+	h_key(view, "j", 38, H_CMD)
+	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+	before_stats := h.hop_stats
+	before_sel := editor.engine_selection(&h.eng)
+	h_key(view, "!", 18, H_SHIFT)
+	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+	testing.expect_value(t, h_probe.interprets, 0)
+	testing.expect_value(t, h.hop_stats.feeds, before_stats.feeds + 1)
+	testing.expect_value(t, h.hop_stats.cancels, before_stats.cancels)
+	testing.expect_value(t, h.hop_stats.jumps, before_stats.jumps)
+	testing.expect_value(t, h.hop_stats.errors, before_stats.errors)
+	testing.expect_value(t, editor.engine_selection(&h.eng), before_sel)
+	unchanged(t, h, text0, rev0, "word miss")
+
 	// ---- a complete label jumps once and only the selection changes ---------------------------
 	h_key(view, "j", 38, H_CMD)
 	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 	want := h.hop.s.targets[0].byte
-	depth := h.hop.s.depth
-	keys := hop.DEFAULT_KEYS
 	jumps := h.hop_stats.jumps
-	for _ in 0 ..< depth {
-		h_key(view, keys[:1], 0, 0)
-	}
+	// The fixture has fewer than 26 words, so the first default key is the whole label.
+	testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
+	testing.expect_value(t, hop.session_code(&h.hop.s, 0)[0], 'a')
+	h_type_first_code(view, h)
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	sel := editor.engine_selection(&h.eng)
 	testing.expect(t, sel.anchor == want && sel.head == want, "collapsed at the first target")
@@ -725,10 +757,8 @@ test_native_hop_cancels_before_commands_and_projects_selection :: proc(t: ^testi
 			}
 			h_key(view, "j", 38, H_CMD)
 			want := h.hop.s.targets[0].byte
-			keys := hop.DEFAULT_KEYS
-			for _ in 0 ..< h.hop.s.depth {
-				h_key(view, keys[:1], 0, 0)
-			}
+			testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
+			h_type_first_code(view, h)
 			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 			testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = want, head = want})
 			r := native_range(view)
@@ -1471,4 +1501,222 @@ test_native_vim_status_combined_pixels :: proc(t: ^testing.T) {
 	// No bleed: the row above the seam is not the border color across the bar.
 	testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, seam - 1), {0, 0, 0, 1}) || !vspx_near(vspx_pixel(img, w, w / 2, seam - 1), theme.border), "no border bleed above the seam")
 	h_key(f.view, "\x1b", 53, 0)
+}
+
+// The code of live rank i equals `want` rune for rune.
+@(private = "file")
+h_code_is :: proc(h: ^Host, i: uint, want: string) -> bool {
+	got := hop.session_code(&h.hop.s, i)
+	n := 0
+	for r in want {
+		if n >= len(got) || got[n] != r {
+			return false
+		}
+		n += 1
+	}
+	return n == len(got) && n > 0
+}
+
+@(private = "file")
+h_rust_start :: proc(t: ^testing.T, h: ^Host, view: rawptr) {
+	editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+	testing.expect(t, after_engine_change(h, true), "resync")
+	h_key(view, "j", 38, H_CMD)
+	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+	testing.expect_value(t, hop.session_count(&h.hop.s), uint(27))
+}
+
+// Mac Rust label policy on 28 visible words with the caret at zero. The 27 targets are
+// bytes 2, 4 and so on to 54. The first 25 labels are the literal default keys in order,
+// then ja and js. A first a jumps at once, a plain j leaves only the last two targets and
+// a miss cancels. Every branch starts fresh with Vim off and on.
+@(test)
+test_native_rust_labels_28_words :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	text := "x x x x x x x x x x x x x x x x x x x x x x x x x x x x\n"
+	order := "asdghklqwertyuiopzxcvbnmf" // the independent literal, then the shared j
+	testing.expect_value(t, len(order), 25)
+	for vim_on in ([]bool{false, true}) {
+		f := fixture_make(t, cls, vim_on, text)
+		defer fixture_destroy(f)
+		h, view := f.h, f.view
+		h_probe = {}
+		text0 := editor.engine_text(&h.eng)
+		rev0 := editor.engine_revision(&h.eng)
+
+		// Initial labels before any key.
+		h_rust_start(t, h, view)
+		for i in 0 ..< uint(25) {
+			tgt, ok := hop.session_target(&h.hop.s, i)
+			testing.expect(t, ok && tgt.byte == 2 * (i + 1), "target byte order")
+			testing.expectf(t, h_code_is(h, i, order[i:i + 1]), "vim=%v rank %d label", vim_on, i)
+		}
+		testing.expect(t, h_code_is(h, 25, "ja"), "rank 25 is ja")
+		testing.expect(t, h_code_is(h, 26, "js"), "rank 26 is js")
+		// A first a is the whole label of the nearest target.
+		h_key(view, "a", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 2, head = 2})
+
+		// Plain j narrows to the last two targets with suffixes a and s.
+		h_rust_start(t, h, view)
+		h_key(view, "j", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		_, used := hop.session_depth(&h.hop.s)
+		testing.expect_value(t, used, uint(1))
+		testing.expect_value(t, hop.session_count(&h.hop.s), uint(2))
+		t0, _ := hop.session_target(&h.hop.s, 0)
+		t1, _ := hop.session_target(&h.hop.s, 1)
+		testing.expect_value(t, t0.byte, uint(52))
+		testing.expect_value(t, t1.byte, uint(54))
+		testing.expect_value(t, len(hop.session_suffix(&h.hop.s, 0)), 1)
+		testing.expect_value(t, hop.session_suffix(&h.hop.s, 0)[0], 'a')
+		testing.expect_value(t, hop.session_suffix(&h.hop.s, 1)[0], 's')
+		h_key(view, "a", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
+
+		h_rust_start(t, h, view)
+		h_key(view, "j", 0, 0)
+		h_key(view, "s", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 54, head = 54})
+
+		// A missing suffix cancels and leaves the selection where it was.
+		h_rust_start(t, h, view)
+		h_key(view, "j", 0, 0)
+		h_key(view, "d", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
+
+		testing.expect(t, editor.engine_text(&h.eng) == text0 && editor.engine_revision(&h.eng) == rev0, "no edit")
+		testing.expect_value(t, h_probe.interprets, 0)
+	}
+}
+
+// Mac Rust label policy at 26 targets and from a narrowed state. With 27 words the 26
+// targets are bytes 2 to 52. Rank 25 is the last key j alone, so a first j jumps at once.
+// With 28 words a plain j narrows and Escape then cancels without moving the selection.
+@(test)
+test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	short := "x x x x x x x x x x x x x x x x x x x x x x x x x x x\n"
+	long := "x x x x x x x x x x x x x x x x x x x x x x x x x x x x\n"
+	for vim_on in ([]bool{false, true}) {
+		f := fixture_make(t, cls, vim_on, short)
+		h, view := f.h, f.view
+		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+		testing.expect(t, after_engine_change(h, true), "resync")
+		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		testing.expect_value(t, hop.session_count(&h.hop.s), uint(26))
+		testing.expect(t, h_code_is(h, 25, "j"), "rank 25 is j alone")
+		h_key(view, "j", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
+		fixture_destroy(f)
+
+		g := fixture_make(t, cls, vim_on, long)
+		defer fixture_destroy(g)
+		h2, view2 := g.h, g.view
+		text0 := editor.engine_text(&h2.eng)
+		rev0 := editor.engine_revision(&h2.eng)
+		h_rust_start(t, h2, view2)
+		h_key(view2, "j", 0, 0)
+		testing.expect_value(t, hop.session_count(&h2.hop.s), uint(2))
+		h_key(view2, "\x1b", 53, 0)
+		testing.expect_value(t, h_phase(h2), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h2.eng), document.Selection{anchor = 0, head = 0})
+		testing.expect(t, editor.engine_text(&h2.eng) == text0 && editor.engine_revision(&h2.eng) == rev0, "no edit")
+	}
+}
+
+// Mac Rust label policy with 52 targets on 53 words. The first 25 targets keep one key
+// labels, so a first j leaves the other 27 with mixed length suffixes and a second j leaves
+// the last two. A missing suffix, a mapped command and a responder action then cancel from
+// the narrowed state without moving or editing anything.
+@(test)
+test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	buf := make([]u8, 106, context.temp_allocator)
+	for i in 0 ..< 53 {
+		buf[2 * i] = 'x'
+		buf[2 * i + 1] = ' '
+	}
+	// A line break after the 27th word keeps every word inside the 360 point viewport.
+	buf[53] = '\n'
+	buf[105] = '\n'
+	text := string(buf)
+	start :: proc(t: ^testing.T, h: ^Host, view: rawptr) {
+		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+		testing.expect(t, after_engine_change(h, true), "resync")
+		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		testing.expect_value(t, hop.session_count(&h.hop.s), uint(52))
+	}
+	for vim_on in ([]bool{false, true}) {
+		f := fixture_make(t, cls, vim_on, text)
+		defer fixture_destroy(f)
+		h, view := f.h, f.view
+		h_probe = {}
+		text0 := editor.engine_text(&h.eng)
+		rev0 := editor.engine_revision(&h.eng)
+		start(t, h, view)
+		h_key(view, "j", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		_, used := hop.session_depth(&h.hop.s)
+		testing.expect_value(t, used, uint(1))
+		testing.expect_value(t, hop.session_count(&h.hop.s), uint(27))
+		short, long := 0, 0
+		for i in 0 ..< uint(27) {
+			switch len(hop.session_suffix(&h.hop.s, i)) {
+			case 1:
+				short += 1
+			case 2:
+				long += 1
+			}
+		}
+		testing.expect_value(t, short, 25)
+		testing.expect_value(t, long, 2)
+		h_key(view, "j", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		_, used = hop.session_depth(&h.hop.s)
+		testing.expect_value(t, used, uint(2))
+		testing.expect_value(t, hop.session_count(&h.hop.s), uint(2))
+		t0, _ := hop.session_target(&h.hop.s, 0)
+		t1, _ := hop.session_target(&h.hop.s, 1)
+		testing.expect_value(t, t0.byte, uint(102))
+		testing.expect_value(t, t1.byte, uint(104))
+		h_key(view, "s", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 104, head = 104})
+
+		start(t, h, view)
+		h_key(view, "j", 0, 0)
+		h_key(view, "j", 0, 0)
+		h_key(view, "d", 0, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
+
+		start(t, h, view)
+		h_key(view, "j", 0, 0)
+		h_key(view, "c", 8, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, h_probe.interprets, 0)
+		testing.expect_value(t, h.io_calls, 0)
+
+		start(t, h, view)
+		h_key(view, "j", 0, 0)
+		act_select_all(view, nil, nil)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, h.io_calls, 0)
+
+		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+		testing.expect(t, after_engine_change(h, true), "resync")
+		testing.expect(t, editor.engine_text(&h.eng) == text0 && editor.engine_revision(&h.eng) == rev0, "no edit")
+		testing.expect_value(t, h_probe.interprets, 0)
+	}
 }

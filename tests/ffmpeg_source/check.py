@@ -4,17 +4,22 @@ Run from the repository root:
 
     mise run --jobs 1 verify:ffmpeg-source
 
-ffmpeg and ffprobe are found on PATH here, in the coordinator, and passed to the
-provider as absolute paths. A missing tool, codec, test or artifact fails the
+ffmpeg and ffprobe are found on the operator PATH here, in the coordinator, and
+passed to the provider as absolute paths. Odin, Quint and Lean come from mise and
+must report the versions pinned in mise.toml. Nothing is written until .raven is
+the configured Raven placement. A missing tool, codec, test or artifact fails the
 gate. Binaries, vectors, traces and logs stay in one .raven run directory.
-Fixtures and isolated source copies live in a private temporary run that this
-script removes.
+Fixtures, isolated source copies and a private HOME live in a temporary run that
+this script removes. A failed removal fails the gate.
 
 Scope: the Lean theorems cover the rate arithmetic only. Tests, vectors, Quint
 and replay sample the production code on this host.
 """
 
+import hashlib
+import importlib.util
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -25,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
@@ -44,7 +50,12 @@ test_child_frames test_child_short_and_failed test_child_fragmented_and_flood te
 test_cancel_before_and_between test_cancel_blocked_read test_cancel_blocked_probe
 test_close_blocked_producer test_frame_limit test_allocation_failures test_missing_tools
 test_session_retirement test_cfr_seek test_vfr_gap_suffix test_vfr_off_grid test_resume_rate_three
-test_audio_tail test_real_rejections""".split()
+test_audio_tail test_real_rejections test_path_metadata""".split()
+PLACEMENT_TESTS = """test_admits_alias_and_pinned_tools test_refuses_forged_placement
+test_refuses_drift_under_private_home test_refuses_wrong_versions test_refuses_unresolved_tools
+test_refuses_bad_evaluator test_failed_stage_removes_scratch test_cleanup_failure_fails_gate""".split()
+# The release constant inside the installed Quint names its evaluator cache.
+EVALUATOR_RELEASE = re.compile(rb"""QUINT_EVALUATOR_VERSION\s*=\s*["'](v\d+\.\d+\.\d+)["']""")
 CONSUMER_PASSES = ("source", "buffer", "video element", "session_init", "bind", "probe", "play",
                    "playback ends", "natural end", "acquire", "final frame", "join thread",
                    "join_destroy", "every child reaped", "every pipe closed", "interrupts balanced",
@@ -54,8 +65,23 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ONE_TEST_PASSED = re.compile(r"^Finished 1 test in .*The test was successful\.", re.M)
 
 
+def load_placement():
+    """Share the media_playback gate's placement admission and sterile environment."""
+    path = REPO / PARENT / "check.py"
+    spec = importlib.util.spec_from_file_location("media_playback_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+placement = load_placement()
+
+
 class Failed(Exception):
     pass
+
+
+REFUSALS = (Failed, placement.PlacementError, OSError, subprocess.SubprocessError)
 
 
 def need(condition, message):
@@ -67,14 +93,102 @@ def flags(mode):
     return ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
 
 
+def capture(argv, env):
+    proc = subprocess.run([str(a) for a in argv], capture_output=True, text=True, env=env, cwd=REPO,
+                          check=False, timeout=120)
+    need(proc.returncode == 0, f"{argv} exited {proc.returncode}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def admit(env):
+    """Return the canonical .raven directory without writing anything."""
+    admitted = placement.admit_placement(REPO, env)
+    need(executable(admitted / "raven"), "build:port-raven did not produce an executable .raven/raven")
+    return admitted
+
+
+def resolve_tools(env):
+    tools = {}
+    for name in ("ffmpeg", "ffprobe"):
+        found = shutil.which(name, path=env.get("PATH", ""))
+        need(found, f"{name} is not on PATH")
+        tools[name] = os.path.abspath(found)
+    mise = shutil.which("mise", path=env.get("PATH", ""))
+    need(mise, "mise is unavailable")
+    for name in ("odin", "quint"):
+        tools[name] = capture([mise, "which", name], env)
+    tools["lean"] = str(Path(capture([mise, "where", "github:leanprover/lean4"], env)) / "bin" / "lean")
+    for name in ("odin", "quint", "lean"):
+        need(os.path.isabs(tools[name]) and executable(Path(tools[name])), f"pinned {name} is missing")
+    return tools
+
+
+def check_versions(tools, env):
+    with open(REPO / "mise.toml", "rb") as stream:
+        pins = tomllib.load(stream)["tools"]
+    wanted = {"odin": (pins["odin"], "version"),
+              "quint": (pins["github:quint-co/quint"]["version"], "--version"),
+              "lean": (pins["github:leanprover/lean4"]["version"], "--version")}
+    for name, (pin, argument) in wanted.items():
+        found = capture([tools[name], argument], env)
+        # The pinned Odin release reports itself as dev-YYYY-MM-nightly:commit.
+        build = "(?:-nightly)?" if name == "odin" else ""
+        need(re.search(rf"(?<![\w.]){re.escape(pin)}{build}(?![\w.-])", found),
+             f"{name} {pin} required, found {found!r}")
+
+
+def digest(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def find_evaluator(quint, env):
+    """Return the cached Rust evaluator that the installed Quint will run."""
+    with open(quint, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        releases = set(EVALUATOR_RELEASE.findall(image))
+    need(len(releases) == 1, f"cannot derive one evaluator release from {quint}, found {sorted(releases)}")
+    home = Path(env.get("QUINT_HOME") or Path(env["HOME"]) / ".quint")
+    evaluator = home / f"rust-evaluator-{releases.pop().decode()}" / "quint_evaluator"
+    need(executable(evaluator), f"missing executable Rust evaluator: {evaluator}")
+    return evaluator
+
+
+def preflight(env):
+    """Every check that can refuse the gate before it writes anything."""
+    admitted = admit(env)
+    tools = resolve_tools(env)
+    check_versions(tools, env)
+    return admitted, tools, find_evaluator(tools["quint"], env)
+
+
+def private_env(admitted, tools, evaluator, env, root, scratch):
+    """Move HOME and temporary files into scratch while keeping the admitted placement."""
+    home = scratch / "home"
+    child = dict(env, ODIN_BUILD_ROOT=str(root.parent))
+    child = placement.sterile_env(REPO, admitted, child, home, scratch)
+    copy = home / ".quint" / evaluator.parent.name / evaluator.name
+    copy.parent.mkdir(parents=True)
+    shutil.copy2(evaluator, copy)
+    need(executable(copy) and digest(copy) == digest(evaluator), "private evaluator copy differs")
+    child["QUINT_HOME"] = str(home / ".quint")
+    pinned = [str(Path(tools[name]).parent) for name in ("odin", "quint", "lean")]
+    child["PATH"] = os.pathsep.join([*pinned, env.get("PATH", "")])
+    child["RAVEN_TOOL_LEAN"] = tools["lean"]
+    return child
+
+
 class Gate:
-    def __init__(self, run, scratch):
+    def __init__(self, run, scratch, tools, env):
         self.run = run
         self.scratch = scratch
-        self.env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch))
+        self.env = env
         self.count = 0
         self.raven = REPO / ".raven" / "raven"
-        self.tools = {}
+        self.tools = tools
 
     def step(self, name, argv, expect=0, cwd=REPO, env=None, timeout=900):
         """Run one foreground child to exit and keep its complete log."""
@@ -99,24 +213,21 @@ class Gate:
 
     def environment(self):
         need(sys.platform == "darwin", "the provider is Darwin only")
-        for name in ("ffmpeg", "ffprobe", "odin", "quint"):
-            found = shutil.which(name)
-            need(found, f"{name} is not on PATH")
-            self.tools[name] = os.path.abspath(found)
-        prefix = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True,
-                                text=True, check=True, timeout=120).stdout.strip()
-        self.tools["lean"] = str(Path(prefix) / "bin" / "lean")
-        need(Path(self.tools["lean"]).is_file(), "pinned lean is missing")
-        need(self.raven.is_file(), "build:port-raven did not produce .raven/raven")
-        self.env["RAVEN_TOOL_LEAN"] = self.tools["lean"]
         for name in ("ffmpeg", "ffprobe"):
             self.step(f"version-{name}", [self.tools[name], "-version"])
-        for name in ("odin", "lean"):
+        for name in ("odin", "quint", "lean"):
             self.step(f"version-{name}", [self.tools[name], "version" if name == "odin" else "--version"])
-        self.step("version-quint", [self.tools["quint"], "--version"])
         encoders = self.step("encoders", [self.tools["ffmpeg"], "-hide_banner", "-encoders"])
         for codec in ("ffv1", "pcm_s16le"):
             need(re.search(rf"\s{codec}\s", encoders), f"ffmpeg lacks the {codec} encoder")
+
+    def placement_regressions(self):
+        path = REPO / HERE / "check_placement_test.py"
+        declared = re.findall(r"^    def (test_\w+)", path.read_text(encoding="utf-8"), re.M)
+        need(sorted(declared) == sorted(PLACEMENT_TESTS), "placement tests differ from the required list")
+        text = self.step("placement-regressions", [sys.executable, "-B", path, "-v"])
+        for name in PLACEMENT_TESTS:
+            need(re.search(rf"^{name} \(.*\.\.\. ok$", text, re.M), f"placement test did not pass: {name}")
 
     def static_audit(self):
         allowed = re.compile(r"^(core:|base:|\.\./media_playback$|system:System$)")
@@ -406,36 +517,49 @@ class Gate:
                             "cancelTest", "cancelled", "eof")
 
 
+def stages(gate):
+    gate.environment()
+    gate.placement_regressions()
+    gate.static_audit()
+    vectors = gate.lean()
+    child = gate.build("child", f"{HERE}/child", "speed")
+    fixtures = gate.fixtures()
+    gate.odin_tests(child, fixtures)
+    gate.programs(child, fixtures, vectors)
+    gate.dependencies()
+    gate.private_access()
+    directed, sampled = gate.quint()
+    gate.replay(child, directed, sampled)
+    gate.controls(child, fixtures, directed)
+
+
 def main():
     need(Path(__file__).resolve() == REPO / HERE / "check.py", "run from the repository root")
-    # Resolved before any HOME or temporary directory change.
-    root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True,
-                          text=True, check=True, timeout=120).stdout.strip()
+    env = dict(os.environ)
+    try:
+        admitted, tools, evaluator = preflight(env)
+        # Resolved before any HOME or temporary directory change.
+        root = Path(capture([sys.executable, "-B", "scripts/odin_paths.py"], env))
+    except REFUSALS as error:
+        print(f"ffmpeg-source gate refused: {error}", file=sys.stderr, flush=True)
+        return 1
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
-    run = (REPO / ".raven").resolve() / f"ffmpeg-source-{stamp}"
+    run = admitted / f"ffmpeg-source-{stamp}"
     (run / "logs").mkdir(parents=True)
     (run / "bin").mkdir()
     scratch = Path(tempfile.mkdtemp(prefix="run.", dir=root))
     status = "FAIL"
     try:
-        gate = Gate(run, scratch)
-        gate.environment()
-        gate.static_audit()
-        vectors = gate.lean()
-        child = gate.build("child", f"{HERE}/child", "speed")
-        fixtures = gate.fixtures()
-        gate.odin_tests(child, fixtures)
-        gate.programs(child, fixtures, vectors)
-        gate.dependencies()
-        gate.private_access()
-        directed, sampled = gate.quint()
-        gate.replay(child, directed, sampled)
-        gate.controls(child, fixtures, directed)
+        stages(Gate(run, scratch, tools, private_env(admitted, tools, evaluator, env, root, scratch)))
         status = "PASS"
-    except (Failed, OSError, subprocess.SubprocessError) as error:
+    except REFUSALS as error:
         print(f"FAIL: {error}", file=sys.stderr, flush=True)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            shutil.rmtree(scratch)
+        except OSError as error:
+            status = "FAIL"
+            print(f"FAIL: cannot remove {scratch}: {error}", file=sys.stderr, flush=True)
         print(f"ffmpeg-source GATE COMPLETE status={status} run={run}", flush=True)
     return 0 if status == "PASS" else 1
 

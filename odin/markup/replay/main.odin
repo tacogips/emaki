@@ -57,7 +57,7 @@ Expected :: struct {
 
 VARS := []string{"m", "op", "a1", "err"}
 M_FIELDS := []string {
-	"n", "off", "mode", "dep", "ty", "olo", "oln", "obody", "prev", "failed", "blocks", "reqs", "tg", "vis",
+	"n", "off", "mode", "dep", "ty", "olo", "oln", "obody", "prev", "failed", "orph", "blocks", "reqs", "tg", "vis",
 }
 
 bad :: proc(what: string) -> q.Decode_Error {

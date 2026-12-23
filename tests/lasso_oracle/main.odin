@@ -45,6 +45,67 @@ geometry :: proc() {
 		}
 		free_all(context.temp_allocator)
 	}
+	filtering(rows[:8192])
+}
+
+parse_row :: proc(row: string, poly: ^[16]lasso.Point) -> (n: int, box: lasso.Box, want: bool) {
+	f := strings.split(row, " ", context.temp_allocator)
+	box = {coord(f[0]), coord(f[1]), coord(f[2]), coord(f[3])}
+	n = (len(f) - 5) / 2
+	for j in 0 ..< n {
+		poly[j] = {coord(f[5 + 2 * j]), coord(f[6 + 2 * j])}
+	}
+	return n, box, offset(f[4]) == 1
+}
+
+Calls :: struct {
+	count: int,
+}
+
+even_boxes :: proc(_: []lasso.Point, box: lasso.Box, user: rawptr) -> bool {
+	calls := (^Calls)(user)
+	calls.count += 1
+	return box.x0 % 2 == 0
+}
+
+// Each Rust polygon filters its own box and the next BATCH - 1 boxes. Only the
+// own box has a Rust verdict, so its membership is compared with that row and the
+// hits must stay an ordered subsequence of the targets.
+BATCH :: 4
+
+filtering :: proc(rows: []string) {
+	for row, i in rows {
+		poly, other: [16]lasso.Point
+		n, box, want := parse_row(row, &poly)
+		targets: [BATCH]lasso.Target
+		targets[0] = {box = box, kind = .Media, id = 0}
+		for k in 1 ..< BATCH {
+			_, next, _ := parse_row(rows[(i + k) % len(rows)], &other)
+			targets[k] = {box = next, kind = .Media, id = u64(k)}
+		}
+		hits, err := lasso.filter_hits(poly[:n], targets[:], context.allocator)
+		assert(err == .None)
+		assert((len(hits) > 0 && hits[0].id == 0) == want, "filter_hits differs from the Rust geometry row")
+		for hit, rank in hits {
+			assert(hit == targets[hit.id])
+			assert(rank == 0 || hits[rank - 1].id < hit.id, "filter_hits reordered targets")
+		}
+		delete(hits)
+
+		calls: Calls
+		hits, err = lasso.filter_hits_with(poly[:n], targets[:], even_boxes, &calls, context.allocator)
+		assert(err == .None)
+		assert(calls.count == (0 if n < 3 else BATCH), "predicate calls")
+		at := 0
+		for target in targets {
+			if n < 3 || target.box.x0 % 2 != 0 {continue}
+			assert(at < len(hits) && hits[at] == target, "filter_hits_with order")
+			at += 1
+		}
+		assert(at == len(hits))
+		delete(hits)
+		free_all(context.temp_allocator)
+	}
 }
 
 sentences :: proc() {

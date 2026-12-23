@@ -268,6 +268,12 @@ rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	if !rich_configure(b, b.placement) {return {}}
 	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Key, key = name, mods = rich_mods(ev.mods)}, workspace_clipboard(b))
 	rich_settle_result(b, r)
+	// The editor alone decides what submits. Settlement may have failed the
+	// workspace, in which case nothing is delivered.
+	if r.handled && r.submitted && r.err == .None && !b.dead && !b.ws.closed && !b.ws.failed {
+		obs := b.ws.cfg.observer
+		if obs.rich_submitted != nil {obs.rich_submitted(obs.user, b.spec_index, b.ws.dec_keys[b.spec_index])}
+	}
 	return sw.Reply{handled = r.handled, damage = r.changed || r.selection_changed || r.redraw}
 }
 

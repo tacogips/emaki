@@ -12,7 +12,7 @@ package hop
 // every typed prefix selects a contiguous rank interval [lo, hi). Narrowing moves
 // two bounds and a consumed depth and allocates nothing.
 //
-// With Label_Policy.Rust (DEFAULT_KEYS only, see rust_compatibility.md) labels are the
+// With Label_Policy.Rust (any validated alphabet, see rust_compatibility.md) labels are the
 // historical variable-length codes stored back to back with an offset table. Typed
 // prefixes are z^used for the last key z, the live ranks are [lo, n) and narrowing is
 // again two integers and no allocation.
@@ -79,9 +79,6 @@ session_init :: proc(
 		return .Bad_Input
 	}
 	s^ = {}
-	if policy == .Rust && keys != DEFAULT_KEYS {
-		return .Bad_Config
-	}
 	count, verr := keys_validate(keys, allocator)
 	if verr != .None {
 		return verr

@@ -1,3 +1,4 @@
+#+test
 // command_test.odin: native tests of the headless command layer. The first five tests port
 // tests/command_api.rs; the rest cover the wire codec, error precedence, camera arithmetic,
 // transaction contracts, query fidelity, result lifetimes and allocator faults.

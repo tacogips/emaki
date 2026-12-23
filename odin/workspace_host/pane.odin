@@ -5,12 +5,15 @@ import eh "../element_host"
 import pb "../pdf_bridge"
 import wv "./video"
 
+import vsrc "../viewer_source"
 import "base:runtime"
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import paths "../../vendor/gekko/paths"
 import dec "./decision"
+import "./code_ime"
+import el "../editable_lasso"
 import editor "../editor"
 import hp "../hop"
 import editor_scene "../editor_scene"
@@ -18,6 +21,7 @@ import native_doc "../document_host/native"
 import doc_host "../document_host"
 import rich_editor "../rich_editor"
 import rich_paint "../rich_paint"
+import rl "../rich_layout"
 import drawing "../drawing"
 import drawing_input "../drawing_input"
 import drawing_view "../drawing_view"
@@ -30,6 +34,16 @@ CHROME_BG :: [4]f32{0.13, 0.15, 0.20, 1}
 CHROME_FOCUS :: [4]f32{0.36, 0.68, 1.0, 1}
 CHROME_TEXT :: [4]f32{0.92, 0.93, 0.95, 1}
 HINT_TEXT :: [4]f32{0.62, 0.66, 0.74, 1}
+CHROME_INSET :: 6.0
+CHROME_SIZE :: 12.0
+CHROME_GAP :: 10.0
+// Chrome tool buttons, shared by the Reader toolbar and the Lasso button.
+TOOL_BG :: [4]f32{0.18, 0.22, 0.29, 1}
+TOOL_SELECTED :: [4]f32{0.04, 0.24, 0.51, 1}
+TOOL_PRESSED :: [4]f32{0.04, 0.12, 0.24, 1}
+TOOL_INSET :: 2.0
+TOOL_PAD :: 8.0
+TOOL_SIZE :: 11.0
 
 gesture_hint :: proc(k: Kind) -> string {
 	switch k {
@@ -43,6 +57,7 @@ gesture_hint :: proc(k: Kind) -> string {
 		return "drag draw · 1 pen · 0 select"
 	case .Reader: return "↑ ↓ pages · wheel scroll"
 	case .Catalog: return "Arrows select · Enter opens page"
+	case .Scans: return "↑ ↓ scans · wheel scroll"
 	case .Diagram:
 		return "Space + drag · Scroll to zoom · F to fit"
 	}
@@ -56,6 +71,7 @@ Ticket_Slot :: struct {
 	kind:   Kind,
 	serial, incarnation: u64,
 	sequence: u32,
+	doc_serial: u64, // Document correction presented by this attempt
 	phys:   int,
 	active: bool,
 	// Draw (drawing_view)
@@ -68,6 +84,14 @@ Ticket_Slot :: struct {
 	rp_gen:   u64,
 	rp_open:  bool,
 	rp_ok:    bool,
+}
+
+// One bound Document presentation. Heap storage keeps the Surface's borrows of
+// its Host stable while a replacement is staged beside it.
+Doc_Pair :: struct {
+	doc_host:     doc_host.Host,
+	doc_markdown: eh.Markdown,
+	doc_surface:  native_doc.Surface,
 }
 
 Pane_Box :: struct {
@@ -115,14 +139,18 @@ Pane_Box :: struct {
 	ui_ready:   bool,
 	rows:       [dynamic]editor.Visible_Row,
 	hl_rev:     u64,
+	lasso:      Lasso_State, // optional editable lasso attachment (lasso.odin)
+	ime:        code_ime.Binding, // Code text session and projection
+	code_plan:       rl.Plan, // lasso publication of the displayed Code engine
+	code_work:       rl.Workspace, // initialized on the first Code lasso projection
+	code_work_ready: bool,
 
 	// Document
-	doc_host:   doc_host.Host,
+	using shown: ^Doc_Pair, // Document panes only, replaced whole by reload_document
 	doc_ready:  bool,
-	doc_markdown: eh.Markdown,
+	doc_reload: vsrc.State, // producer version and retained scroll correction
 	embeds: [2]^pb.Bridge,
 	doc_source_text: string, // owned copy
-	doc_surface: native_doc.Surface,
 	doc_drag:   bool,
 	doc_pages: [dynamic]pb.Media_Page,
 	doc_press: Page_Press,
@@ -180,7 +208,7 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 		if err == .None {err = video_attach(b)}
 	case .Draw:
 		err = draw_init(b, spec)
-	case .Reader, .Catalog:
+	case .Reader, .Catalog, .Scans:
 	case .Diagram:
 		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
 	}
@@ -199,6 +227,17 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 	a := b.allocator
 	switch b.kind {
 	case .Code:
+		lasso_teardown(b)
+		if b.session_attached {
+			// Best effort; native close detaches first in the live path.
+			if !code_detach_session(b) {return}
+		}
+		if !code_ime.destroy(&b.ime) {return}
+		rl.plan_destroy(&b.code_plan)
+		if b.code_work_ready {
+			rl.workspace_destroy(&b.code_work)
+			b.code_work_ready = false
+		}
 		if b.ui_ready {
 			ui.window_close(&b.ui_win)
 			b.ui_ready = false
@@ -210,16 +249,14 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 		}
 	case .Document:
 		rich_destroy_painters(b)
-		if b.doc_ready {
-			context.allocator = a
-			_ = native_doc.surface_destroy(&b.doc_surface)
-			doc_host.host_destroy(&b.doc_host)
-			b.doc_ready = false
-		}
 		delete(b.doc_pages)
-		if b.doc_markdown.ready {eh.markdown_destroy(&b.doc_markdown)}
+		if b.shown != nil {
+			doc_pair_destroy(b, b.shown)
+			b.shown, b.doc_ready = nil, false
+		}
 		delete(b.doc_source_text, a)
 	case .Rich:
+		lasso_teardown(b)
 		if b.session_attached {
 			// Best effort; native close detaches first in the live path.
 			if !rich_detach_session(b) {return}
@@ -248,7 +285,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			drawing.canvas_destroy(&b.doc)
 			b.draw_ready = false
 		}
-	case .Reader, .Catalog:
+	case .Reader, .Catalog, .Scans:
 	case .Diagram:
 		graph.destroy(&b.graph)
 
@@ -314,6 +351,9 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
 			hp.session_cancel(&b.hop)
+			// Revoke first. Cancel and detach wait for pins to drain.
+			code_ime.revoke(&b.ime)
+			request_text_detach(b)
 		}
 		if b.kind == .Rich && b.panel_ready {
 			request_text_detach(b)
@@ -327,7 +367,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		if b.draw_ready {
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})
 		}
-	case .Reader, .Catalog: book_cancel(b)
+	case .Reader, .Catalog, .Scans: book_cancel(b)
 	case .Diagram:
 		if b.pan_token != 0 {
 			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
@@ -335,15 +375,19 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		}
 		diagram_disarm(b,b.dead || !b.focused || b.tier == .Offscreen || !b.ws.st.active)
 	case .Rich:
+		b.lasso.pressed = false
+		if b.lasso.up {_ = el.blur(&b.lasso.att)}
 		if b.panel_ready && !b.dead && !text_pinned(b) {
 			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
 			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
 		}
 	case .Code:
-		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,&b.eng,code_shaper(b),&b.ui_win)}
+		b.lasso.pressed = false
+		if b.lasso.up {_ = el.blur(&b.lasso.att)}
+		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win)}
 	case .Document:
 		b.doc_press = {}
-		b.doc_surface.has_anchor = false
+		if b.shown != nil {b.doc_surface.has_anchor = false}
 	}
 	b.doc_drag = false
 }
@@ -355,7 +399,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	}
 	was := b.focused
 	b.focused = active
-	if !active && was && (b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog) {pane_cancel_local(b)}
+	if !active && was && (b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog || b.kind == .Scans) {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
 	if active {
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
@@ -366,11 +410,16 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			b.ws.cfg.observer.focus(b.ws.cfg.observer.user, b.spec_index, key)
 		}
 	} else {
+		b.lasso.pressed = false
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
 			hp.session_cancel(&b.hop)
+			if b.lasso.up {_ = el.blur(&b.lasso.att)}
+			code_ime.revoke(&b.ime)
+			request_text_detach(b)
 		}
 		if b.kind == .Rich && b.panel_ready {
+			if b.lasso.up {_ = el.blur(&b.lasso.att)}
 			if b.session_attached {request_text_detach(b)} else {
 				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
 			}
@@ -427,9 +476,9 @@ service_retirement :: proc(b: ^Pane_Box) {
 	p := dec.pane_of(&ws.st,key)
 	if !p.permitted || p.ime_pinned || ws.st.callback_borrow.key == key ||
 	   ws.st.authorization.key == key {return}
-	if b.kind == .Rich && !p.bridge_gone {
+	if (b.kind == .Rich || b.kind == .Code) && !p.bridge_gone {
 		b.retiring = true
-		ok := rich_retire(b)
+		ok := rich_retire(b) if b.kind == .Rich else code_retire(b)
 		b.retiring = false
 		if !ok {return}
 		record_release(b, dec.apply(&ws.st,.bridgeGone,key,1,0,0))
@@ -479,11 +528,16 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 	}
 	b.placement = pl
 	b.has_placement = true
+	before := b.body
 	compute_bands(b, pl)
 	switch b.kind {
 	case .Code:
+		// A resize moves the text band, so the published layout is void. An
+		// unchanged placement keeps it and does no shaping.
+		if before.w != b.body.w || before.h != b.body.h {rl.invalidate(&b.code_plan)}
 		if b.code_ready {
 			editor.engine_set_viewport_height(&b.eng, f32(max(b.body.h, 1)))
+			if b.ime.preview.ready {editor.engine_set_viewport_height(&b.ime.preview, f32(max(b.body.h, 1)))}
 		}
 	case .Document:
 		document_layout(b, pl)
@@ -494,7 +548,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 			bnds := drawing_input.Bounds{origin = {0, 0}, size = {f32(b.body.w), f32(b.body.h)}}
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Set_Bounds{bounds = drawing.Opt(drawing_input.Bounds){present = true, value = bnds}})
 		}
-	case .Reader, .Catalog:
+	case .Reader, .Catalog, .Scans:
 	case .Diagram:
 		// Camera fitting happens on first layout / fit requests.
 	}
@@ -604,26 +658,38 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		ok = sw.canvas_fill(c, sw.Rect{ch.x, ch.y, ch.w, ch.h}, accent) && ok
 		// Numbered shortcut + title, then the gesture hint after it; the
 		// chrome clip truncates hints before titles at narrow widths.
+		// Laid out from the unclipped pane origin with measured advances, so a
+		// partly panned pane only crops its chrome.
 		label := shortcut_label(b)
-		ink := CHROME_BG if pl.focused else CHROME_TEXT
-		adv, lok := sw.canvas_text(c, label, ch.x + 6, ch.y, ch.h, 12, ink)
-		ok = lok && ok
 		title := b.ws.specs[b.spec_index].title
-		tadv, tok := sw.canvas_text(c, title, ch.x + 6 + adv, ch.y, ch.h, 12, ink)
+		label_x := b.chrome.x + CHROME_INSET
+		title_x := label_x + measure_text(label, CHROME_SIZE)
+		ink := CHROME_BG if pl.focused else CHROME_TEXT
+		_, lok := sw.canvas_text(c, label, label_x, b.chrome.y, b.chrome.h, CHROME_SIZE, ink)
+		ok = lok && ok
+		_, tok := sw.canvas_text(c, title, title_x, b.chrome.y, b.chrome.h, CHROME_SIZE, ink)
 		ok = tok && ok
 		hint := gesture_hint(b.kind)
 		color := CHROME_BG if pl.focused else HINT_TEXT
+		// The hint and any feedback start after the Lasso button.
+		hint_at := title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
+		if button := lasso_button(b); !dec.rect_empty(button) {
+			ok = paint_lasso_button(b, c, button) && ok
+			hint_at = max(hint_at, button.x + button.w + CHROME_GAP)
+		}
+		feedback: [LASSO_FEEDBACK_BYTES]u8
+		if note := lasso_feedback(b, feedback[:]); len(note) > 0 {hint = note}
 		if b.kind == .Code {
 			if note := code_format_note(b); len(note) > 0 {
 				hint, color = note, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
 			}
 		}
-		if b.kind == .Reader {
+		if book_is_reader(b) {
 		ok = book_toolbar(b,c) && ok
 		if b.chrome.w >= 270 {hint = ""}
 		}
 		if len(hint) > 0 && ch.w > 200 {
-			_, _ = sw.canvas_text(c, hint, ch.x + 6 + adv + tadv + 10, ch.y, ch.h, 11, color)
+			_, _ = sw.canvas_text(c, hint, hint_at, b.chrome.y, b.chrome.h, 11, color)
 		}
 		c.clip = saved_clip
 	}

@@ -196,6 +196,7 @@ python -B odin/video_source/region/commands/audit_test.py
 python -B odin/video_source/region/commands/audit.py "$evidence/commands"
 python -B odin/video_source/region/mutations/run_test.py
 python -B odin/video_source/region/mutations/run.py --output "$evidence/skip-controls"
+python -B odin/video_source/region/regression.py "$evidence/region-regressions"
 '''
 
 [tasks."test:inline-video"]
@@ -253,7 +254,7 @@ description = "Verify AVFoundation cancellation, seek and playback regressions"
 run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks.test]
-depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf"]
+depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -991,7 +992,8 @@ run = [
 
 [tasks."parity:rich-layout"]
 description = "Compare Rust and Odin marker ownership, byte mappings and IME geometry"
-run = "python -B tests/rich_layout_oracle/check.py"
+depends = ["builds:prepare"]
+run ="python -B tests/rich_layout_oracle/check.py"
 
 [tasks."parity:drawing-metal"]
 description = "Compare the pre-culling and current Metal painter pixel by pixel at 1x and 2x"
@@ -1057,24 +1059,20 @@ run = "python -B odin/text_cache/check.py"
 
 [tasks."verify:font-catalog"]
 description = "Verify the font catalog: Lean selection proof, Quint replay, mutation controls, package boundaries and checked and speed tests"
-depends = ["builds:prepare", "build:port-raven"]
+depends = ["builds:prepare", "build:port-raven", "test:rich-layout-native"]
 run = '''
 set -eu
 root=$(python3 -B scripts/odin_paths.py)
 ODIN_BUILD_ROOT=$(dirname "$root")
 export ODIN_BUILD_ROOT
-.raven/raven builds run -- python -B odin/font_catalog/check.py
+.raven/raven builds run -- python -B odin/font_catalog/catalog_check.py
 '''
 
 [tasks."test:rich-layout"]
-depends = ["parity:rich-layout", "build:port-raven"]
+depends = ["parity:rich-layout", "build:port-raven", "test:rich-layout-native"]
 run = [
   "python -B .agents/skills/odin-package-design/scripts/deps.py odin/rich_layout --forbid-tests-under odin",
   ".raven/raven lean prove odin/rich_layout/proofs/Layout.lean",
-  "odin test odin/rich_layout -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-debug",
-  "odin test odin/rich_layout -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-speed",
-  "odin test tests/rich_layout_integration -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout_integration-debug",
-  "odin test tests/rich_layout_integration -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout_integration-speed",
 ]
 
 [tasks."test:rich-images"]
@@ -1156,6 +1154,21 @@ for mode in debug speed; do
   if [ "$mode" = speed ]; then flag=-o:speed; fi
   odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:EMAKI_COMPLETION_DIR="$out" -out:"$out/rich-editor-$mode"
 done
+''',
+  '''
+set -eu
+model=odin/rich_editor/canvas.qnt
+out="$RAVEN_RUN_DIR"
+.raven/raven quint check "$model"
+quint test "$model" --match '_run$' --backend rust --seed=12345 --out-itf "$out/canvas-{test}.itf.json"
+quint run "$model" --invariant=safe --backend rust --seed=12345 --max-steps=30 --max-samples=1000 --n-traces=100 --out-itf "$out/canvas-{seq}.itf.json"
+for mode in debug speed; do
+  flag=-debug
+  if [ "$mode" = speed ]; then flag=-o:speed; fi
+  odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=rich_editor.canvas_authority_replay -define:EMAKI_CANVAS_DIR="$out" -out:"$out/canvas-replay-$mode"
+  odin test tests/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/canvas-consumer-$mode"
+done
+python -B tests/rich_editor/canvas_mutations.py
 ''',
 ]
 
@@ -1320,8 +1333,9 @@ odin test odin/mac/hop_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out
 .raven/raven quint check odin/mac/hop_route.qnt
 quint test odin/mac/hop_route.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 odin build odin/mac/hop_replay -vet -vet-packages:main -out:"$d/replay"
+odin test odin/mac/hop_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-tests"
 set -- "$d"/*Test.itf.json
-for name in wordJump lineImmediate charQuery rowOnly restartMiss escapeRepeat markedVim shortcutOnce unavailableOwn blurResize staleFeed deferredCancel abandon; do
+for name in wordJump lineImmediate charQuery rowOnly restartMiss escapeRepeat markedVim shortcutOnce unavailableOwn blurResize staleFeed deferredCancel abandon rustNarrow; do
   test -s "$d/${name}Test.itf.json"
 done
 "$d/replay" "$@"
@@ -2208,6 +2222,56 @@ description = "Verify the opt-in FFmpeg frame source with the local ffmpeg and f
 depends = ["build:port-raven"]
 run = "python -B tests/ffmpeg_source/check.py"
 
+[tasks."verify:emcore-parity"]
+description = "Check custom Hop Rust alphabets, lasso predicate filtering and the seeded Lean oracle rows"
+depends = ["builds:prepare", "build:port-raven", "parity:hop", "parity:lasso", "test:core-oracle"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+root=$(python3 -B scripts/odin_paths.py)
+scratch=$(mktemp -d "$root/run.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+work="$RAVEN_RUN_DIR"
+python -B .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
+.raven/raven lean prove odin/hop/proofs/Verified.lean
+.raven/raven lean prove odin/lasso/proofs/Lasso.lean
+
+.raven/raven quint check odin/hop/session.qnt
+odin build odin/hop/replay -vet -vet-packages:main -out:"$work/hop-replay"
+odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/hop-replay-tests"
+mkdir "$work/hop"
+quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$work/hop/{test}.itf.json"
+for scenario in rustAbcLabels rustAbcNarrow rustAbcShortA rustAbcShortB rustAbcCa rustAbcCb rustAbcCcMiss rustAbcUnknownMiss; do
+  test -s "$work/hop/${scenario}Test.itf.json"
+done
+"$work/hop-replay" "$work"/hop/*Test.itf.json
+"$work/hop-replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json odin/hop/tests/rust-27-ja.itf.json
+code=0
+"$work/hop-replay" odin/hop/tests/altered-selection.itf.json >"$work/mismatch.log" 2>&1 || code=$?
+test "$code" = 1
+grep -Fq 'field s.sel: expected 4 actual 3' "$work/mismatch.log"
+RAVEN_RUNNER=odin/hop/replay .raven/raven quint test odin/hop/session.qnt safe 100 60 12345
+
+.raven/raven quint check odin/lasso/session.qnt
+odin test odin/lasso/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/lasso-replay-tests"
+odin build odin/lasso/replay -vet -vet-packages:main -out:"$work/lasso-replay"
+mkdir "$work/lasso"
+quint test odin/lasso/session.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/lasso/{test}.itf.json"
+for scenario in immediate publish_retry missing_block mismatch last_tick deadline escape replacement invalid duplicate; do
+  test -s "$work/lasso/${scenario}_run.itf.json"
+done
+"$work/lasso-replay" "$work"/lasso/*_run.itf.json
+RAVEN_RUNNER=odin/lasso/replay .raven/raven quint test odin/lasso/session.qnt safe 100 60 12345
+
+for mode in "-debug -o:none" "-o:speed"; do
+  MTL_DEBUG_LAYER=1 odin test odin/hop -vet $mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/unit"
+  for pkg in odin/lasso odin/lasso/layout; do
+    odin test "$pkg" -vet $mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/unit"
+  done
+done
+'''
+
 [tasks."test:core-oracle"]
 description = "Compare the seeded format, vim, diff, rich and canvas rows of the Rust lean_oracle.rs with the Lean interpreter in debug and speed builds"
 run = "sh tests/core_oracle/check.sh"
@@ -2217,3 +2281,215 @@ description = "Verify the mounted PDF panel: boundaries, proof, host model, memo
 depends = ["build:port-raven"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = "python -B odin/document_pdf/check.py"
+
+[tasks."verify:viewer-source"]
+depends = ["build:port-raven"]
+description = "Verify live source replacement in the running viewer: policy, Lean, Quint replay, mutation controls and hidden native runs"
+run = "python -B tests/viewer_source/check.py"
+
+[tasks."test:rich-layout-native"]
+description = "Run the shared rich layout native tests once per package in checked and speed builds"
+depends = ["builds:prepare", "build:port-raven"]
+run = '''
+set -eu
+root=$(python3 -B scripts/odin_paths.py)
+ODIN_BUILD_ROOT=$(dirname "$root")
+export ODIN_BUILD_ROOT
+.raven/raven builds run -- python -B odin/font_catalog/native_check.py
+'''
+
+[tasks."verify:editable-lasso"]
+description = "Verify the editable lasso adapter: proofs, Quint replay with mutation controls, unit and consumer tests"
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+work="$RAVEN_RUN_DIR"
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable editable_lasso
+python -B "$deps" odin/editable_lasso --require odin/lasso --forbid vendor/gekko --forbid odin/rich_layout --forbid-tests-under odin
+python -B "$deps" odin/lasso --forbid vendor/gekko --forbid odin/rich_layout --forbid odin/editable_lasso --forbid-tests-under odin
+python -B "$deps" odin/editor_scene --require odin/editor --require vendor/gekko/ui --forbid vendor/gekko/metal --forbid vendor/gekko/window
+python -B "$deps" odin/workspace_host --require odin/editable_lasso --require odin/lasso
+python -B "$deps" tests/editable_lasso --collection emaki=odin --require odin/editable_lasso --require odin/lasso --require vendor/gekko/text
+odin check odin/workspace_host -no-entry-point
+.raven/raven lean prove odin/editable_lasso/proofs/Verified.lean
+mkdir -p "$work/lean"
+RAVEN_LEAN_OUT="$work/lean" RAVEN_LEAN_LIB=editable_guard RAVEN_LEAN_PACKAGE=editable_guard RAVEN_LEAN_BINDINGS="$work/lean/checked.odin" .raven/raven lean bindings odin/editable_lasso/proofs/Verified.lean
+grep -q raven_editable_guard "$work/lean/checked.odin"
+.raven/raven quint check odin/editable_lasso/editable.qnt
+odin build odin/editable_lasso/replay -vet -vet-packages:main -out:"$work/replay"
+otool -L "$work/replay" >"$work/libraries"
+if grep -E '/(Metal|MetalKit|AppKit)\.framework/' "$work/libraries"; then
+  echo "Headless editable lasso replay unexpectedly links a GUI framework" >&2
+  exit 1
+fi
+quint test odin/editable_lasso/editable.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
+for scenario in immediate edit_pending duplicate_notice notice_miss two_tick tick_success consumed_request retired_lifetime revoke replacement duplicate_down invalid blur detach late_draw; do
+  test -s "$work/${scenario}_run.itf.json"
+done
+"$work/replay" "$work"/*_run.itf.json
+python -B odin/editable_lasso/replay/mutate.py "$PWD" "$work"
+RAVEN_RUNNER=odin/editable_lasso/replay .raven/raven quint test odin/editable_lasso/editable.qnt safe 100 60 12345
+quint run odin/editable_lasso/editable.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
+for mode in none speed; do
+  odin test odin/editable_lasso -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/unit-$mode"
+  odin test tests/editable_lasso -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/consumer-$mode"
+done
+python -B "$deps" tests/editable_lasso/workspace --collection emaki=odin --require odin/workspace_host --require odin/editable_lasso --require vendor/gekko/gputest
+for mode in none speed; do
+  odin test tests/editable_lasso/workspace -vet -collection:emaki=odin -o:"$mode" -out:"$work/workspace-$mode"
+done
+'''
+
+[tasks."verify:editable-layout"]
+description = "Verify layout publication in the Rich and Code panes: boundaries, proofs, replay with mutation controls and memory-checked native tests"
+depends = ["builds:prepare", "build:port-raven", "verify:editable-lasso"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+work="$RAVEN_RUN_DIR"
+python -B "$deps" odin/rich_layout --forbid-tests-under odin
+python -B "$deps" odin/rich_editor --require odin/rich_layout
+python -B "$deps" odin/workspace_host --require odin/rich_layout --require odin/rich_editor --require odin/editable_lasso --require odin/lasso
+.raven/raven lean prove odin/rich_layout/proofs/Layout.lean
+# Runs a native suite and requires the exact number of selected tests.
+suite() {
+  count=$1
+  log=$2
+  shift 2
+  status=0
+  "$@" >"$log" 2>&1 || status=$?
+  cat "$log"
+  [ "$status" -eq 0 ] || exit "$status"
+  grep -Eq "Finished $count tests? in " "$log"
+}
+layout=rich_layout_integration
+layout_tests="$layout.rich_and_code_selections_reach_the_lasso"
+layout_tests="$layout_tests,$layout.publication_lifecycle_replays_the_action_table"
+layout_tests="$layout_tests,$layout.every_publisher_advances_one_stamp"
+layout_tests="$layout_tests,$layout.every_live_input_and_owner_is_independent"
+editor_tests=rich_editor_canvas_consumer.surface_frame_reaches_the_lasso_and_rejects_stale_stamps
+for mode in none speed; do
+  suite 4 "$work/layout-$mode.log" odin test tests/rich_layout_integration -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_NAMES="$layout_tests" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/layout-$mode"
+  suite 1 "$work/editor-$mode.log" env MTL_DEBUG_LAYER=1 odin test tests/rich_editor -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_NAMES="$editor_tests" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/editor-$mode"
+  suite 4 "$work/workspace-$mode.log" odin test tests/editable_lasso/workspace -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/workspace-$mode"
+done
+'''
+
+[tasks."verify:scan-reader"]
+description = "Verify the Scans directory reader: proofs, model replay, memory-checked tests, offscreen consumer and negative controls"
+depends = ["build:port-raven"]
+run = "python -B tests/scan_reader/check.py"
+
+[tasks."verify:code-ime"]
+description = "Verify the Code pane text session, its selectors and replay mutation controls"
+depends = ["build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+p=odin/workspace_host
+.raven/raven lean prove "$p/proofs/CodeIme.lean"
+mkdir -p "$d/traces"
+.raven/raven quint check "$p/code_ime.qnt"
+quint test "$p/code_ime.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"
+RAVEN_RUNNER="$p/code_ime_replay" .raven/raven quint replay "$d/traces"/*.itf.json
+RAVEN_RUNNER="$p/code_ime_replay" .raven/raven quint test "$p/code_ime.qnt" safe 100 60 12345
+for mode in none speed; do
+  odin test "$p/code_ime" -vet -o:$mode -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode"
+done
+python3 -B tests/code_ime/check.py "$d/host" "$d/traces"
+'''
+
+[tasks."verify:code-editor"]
+description = "Verify the shared code keymap and editor, its Hop badges, replay controls and pixel readback"
+depends = ["build:port-raven", "verify:code-ime"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+q=odin/code_editor/code_editor.qnt
+skill=.agents/skills/odin-package-design/scripts
+python3 -B "$skill/darwin_imports.py" odin --portable code_input
+# odin/format already keeps its tests in the package, so it is not listed.
+set --
+for p in code_input decor document editor heightmap highlight readline vim; do
+  set -- "$@" --forbid-tests-under "odin/$p"
+done
+python3 -B "$skill/deps.py" odin/code_input --forbid vendor/gekko "$@"
+.raven/raven lean prove odin/code_input/proofs/Keymap.lean
+.raven/raven lean prove odin/workspace_host/proofs/CodeIme.lean
+.raven/raven lean prove odin/hop/proofs/Verified.lean
+mkdir -p "$d/traces"
+.raven/raven quint check "$q"
+quint test "$q" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"
+RAVEN_RUNNER=odin/code_editor/replay .raven/raven quint replay "$d/traces"/*.itf.json
+RAVEN_RUNNER=odin/code_editor/replay .raven/raven quint test "$q" safe 100 60 12345
+for mode in none speed; do
+  for package in odin/code_input odin/code_editor tests/code_editor; do
+    name=$(echo "$package" | tr / -)
+    odin test "$package" -vet -o:$mode -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$name-$mode"
+  done
+done
+python3 -B tests/code_editor/check.py "$d/check" "$d/traces"
+'''
+
+[tasks."verify:viewer-blocks"]
+description = "Verify viewer block lease decisions: proof, model replay, mutation controls, consumer, boundaries and headless native image owner"
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+p=odin/viewer_blocks
+q=$p/lease.qnt
+native_tests=document_host_native.owner_draws_real_png_and_declines_missing_and_corrupt,document_host_native.owner_rejects_implicit_keys_and_caps,document_host_native.owner_busy_close_stale_publication_and_cleanup,document_host_native.owner_draw_failure_discards_the_command_and_retries,document_host_native.owner_warm_paints_do_not_upload_again,document_host_native.owner_encode_refuses_assets_changed_after_prepare,document_host_native.owner_relies_on_registry_rejecting_duplicate_ids
+# Checked and speed builds with bad-memory failure.
+for mode in debug speed; do
+  if [ "$mode" = debug ]; then flags="-debug"; else flags="-o:speed"; fi
+  odin test "$p" -vet $flags -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/lease-$mode"
+  odin test "$p/replay" -vet -vet-packages:main $flags -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-tests-$mode"
+  odin test tests/viewer_blocks -vet $flags -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -out:"$d/consumer-$mode"
+  odin test odin/document_host/native -vet $flags -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=$native_tests -out:"$d/native-$mode"
+done
+# Proof, model, directed traces and seeded replay through the production decisions.
+.raven/raven lean prove "$p/proofs/Lease.lean"
+odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
+.raven/raven quint check "$q"
+quint test "$q" --match 'Test$' --backend rust --seed=17 --out-itf "$d/{test}.itf.json"
+for name in publish busyClose staleCompletion wrongAndRepeatedRelease failureAndRetry replacement; do
+  test -s "$d/${name}Test.itf.json"
+done
+"$d/replay" "$d"/*Test.itf.json
+for seed in 17 41 97; do
+  RAVEN_RUNNER="$p/replay" .raven/raven quint test "$q" safe 100 60 $seed
+  quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=$seed --backend rust --verbosity=1
+done
+# Mutation controls run in isolated copies. Each must fail the directed traces.
+before=$(python -B "$p/mutate.py" digest "$p")
+for m in epoch-equality pin-guard failure-propagation release-serial; do
+  python -B "$p/mutate.py" apply "$m" "$p" "$d/mut-$m"
+  odin build "$d/mut-$m/odin/viewer_blocks/replay" -vet -vet-packages:main -out:"$d/mut-$m/replay"
+  if "$d/mut-$m/replay" "$d"/*Test.itf.json; then
+    echo "mutation $m survived the replay" >&2
+    exit 1
+  fi
+  "$d/replay" "$d"/*Test.itf.json
+done
+after=$(python -B "$p/mutate.py" digest "$p")
+test "$before" = "$after"
+# Package boundaries: decisions and replay stay free of native, Gekko and test sources.
+python -B .agents/skills/odin-package-design/scripts/deps.py "$p" --forbid odin/document_host --forbid odin/rich_images --forbid vendor/gekko --forbid-tests-under odin
+python -B .agents/skills/odin-package-design/scripts/deps.py "$p/replay" --require odin/viewer_blocks --forbid odin/document_host --forbid vendor/gekko --forbid-tests-under odin
+python -B .agents/skills/odin-package-design/scripts/deps.py odin/document_host/native --require odin/viewer_blocks --require odin/rich_images --forbid-tests-under odin
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable viewer_blocks
+'''
+
+[tasks."verify:file-window"]
+description = "Check the hidden native file window, its lifecycle proof, model replay and mutants in checked and speed builds"
+depends = ["build:port-raven"]
+run = "python -B tests/file_window/check.py"

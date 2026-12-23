@@ -10,6 +10,8 @@ import win "../../vendor/gekko/window"
 import sw "../strip_window"
 import re "../rich_editor"
 import dec "./decision"
+import "./code_ime"
+import ed "../editor"
 
 QUERY_FIXTURE :: #config(WORKSPACE_QUERY_FIXTURE, false)
 
@@ -89,7 +91,15 @@ client_owner :: proc(w: ^win.Window, view: rawptr) -> ^Pane_Box {
 	if ws == nil || ws.app != app || app.win != w || rawptr(app.native.view) != view ||
 	   ws.ime_pending_detach || ws.text_client.servicing || !ws.ime_registered {return nil}
 	b := ws.text_client.owner
-	if !text_current(ws,b) || !b.session_attached || ime.bound_session(view) != &b.bridge.session ||
+	if !text_current(ws,b) || !b.session_attached {return nil}
+	if b.kind == .Code {
+		session := &b.ime.session
+		if ime.bound_session(view) != session || session.busy != 0 || !b.ime.attached || b.ime.revoked {return nil}
+		// Admission needs the session and committed engine to agree.
+		if _,err := code_ime.sync(&b.ime); err != .None {return nil}
+		return b
+	}
+	if ime.bound_session(view) != &b.bridge.session ||
 	   b.bridge.in_delivery || b.panel.busy != 0 || b.bridge.session.busy != 0 {return nil}
 	return b
 }
@@ -128,18 +138,28 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 	if outer {_ = dec.apply(&b.ws.st,.imeBegin,key,1,0,0)}
 	if !b.ws.st.panes[b.spec_index].ime_pinned {return}
 	defer if outer {record_release(b, dec.apply(&b.ws.st,.imeEnd,key,0,0,0))}
+	if b.kind == .Code {
+		code_client_edit(b,self,sel,payload,op,rel,repl)
+		return
+	}
 	br := &b.bridge
 	err: ime.Error
 	result: re.Result
 	switch op {
 	case .Mark, .Insert:
+		// Conversion calls into the payload and can reenter.
+		br.session.busy += 1
 		bytes, e := ime.ns_to_utf8(payload,b.allocator)
+		br.session.busy -= 1
 		if e != .None {
 			br.session.last = e
 			if e == .Allocation || e == .Native {fail(b.ws,.Component)}
 			return
 		}
 		defer delete(bytes,b.allocator)
+		// Never deliver to a registration that lost the view during conversion.
+		if b.ws.text_client.owner != b || b.ws.ime_pending_detach || !text_current(b.ws,b) ||
+		   ime.bound_session(self) != &br.session {return}
 		if op == .Mark {err,result = re.bridge_mark(br,string(bytes),rel,repl)} else {err,result = re.bridge_insert(br,string(bytes),repl)}
 	case .Unmark: err,result = re.bridge_unmark(br)
 	case .Cancel: err,result = re.bridge_cancel(br)
@@ -158,6 +178,7 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 		fail(b.ws,.Component)
 		return
 	}
+	lasso_yield(b)
 	if result.redraw || result.changed || result.selection_changed {sw.host_damage(&app.host)}
 	if result.input_changed || result.changed || result.selection_changed {text_invalidate(self)}
 }
@@ -299,6 +320,10 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	obj := (^NS.Object)(event)
 	mods := win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags"))
 	b := client_owner(w,self)
+	// Losing permission rolls a Code composition back before ordinary routing.
+	if b != nil && b.kind == .Code && code_composing(b) && !ed.engine_allows_text_input(&b.eng) {
+		if !code_rollback(b) {return}
+	}
 	if b != nil && composing(b.ws) {
 		interpret_key(b,self,sel,event)
 		return
@@ -309,14 +334,20 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		if .Control in k.mods {
 			k.shortcut = sw.layout_shortcut(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"),true)
 		}
+		chars := false
 		if b == nil {
 			ws := (^Workspace)(app.cfg.user)
 			focused := box_of_key(ws,dec.focus(&ws.st))
-			if focused != nil && focused.kind == .Rich {return}
-			k.text = sw.event_chars(auto_cast event)
+			// A stale native binding never falls back to direct typing.
+			if focused != nil && (focused.kind == .Rich || focused.kind == .Code && focused.session_attached) {return}
+			chars = true
+		} else if b.kind == .Code {
+			chars = code_wants_chars(b)
 		}
+		if chars {k.text = sw.event_chars(auto_cast event)}
 		if sw.host_key(&app.host,k,sw.now_ms(app)) {return}
-		if b != nil && b == client_owner(w,self) {
+		// Characters offered to Hop or a modal command are not interpreted again.
+		if b != nil && !chars && b == client_owner(w,self) {
 			interpret_key(b,self,sel,event)
 			return
 		}

@@ -199,6 +199,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 	libs := cli.libs // addressable copy of borrowed argument strings
 	explicit := libs[:cli.nlibs]
 	if cli.mode == .Edit {
+		h.recover = true // open with a warning when a library is missing or malformed
 		opened = host_open_path(h, cli.path, explicit)
 	} else if cli.mode == .Journey {
 		opened = host_open_document(h, JOURNEY_FIXTURE, "zoom journey", explicit)

@@ -1,3 +1,4 @@
+#+test
 // command_round2_test.odin: round-2 regressions. Wire parity of nested optional fields, exact
 // reply bytes, split result/scratch allocator faults and the ITF replay correspondence helpers.
 package emaki_diagram_command

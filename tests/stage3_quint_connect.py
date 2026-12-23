@@ -26,13 +26,6 @@ QUINT = raven("raven-quint")
 def run() -> None:
     with Harness("stage3") as h:
         d = h.dir
-        backup: list[str] = []  # non-empty while the adapter is tampered
-
-        def restore() -> None:
-            if backup:
-                shutil.copyfile(backup[0], ADAPTER)
-
-        h.on_exit(restore)
 
         print("== unit tests ==", flush=True)
         h.run(["odin", "test", "quint-odin", f"-out:{h.path('itf_test')}"])
@@ -41,15 +34,19 @@ def run() -> None:
         h.run([QUINT, "check-codegen", "examples/counter_declarative/raven.model.json", "examples/kv_lease/raven.model.json"])
 
         print("== codegen: edited generated file is rejected ==", flush=True)
-        bak = h.path("adapter.bak")
-        shutil.copyfile(ADAPTER, bak)
-        backup.append(bak)
-        with open(ADAPTER, "a", encoding="utf-8") as fh:
+        # Tamper only with a private copy. It sits as deep below the checkout as
+        # examples/kv_lease, so the generated quint-odin import still matches.
+        source = Path(ADAPTER).parent
+        adapter = h.path(Path(ADAPTER).name)
+        for name in ("raven.model.json", "kv_lease_types.gen.odin", Path(ADAPTER).name):
+            shutil.copyfile(source / name, h.path(name))
+        check = [QUINT, "check-codegen", h.path("raven.model.json")]
+        h.run(check)
+        with open(adapter, "a", encoding="utf-8") as fh:
             fh.write("// tampered\n")
-        h.expect_failure("stale or edited", [QUINT, "check-codegen", "examples/kv_lease/raven.model.json"])
-        shutil.copyfile(bak, ADAPTER)
-        backup.clear()
-        h.run([QUINT, "check-codegen", "examples/kv_lease/raven.model.json"])
+        h.expect_failure("stale or edited", check)
+        shutil.copyfile(ADAPTER, adapter)
+        h.run(check)
 
         print("== codegen: unsupported schemas fail closed ==", flush=True)
         cases = [

@@ -67,6 +67,9 @@ S_V :: struct {
 	own:   string,
 	cmds:  int,
 	geo:   bool,
+	// Narrowing fields (hop_docs/narrowing.md): constant 0 and empty for n <= 3.
+	used:   int,
+	suffix: []int, // per live label: scalar count, then scalar values
 }
 
 Action :: struct {
@@ -96,6 +99,9 @@ Expected :: struct {
 VARS := []string{"op", "k", "rep", "nest", "in_n", "in_m", "in_s", "in_f", "st", "pre", "oh", "oe", "oc", "cons", "vis", "jmp", "prp"}
 S_FIELDS := []string{"foc", "mark", "vimok", "ph", "kd", "ro", "live", "fresh", "rk", "pr", "n", "m", "sel", "rev", "hist", "fr", "gen", "dirty", "own", "cmds", "geo"}
 
+S_EXTENDED := []string{"foc", "mark", "vimok", "ph", "kd", "ro", "live", "fresh", "rk", "pr", "n", "m", "sel", "rev", "hist", "fr", "gen", "dirty", "own", "cmds", "geo", "used", "suffix"}
+LARGE_N :: 28 // the one directed Rust-policy fixture
+
 decode_int_list :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_Error) {
 	list := q.expect_list(v) or_return
 	out = q.alloc_slice(int, len(list), a) or_return
@@ -107,7 +113,15 @@ decode_int_list :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Dec
 
 decode_state :: proc(v: q.Value, a: mem.Allocator) -> (s: S_V, err: q.Decode_Error) {
 	rec := q.expect_record(v) or_return
-	q.require_exact_fields(rec, S_FIELDS) or_return
+	// Either all extended fields, or exactly the legacy ones for a small fixture.
+	_, has_used := q.record_get(rec, "used")
+	_, has_suffix := q.record_get(rec, "suffix")
+	legacy := !has_used && !has_suffix
+	q.require_exact_fields(rec, S_FIELDS if legacy else S_EXTENDED) or_return
+	if !legacy {
+		s.used = q.expect_int(q.field_value(rec, "used"), int) or_return
+		s.suffix = decode_int_list(q.field_value(rec, "suffix"), a) or_return
+	}
 	s.foc = q.expect_bool(q.field_value(rec, "foc")) or_return
 	s.mark = q.expect_bool(q.field_value(rec, "mark")) or_return
 	s.vimok = q.expect_bool(q.field_value(rec, "vimok")) or_return
@@ -129,6 +143,9 @@ decode_state :: proc(v: q.Value, a: mem.Allocator) -> (s: S_V, err: q.Decode_Err
 	s.own = q.expect_string(q.field_value(rec, "own")) or_return
 	s.cmds = q.expect_int(q.field_value(rec, "cmds"), int) or_return
 	s.geo = q.expect_bool(q.field_value(rec, "geo")) or_return
+	if legacy && s.n > 3 {
+		q.require_exact_fields(rec, S_EXTENDED) or_return // reports the missing field
+	}
 	return s, nil
 }
 
@@ -191,6 +208,7 @@ TOKENS := [?]Tok {
 	{name = "cmd-s", chars = "s", typed = "s", code = 117, command = true},
 	{name = "cmd-y", chars = "y", typed = "y", code = 118, command = true},
 	{name = "cmd-oj", chars = "j", typed = "j", code = 119, command = true, option = true},
+	{name = "kj", chars = "j", typed = "j", code = 120},
 	{name = "esc", chars = "\x1b", typed = "\x1b", code = hr.KEY_ESCAPE},
 }
 
@@ -227,6 +245,7 @@ token_of_code :: proc(code: u16) -> string {
 MAX_FR :: 3 // the host's bounded pending frames
 LOGICAL_W :: 360
 LOGICAL_H :: 200
+LARGE_W :: 1024 // every target of the 28-word row is visible
 
 Pending :: struct {
 	tok:  mv.Frame_Token,
@@ -245,6 +264,8 @@ State :: struct {
 	params:      mv.Prepare_Params,
 	// fixture facts supplied by the model's inputs
 	n, m:        int,
+	in_s:        int,
+	in_f:        bool,
 	foc:         bool,
 	mark:        bool,
 	vimok:       bool,
@@ -377,6 +398,19 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> S_V {
 		}
 	}
 	o.rk = rk[:]
+	// Small fixtures write the constants without reading the controller.
+	suffix := make([dynamic]int, 0, 4, allocator)
+	if s.n == LARGE_N && v.phase == .Choosing {
+		o.used = int(v.used)
+		for i in 0 ..< v.live {
+			scalars := hop.session_suffix(&s.ctl.s, i)
+			append(&suffix, len(scalars))
+			for r in scalars {
+				append(&suffix, int(r))
+			}
+		}
+	}
+	o.suffix = suffix[:]
 	o.pr = v.phase == .Await_Query
 	o.n = s.n
 	o.m = s.m
@@ -424,6 +458,8 @@ compare_state :: proc(diffs: ^[dynamic]q.Field_Diff, prefix: string, e, a: S_V) 
 	ok = q.check_field(diffs, n(prefix, "own"), e.own, a.own) && ok
 	ok = q.check_field(diffs, n(prefix, "cmds"), e.cmds, a.cmds) && ok
 	ok = q.check_field(diffs, n(prefix, "geo"), e.geo, a.geo) && ok
+	ok = q.check_field(diffs, n(prefix, "used"), e.used, a.used) && ok
+	ok = q.check_list(diffs, n(prefix, "suffix"), e.suffix, a.suffix) && ok
 	return ok
 }
 
@@ -431,7 +467,9 @@ compare_state :: proc(diffs: ^[dynamic]q.Field_Diff, prefix: string, e, a: S_V) 
 // Driver procedures
 
 apply_init :: proc(s: ^State, a: Action) -> bool {
-	if a.op != "init" || a.k != "" || a.rep || a.nest || a.in_n < 1 || a.in_n > 3 || a.in_m < 0 || a.in_m > 1 {
+	small := a.in_n >= 1 && a.in_n <= 3 && a.in_m >= 0 && a.in_m <= 1
+	large := a.in_n == LARGE_N && a.in_m == 0 && a.in_s == 0 && a.in_f
+	if a.op != "init" || a.k != "" || a.rep || a.nest || !(small || large) {
 		return false
 	}
 	text := doc_text(a.in_n, a.in_m, context.allocator)
@@ -453,18 +491,20 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	s.up = true
-	if hop.controller_init(&s.ctl, &s.eng, &s.view, hop.DEFAULT_KEYS, {}, context.allocator) != .None {
+	if hop.controller_init(&s.ctl, &s.eng, &s.view, hop.DEFAULT_KEYS, {}, context.allocator, .Rust) != .None {
 		cleanup(s)
 		return false
 	}
-	r := ui.Rect{0, 0, LOGICAL_W, LOGICAL_H}
+	width := LARGE_W if large else LOGICAL_W
+	r := ui.Rect{0, 0, f32(width), LOGICAL_H}
 	s.params = mv.Prepare_Params {
-		logical  = {LOGICAL_W, LOGICAL_H},
-		pixels   = {LOGICAL_W, LOGICAL_H},
+		logical  = {f64(width), LOGICAL_H},
+		pixels   = {width, LOGICAL_H},
 		viewport = r,
 		bounds   = r,
 	}
 	s.n, s.m = a.in_n, a.in_m
+	s.in_s, s.in_f = a.in_s, a.in_f
 	s.foc = a.in_f
 	s.vimok = true
 	s.rev0 = editor.engine_revision(&s.eng)
@@ -658,12 +698,13 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	if !s.ready {
 		return false
 	}
-	if a.in_n != s.n || a.in_m != s.m {
+	if a.in_n != s.n || a.in_m != s.m || a.in_s != s.in_s || a.in_f != s.in_f {
 		return false // the init inputs are constants of a trace
 	}
 	if s.pre_ready {
 		delete(s.pre.rk)
 		delete(s.pre.fr)
+		delete(s.pre.suffix)
 	}
 	s.pre = observe(s, context.allocator)
 	s.pre_ready = true
@@ -757,6 +798,7 @@ cleanup :: proc(s: ^State) {
 	if s.pre_ready {
 		delete(s.pre.rk)
 		delete(s.pre.fr)
+		delete(s.pre.suffix)
 	}
 	if s.up {
 		for i in 0 ..< s.nfr {

@@ -108,6 +108,25 @@ axis_matches :: proc "contextless" (fixed: bool, expected_pt, actual_px: u64) ->
 	return actual_px >= 1 && actual_px <= px + PIXELS_PER_PT
 }
 
+// Width left for item text beside its reserved gutter.
+usable_width :: proc "contextless" (content, gutter: u64) -> (u64, bool) {
+	if gutter >= content {
+		return 0, false
+	}
+	return content - gutter, true
+}
+
+// Lines charged for an unwrapped width, at least one.
+wrap_lines :: proc "contextless" (width, avail: u64) -> (u64, bool) {
+	if avail == 0 {
+		return 0, false
+	}
+	if width == 0 {
+		return 1, true
+	}
+	return (width - 1) / avail + 1, true
+}
+
 // Source of a number of bytes for the translated body size policy.
 use_fixed_height :: proc "contextless" (body_bytes, body_lines: u64) -> bool {
 	return body_bytes > AUTO_BODY_BYTES || body_lines > AUTO_BODY_LINES

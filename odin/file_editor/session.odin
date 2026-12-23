@@ -574,7 +574,10 @@ publish_title :: proc(s: ^Session) {
 	delete(s.title, s.allocator)
 	s.title = t
 	if s.host.set_title != nil {
+		was := s.in_dispatch
+		s.in_dispatch = true
 		s.title_failed = !s.host.set_title(s.host.user, s.title)
+		s.in_dispatch = was
 	}
 }
 

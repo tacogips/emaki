@@ -69,8 +69,15 @@ exercise :: proc(partial,reader: bool) -> bool {
 		if e.op == .Release {released[e.slot] += 1}
 	}
 	fmt.eprintfln("backend acquired=%v released=%v",acquired,released)
+	// Slots follow spec order. Each requested pane is released locally exactly
+	// once; every unlisted slot, up to MAX_PANES, must stay at zero.
+	unwound := [host.MAX_PANES]int{
+		0 = 1, // Rich
+		1 = 1, // Draw
+		2 = 1, // Document
+	}
 	return report.window_failure == .Block && report.first_err == .None && report.released == 0 &&
 	       acquired == {.Renderer=1,.Block=0,.View=0,.Delegates=0,.Timer=0} && released == acquired && probe.fallbacks == 1 &&
 	       probe.inits == 0 && probe.setups == 0 && probe.accepted == 0 && probe.closes == 0 &&
-	       probe.permissions == {} && probe.local == {1,1,1,0,0,0,0}
+	       probe.permissions == {} && probe.local == unwound
 }

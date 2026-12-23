@@ -480,6 +480,16 @@ rich_preedit_preview :: proc(a: ^Adapter, out: ^rich_commands.Rich_Commands) -> 
  return applied && err == .None
 }
 
+// The one document choice shared by drawing, measuring and draft queries. The
+// caller owns preview and destroys it after the layout has been built.
+@(private)
+rich_document :: proc(a: ^Adapter, preview: ^rich_commands.Rich_Commands) -> (^rich_commands.Rich_Commands, bool) {
+ if !composer.controller_marked(a.controller) {return &a.controller.riches[a.controller.rich_index], true}
+ // The committed rich document does not hold the preedit; show it in a preview.
+ if !rich_preedit_preview(a, preview) {return nil, false}
+ return preview, true
+}
+
 // One layout of the rich draft at the current offset, with the total row height.
 @(private)
 layout_rich :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, w, h: i32) -> (rl.View, f64, bool) {
@@ -514,8 +524,10 @@ layout_rich :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, w, h: i32) -> 
 // Lay out the rich draft for the editor pane, clamping scroll once the height is known.
 @(private)
 build_rich :: proc(a: ^Adapter, pane: Pane, o: ^rich_commands.Rich_Commands) -> (rl.View, bool) {
- w, h := i32(pane.w - 2 * PANE_PAD), i32(pane.h - 2 * PANE_PAD)
- if w <= 0 || h <= 0 {return {}, false}
+ inner_w, inner_h := pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD
+ // Empty, NaN and unrepresentable sizes are refused before the conversion.
+ if !(inner_w >= 1 && inner_w < f64(max(i32))) || !(inner_h >= 1 && inner_h < f64(max(i32))) {return {}, false}
+ w, h := i32(inner_w), i32(inner_h)
  for _ in 0 ..< 2 {
   view, total, ok := layout_rich(a, o, w, h)
   if !ok {return {}, false}
@@ -609,12 +621,8 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  // A Rich viewport that truncates to nothing is skipped; both backgrounds still draw.
  rich_panel := rich_mode && i32(editor_pane.w - 2 * PANE_PAD) > 0 && i32(editor_pane.h - 2 * PANE_PAD) > 0
  if rich_panel {
-  o := &a.controller.riches[a.controller.rich_index]
-  if composer.controller_marked(a.controller) {
-   // The committed rich document does not hold the preedit; show it in a preview.
-   if !rich_preedit_preview(a, &preview) {return fail(a, s)}
-   o = &preview
-  }
+  o, chosen := rich_document(a, &preview)
+  if !chosen {return fail(a, s)}
   view, ok := build_rich(a, editor_pane, o)
   if !ok {return fail(a, s)}
   frame, berr := rp.begin_frame(&r.painter, f.command_buffer, f.pass, target, logical, true, HISTORY_BACKGROUND)

@@ -678,4 +678,72 @@ theorem reset_implies_writable (pins sub epoch : Nat) (hle : sub ≤ pins)
   have hs : sub = 0 := by omega
   simp [writeGate, hs]
 
+/-! ## 9. Exact face identity (weight-identity.md)
+
+`value` stands for the exact bits of a validated finite coordinate. Native
+extraction and reconstruction are outside this model. -/
+
+structure AdvertisedAxis where
+  id : Nat
+  default : Int
+
+structure FaceAxis where
+  id : Nat
+  value : Int
+  deriving DecidableEq
+
+structure FaceKey where
+  name : Nat
+  size : Nat
+  slant : Bool
+  trait : Option Int
+  axes : List FaceAxis
+  deriving DecidableEq
+
+/-- Every advertised axis appears, an omitted coordinate at its default. -/
+def normalizeAxes (axes : List AdvertisedAxis) (present : Nat → Option Int) : List FaceAxis :=
+  axes.map (fun a => ⟨a.id, (present a.id).getD a.default⟩)
+
+theorem omitted_equals_default (i : Nat) (d : Int) :
+    normalizeAxes [⟨i, d⟩] (fun _ => none) = normalizeAxes [⟨i, d⟩] (fun _ => some d) := rfl
+
+theorem present_value_kept (i : Nat) (d v : Int) :
+    normalizeAxes [⟨i, d⟩] (fun _ => some v) = [⟨i, v⟩] := rfl
+
+theorem absent_axis_distinct (n s : Nat) (sl : Bool) (t : Option Int) (a : FaceAxis) :
+    (⟨n, s, sl, t, []⟩ : FaceKey) ≠ ⟨n, s, sl, t, [a]⟩ := by
+  intro h
+  cases h
+
+theorem distinct_coordinates_distinct_keys (n s i : Nat) (sl : Bool) (t : Option Int)
+    (v w : Int) (h : v ≠ w) :
+    (⟨n, s, sl, t, [⟨i, v⟩]⟩ : FaceKey) ≠ ⟨n, s, sl, t, [⟨i, w⟩]⟩ := by
+  intro e
+  cases e
+  exact h rfl
+
+/-- The painter's linear lookup over resident faces. -/
+def findFace : List FaceKey → FaceKey → Option Nat
+  | [], _ => none
+  | f :: rest, k => if f = k then some 0 else (findFace rest k).map (· + 1)
+
+theorem face_hit_is_equal (l : List FaceKey) (k : FaceKey) (i : Nat)
+    (h : findFace l k = some i) : l[i]? = some k := by
+  induction l generalizing i with
+  | nil => cases h
+  | cons f rest ih =>
+    unfold findFace at h
+    split at h
+    · rename_i same
+      cases h
+      exact congrArg some same
+    · cases found : findFace rest k with
+      | none =>
+        rw [found] at h
+        cases h
+      | some j =>
+        rw [found] at h
+        cases h
+        exact ih j found
+
 end Emaki.RichPaint

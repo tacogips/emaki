@@ -422,11 +422,10 @@ end_link :: proc(p: ^Parser) {
 }
 
 // Whether the first top-level row structure is valid: pipes bound the line and
-// every cell is nonblank. Returns the cell count.
+// every cell has at least one byte. Returns the cell count.
 @(private)
 row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
-	jb := p.jb[:]
-	m := len(jb)
+	m := len(p.jb)
 	prev_hi := -1
 	first := true
 	ti := 0
@@ -443,14 +442,8 @@ row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
 				}
 				first = false
 			} else {
-				blank_cell := true
-				for k in prev_hi ..< t.lo {
-					if !is_hws(jb[k]) {
-						blank_cell = false
-						break
-					}
-				}
-				if blank_cell {
+				// A blank cell is valid. Adjacent pipes stay literal prose.
+				if t.lo == prev_hi {
 					return 0, false
 				}
 				cells += 1
@@ -465,7 +458,7 @@ row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
 	return cells, true
 }
 
-// A delimiter row follows: equal cell count, each cell three or more dashes.
+// A delimiter row follows: equal cell count, each cell one or more dashes.
 @(private)
 delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
 	src := p.src
@@ -489,7 +482,7 @@ delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
 			j += 1
 		}
 		cs := trim_ws(src, i, j)
-		if cs.hi - cs.lo < 3 {
+		if cs.hi - cs.lo < 1 {
 			return false
 		}
 		for k in cs.lo ..< cs.hi {
@@ -581,7 +574,15 @@ emit_group :: proc(p: ^Parser, g: Group) {
 				return
 			}
 		case .Code:
-			if !piece_jb_range(p, t.lo, t.hi, t.a, t.b, {.Code}) {
+			// Djot drops the one space that separates content from its ticks.
+			a, b := t.a, t.b
+			if b - a >= 2 && p.jb[a] == ' ' && p.jb[a + 1] == '`' {
+				a += 1
+			}
+			if b - a >= 2 && p.jb[b - 1] == ' ' && p.jb[b - 2] == '`' {
+				b -= 1
+			}
+			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}) {
 				return
 			}
 		case .Code_Rest:
@@ -756,7 +757,8 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			} else {
 				first := t.lo == 0
 				last := t.hi == m
-				if !first && !last {
+				// No separator before the row has produced any text.
+				if !first && !last && len(p.st.text) > p.cur.tlo {
 					fb := p.force_bold
 					p.force_bold = false
 					ok := piece_lit(p, "  |  ", t.lo, t.hi)

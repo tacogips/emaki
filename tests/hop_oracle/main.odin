@@ -54,6 +54,7 @@ main :: proc() {
 	assert(checked == 4099)
 	fmt.println("Matched Rust target order and scalar boundaries for",checked,"Hop queries")
 	check_sessions(dir)
+	check_custom_rust_alphabets()
 }
 
 // ---- Rust label sessions ---------------------------------------------------------
@@ -277,4 +278,82 @@ check_sessions :: proc(dir: string) {
 	}
 	assert(deep, "the deepest label past depth 12 was not traversed")
 	fmt.println("Matched Rust label sessions for", rows, "rows including", long_seeded, "seeded cases above 26 targets")
+}
+
+// ---- Custom Rust alphabets -------------------------------------------------------
+//
+// The compiled Rust generator records DEFAULT_KEYS sessions only, so these compare
+// production sessions with a port of the pinned assign_labels over rune sequences.
+
+// The pinned assign_labels: expand the last leaf until there are enough. Temp allocated.
+assign_labels :: proc(n: int, keys: []rune) -> [][]rune {
+	labels := make([dynamic][]rune, context.temp_allocator)
+	for k in keys {
+		l := make([]rune, 1, context.temp_allocator)
+		l[0] = k
+		append(&labels, l)
+	}
+	for len(labels) < n {
+		last := pop(&labels)
+		for k in keys {
+			l := make([]rune, len(last) + 1, context.temp_allocator)
+			copy(l, last)
+			l[len(last)] = k
+			append(&labels, l)
+		}
+	}
+	return labels[:n]
+}
+
+has_runes_prefix :: proc(label, typed: []rune) -> bool {
+	if len(typed) > len(label) {return false}
+	for r, i in typed {
+		if label[i] != r {return false}
+	}
+	return true
+}
+
+check_custom_rust_alphabets :: proc() {
+	sessions := 0
+	for keys in ([]string{"abc", "ab", "あいう", "αβ"}) {
+		alphabet := utf8.string_to_runes(keys)
+		defer delete(alphabet)
+		for n in 2 ..= 40 {
+			defer free_all(context.temp_allocator)
+			text := strings.repeat("x ", n + 1, context.temp_allocator)
+			d: doc.Document
+			assert(doc.document_init(&d, text) == .None)
+			defer doc.document_destroy(&d)
+			s: hop.Session
+			assert(hop.session_init(&s, keys, context.allocator, .Rust) == .None)
+			defer hop.session_destroy(&s)
+			want := assign_labels(n, alphabet)
+			scan := hop.Scan{row_from = 0, row_to = max(uint), head = 0}
+			for label, rank in want {
+				res, err := hop.session_start(&s, &d, .Word, scan, 1)
+				assert(err == .None && res.kind == .Pending)
+				for x in 0 ..< len(label) {
+					live := uint(0)
+					for other, i in want {
+						if !has_runes_prefix(other, label[:x]) {continue}
+						target, ok := hop.session_target(&s, live)
+						assert(ok && target.byte == uint(2 * (i + 1)), "custom live target")
+						suffix := hop.session_suffix(&s, live)
+						assert(len(suffix) == len(other) - x && has_runes_prefix(other[x:], suffix), "custom suffix")
+						live += 1
+					}
+					assert(hop.session_count(&s) == live, "custom live count")
+					res, err = hop.session_feed(&s, &d, label[x], 1)
+					assert(err == .None)
+				}
+				assert(res.kind == .Jump && res.byte == uint(2 * (rank + 1)), "custom jump")
+			}
+			res, err := hop.session_start(&s, &d, .Word, scan, 1)
+			assert(err == .None && res.kind == .Pending)
+			res, err = hop.session_feed(&s, &d, '!', 1)
+			assert(err == .None && res.kind == .Cancel && res.reason == .Miss)
+			sessions += 1
+		}
+	}
+	fmt.println("Matched the pinned label rule over", sessions, "custom alphabet sessions")
 }

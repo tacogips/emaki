@@ -1,0 +1,28 @@
+# Workspace Document reload and Lasso chrome
+
+Approved and implemented. Nothing has been built or run, and verification is pending.
+
+## Reload contract
+
+At `6937479572a8e8fa83aecd514469fa73a44d409d`, `crates/emaki-gpui/src/kit/document_view.rs` lines 289–316 capture scroll and selection before mutation, rebuild the table and literal search marks, restore scroll immediately and after layout, invalidate and notify. Odin accepts a versioned snapshot. Today `document_init` binds once and native `replace_stage` restores scroll and focus into a fresh Host but loses selection and query.
+
+Expose `reload_document(ws, key, update)` on the live workspace Document pane and return the outcome and committed version. Exercise it from `odin/workspace_host/consumer`. Share native `Viewer_Update` admission, binding and staged restoration with `replace_source`. Use the pane's actual Host and Surface for subsequent input, copy, layout and draw. Keep Markdown, embeds and page ranges under workspace ownership. Reject unsupported provider combinations explicitly. Keep the existing direct View and Host refresh contracts.
+
+* Consecutive typed Stream snapshots continue one feed. Other source transitions keep fresh selection and search semantics. Capture anchor and head independently as stable entry ID and local UTF-8 byte offset through narrow View and Host operations. An entry owns both boundary positions, before and after its content. The joining LF separates adjacent positions. Resolve by ID with checked arithmetic and scalar boundaries, preserving directed endpoints, including a caret or a backward selection across entries.
+* If either endpoint disappears, falls beyond shortened content or ceases to be a scalar boundary, explicitly clear that selection to an unanchored caret at zero. Never substitute an ordinal or clamp into unrelated text. Keep the owned query even through zero hits or an empty Stream. Recompute literal matches on the joined candidate before publication. Surviving hits move, vanished matches lose their marks and new matches appear. A returned ID cannot revive a cleared selection.
+* Scroll retains its separate bottom, entry and missing-entry fallback rules. Prefer the pending viewer correction, then the View anchor, then measured capture. Preserve the original correction through rapid commits and resize until current publication or explicit scroll.
+
+## Commit boundary
+
+Validate live owner, pane kind, version, metrics and input, callback and draw guards before switching. Refuse active capture or outstanding pane pins. Keep the viewer's existing GPU settlement rules. Read the old publication without scrolling or republishing. Stage copied source, ranges, focus, selection, search, measured rows and correction at stable addresses with the owner's allocator. Borrow producer data only during the call. Keep accepted provider resources alive through replacement or safe shutdown.
+
+Complete fallible work and recheck owner, slot and metrics before irreversible effects. Switch bindings, version and correction together without callbacks, invalidate stale geometry and request redraw once. Release old Surface borrows before Host and backing storage. On recoverable refusal release only staged resources. The original stamp, frame, text, provider, pages, input state, focus, selection, marks, scroll, pending correction and version remain usable immediately without damage or repair. Retry the same version. Preserve terminal failure and unsafe retention rules.
+
+## Acceptance after approval
+
+1. Drive both public consumers offscreen. Grow an earlier entry so old offsets land on duplicate text. Check exact directed bytes, UTF-16 client range, copy, hit spans and painted rows before and after draw. Include multibyte text, separator boundaries, shortening, one lost endpoint alongside surviving hits, empty then repopulated streams, repeated updates before draw, resize and bottom. Destroy producer buffers on return.
+2. Exercise malformed, nil, conflicting, stale, duplicate, nested, in-draw and unsettled updates. Inject late allocation failure after capture. Read the original stamp and block bytes before redraw, compare all retained state and effects, then retry after settlement. Check retirement, stale completions and balanced cleanup.
+3. In `pane_draw`, yield button-controlled Lasso before chrome. Arm Code and Rich through real pointer down and up, start composition directly through Code IME and Rich Mark, then inspect the first frame for disarmed chrome and cancelled overlay with preedit intact. Preserve selector routes and explicit attachments.
+4. Lay out shortcut, title, button and hint from the unclipped pane origin using measured advances. Clip paint and hit bounds to visible chrome. Pan left across title and button. Compare offscreen output with the corresponding crop, check spacing and outside pixels, and click inside and just outside the visible button. Include release outside and fully hidden controls.
+5. Extend viewer_source Quint witnesses and Odin replay for movement, disappearance, refusal, retry and draw ordering. Compare actual production outputs at initialization and each step from decoded inputs. Extend Lean proofs for valid ID-relative resolution, missing ranges and refusal identity. Native tests cover allocation, rendering and lifetime. Preserve prior proofs, tests and negative controls.
+6. Append `verify:viewer-source` and `verify:workspace-video` once each to `[tasks.test].depends` only. Verification owns pinned checks and the full gate in both modes with isolated synthetic fixtures, complete log paths and exit statuses. Update `ODIN-PARITY.md` only to the extent independently demonstrated. Keep remaining gaps open.

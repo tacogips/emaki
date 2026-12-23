@@ -201,8 +201,7 @@ focus_digit :: proc(key: win.Key) -> int {
 
 composing :: proc(ws: ^Workspace) -> bool {
 	for b in ws.boxes[:ws.nboxes] {
-		if b == nil || b.kind != .Rich || !b.panel_ready {continue}
-		if b.panel.comp.active || (b.bridge_up && ime.has_marked_text(&b.bridge.session)) {return true}
+		if b != nil && pane_composing(b) {return true}
 	}
 	return false
 }
@@ -355,6 +354,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
 	if app.leaked {close_fatal("strip destruction refused")}
 	if !book_close(&ws.book) {close_fatal("PDF frames still live")}
+	if !book_close(&ws.scans) {close_fatal("Scans frames still live")}
 	if native.view != nil && ime.bound_session(rawptr(native.view)) != nil {close_fatal("IME rebound")}
 	if !session_clear(ws,app) {close_fatal("unreleased session resources")}
 	ws.close_returned = true

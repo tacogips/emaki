@@ -1,23 +1,18 @@
 #+build darwin
 package emaki_workspace_host
 
-import "core:unicode/utf8"
-import "../document"
-import ed "../editor"
+import ce "../code_editor"
+import ci "../code_input"
 import hp "../hop"
 import sw "../strip_window"
+import "core:unicode/utf8"
 
-// Rust key_down gives the Hop session precedence over every other key, then
-// starts a word hop on Command-J and emits Submitted on Command-Enter. This file
-// binds the existing odin/hop Session to the Code pane engine. It adds no second
-// scanner or label model. The Rust label policy is selected because the
-// historical first key jumps immediately for small target counts.
-//
-// The session generation is the engine revision. Any edit between a start and a
-// key cancels the session without a jump. A jump only moves the selection and
-// never edits text or adds history.
+// The Hop session, chords and labels live in ../code_editor. This file converts
+// native key codes, reports failures and delivers Command-Enter to the observer.
 
 KEY_ESCAPE :: u16(53)
+KEY_RETURN :: u16(36)
+KEY_KEYPAD_ENTER :: u16(76)
 
 code_hop_active :: proc(b: ^Pane_Box) -> bool {
 	return b.code_ready && hp.session_active(&b.hop)
@@ -28,65 +23,42 @@ code_hop_active :: proc(b: ^Pane_Box) -> bool {
 // so a later committed scalar can still reach code_hop_text.
 code_hop_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> (reply: sw.Reply, owned: bool) {
 	if !b.code_ready {return {}, false}
-	if code_hop_active(b) {
-		if ev.code == KEY_ESCAPE {
-			hp.session_cancel(&b.hop)
-			return {handled=true,damage=true}, true
-		}
-		return {}, true
+	buf: [utf8.UTF_MAX]u8
+	key: string
+	switch ev.code {
+	case KEY_ESCAPE: key = ci.KEY_ESCAPE_NAME
+	case KEY_RETURN, KEY_KEYPAD_ENTER: key = ci.KEY_ENTER_NAME
+	case:
+		bytes, width := utf8.encode_rune(ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code))
+		buf = bytes
+		key = string(buf[:width])
 	}
-	if .Command not_in ev.mods {return {}, false}
-	if ev.code == 36 || ev.code == 76 {
+	out := ce.hop_key(code_host_refs(b), key, code_key_mods(ev.mods))
+	if !out.owned {return {}, false}
+	if out.submitted {
 		obs := b.ws.cfg.observer
 		if obs.submitted != nil {obs.submitted(obs.user,b.spec_index,b.ws.dec_keys[b.spec_index])}
-		return {handled=true}, true
 	}
-	key := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
-	if key != 'j' {return {}, false}
-	return code_hop_start(b), true
+	return code_hop_reply(b,out), true
 }
 
 code_hop_start :: proc(b: ^Pane_Box) -> sw.Reply {
-	if !b.hop.ready && hp.session_init(&b.hop,hp.DEFAULT_KEYS,b.allocator,.Rust) != .None {
-		fail(b.ws,.Component)
-		return {handled=true}
-	}
-	e := &b.eng
-	from,to := ed.engine_visible_lines(e)
-	res,err := hp.session_start(&b.hop,ed.engine_doc(e),.Word,
-		{head=ed.engine_selection(e).head,row_from=from,row_to=to},ed.engine_revision(e))
-	if err != .None {
-		hp.session_cancel(&b.hop)
-		fail(b.ws,.Component)
-		return {handled=true}
-	}
-	return code_hop_result(b,res)
+	return code_hop_reply(b,ce.hop_start(code_host_refs(b)))
 }
 
-// A committed scalar while a session is live. The first scalar of the text
-// is the key. A malformed first scalar cancels as invalid input.
+// A committed scalar while a session is live.
 code_hop_text :: proc(b: ^Pane_Box, text: string) -> (reply: sw.Reply, owned: bool) {
-	if !code_hop_active(b) || len(text) == 0 {return {}, false}
-	r,w := utf8.decode_rune_in_string(text)
-	if r == utf8.RUNE_ERROR && w <= 1 {r = -1}
-	res,err := hp.session_feed(&b.hop,ed.engine_doc(&b.eng),r,ed.engine_revision(&b.eng))
-	if err != .None {
-		hp.session_cancel(&b.hop)
-		fail(b.ws,.Component)
-		return {handled=true,damage=true}, true
-	}
-	return code_hop_result(b,res), true
+	if !b.code_ready {return {}, false}
+	out := ce.hop_text(code_host_refs(b),text)
+	if !out.owned {return {}, false}
+	return code_hop_reply(b,out), true
 }
 
 code_hop_result :: proc(b: ^Pane_Box, res: hp.Result) -> sw.Reply {
-	switch res.kind {
-	case .Jump:
-		ed.engine_set_selection(&b.eng,document.selection_cursor(res.byte))
-		return {handled=true,damage=true}
-	case .Pending:
-		return {handled=true,damage=true}
-	case .Cancel:
-		return {handled=true,damage=true}
-	}
-	return {handled=true}
+	return code_hop_reply(b,ce.hop_apply(&b.eng,res))
+}
+
+code_hop_reply :: proc(b: ^Pane_Box, out: ce.Key_Outcome) -> sw.Reply {
+	if out.err != .None {fail(b.ws,.Component)}
+	return {handled=out.handled,damage=out.damage}
 }

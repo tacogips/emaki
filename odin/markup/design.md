@@ -230,15 +230,18 @@ literal recovery and renderer failure.
    container prefixes recognize maximal backtick or tilde fences of at least
    three and colon divs of at least three with a class. Match same character,
    at least opener length and only trailing horizontal whitespace. For nested
-   colon divs track labeled opens and matching closes bounded by depth. Keep
-   literal fences inside a div inert with respect to div closers. Recognize
+   colon divs track labeled opens and matching closes bounded by depth. A
+   recognized language div instead closes at the first bare fence at least as
+   long as its opener, and the then unmatched closers that directly follow are
+   consumed. Keep literal fences inside a div inert with respect to div closers. Recognize
    exact case-sensitive first info word `typst` or `typ` as Typst_Fragment,
    `typst-math` as Typst_Math, `latex` or `tex` as Latex, `latex-math` as
    Latex_Math for either fence or div. A closed unknown div
    emits one Kind.Code from opener through closer excluding its final EOL,
    with no request or inner discovery. This deliberately differs from
    djot.rs, which leaves unknown divs transparent to jotdown events.
-   Other code/raw fences show literal body.
+   Other code/raw fences show literal body. A closed raw (`=format`) fence
+   drops the final line ending of that body.
    EOF while open shows Code from opener to EOF including the opener and
    suppresses all inner discovery. Never resume prose inside a rejected,
    over-budget or unclosed typesetting region.
@@ -252,7 +255,11 @@ literal recovery and renderer failure.
    parent content column opens a child on a marker, dedent pops frames,
    same-column siblings continue, family change resets. Decimal dot or
    right-parenthesis markers start at their written number, later siblings
-   use the counter. Dash, plus and star bullets display •, task prefixes
+   use the counter. A single ASCII letter with a dot or right parenthesis is
+   an ordered marker numbered a=1 to z=26, displayed in decimal, with letter
+   case and delimiter forming the family. It does not interrupt open text. The
+   roman numeral letters i, v, x, l, c, d and m continue such a list but never
+   open one. Dash, plus and star bullets display •, task prefixes
    [x], [X], [ ] display [x] or [ ]. List depth starts at zero, quote_depth
    counts prefixes. List item wins over Quote. Indented prose continues the
    item. Blank-separated following prose gets no repeated marker. A bare quote
@@ -323,18 +330,21 @@ literal recovery and renderer failure.
    kind within a group to ‘…’ and “…” (ignore intraword apostrophes,
    leave unmatched quotes literal). Skip escaped and opaque tokens.
 
-   A simple row starts and ends with unescaped pipes and has nonempty
-   horizontally trimmed cells separated by pipes outside recognized
-   inline constructs. Emit a Paragraph with plain `  |  ` separators.
+   A simple row starts and ends with unescaped pipes and has cells of at least
+   one byte (blank allowed, no separator before the row's first text),
+   separated by pipes outside recognized inline constructs. Emit a Paragraph
+   with plain `  |  ` separators.
    Look ahead one physical line in the same context. If a row of equal
-   cell count consists solely of three or more dashes per trimmed cell
-   (e.g. `|---|---|`), suppress that line and add Bold to the preceding
+   cell count consists solely of one or more dashes per trimmed cell
+   (e.g. `|--|--|`), suppress that line and add Bold to the preceding
    row's cells only. Test before smart substitution. Never split a literal,
-   attribute or destination on a pipe. Full jotdown grammar,
-   reference resolution, complex tables,
-   nondecimal list families and arbitrary attributes are outside this
-   subset. Leave unsupported text visible. Record these differences and
-   any further gaps in tests.md before handoff.
+   attribute or destination on a pipe. `[text][label]` with no `[label]:` line
+   anywhere links to the label. Full jotdown grammar,
+   defined reference resolution, complex tables,
+   roman and parenthesized list markers, alignment colons in delimiter rows
+   and arbitrary attributes are outside this subset.
+   Leave unsupported text visible. Record these differences and any further
+   gaps in tests.md before handoff.
 
 ### Work and progress invariant
 

@@ -397,6 +397,97 @@ color_rejects_invalid_input :: proc(tt: ^testing.T) {
 }
 
 @(test)
+color_refuses_nonfinite_values_on_every_channel :: proc(tt: ^testing.T) {
+	nonfinite := [3]f32{math.nan_f32(), math.inf_f32(1), math.inf_f32(-1)}
+	for slot in 0 ..< 4 {
+		for bad in nonfinite {
+			color := fc.Rgba{0.25, 0.5, 0.75, 0.5}
+			color[slot] = bad
+			testing.expect_value(tt, fc.validate_color(color), fc.Status.Invalid_Color)
+			out, st := fc.to_hsla(color)
+			testing.expectf(tt, st == fc.Status.Invalid_Color, "channel %d value %v gave %v", slot, bad, st)
+			testing.expectf(tt, out == fc.Hsla{}, "channel %d value %v projected %v", slot, bad, out)
+		}
+	}
+}
+
+// bits_f32 builds literal f32 values from IEEE 754 bit patterns so that the
+// expectations below never depend on production arithmetic.
+bits_f32 :: proc(bits: u32) -> f32 {
+	return transmute(f32)bits
+}
+
+// expect_exact_hsla compares status, strict ranges, exact bits of S, L, alpha
+// and hue within 1e-6 turns, or exactly when exact_hue is set.
+expect_exact_hsla :: proc(tt: ^testing.T, rgba: fc.Rgba, hue: f32, sat, light: f32, exact_hue := false, loc := #caller_location) {
+	got, st := fc.to_hsla(rgba)
+	if !testing.expect_value(tt, st, fc.Status.Ok, loc) {
+		return
+	}
+	testing.expectf(tt, got[0] >= 0 && got[0] < 1 && got[1] >= 0 && got[1] <= 1 && got[2] >= 0 && got[2] <= 1, "out of range %v for %v", got, rgba, loc = loc)
+	testing.expect_value(tt, transmute(u32)got[3], transmute(u32)rgba[3], loc)
+	testing.expectf(tt, transmute(u32)got[1] == transmute(u32)sat, "rgba %v saturation %v, want %v", rgba, got[1], sat, loc = loc)
+	testing.expectf(tt, transmute(u32)got[2] == transmute(u32)light, "rgba %v lightness %v, want %v", rgba, got[2], light, loc = loc)
+	if exact_hue {
+		testing.expectf(tt, transmute(u32)got[0] == transmute(u32)hue, "rgba %v hue %v, want %v", rgba, got[0], hue, loc = loc)
+	} else {
+		testing.expectf(tt, hue_near(got[0], hue), "rgba %v hue %v, want %v", rgba, got[0], hue, loc = loc)
+	}
+}
+
+@(test)
+color_dark_and_light_extrema_keep_mathematical_saturation :: proc(tt: ^testing.T) {
+	t_min := bits_f32(0x00000001) // 2^-149
+	one_minus_u := bits_f32(0x3F7FFFFF)
+	half_plus_u := bits_f32(0x3F000001)
+	tiny_one := bits_f32(0x33000000) // 2^-25
+	// Dark extrema. Lightness rounds to black but saturation stays one.
+	expect_exact_hsla(tt, {t_min, 0, 0, 1}, 0, 1, 0, true)
+	expect_exact_hsla(tt, {t_min, t_min, 0, 1}, 1.0 / 6, 1, 0)
+	// Hue just below one narrows to one and must map to exactly zero.
+	expect_exact_hsla(tt, {1, 0, t_min, 1}, 0, 1, 0.5, true)
+	expect_exact_hsla(tt, {1, 0, tiny_one, 1}, 0, 1, 0.5, true)
+	// Light extreme next to white keeps full saturation at rounded L = 1.
+	expect_exact_hsla(tt, {one_minus_u, 1, 1, 1}, 0.5, 1, 1)
+	// Near tie with spread u = 2^-24 has saturation u / (1 - u). Its excess over u
+	// is more than half an f32 step, so it rounds to the next value above u.
+	expect_exact_hsla(tt, {0.5, half_plus_u, 0.5, 1}, 1.0 / 3, bits_f32(0x33800001), 0.5)
+	// Greys stay at zero hue and saturation.
+	expect_exact_hsla(tt, {t_min, t_min, t_min, 1}, 0, 0, t_min, true)
+	expect_exact_hsla(tt, {one_minus_u, one_minus_u, one_minus_u, 1}, 0, 0, one_minus_u, true)
+}
+
+@(test)
+color_partial_saturation_covers_every_hue_sector :: proc(tt: ^testing.T) {
+	t_min := bits_f32(0x00000001)
+	triplets := [2][3]f32{
+		{3 * t_min, 2 * t_min, t_min},
+		{bits_f32(0x3F7FFFFF), bits_f32(0x3F7FFFFE), bits_f32(0x3F7FFFFD)},
+	}
+	// Orders abc, bac, cab, cba, bca, acb sit at 1, 3, 5, 7, 9, 11 twelfths.
+	orders := [6][3]int{{0, 1, 2}, {1, 0, 2}, {2, 0, 1}, {2, 1, 0}, {1, 2, 0}, {0, 2, 1}}
+	for triplet in triplets {
+		for order, i in orders {
+			rgba := fc.Rgba{triplet[order[0]], triplet[order[1]], triplet[order[2]], 1}
+			expect_exact_hsla(tt, rgba, f32(2 * i + 1) / 12, 0.5, triplet[1])
+		}
+	}
+}
+
+@(test)
+color_projection_preserves_alpha_bits_for_extrema :: proc(tt: ^testing.T) {
+	negative_zero := bits_f32(0x80000000)
+	t_min := bits_f32(0x00000001)
+	for alpha in ([]f32{0, negative_zero, t_min, 0.375, bits_f32(0x3F7FFFFF), 1}) {
+		expect_exact_hsla(tt, {t_min, 0, 0, alpha}, 0, 1, 0, true)
+		expect_exact_hsla(tt, {1, 0, t_min, alpha}, 0, 1, 0.5, true)
+		expect_exact_hsla(tt, {0.75, 0.25, 0.5, alpha}, 11.0 / 12, 0.5, 0.5)
+	}
+	// Negative zero alpha on black keeps its sign bit.
+	expect_exact_hsla(tt, {0, 0, 0, negative_zero}, 0, 0, 0, true)
+}
+
+@(test)
 invalid_utf8_is_an_error_not_a_miss :: proc(tt: ^testing.T) {
 	_, status := fc.from_names([]string{"Menlo", "\xff"})
 	testing.expect_value(tt, status, fc.Status.Invalid_UTF8)
@@ -504,4 +595,17 @@ exhaustive_vectors_follow_the_lean_selection :: proc(tt: ^testing.T) {
 		}
 	}
 	testing.expect_value(tt, checked, 1365)
+}
+
+// A valid color just below red has an f64 hue of 1 - 1e-8/6, which rounds to f32 1.0 when
+// narrowed. The hue must stay in [0, 1).
+@(test)
+to_hsla_hue_never_reaches_one_after_narrowing :: proc(tt: ^testing.T) {
+	blues := [?]f32{1e-8, 1e-10, 1e-12, 1e-30}
+	for blue in blues {
+		got, st := fc.to_hsla(fc.Rgba{1, 0, blue, 1})
+		testing.expect_value(tt, st, fc.Status.Ok)
+		testing.expectf(tt, got[0] >= 0 && got[0] < 1, "hue %v for blue %v", got[0], blue)
+		testing.expectf(tt, got[1] >= 0 && got[1] <= 1, "saturation %v", got[1])
+	}
 }

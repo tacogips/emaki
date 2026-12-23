@@ -12,6 +12,7 @@ package emaki_diagram_window
 
 import "core:mem"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import edit "../diagram_edit"
 import input "../diagram_input"
@@ -24,6 +25,8 @@ import window "../../vendor/gekko/window"
 
 @(test)
 invalid_command_lines_exit_2_before_any_work :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
@@ -58,6 +61,8 @@ invalid_command_lines_exit_2_before_any_work :: proc(t: ^testing.T) {
 
 @(test)
 unopenable_documents_exit_1_without_a_window_or_leaks :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
@@ -267,6 +272,8 @@ smoke_host :: proc(t: ^testing.T) -> ^Host {
 
 @(test)
 smoke_sequence_matches_the_documented_positions_and_history :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	h := smoke_host(t)
 	if h == nil {return}
 	defer host_free(h)
@@ -317,6 +324,8 @@ smoke_sequence_matches_the_documented_positions_and_history :: proc(t: ^testing.
 
 @(test)
 smoke_rejects_wrong_evidence :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	wrong := [?]struct {
 		name:   string,
 		mutate: proc(m: ^Frame_Meta),
@@ -353,6 +362,8 @@ smoke_rejects_wrong_evidence :: proc(t: ^testing.T) {
 
 @(test)
 smoke_draw_budget_and_progress_are_bounded :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	h := smoke_host(t)
 	if h == nil {return}
 	defer host_free(h)

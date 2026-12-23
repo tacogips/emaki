@@ -4,6 +4,7 @@ package emaki_workspace_host
 
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
+import ce "../code_editor"
 import ed "../editor"
 import hl "../highlight"
 import re "../rich_editor"
@@ -343,6 +344,36 @@ code_vim_gate_escape_and_undo :: proc(t: ^testing.T) {
 	testing.expect_value(t,ed.engine_text(e),"two")
 	testing.expect(t,sw.host_key(h,{text="u"},12))
 	testing.expect_value(t,ed.engine_text(e),"xone\ntwo")
+	testing.expect(t,!ws.failed)
+}
+
+// The pane runs the shared keymap and editor on its own fields.
+@(test)
+code_pane_shares_the_editor :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,b := &app.host,ws.boxes[0]
+	e := &b.eng
+	if !testing.expect_value(t,ed.engine_set_language(e,.Json),ed.Error.None) {return}
+	if !testing.expect(t,sw.host_key(h,{text="[1,]"},1)) {return}
+	refs := code_host_refs(b)
+	testing.expect(t,refs.engine == e && refs.hop == &b.hop && !refs.composing)
+	testing.expect(t,sw.host_key(h,{code=3,mods={.Command,.Shift}},2))
+	testing.expect_value(t,ce.diagnostic_text(refs),code_format_note(b))
+	testing.expect_value(t,code_format_note(b),"Byte 3 · expected JSON value")
+	// Unmapped chords stay with the strip and never edit.
+	rev := ed.engine_revision(e)
+	for mods in ([2]sw.Mods{{.Command},{.Command,.Shift}}) {
+		testing.expect(t,!code_shortcut(b,{code=38,shortcut='j',mods=mods},{}).handled)
+		testing.expect(t,!code_shortcut(b,{shortcut=-1,mods=mods},{}).handled)
+	}
+	testing.expect_value(t,ed.engine_revision(e),rev)
+	// Return is consumed on a read-only document and edits nothing.
+	ed.engine_set_read_only(e,true)
+	testing.expect(t,code_key(b,{code=36}).handled)
+	testing.expect_value(t,ed.engine_text(e),"[1,]")
 	testing.expect(t,!ws.failed)
 }
 

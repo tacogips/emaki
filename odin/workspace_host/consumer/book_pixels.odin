@@ -4,7 +4,6 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:time"
-import demo "./demo"
 import host "emaki:workspace_host"
 import sw "emaki:strip_window"
 import pdf "emaki:pdf_source"
@@ -12,19 +11,19 @@ import rd "emaki:pdf_reader"
 import gt "../../../vendor/gekko/gputest"
 import win "../../../vendor/gekko/window"
 
-book_offscreen :: proc(specs: []host.Pane_Spec, doc: ^pdf.Source) -> bool {
+book_offscreen :: proc(specs: []host.Pane_Spec, title: string, doc: ^pdf.Source) -> bool {
 	for scale in 1..=2 {
 		ws: host.Workspace
-		if host.init(&ws,{requested_title="Reader",book=pdf.page_source(doc^),embeds=demo.provider(doc)},specs) != .None {return false}
+		if host.init(&ws,consumer_config(title,"",doc,{}),specs) != .None {return false}
 		ok := offscreen_case(&ws,980,scale)
 		if host.destroy(&ws) != .None || !ok {return false}
 	}
 	return true
 }
 
-book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics) -> bool {
+book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, now0 := u64(1), seq0 := u32(0)) -> bool {
 	h := &ws.app.host
-	now,seq := u64(1),u32(0)
+	now,seq := now0,seq0
 	scale := int(m.scale)
 	if host.focus_title(ws,"Reader",now) != .None {return false}
 	for page in ([2]u32{0,3}) {
@@ -54,32 +53,7 @@ book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics) -> bool
 			if os.write_entire_file(name,pixels) != nil {return false}
 		}
 		for b in ws.boxes[5:7] {
-			r := b.body_clip
-			x0,y0 := int(r.x+3)*scale,int(r.y+3)*scale
-			x1,y1 := int(r.x+r.w-3)*scale,int(r.y+r.h-3)*scale
-			if x0 < 0 || y0 < 0 || x1 > m.pixel_w || y1 > m.pixel_h {return false}
-			ink,white,red,blue := 0,0,0,0
-			for y in y0..<y1 {
-				for x in x0..<x1 {
-					i := (y*m.pixel_w+x)*4
-					if pixels[i+3] != 255 {return false}
-					if pixels[i+1] < 48 {ink += 1}
-					if pixels[i+2] > 165 && pixels[i] < 100 {red += 1}
-					if pixels[i] > 165 && pixels[i+2] < 100 {blue += 1}
-					if pixels[i+1] > 240 {white += 1}
-				}
-			}
-			fmt.eprintfln("PDF %v page=%d scale=%d bounds=%v ink=%d white=%d red=%d blue=%d",b.kind,page,scale,r,ink,white,red,blue)
-			sq := scale*scale
-			if white < 500*sq {return false}
-			// Page one has black text only. Page four has three checkerboards.
-			// The catalog must keep the same color thumbnail on both visits.
-			if b.kind == .Reader && page == 0 {
-				if ink < 200*sq || red+blue > 20*sq {return false}
-			} else {
-				minimum := 5000 if b.kind == .Reader else 250
-				if red < minimum*sq || blue < minimum*sq {return false}
-			}
+			if !book_body_pixels(b,pixels,m,page) {return false}
 		}
 	}
 	for title in ([3]string{"Document","Rich","Document-end"}) {
@@ -105,6 +79,34 @@ book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics) -> bool
 		}
 	}
 	return h.lc.created == h.lc.released
+}
+
+// The requested page or thumbnails inside one published Reader or Catalog body.
+book_body_pixels :: proc(b: ^host.Pane_Box, pixels: []u8, m: win.Metrics, page: u32) -> bool {
+	scale := int(m.scale)
+	r := b.body_clip
+	x0,y0 := int(r.x+3)*scale,int(r.y+3)*scale
+	x1,y1 := int(r.x+r.w-3)*scale,int(r.y+r.h-3)*scale
+	if x0 < 0 || y0 < 0 || x1 > m.pixel_w || y1 > m.pixel_h || len(pixels) != m.pixel_w*m.pixel_h*4 {return false}
+	ink,white,red,blue := 0,0,0,0
+	for y in y0..<y1 {
+		for x in x0..<x1 {
+			i := (y*m.pixel_w+x)*4
+			if pixels[i+3] != 255 {return false}
+			if pixels[i+1] < 48 {ink += 1}
+			if pixels[i+2] > 165 && pixels[i] < 100 {red += 1}
+			if pixels[i] > 165 && pixels[i+2] < 100 {blue += 1}
+			if pixels[i+1] > 240 {white += 1}
+		}
+	}
+	fmt.eprintfln("PDF %v page=%d scale=%d bounds=%v ink=%d white=%d red=%d blue=%d",b.kind,page,scale,r,ink,white,red,blue)
+	sq := scale*scale
+	if white < 500*sq {return false}
+	// Page one has black text only. Page four has three checkerboards.
+	// The catalog must keep the same color thumbnail on both visits.
+	if b.kind == .Reader && page == 0 {return ink >= 200*sq && red+blue <= 20*sq}
+	minimum := 5000 if b.kind == .Reader else 250
+	return red >= minimum*sq && blue >= minimum*sq
 }
 
 // Probe the actual text inside each paper rectangle. White paper alone,

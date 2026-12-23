@@ -51,6 +51,29 @@ press :: proc(h: ^Host, r: rune, shift := false, cmd := false) -> Result {
 	return dispatch(h, Key_Input{rune = r, shift = shift, cmd = cmd})
 }
 
+// Reading geometry must not cancel the fresh-bind top policy or retire a generation.
+@(test)
+geometry_reads_keep_a_fresh_bind :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "one")
+	defer host_destroy(&h)
+	testing.expect_value(t, set_viewport(&h, 1000), Error.None)
+	before, _ := snapshot(&h)
+	testing.expect(t, h.s.initial_top)
+	total, total_ok := total_height(&h)
+	viewport, viewport_ok := viewport_height(&h)
+	testing.expect(t, total_ok && viewport_ok)
+	testing.expect_value(t, viewport, f32(1000))
+	testing.expect(t, total > 0 && total < viewport, "the extent is the content and is not padded")
+	after, _ := snapshot(&h)
+	testing.expect_value(t, after.generation, before.generation)
+	testing.expect(t, h.s.initial_top)
+	_, total_ok = total_height(nil)
+	_, viewport_ok = viewport_height(nil)
+	testing.expect(t, !total_ok && !viewport_ok)
+}
+
 @(test)
 focus_changes_request_redraw :: proc(t: ^testing.T) {
 	h: Host

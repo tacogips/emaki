@@ -748,4 +748,62 @@ theorem observe_aliases_active (p : P) (_hi : p.Inv) (x : Nat) (hx : p.o.active 
   refine ⟨{ p with obs := p.o.active }, PStep.observeActive p, hx, ?_⟩
   exact Or.inl hx
 
+/-! Startup recovery and manual reload admission (recovery.odin, `observe` with `force`). -/
+
+/-- What one configured source yields when read. `refused` covers unsafe files, other I/O
+    errors, limits and allocation failures. -/
+inductive Source where
+  | good
+  | missing
+  | malformed
+  | refused
+  deriving DecidableEq
+
+def repairable : Source → Bool
+  | .missing => true
+  | .malformed => true
+  | .good => false
+  | .refused => false
+
+def safeSource : Source → Bool
+  | .refused => false
+  | .good => true
+  | .missing => true
+  | .malformed => true
+
+/-- The builtin baseline replaces the sources only for an opted-in caller, with a repairable
+    failure and no refused source anywhere in the set. -/
+def recoverB (optIn : Bool) (sources : List Source) : Bool :=
+  optIn && sources.any repairable && sources.all safeSource
+
+theorem strict_never_recovers (l : List Source) : recoverB false l = false := by
+  simp [recoverB]
+
+theorem refused_anywhere_refuses (o : Bool) (l : List Source) (h : Source.refused ∈ l) :
+    recoverB o l = false := by
+  have ha : l.all safeSource = false := by
+    rw [List.all_eq_false]
+    exact ⟨Source.refused, h, by decide⟩
+  simp [recoverB, ha]
+
+theorem recovery_needs_cause (l : List Source) (h : recoverB true l = true) :
+    ∃ s, s ∈ l ∧ repairable s = true := by
+  unfold recoverB at h
+  simp only [Bool.true_and, Bool.and_eq_true, List.any_eq_true] at h
+  exact h.1
+
+theorem repairable_fallback : recoverB true [.good, .missing] = true := by decide
+
+theorem later_refusal_not_masked : recoverB true [.missing, .refused] = false := by decide
+
+theorem healthy_is_not_recovery : recoverB true [.good] = false := by decide
+
+/-- A proposal follows changed bytes, or any manual request. -/
+def proposes (force same : Bool) : Bool := force || !same
+
+theorem forced_proposes (same : Bool) : proposes true same = true := by
+  simp [proposes]
+
+theorem unchanged_poll_silent : proposes false true = false := by decide
+
 end Emaki.DiagramWatch

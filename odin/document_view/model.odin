@@ -106,6 +106,25 @@ decide_anchor_line :: proc(bottom, has_entry: bool, first, count, rel, abs_line,
 	return min(abs_line, last), .Absolute
 }
 
+// resolve_offset places a retained entry-local byte offset in the entry's
+// content range [start, end]. A missing entry or an offset past its content has
+// no position. It is never clamped. Scalar boundaries are the caller's check.
+resolve_offset :: proc(found: bool, start, end, offset: uint) -> (at: uint, ok: bool) {
+	if !found || end < start || offset > end - start {
+		return 0, false
+	}
+	return start + offset, true
+}
+
+// resolve_selection keeps a directed selection only when both endpoints have a
+// position. Otherwise it is the unanchored caret at zero.
+resolve_selection :: proc(anchor: uint, anchored: bool, head: uint, headed: bool) -> (a, h: uint, kept: bool) {
+	if !anchored || !headed {
+		return 0, 0, false
+	}
+	return anchor, head, true
+}
+
 @(private)
 is_boundary :: proc(text: string, off: uint) -> bool {
 	if off > uint(len(text)) {

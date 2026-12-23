@@ -159,6 +159,7 @@ Record :: struct {
 	ident:    Ident,
 	parsed:   bool, // a deterministic parse outcome is recorded
 	ok:       bool,
+	malformed: bool, // the recorded failure is a content error, not a limit
 	result:   catalog.Load_Result, // valid only when ok
 	err_line: int,
 	err_text: [MAX_DIAG_BYTES]u8,
@@ -223,6 +224,9 @@ Watcher :: struct {
 	stopped:    bool,
 	diag:       Diag,
 	stats:      Stats,
+	// Typed cause of the latest observation's first failure, recorded where it happens.
+	cause:        Cause,
+	cause_source: int, // one based source ordinal, zero without a repairable cause
 }
 
 Path_Error :: enum u8 {
@@ -395,6 +399,10 @@ read_pass :: proc(w: ^Watcher) -> bool {
 		w.stats.reads += 1
 		if st != .Ok {
 			w.stats.read_errors += 1
+			if st == .Missing {
+				w.cause = .Missing
+				w.cause_source = i + 1
+			}
 			report(w, .Read, i + 1, 0, read_status_text(st))
 			return false
 		}
@@ -453,6 +461,7 @@ parse_record :: proc(w: ^Watcher, rec: ^Record) -> bool {
 	}
 	rec.parsed = true
 	rec.ok = false
+	rec.malformed = load_status_malformed(status)
 	return true
 }
 
@@ -466,10 +475,13 @@ discard_proposal :: proc(w: ^Watcher) {
 }
 
 // Pass 1 and the decision to propose. `session_gen` is the live session generation (zero at
-// startup) and keys the compatibility cache.
-observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
+// startup) and keys the compatibility cache. `force` is a manual reload: an unchanged set and a
+// cached conflict no longer suppress a fresh verified proposal.
+observe :: proc(w: ^Watcher, session_gen: u64, force := false) -> Poll {
 	if w.proposing || w.stopped || w.n == 0 {return .Busy}
 	w.stats.polls += 1
+	w.cause = .None
+	w.cause_source = 0
 	vec_clear(w, &w.cand)
 	if !read_pass(w) {
 		vec_clear(w, &w.cand)
@@ -480,7 +492,7 @@ observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
 		vec_clear(w, &w.cand)
 		return .Busy
 	}
-	if w.has_active && vec_equal(&w.cand, &w.active, w.n) {
+	if !force && w.has_active && vec_equal(&w.cand, &w.active, w.n) {
 		w.stats.unchanged += 1
 		diag_clear(&w.diag)
 		invalidate_caches(w)
@@ -500,13 +512,13 @@ observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
 		vec_clear(w, &w.cmp_key)
 		w.cmp_valid = false
 	}
-	if w.dup_valid && vec_equal(&w.cand, &w.dup_key, w.n) {
+	if !force && w.dup_valid && vec_equal(&w.cand, &w.dup_key, w.n) {
 		w.stats.dup_hits += 1
 		cache_replay(w, &w.dup_msg)
 		vec_clear(w, &w.cand)
 		return .Failed
 	}
-	if w.cmp_valid && w.cmp_gen == session_gen && vec_equal(&w.cand, &w.cmp_key, w.n) {
+	if !force && w.cmp_valid && w.cmp_gen == session_gen && vec_equal(&w.cand, &w.cmp_key, w.n) {
 		w.stats.compat_hits += 1
 		cache_replay(w, &w.cmp_msg)
 		vec_clear(w, &w.cand)
@@ -520,6 +532,10 @@ observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
 			return .Failed
 		}
 		if !rec.ok {
+			if rec.malformed {
+				w.cause = .Malformed
+				w.cause_source = i + 1
+			}
 			report(w, .Parse, i + 1, rec.err_line, string(rec.err_text[:rec.err_len]))
 			vec_clear(w, &w.cand)
 			return .Failed

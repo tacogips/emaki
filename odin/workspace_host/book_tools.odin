@@ -14,7 +14,7 @@ book_button :: proc(b: ^Pane_Box, i: int) -> dec.Rect {
 }
 
 book_tool_at :: proc(b: ^Pane_Box, point: [2]f64) -> int {
-	if b.kind != .Reader || b.chrome.w < 270 {return -1}
+	if !book_is_reader(b) || b.chrome.w < 270 {return -1}
 	clip := b.placement.clip
 	for i in 0..<3 {
 		r := dec.rect_intersect(book_button(b,i),{clip.x,clip.y,clip.width,clip.height})
@@ -25,14 +25,14 @@ book_tool_at :: proc(b: ^Pane_Box, point: [2]f64) -> int {
 
 book_toolbar :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 	if b.chrome.w < 270 {return true}
-	p := &b.ws.book
+	p := book_of(b)
 	for label,i in ([3]string{"Browse","Text","Lasso"}) {
 		r := book_button(b,i)
-		bg := [4]f32{0.18,0.22,0.29,1}
-		if int(p.pages.reader.tool) == i {bg = {0.04,0.24,0.51,1}}
-		if p.pressed == i+1 {bg = {0.04,0.12,0.24,1}}
+		bg := TOOL_BG
+		if int(p.pages.reader.tool) == i {bg = TOOL_SELECTED}
+		if p.pressed == i+1 {bg = TOOL_PRESSED}
 		if !sw.canvas_fill(c,to_sw_rect(r),bg) {return false}
-		_,ok := sw.canvas_text(c,label,r.x+8,r.y,r.h,11,CHROME_TEXT)
+		_,ok := sw.canvas_text(c,label,r.x+TOOL_PAD,r.y,r.h,TOOL_SIZE,CHROME_TEXT)
 		if !ok {return false}
 	}
 	return true

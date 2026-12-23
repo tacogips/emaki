@@ -44,6 +44,7 @@ module markup {
     obody: int,
     prev: bool,
     failed: bool,
+    orph: int,
     blocks: List[Blk],
     reqs: List[Req],
     tg: List[int],
@@ -75,7 +76,7 @@ module markup {
 
   pure val EMPTY: M = {
     n: 0, off: 0, mode: 0, dep: 0, ty: false, olo: 0, oln: 0, obody: 0, prev: false,
-    failed: false, blocks: List(), reqs: List(), tg: List(), vis: List()
+    failed: false, orph: 0, blocks: List(), reqs: List(), tg: List(), vis: List()
   }
 
   // ---- projection ---------------------------------------------------------------------------------
@@ -94,8 +95,8 @@ module markup {
     s.n < MAX_LINES,
     t >= 0 and t <= 12,
     not(s.prev and ordinary(s, t)),
-    // closer-only tokens are enabled only in opaque mode
-    or { s.mode != 0, t <= 10 }
+    // closer-only tokens are enabled only in opaque mode, or for an orphaned div closer
+    or { s.mode != 0, t <= 10, and { t == 12, s.orph > 0 } }
   }
 
   // The region that began at s.olo closes with the line starting at byte s.off.
@@ -133,14 +134,20 @@ module markup {
     if (t == 9 or t == 10) (if (s.dep + 1 > DEPTH) { ...base_of(s, t), failed: true } else { ...base_of(s, t), dep: s.dep + 1 })
     // an inert fence is one more active nesting level, bounded by the same depth
     else if (t == 7 or t == 8 or t == 11) (if (s.dep + 1 > DEPTH) { ...base_of(s, t), failed: true } else { ...base_of(s, t), mode: 3 })
-    else if (t == 12) (if (s.dep == 1) close_region(s, s.off + tlen(t)) else { ...base_of(s, t), dep: s.dep - 1 })
+    // a typed div closes at once and leaves the closers of its nested openers orphaned
+    else if (t == 12) (
+      if (s.ty or s.dep == 1) { ...close_region(s, s.off + tlen(t)), orph: s.dep - 1 }
+      else { ...base_of(s, t), dep: s.dep - 1 }
+    )
     else base_of(s, t)
 
   pure def adv_inert(s: M, t: int): M =
     if (t == 11) { ...base_of(s, t), mode: 2 } else base_of(s, t)
 
   pure def adv(s: M, t: int): M =
-    if (s.mode == 0) project(adv_out(s, t))
+    // an orphaned closer that directly follows is consumed, any other line forgets it
+    if (s.mode == 0 and t == 12) project({ ...base_of(s, t), orph: s.orph - 1 })
+    else if (s.mode == 0) project(adv_out({ ...s, orph: 0 }, t))
     else if (s.mode == 1) project(adv_fence(s, t))
     else if (s.mode == 2) project(adv_div(s, t))
     else project(adv_inert(s, t))
@@ -204,7 +211,9 @@ module markup {
     or { m.mode != 1, m.dep == 0 },
     or { m.mode < 2, and { m.dep >= 1, m.dep <= DEPTH } },
     or { m.mode >= 2, m.dep == 0 },
-    m.mode >= 0 and m.mode <= 3
+    m.mode >= 0 and m.mode <= 3,
+    m.orph >= 0 and m.orph < DEPTH,
+    or { m.orph == 0, m.mode == 0 }
   }
 
   val requests_ok = m.reqs.indices().forall(i => and {
@@ -249,6 +258,7 @@ module markup {
   val no_tentative_code = m.mode == 0
   val no_typed_close = m.reqs.indices().forall(i => m.reqs[i].syn != 1)
   val no_inert_fence = m.mode != 3
+  val no_orphan = m.orph == 0
 
   // ---- directed traces ------------------------------------------------------------------------------
 
@@ -299,6 +309,29 @@ module markup {
       .then(check_that(and {
         m.vis == List({ k: 7, lo: 0, ln: 0 }, { k: 6, lo: 19, ln: 3 }),
         m.reqs == List({ syn: 1, pl: 2, ln: 0, alo: 0, blo: 8, bhi: 15 }),
+        m.tg == List(1)
+      }))
+  }
+
+  // ::: typ, ::: note, ![](a), :::, :::, ![](b): the first closer ends the typed div and the
+  // second is consumed
+  run typedNestedCloseTest = {
+    init
+      .then(app(9))
+      .then(app(10))
+      .then(app(2))
+      .then(app(12))
+      .then(check_that(and {
+        m.orph == 1,
+        m.vis == List({ k: 7, lo: 0, ln: 0 }),
+        m.reqs == List({ syn: 1, pl: 2, ln: 0, alo: 0, blo: 8, bhi: 24 }),
+        m.tg.length() == 0
+      }))
+      .then(app(12))
+      .then(check_that(and { m.orph == 0, m.vis == List({ k: 7, lo: 0, ln: 0 }) }))
+      .then(app(3))
+      .then(check_that(and {
+        m.vis == List({ k: 7, lo: 0, ln: 0 }, { k: 6, lo: 32, ln: 5 }),
         m.tg == List(1)
       }))
   }

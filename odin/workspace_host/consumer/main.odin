@@ -6,7 +6,9 @@ import demo "./demo"
 import pdf "emaki:pdf_source"
 import "core:os"
 import host "emaki:workspace_host"
+import page "emaki:page"
 import opt "./options"
+import scans "emaki:scan_reader"
 
 main :: proc() {
 	when host.TEARDOWN_FIXTURE {
@@ -19,13 +21,22 @@ main :: proc() {
 run :: proc(args: []string) -> int {
 	opts, valid := opt.parse(args)
 	if !valid {
-		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--video PATH] [--smoke | --offscreen] [--] [FILE]")
+		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--video PATH] [--images DIR] [--smoke | --offscreen] [--] [FILE]")
 		return 2
 	}
 	if opts.video != "" && !movie_readable(opts.video) {
 		fmt.eprintln("cannot open video: it must be a readable local regular file and not a symlink")
 		return 1
 	}
+	// An explicit scans request that cannot open fails before any window or other source.
+	// The source outlives every workspace below and is closed last.
+	scan_source: scans.Source
+	if opts.images != "" {
+		opened, ok := open_scans(opts.images)
+		if !ok {return 1}
+		scan_source = opened
+	}
+	defer if opts.images != "" {scans.close(&scan_source)}
 	scratch: []u8
 	if opts.path != "" {scratch = make([]u8, opt.MAX_BYTES+1)}
 	defer delete(scratch)
@@ -38,7 +49,7 @@ run :: proc(args: []string) -> int {
 	copy(storage[:],base[:])
 	specs := storage[:len(base)]
 	doc: pdf.Source
-	reading := opts.mode == .Interactive || (opts.focus == "Reader" || opts.focus == "Catalog")
+	reading := opts.mode == .Interactive || book_requested(opts.focus)
 	if reading {
 		src, open_err, resource := demo.open()
 		if open_err == .None && resource == .None {
@@ -47,31 +58,41 @@ run :: proc(args: []string) -> int {
 			storage[2].rich_text = demo.RICH
 			storage[len(base)] = {kind=.Reader,title="Reader",width=base[0].width}
 			storage[len(base)+1] = {kind=.Catalog,title="Catalog",width=base[0].width}
-			specs = storage[:]
+			specs = storage[:len(base)+2]
 		} else {
 			fmt.eprintfln("PDF unavailable: %v %v", open_err, resource)
-			if opts.mode == .Smoke {return 1}
+			if opts.mode == .Smoke || book_requested(opts.focus) {return 1}
 		}
 	}
 	defer if doc.state != nil {pdf.close(&doc)}
+	if opts.images != "" {
+		storage[len(specs)] = {kind=.Scans,title="Scans",width=base[0].width}
+		specs = storage[:len(specs)+1]
+	}
 	if opts.focus != "" {
 		known := false
 		for spec in specs {known = known || spec.title == opts.focus}
 		if !known {fmt.eprintfln("unknown pane %q, opening Code", opts.focus)}
 	}
+	scan_pages: page.Page_Source
+	if opts.images != "" {scan_pages = scans.source(scan_source)}
 	if opts.mode == .Offscreen {
-		if opts.video != "" {
-			if !video_offscreen(specs,opts.video,opts.focus) {return 1}
+		// A mixed request runs every driver, so no requested source is skipped.
+		if opts.video != "" && !video_offscreen(specs,opts.focus,opts.video,&doc,scan_pages) {return 1}
+		if opts.images != "" {
+			if !scans_offscreen(specs,opts.focus,&doc,scan_source) {return 1}
 		} else if reading {
-			if doc.state == nil || !book_offscreen(specs,&doc) {return 1}
-		} else if !offscreen(specs[:],opts.focus) {return 1}
+			if doc.state == nil || !book_offscreen(specs,opts.focus,&doc) {return 1}
+		} else if opts.video == "" {
+			if !offscreen(specs,opts.focus) {return 1}
+		}
 		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
 		return 0
 	}
 	smoke: Smoke
 	ws: host.Workspace
-	cfg := host.Config{requested_title=opts.focus,user=&smoke,video=opts.video}
-	if doc.state != nil {cfg.book = pdf.page_source(doc); cfg.embeds = demo.provider(&doc)}
+	cfg := consumer_config(opts.focus,opts.video,&doc,scan_pages)
+	cfg.user = &smoke
 	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
 	if e := host.init(&ws, cfg, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)

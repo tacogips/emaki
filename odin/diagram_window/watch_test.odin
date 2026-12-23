@@ -9,6 +9,7 @@ package emaki_diagram_window
 
 import "core:mem"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import dg "../diagram"
 import catalog "../diagram_catalog"
@@ -213,6 +214,8 @@ cli_accepts_repeatable_libraries_in_order :: proc(t: ^testing.T) {
 
 @(test)
 cli_rejects_bad_library_operands_before_any_io :: proc(t: ^testing.T) {
+	sync.rw_mutex_shared_lock(&stderr_gate)
+	defer sync.rw_mutex_shared_unlock(&stderr_gate)
 	long := make([]u8, watch.MAX_PATH_BYTES + 1, context.temp_allocator)
 	for i in 0 ..< len(long) {
 		long[i] = 'a'

@@ -14,9 +14,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = Path.cwd()
 PKG = Path("odin/workspace_host/video")
@@ -128,7 +130,7 @@ def lean(gate):
 
 
 def unit_tests(gate):
-    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 6)):
+    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 7)):
         for mode, flags in MODES.items():
             output = gate.run(["odin", "test", package, "-collection:emaki=odin", "-vet", *flags,
                                "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -242,7 +244,9 @@ def consumer_cases(gate, work, flags):
     (work / "corrupt.mov").write_text("not a movie")
 
     for argv in (["--video", "relative.mov"], ["--video", clip, "--video", clip], ["--video", clip, "--smoke"],
-                 ["--offscreen", "--focus", "Reader", "--video", clip], ["--video", clip.with_suffix(".avi")]):
+                 ["--offscreen", "--focus", "Reader", "--video", clip, "--smoke"],
+                 ["--smoke", "--video", clip, "--focus", "Catalog", "--offscreen"],
+                 ["--video", clip.with_suffix(".avi")]):
         gate.run([app, *argv], expect=2, timeout=60)
     for name in ("missing.mov", "final.mov", "folder.mov"):
         if "cannot open video" not in gate.run([app, "--offscreen", "--video", base / name], expect=1, timeout=60):
@@ -252,6 +256,118 @@ def consumer_cases(gate, work, flags):
                  ["--video", base / "linked/clip.mov", "--focus", "Code", "--offscreen", "--", base / "real/code.rs"]):
         if not re.search(r"WORKSPACE_VIDEO_OK published=[1-9]", gate.run([app, *argv], timeout=120)):
             fail(f"consumer playback: {argv}")
+
+    # A mixed request drives both sources. Neither is silently dropped.
+    scans = work / "scans"
+    scans.mkdir()
+    (scans / "a.png").write_bytes(solid_png(24, 32, (200, 40, 40)))
+    mixed = gate.run([app, "--offscreen", "--images", scans.resolve(), "--video", clip], timeout=180)
+    if not re.search(r"WORKSPACE_VIDEO_OK published=[1-9]", mixed) or "SCANS_PAGE scale=2" not in mixed:
+        fail("mixed video and scans must exercise both sources")
+    video_focus_cases(gate, app, work, base, clip)
+
+
+# The declared fixture colors of three ordered scan pages.
+SCAN_COLORS = ((200, 40, 40), (40, 200, 40), (40, 40, 200))
+# The native fixture's top left gray of frame i is 20 + 24 * i.
+FRAME_GRAYS = tuple(20 + 24 * i for i in range(10))
+# Half of 1000 ms names frame 5.
+SEEK_GRAY = FRAME_GRAYS[5]
+GRAY_TOLERANCE = 11
+COLOR_TOLERANCE = 12
+
+
+def near(actual, expected, tolerance):
+    return all(abs(a - e) <= tolerance for a, e in zip(actual, expected))
+
+
+def playback(output, argv):
+    """Require real movie pixels after play and after the midpoint seek."""
+    if "WORKSPACE_HOST_CONSUMER_OK" not in output or not re.search(r"WORKSPACE_VIDEO_OK published=[1-9]", output):
+        fail(f"consumer playback: {argv}")
+    frames = {stage: tuple(map(int, rgb)) for stage, *rgb in
+              re.findall(r"WORKSPACE_VIDEO_FRAME stage=(\w+) rgb=(\d+),(\d+),(\d+)", output)}
+    if set(frames) != {"play", "seek"}:
+        fail(f"movie frames missing: {argv}")
+    if not any(near(frames["play"], (gray,) * 3, GRAY_TOLERANCE) for gray in FRAME_GRAYS):
+        fail(f"played frame is not a fixture frame: {frames['play']} {argv}")
+    if not near(frames["seek"], (SEEK_GRAY,) * 3, GRAY_TOLERANCE):
+        fail(f"seek did not reach frame 5: {frames['seek']} {argv}")
+
+
+def first_focus(output, title, argv):
+    if re.findall(r"WORKSPACE_VIDEO_FIRST focus=(\w+)", output) != [title]:
+        fail(f"first focus must be {title}: {argv}")
+
+
+def ordered_scans(output, argv):
+    for scale in (1, 2):
+        rows = re.findall(rf"SCANS_PAGE scale={scale} step=\d+ index=(\d+) count=3 rgb=(\d+),(\d+),(\d+)", output)
+        if [int(row[0]) for row in rows] != [0, 1, 2, 2, 1, 0, 0]:
+            fail(f"scan order at {scale}x: {argv}")
+        for index, *rgb in rows:
+            if not near(tuple(map(int, rgb)), SCAN_COLORS[int(index)], COLOR_TOLERANCE):
+                fail(f"scan page {index} color {rgb}: {argv}")
+
+
+def video_focus_cases(gate, app, work, base, clip):
+    pages = work / "ordered-scans"
+    pages.mkdir()
+    for name, color in zip(("a.png", "b.png", "c.png"), SCAN_COLORS):
+        (pages / name).write_bytes(solid_png(24, 32, color))
+    images = ["--images", pages.resolve()]
+
+    # Book focus and video keep every borrowed source, in either order.
+    for title, argv in (("Reader", ["--offscreen", "--video", clip, "--focus", "Reader"]),
+                        ("Catalog", ["--focus", "Catalog", "--video", clip, "--offscreen"])):
+        for supplied in (False, True):
+            full = [*argv, *images] if supplied else argv
+            output = gate.run([app, *full], timeout=180)
+            playback(output, full)
+            first_focus(output, title, full)
+            # Both scales check the page, the thumbnails and the embeds.
+            for scale in (1, 2):
+                for marker in (f"PDF Reader page=3 scale={scale}", f"PDF Catalog page=0 scale={scale}",
+                               f"Embed Document scale={scale}", f"Embed Rich scale={scale}"):
+                    if marker not in output:
+                        fail(f"missing {marker}: {full}")
+            if supplied:
+                ordered_scans(output, full)
+
+    scans_first = ["--offscreen", "--video", clip, "--focus", "Scans", *images]
+    output = gate.run([app, *scans_first], timeout=180)
+    playback(output, scans_first)
+    first_focus(output, "Scans", scans_first)
+    shown = re.search(r"WORKSPACE_VIDEO_SCAN rgb=(\d+),(\d+),(\d+)", output)
+    if not shown or not near(tuple(map(int, shown.groups())), SCAN_COLORS[0], COLOR_TOLERANCE):
+        fail("first scan page is not displayed")
+    ordered_scans(output, scans_first)
+
+    for title, argv in (("Code", ["--offscreen", "--video", clip, "--focus", "Code", "--", base / "real/code.rs"]),
+                        ("Rich", ["--offscreen", "--video", clip, "--focus", "Rich"]),
+                        ("Code", ["--offscreen", "--video", clip, "--focus", "Nope"])):
+        output = gate.run([app, *argv], timeout=120)
+        playback(output, argv)
+        first_focus(output, title, argv)
+        if "Nope" in argv and 'unknown pane "Nope", opening Code' not in output:
+            fail("unknown title warning")
+
+    # A failing input beside valid peers never reports aggregate success.
+    for argv in (["--offscreen", "--video", base / "corrupt.mov", "--focus", "Reader", *images],
+                 ["--offscreen", "--video", base / "missing.mov", "--focus", "Catalog", *images],
+                 ["--offscreen", "--video", base / "final.mov", "--focus", "Reader"],
+                 ["--offscreen", "--video", clip, "--focus", "Reader", "--images", base / "no-such-scans"]):
+        if "WORKSPACE_HOST_CONSUMER_OK" in gate.run([app, *argv], expect=1, timeout=180):
+            fail(f"partial success reported: {argv}")
+
+
+def solid_png(width, height, rgb):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes(rgb) * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 def main():

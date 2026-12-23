@@ -1,3 +1,4 @@
+#+test
 // math_oracle_test.odin: the diagram_formula family of crates/emaki-diagram-core/tests/lean_oracle_math.rs
 // against an independently formulated oracle. It lives in this package because `mise run
 // test:diagram-command` is the gate that runs it. It exercises eval_op of odin/diagram.

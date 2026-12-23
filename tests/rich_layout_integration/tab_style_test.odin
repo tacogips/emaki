@@ -129,3 +129,111 @@ tab_span_precedence :: proc(t: ^testing.T) {
 		testing.expect_value(t,tokens,pre_tokens)
 	}
 }
+
+// Rust colored_runs fell back to palette.text. The reviewed Odin contract falls
+// back to the base color the caller passes in Options.foreground, so the two
+// agree exactly when the caller passes palette.text.
+@(test)
+palette_text_and_base_fallback_at_build_boundary :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	a := context.allocator
+	w: l.Workspace
+	if !testing.expect_value(t,l.workspace_init(&w,a),l.Error.None) {return}
+	defer l.workspace_destroy(&w)
+	palette: dec.Palette
+	if !testing.expect_value(t,dec.palette_init(&palette),dec.Error.None) {return}
+	defer dec.palette_destroy(&palette)
+	palette.text = {0,0,1,1}
+	if !testing.expect_value(t,dec.palette_set_token(&palette,"keyword",{0,1,1,1}),dec.Error.None) {return}
+	for mode in 0 ..< 2 {
+		body :: "ab cd"
+		tokens := [1]h.Line_Token{{from=0,to=2,tag="keyword"}}
+		opt := options_for(600)
+		opt.inputs.wrap = false
+		opt.inputs.content_key = u64(mode+10)
+		opt.palette = &palette
+		opt.foreground = {1,0,0,1} if mode == 0 else palette.text
+		opt.tokens = [][]h.Line_Token{tokens[:]}
+		store: r.Rich_Store
+		r.store_init(&store)
+		defer r.store_destroy(&store)
+		if !testing.expect_value(t,r.store_restore(&store,body,nil,nil,nil),r.Error.None) {return}
+		editor: c.Rich_Commands
+		if !testing.expect_value(t,c.init(&editor,body,&store),c.Error.None) {return}
+		defer c.destroy(&editor)
+		p: l.Plan
+		defer l.plan_destroy(&p)
+		if !testing.expect_value(t,l.build_commands(&p,&w,&editor,opt),l.Error.None) {return}
+		v := l.view(&p)
+		if !testing.expect_value(t,len(v.rows),1) {return}
+		saw_token, saw_plain := false, false
+		for piece in v.rows[0].pieces {
+			if piece.display.from < 2 {
+				saw_token = true
+				testing.expect_value(t,piece.style.color,l.Color{0,1,1,1})
+			} else {
+				saw_plain = true
+				testing.expect_value(t,piece.style.color,opt.foreground)
+			}
+		}
+		testing.expect(t,saw_token && saw_plain)
+	}
+}
+
+// A nil palette and a tag the palette does not know both leave the base color
+// the caller passed. A span color still wins over the token color at the same
+// build call, and the text outside the token keeps the base color.
+@(test)
+base_fallback_for_nil_palette_unknown_tag_and_span_color :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	a := context.allocator
+	w: l.Workspace
+	if !testing.expect_value(t,l.workspace_init(&w,a),l.Error.None) {return}
+	defer l.workspace_destroy(&w)
+	palette: dec.Palette
+	if !testing.expect_value(t,dec.palette_init(&palette),dec.Error.None) {return}
+	defer dec.palette_destroy(&palette)
+	palette.text = {0,0,1,1}
+	if !testing.expect_value(t,dec.palette_set_token(&palette,"keyword",{0,1,1,1}),dec.Error.None) {return}
+	base := l.Color{1,0,0,1}
+	for mode in 0 ..< 3 {
+		body :: "ab cd"
+		tag := "keyword"
+		if mode == 1 {tag = "no-such-token"}
+		tokens := [1]h.Line_Token{{from=0,to=2,tag=tag}}
+		spans := [1]r.Rich_Span{{from=0,to=2,color={true,{0,1,0,1}}}}
+		opt := options_for(600)
+		opt.inputs.wrap = false
+		opt.inputs.content_key = u64(mode+20)
+		opt.foreground = base
+		opt.tokens = [][]h.Line_Token{tokens[:]}
+		if mode != 0 {opt.palette = &palette}
+		store: r.Rich_Store
+		r.store_init(&store)
+		defer r.store_destroy(&store)
+		keep: []r.Rich_Span
+		if mode == 2 {keep = spans[:]}
+		if !testing.expect_value(t,r.store_restore(&store,body,keep,nil,nil),r.Error.None) {return}
+		editor: c.Rich_Commands
+		if !testing.expect_value(t,c.init(&editor,body,&store),c.Error.None) {return}
+		defer c.destroy(&editor)
+		p: l.Plan
+		defer l.plan_destroy(&p)
+		if !testing.expect_value(t,l.build_commands(&p,&w,&editor,opt),l.Error.None) {return}
+		v := l.view(&p)
+		if !testing.expect_value(t,len(v.rows),1) {return}
+		want := base
+		if mode == 2 {want = l.Color{0,1,0,1}}
+		saw_head, saw_tail := false, false
+		for piece in v.rows[0].pieces {
+			if piece.display.from < 2 {
+				saw_head = true
+				testing.expect_value(t,piece.style.color,want)
+			} else {
+				saw_tail = true
+				testing.expect_value(t,piece.style.color,base)
+			}
+		}
+		testing.expect(t,saw_head && saw_tail)
+	}
+}

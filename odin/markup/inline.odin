@@ -64,6 +64,21 @@ is_wordish :: #force_inline proc "contextless" (c: u8) -> bool {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80
 }
 
+// Stack index of the innermost pending style opener of `kind`, or -1. A
+// bracket is a barrier. The stack is bounded by limits.depth.
+@(private)
+opener_of :: proc(p: ^Parser, kind: Open_Kind) -> int {
+	#reverse for e, i in p.stk {
+		if e.kind == kind {
+			return i
+		}
+		if e.kind == .Bracket {
+			break
+		}
+	}
+	return -1
+}
+
 // Finds the next backtick run of exactly width L at or after `from`.
 @(private)
 find_close :: proc(p: ^Parser, from, L: int) -> (pos: int, ok: bool) {
@@ -253,7 +268,33 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 					break
 				}
 			}
-			if open_tok < 0 || !(i + 1 < m && jb[i + 1] == '(') {
+			if open_tok < 0 {
+				break
+			}
+			// `[text][label]` with no definition of `label` links to the label, as in
+			// jotdown. A defined reference is unsupported and stays literal.
+			if p.toks[open_tok].kind == .Open_Link && i + 2 < m && jb[i + 1] == '[' && jb[i + 2] != '^' {
+				j := i + 2
+				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\\' && jb[j] != '`' && jb[j] != '\n' {
+					j += 1
+					p.st.stats.probes += 1
+				}
+				if j < m && jb[j] == ']' && j > i + 2 && !(j + 1 < m && jb[j + 1] == '{') {
+					defined, ok := label_defined(p, js[i + 2:j])
+					if !ok {
+						return false
+					}
+					if !defined {
+						if !push(p, &p.toks, Tok{kind = .Close, lo = i, hi = j + 1, a = i + 2, b = j, partner = open_tok}) {
+							return false
+						}
+						p.toks[open_tok].partner = len(p.toks) - 1
+					}
+					w = j + 1 - i
+					break
+				}
+			}
+			if !(i + 1 < m && jb[i + 1] == '(') {
 				break
 			}
 			q := i + 2
@@ -318,8 +359,10 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 			can_close := i > 0 && !is_ws(jb[i - 1])
 			kind := Open_Kind.Star if c == '*' else Open_Kind.Under
 			tk := Tok_Kind.Star if c == '*' else Tok_Kind.Under
-			if can_close && len(p.stk) > 0 && p.stk[len(p.stk) - 1].kind == kind {
-				o := pop(&p.stk)
+			if at := opener_of(p, kind); can_close && at >= 0 {
+				// The first pair to close wins. Openers inside it stay literal.
+				o := p.stk[at]
+				resize(&p.stk, at)
 				if !push(p, &p.toks, Tok{kind = tk, lo = i, hi = i + 1, partner = o.tok}) {
 					return false
 				}
@@ -353,8 +396,9 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 			L := run_of(js, i, m, '-')
 			switch {
 			case L == 1 && i + 1 < m && jb[i + 1] == '}':
-				if i > 0 && !is_ws(jb[i - 1]) && len(p.stk) > 0 && p.stk[len(p.stk) - 1].kind == .Del && i > p.toks[p.stk[len(p.stk) - 1].tok].hi {
-					o := pop(&p.stk)
+				if at := opener_of(p, .Del); i > 0 && !is_ws(jb[i - 1]) && at >= 0 && i > p.toks[p.stk[at].tok].hi {
+					o := p.stk[at]
+					resize(&p.stk, at)
 					if !push(p, &p.toks, Tok{kind = .Del_Close, lo = i, hi = i + 2, partner = o.tok}) {
 						return false
 					}

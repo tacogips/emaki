@@ -51,8 +51,13 @@ expectation was corrected and a run after the correction is still pending.
   passes through, so this stays an open gap.
   `color_boundaries_are_inclusive_and_neighbors_reject` pins the exact bounds and
   the zero projection on rejection. `color_projection_round_trips_on_a_grid`
-  checks the projection against an independent HSL inverse. Neither proves
-  equality with GPUI.
+  checks the projection against an independent HSL inverse. Three further tests
+  pin dark and light extrema, near ties, every hue sector, the wrap to zero and
+  alpha bits with literal bit pattern expectations. `color-contract.md` holds
+  the numerical contract and the historical comparison method. None of this
+  proves bit equality with GPUI.
+* Hue is narrowed to f32 before a rounded one maps to zero, saturation is bounded
+  to [0, 1] and lightness near white is derived from the distances to one.
 * `fonts.rs` maps to `catalog.odin` and `rich_layout/font_catalog.odin`. Catalog
   procedures preserve NaN weights like GPUI `f32::clamp`. `build_catalog` rejects
   nonfinite weights before native use.
@@ -73,21 +78,25 @@ expectation was corrected and a run after the correction is still pending.
   selecting `HelveticaNeue-CondensedBlack`.
 * The Quint model uses a restricted token universe. Production chains are
   longer, and the model only agrees on installed names from that universe.
-* `to_hsla` is a mathematical fixture. Equality with GPUI `Into<Hsla>` is
-  unverified because that conversion body is absent from the pinned source.
-* `rich_paint` recreates hidden system faces only from the regular, bold and
-  italic trait variants. Reading its source, a system font weight that needs
-  another axis coordinate, such as 500 or 600, is expected to fail to paint with
-  `Face_Substituted`. The default label, title and heading styles use those
-  weights. Varied named fonts may also fail to be recreated by name. The plan
-  face needs to carry the coordinate and the painter needs to apply it.
+* `to_hsla` uses a piecewise denominator. Equality with GPUI `Into<Hsla>` is
+  compared on 517 samples outside the repository under the tolerances in
+  `color-contract.md` and never claimed bitwise. No Lean proof covers color.
+* The plan now publishes slant, weight trait and variation coordinates for each
+  face and `rich_paint` verifies them, following
+  [the identity design](../rich_paint/weight-identity.md). Only a View without
+  details resolves by name and size. Painting system weights 500 and 600 with
+  Metal readback at 1x and 2x still needs a complete run and independent review.
+* An installed equal-name pair with distinct coordinates, variable families
+  other than the system font and forced CoreText failures remain unverified.
+  The Lean paint lemmas and bounded Quint replay cover selection decisions only.
+  They establish neither native identity nor pixels.
 * Restricted axis ranges, OS/2 fallback to the weight trait on a real font and
   native creation failure have no native fixture.
 * Each uncached build enumerates the family once per distinct size, weight and
   slant. No speed measurement was taken.
-* Native checks observe faces, glyph ids, advances and style colors in the plan.
-  They do not observe final pixels. `rich_paint` is not exercised by the new
-  tests, and its existing tests are unchanged.
+* The catalog's own native checks observe faces, glyph ids, advances and style
+  colors in the plan, not pixels. Pixel checks for exact faces live in
+  [the paint identity tests](../rich_paint/weight_identity_test.odin).
 * The CoreText family symbol `CTFontManagerCopyAvailableFontFamilyNames` is
   declared by hand because no core binding was inspected. A duplicate declaration
   with other types would collide under `-o:speed`. The identical declaration of

@@ -50,6 +50,19 @@ def window_cases():
     return [f"{WINDOW_TRACES}/{name}.itf.json" for name in sorted(names)] + [WINDOW_REGRESSION]
 
 
+CONSUMER_QNT = "odin/diagram_window/consumer.qnt"
+CONSUMER_TRACES = ".raven/diagram-watch-consumer-traces"
+
+
+def consumer_cases():
+    with open(CONSUMER_QNT, encoding="utf-8") as src:
+        names = set(re.findall(r"^\s*run\s+(\w+_run)\s*=", src.read(), re.MULTILINE))
+    names.update(("strict_refusal_run", "missing_baseline_repair_run", "malformed_baseline_change_run",
+                  "forced_unchanged_run", "warning_survives_until_commit_run", "stale_selection_run",
+                  "stopped_window_run"))
+    return [f"{CONSUMER_TRACES}/{name}.itf.json" for name in sorted(names)]
+
+
 def test_cmd(pkg, out):
     return ["odin", "test", pkg, "-vet", BAD_MEMORY, f"-out:.raven/{out}"]
 
@@ -107,6 +120,37 @@ def steps():
             lambda: [
                 "env", "RAVEN_RUNNER=odin/diagram_window/replay", RAVEN, "quint", "test",
                 WINDOW_QNT, "safe", "100", "60", SEED,
+            ],
+        ),
+        ("quint-check-consumer", lambda: [RAVEN, "quint", "check", CONSUMER_QNT]),
+        (
+            "quint-witnesses-consumer",
+            lambda: ["quint", "test", CONSUMER_QNT, "--main", "consumer", "--backend", "rust", "--match", "_run$",
+                     "--seed", SEED, "--out-itf", f"{CONSUMER_TRACES}/{{test}}.itf.json"],
+        ),
+        (
+            "quint-run-consumer",
+            lambda: [
+                "quint", "run", CONSUMER_QNT, "--main", "consumer", "--invariant", "safe", "--backend", "rust",
+                "--max-samples", "1000", "--max-steps", "60", "--seed", SEED,
+            ],
+        ),
+        (
+            "consumer-replay-build",
+            lambda: [
+                "odin", "build", "odin/diagram_window/consumer_replay", "-vet", "-vet-packages:main",
+                "-out:.raven/diagram-watch-consumer-replay",
+            ],
+        ),
+        (
+            "consumer-directed",
+            lambda: [".raven/diagram-watch-consumer-replay", *consumer_cases()],
+        ),
+        (
+            "consumer-replay",
+            lambda: [
+                "env", "RAVEN_RUNNER=odin/diagram_window/consumer_replay", RAVEN, "quint", "test",
+                CONSUMER_QNT, "safe", "100", "60", SEED,
             ],
         ),
         (
@@ -219,6 +263,11 @@ def run_step(name, argv, env):
         with open(log, encoding="utf-8", errors="replace") as f:
             if f"Replayed {count} traces (window) leaks=0 bad_frees=0" not in f.read().splitlines():
                 effective = 1
+    if name in ("consumer-directed", "consumer-replay"):
+        count = len(consumer_cases()) if name == "consumer-directed" else 100
+        with open(log, encoding="utf-8", errors="replace") as f:
+            if f"Replayed {count} traces (consumer) leaks=0 bad_frees=0" not in f.read().splitlines():
+                effective = 1
     if expect_fail or name == "replay":
         with open(log, encoding="utf-8", errors="replace") as f:
             output = f.read()
@@ -242,6 +291,8 @@ def main():
     os.makedirs(TRACE_DIR, exist_ok=True)
     shutil.rmtree(WINDOW_TRACES, ignore_errors=True)
     os.makedirs(WINDOW_TRACES, exist_ok=True)
+    shutil.rmtree(CONSUMER_TRACES, ignore_errors=True)
+    os.makedirs(CONSUMER_TRACES, exist_ok=True)
     table = dict(steps())
     wanted = sys.argv[1:] or [n for n, _ in steps()]
     for n in wanted:

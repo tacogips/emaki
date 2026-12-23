@@ -149,7 +149,8 @@ push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: gpu.Rect) -> Err
 ensure_font :: proc(b: ^Build, glyph: rl.Glyph) -> (id: u32, err: Error) {
 	face := glyph.face
 	faces := b.view.faces
-	if face >= uint(len(faces)) {
+	details := b.view.details
+	if face >= uint(len(faces)) || (len(details) > 0 && len(details) != len(faces)) {
 		return 0, .Bad_Face
 	}
 	if cached := b.p.face_fonts[face]; cached != NO_FONT {
@@ -159,7 +160,11 @@ ensure_font :: proc(b: ^Build, glyph: rl.Glyph) -> (id: u32, err: Error) {
 	if glyph.bytes.from < glyph.bytes.to && glyph.bytes.to <= uint(len(b.view.text)) {
 		sample = b.view.text[glyph.bytes.from:glyph.bytes.to]
 	}
-	fid, ferr := font_resolve(b.p, faces[face].postscript_name, faces[face].size, sample)
+	detail: ^rl.Face_Detail
+	if len(details) > 0 {
+		detail = &details[face]
+	}
+	fid, ferr := font_resolve(b.p, faces[face].postscript_name, faces[face].size, sample, detail)
 	if ferr != .None {
 		return 0, ferr
 	}

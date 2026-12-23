@@ -14,7 +14,8 @@ package main
 // revision.
 //
 // Scalar ids: 0 'a', 1 'b', 2 'c', 3 'x', 4 ' ', 5 'z', 6 a surrogate (invalid).
-// Key alphabet "abc". Documents: see session.qnt (ids 0..4).
+// Key alphabet "abc", also used by start_rust_abc under the Rust policy. Documents:
+// see session.qnt (ids 0..4).
 //
 // Memory: values decoded for a step live in the driver's per-step arena. The
 // session and document use context.allocator, wrapped by run_cli in a tracking
@@ -230,18 +231,20 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.op = ""
 	s.fresh = true
 	switch a.op {
-	case "start", "start_rust":
-		rust := a.op == "start_rust"
-		if a.isc != 0 || (rust && a.ikind > 1) || (!rust && a.idoc > 4) {
+	case "start", "start_rust", "start_rust_abc":
+		custom := a.op == "start_rust_abc"
+		rust := custom || a.op == "start_rust"
+		if a.isc != 0 || (rust && a.ikind > 1) || (custom && a.ikind != 0) || ((!rust || custom) && a.idoc > 4) {
 			return false
 		}
-		// A different policy needs a fresh owner. The new session starts Idle, exactly
-		// the state that start replaces.
-		if rust != (s.ses.policy == .Rust) {
+		// A different policy or alphabet needs a fresh owner. The new session starts
+		// Idle, exactly the state that start replaces.
+		keys := hop.DEFAULT_KEYS if rust && !custom else KEYS
+		policy: hop.Label_Policy = .Rust if rust else .Bounded
+		if policy != s.ses.policy || len(keys) != hop.session_radix(&s.ses) {
 			hop.session_destroy(&s.ses)
 			s.ses_up = false
-			keys := hop.DEFAULT_KEYS if rust else KEYS
-			if hop.session_init(&s.ses, keys, context.allocator, .Rust if rust else .Bounded) != .None {
+			if hop.session_init(&s.ses, keys, context.allocator, policy) != .None {
 				return false
 			}
 			s.ses_up = true
@@ -259,7 +262,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 		s.query = 0
 		record(s, res)
-		s.op = "start_rust" if rust else "start"
+		s.op = "start_rust_abc" if custom else "start_rust" if rust else "start"
 	case "feed":
 		if a.ikind != 0 || a.idoc != 0 {
 			return false
@@ -318,10 +321,19 @@ key_id :: proc(r: rune, rust: bool) -> int {
 	return -2
 }
 
+// The model reports kind 0..2 for Bounded, 3..4 for Rust over the default alphabet
+// and 5 for Rust over KEYS.
+kind_base :: proc(s: ^State) -> int {
+	if s.ses.policy != .Rust {
+		return 0
+	}
+	return 5 if hop.session_radix(&s.ses) == len(KEYS) else 3
+}
+
 observe :: proc(s: ^State, allocator: mem.Allocator) -> Obs {
 	o: Obs
 	o.phase = int(hop.session_phase(&s.ses))
-	o.kind = int(hop.session_kind(&s.ses)) + (3 if s.ses.policy == .Rust else 0)
+	o.kind = int(hop.session_kind(&s.ses)) + kind_base(s)
 	o.doc = s.cur_doc
 	o.gen = int(s.ses.generation)
 	o.q = s.query
@@ -345,7 +357,7 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> Obs {
 		t, _ := hop.session_target(&s.ses, i)
 		append(&lv, int(t.byte))
 		for r in hop.session_suffix(&s.ses, i) {
-			append(&sf, key_id(r, s.ses.policy == .Rust))
+			append(&sf, key_id(r, kind_base(s) == 3))
 		}
 		append(&sf, -1)
 	}

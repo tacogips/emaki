@@ -46,15 +46,18 @@ COMPILER_VERSION = "0.15.1"
 SEED = "194"
 # The exact number of @(test) procedures per file. The total is the expected count in both modes.
 TESTS_PER_FILE = {
-    "grammar_test.odin": 13,
+    "grammar_test.odin": 15,
     "core_test.odin": 12,
     "process_test.odin": 21,
     "cache_test.odin": 6,
     "cache_flight_test.odin": 6,
     "png_format_test.odin": 4,
-    "multiline_test.odin": 2,
+    "multiline_test.odin": 3,
     "support_test.odin": 0,
     "migration_test.odin": 3,
+    "cleanup_test.odin": 3,
+    "document_test.odin": 9,
+    "document_raster_test.odin": 3,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [
@@ -64,9 +67,13 @@ REQUIRED_FILES = [
     "cache_flight_test.odin", "png_format_test.odin", "multiline_test.odin",
     "migration_test.odin", "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
     "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
+    "cleanup_test.odin", "document.odin", "document_test.odin", "document_raster_test.odin", "document-grammar.md",
+    "grammar.qnt", "tests/grammar/grammar_replay_test.odin",
 ]
 MODEL = PKG / "typeset.qnt"
-FAMILIES = ("fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold")
+GRAMMAR = PKG / "grammar.qnt"
+FAMILIES = ("fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold", "ordinal", "usable",
+            "wrap")
 
 HOME_ENV = dict(os.environ)
 (ROOT / ".raven").mkdir(exist_ok=True)
@@ -426,7 +433,7 @@ REQUIRED_THEOREMS = (
     "fits_iff", "fits_no_wrap", "mulCapped_eq", "scalePx_eq", "scalePx_bound", "rawSize_spec", "rawSize_le",
     "foldCap_sum", "foldCap_cap", "foldCap_complete", "admitPage_spec", "admitPage_inv", "admitPages_inv",
     "axisMatches_fixed", "axisMatches_auto", "useFixedHeight_mono", "useFixedHeight_boundary", "consume_progress",
-    "depthRun_bound",
+    "depthRun_bound", "itemOrdinal_range", "usableWidth_pos", "wrapLines_sufficient",
 )
 
 
@@ -755,6 +762,99 @@ NATIVE_MUTANTS = [
 ]
 
 
+GRAMMAR_MUTANTS = [
+    # (id, old, new, directed trace that must diverge), all in document.odin
+    ("dropped-depth-guard", "if st.depth + st.base >= MAX_NEST {", "if false {", "depthGuardTest"),
+    ("dash-priority", 'if at(s, i, "---") {', 'if at(s, i, "---") && false {', "dashPriorityTest"),
+    ("unblanked-continuation", "if g.kind != .None && (indented || !g.blank) {",
+     "if g.kind != .None && indented {", "continuationTest"),
+]
+
+
+def grammar_replay(tag, flags, traces, full, expect=0, mutant=None):
+    """Stages the production package with the replay test and runs it over the given traces."""
+    stage = OUT / "stage" / tag
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    for d in (MARKUP, CACHE):
+        shutil.copytree(ROOT / d, stage / d, ignore=copy_ignore())
+    pkg = stage / PKG
+    pkg.mkdir(parents=True)
+    for f in pkg_files(tests=False):
+        shutil.copy(f, pkg / f.name)
+    shutil.copy(ROOT / PKG / "tests/grammar/grammar_replay_test.odin", pkg / "grammar_replay_test.odin")
+    listing = stage / "traces.txt"
+    listing.write_text("".join(f"{t}\n" for t in traces))
+    states = sum(len(itf_states(t)) for t in traces)
+    (pkg / "grammar_path_test.odin").write_text(
+        f'#+test\npackage typeset\n\nGRAMMAR_TRACE_LIST :: "{listing}"\nGRAMMAR_STATES :: {states}\n'
+        f'GRAMMAR_FULL :: {"true" if full else "false"}\n')
+    if mutant is not None:
+        mid, old, new = mutant
+        path = pkg / "document.odin"
+        text = path.read_text()
+        if text.count(old) != 1:
+            fail(f"grammar mutant {mid}: target occurs {text.count(old)} times, expected exactly once")
+        path.write_text(text.replace(old, new))
+    return odin_test(pkg, tag, flags, names=["typeset_grammar_replay"], expect=expect, real=False)
+
+
+def expect_grammar_mismatch(proc, what):
+    if "grammar mismatch" not in proc.stdout or not clean_detection(proc.stdout, proc.returncode,
+                                                                    "typeset_grammar_replay"):
+        fail(f"{what}: the replay did not report a clean grammar mismatch")
+
+
+def stage_grammar_replay():
+    model = (ROOT / GRAMMAR).resolve()
+    run(RAVEN, "quint", "check", GRAMMAR, label="raven quint check grammar")
+    run("quint", "typecheck", model, label="quint typecheck grammar")
+    proc = run("quint", "run", model, "--backend", "rust", "--invariant=safe", "--max-samples=3000", "--max-steps=40",
+               f"--seed={SEED}", "--verbosity=1", label="quint grammar safe")
+    if "[ok] No violation found" not in proc.stdout:
+        fail("Quint did not confirm the grammar invariant")
+    directed = OUT / "grammar-directed"
+    directed.mkdir()
+    run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
+        "--out-itf", directed / "{test}.itf.json", label="quint grammar test")
+    declared = re.findall(r"^\s*run (\w+Test)\s*=", model.read_text(), re.M)
+    dtraces = sorted(directed.glob("*.itf.json"))
+    got = {p.name.removesuffix(".itf.json") for p in dtraces}
+    if len(declared) < 17 or got != set(declared):
+        fail(f"grammar trace set {sorted(got)} != declared runs {sorted(declared)}")
+    rand = OUT / "grammar-random"
+    rand.mkdir()
+    for i in range(40):
+        run("quint", "run", model, "--backend", "rust", "--max-samples=1", "--max-steps=80", f"--seed={random_seed(i)}",
+            f"--out-itf={rand / f'{i}.itf.json'}", "--verbosity=1", label=f"quint grammar trace {i}")
+    rtraces = sorted(rand.glob("*.itf.json"))
+    if len(rtraces) != 40:
+        fail(f"expected 40 random grammar traces, found {len(rtraces)}")
+    witnesses = re.findall(r"^\s*val (no_\w+)\s*(?::[^=\n]+)?=", model.read_text(), re.M)
+    if not witnesses:
+        fail("no reachability witnesses in the grammar model")
+    for name in witnesses:
+        w = run("quint", "run", model, "--backend", "rust", f"--invariant={name}", "--max-samples=10000",
+                "--max-steps=40", f"--seed={SEED}", "--verbosity=1", expect=1, label=f"grammar witness {name}")
+        if "[violation]" not in w.stdout:
+            fail(f"grammar witness {name} was not reached")
+    traces = ROOT / "tests/typeset/traces"
+    for mode, flags in MODES:
+        proc = grammar_replay(f"grammar-{mode}", flags, dtraces + rtraces, True)
+        finished(proc.stdout, f"grammar replay -o:{mode}", 1)
+        proc = grammar_replay(f"grammar-minimized-{mode}", flags, [traces / "grammar-depth.itf.json"], False)
+        finished(proc.stdout, f"minimized grammar trace -o:{mode}", 1)
+        proc = grammar_replay(f"grammar-altered-{mode}", flags, [traces / "grammar-depth-altered.itf.json"], False,
+                              expect=None)
+        expect_grammar_mismatch(proc, f"altered grammar trace -o:{mode}")
+    by_name = {t.name: t for t in dtraces}
+    for mid, old, new, trace_name in GRAMMAR_MUTANTS:
+        proc = grammar_replay(f"grammar-mutant-{mid}", ("-o:none", "-debug"), [by_name[f"{trace_name}.itf.json"]],
+                              False, expect=None, mutant=(mid, old, new))
+        expect_grammar_mismatch(proc, f"grammar mutant {mid}")
+        log(f"grammar mutant {mid}: detected by {trace_name}")
+
+
 def control_tree(name):
     tree = OUT / "controls" / name
     shutil.rmtree(tree, ignore_errors=True)
@@ -808,6 +908,7 @@ STAGES = [
     ("lean", stage_lean),
     ("oracle", stage_oracle),
     ("quint_replay", stage_quint_replay),
+    ("grammar_replay", stage_grammar_replay),
     ("controls", stage_controls),
 ]
 

@@ -1,0 +1,150 @@
+"""Package closures, replay failure controls and counted host tests of verify:code-editor.
+
+Usage: check.py OUT_DIR TRACE_DIR. Both directories are private to the run.
+"""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path.cwd().resolve()
+# The workspace root package is forbidden by itself. Its code_ime child is reused.
+FORBIDDEN_PACKAGE = "odin/workspace_host"
+FORBIDDEN_TREES = ("odin/strip_window", "vendor/gekko/window")
+# odin/hop brings Gekko's GPU package into any closure that reuses its session.
+# The editor and its consumer still may not import it or a window themselves.
+OWNED = ("odin/code_input", "odin/code_editor", "tests/code_editor")
+FORBIDDEN_IMPORT = re.compile(r'^\s*(?:foreign\s+)?import\b[^"\n]*"[^"\n]*gekko/(?:gpu|window)"', re.MULTILINE)
+REQUIRED = ("odin/code_input", "odin/code_editor", "odin/workspace_host/code_ime")
+ENTRIES = ("odin/code_editor", "tests/code_editor")
+TRACES = [
+    "formatDiagnosticPreservesTextTest", "hopLifecycleAndStaleClearTest",
+    "printableDeferNoDoubleInsertTest", "readOnlyBlocksEditTest",
+]
+# Every Code pane input and Hop test, and the offscreen underline and badge readbacks.
+HOST_TESTS = ["emaki_workspace_host." + name for name in (
+    "code_focused_commands", "code_clipboard_transactions", "code_readline_commands",
+    "code_readline_vim_precedence", "rich_readline_routing", "code_format_undo",
+    "code_format_invalid_json", "code_format_languages", "code_vim_format",
+    "code_vim_gate_escape_and_undo", "code_pane_shares_the_editor", "workspace_board_is_exclusive",
+    "code_hop_select_cancel_and_repeat", "code_hop_stale_invalid_and_trivial", "code_hop_precedes_vim",
+    "code_command_enter_submits", "code_hop_cancelled_by_blur_and_offscreen",
+    "code_hop_stale_badges_are_cancelled", "code_hop_chords_reject_extra_modifiers",
+)]
+PIXEL_TESTS = [
+    "main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x",
+    "main.hop_code_badges_at_1x", "main.hop_code_badges_at_2x",
+]
+# name, file, original, replacement, trace, first diverging field
+MUTATIONS = [
+    ("printable-inserts", "odin/code_input/keymap.odin",
+     "command.kind == .Insert && allows_text_input &&",
+     "command.kind == .Insert && !allows_text_input &&",
+     "printableDeferNoDoubleInsertTest", "doc"),
+    ("stale-badges", "odin/code_editor/hop.odin",
+     "\t\ts.generation == ed.engine_revision(e) &&\n", "",
+     "hopLifecycleAndStaleClearTest", "hop"),
+]
+
+
+def check_closure(out, entry):
+    name = entry.replace("/", "-")
+    report = out / f"deps-{name}.json"
+    subprocess.run(["odin", "build", entry, "-vet", "-build-mode:obj", "-no-entry-point",
+                    f"-out:{out / name}.o", "-export-dependencies:json",
+                    f"-export-dependencies-file:{report}"],
+                   check=True, timeout=900, stdin=subprocess.DEVNULL)
+    packages = {Path(f).resolve().parent for f in json.loads(report.read_text())["source_files"]}
+    missing = [r for r in (entry, *REQUIRED) if ROOT / r not in packages]
+    forbidden = [p for p in packages
+                 if p == ROOT / FORBIDDEN_PACKAGE or any(p.is_relative_to(ROOT / t) for t in FORBIDDEN_TREES)]
+    if missing or forbidden:
+        raise AssertionError(f"{entry}: missing {missing}, forbidden {forbidden}")
+    print("CLOSURE_OK", entry, len(packages))
+
+
+def check_owned_imports():
+    found = [str(p) for part in OWNED for p in sorted(Path(part).rglob("*.odin"))
+             if FORBIDDEN_IMPORT.search(p.read_text())]
+    if found:
+        raise AssertionError(f"editor sources import Gekko GPU or window: {found}")
+    print("IMPORTS_OK", *OWNED)
+
+
+def replay(tree, out, trace, label):
+    binary = out / f"replay-{label}"
+    subprocess.run(["odin", "build", str(tree / "odin/code_editor/replay"), "-vet", f"-out:{binary}"],
+                   check=True, timeout=900, stdin=subprocess.DEVNULL)
+    return subprocess.run([str(binary), str(trace)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=180)
+
+
+def require_mismatch(done, name, field):
+    if done.returncode != 1 or f"mismatch {field}" not in done.stderr.splitlines():
+        raise AssertionError(f"{name}: wanted mismatch {field}, got {done.returncode} {done.stderr}")
+    print("CONTROL_REJECTED", name, field)
+
+
+def run_controls(out, traces):
+    found = sorted(p.name.removesuffix(".itf.json") for p in traces.glob("*Test.itf.json"))
+    if found != TRACES:
+        raise AssertionError(f"named traces differ: {found}")
+    tree = out / "mutation-tree"
+    for part in ("odin", "vendor/gekko", "vendor/raven/quint-odin"):
+        shutil.copytree(part, tree / part, ignore=shutil.ignore_patterns(".git", ".raven"))
+    for trace in TRACES:
+        done = replay(tree, out, traces / f"{trace}.itf.json", f"baseline-{trace}")
+        if done.returncode:
+            raise AssertionError(f"baseline {trace} failed: {done.stderr}")
+    # A corrupted observable in a private trace copy must fail the unchanged runner.
+    source = traces / "hopLifecycleAndStaleClearTest.itf.json"
+    data = json.loads(source.read_text())
+    last = data["states"][-1]["st"]
+    last["note"] = not last["note"]
+    corrupted = out / "corrupted.itf.json"
+    corrupted.write_text(json.dumps(data))
+    require_mismatch(replay(tree, out, corrupted, "corrupted"), "corrupted-trace", "note")
+    for name, file, old, new, trace, field in MUTATIONS:
+        path = tree / file
+        original = path.read_text()
+        if original.count(old) != 1:
+            raise AssertionError(f"{name}: expected one match, found {original.count(old)}")
+        path.write_text(original.replace(old, new))
+        try:
+            done = replay(tree, out, traces / f"{trace}.itf.json", name)
+        finally:
+            path.write_text(original)
+        require_mismatch(done, name, field)
+
+
+def run_counted(out, package, names, label):
+    for mode in ("none", "speed"):
+        done = subprocess.run(
+            ["odin", "test", package, "-vet", "-collection:emaki=odin", f"-o:{mode}",
+             "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_RANDOM_SEED=12345",
+             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+             f"-define:ODIN_TEST_NAMES={','.join(names)}", f"-out:{out / (label + '-' + mode)}"],
+            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+        output = done.stdout + done.stderr
+        sys.stdout.write(output)
+        done.check_returncode()
+        found = re.search(r"Finished (\d+) tests?", output)
+        if not found or int(found[1]) != len(names):
+            raise AssertionError(f"{label} {mode}: wanted {len(names)} tests")
+
+
+def main():
+    out, traces = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    check_owned_imports()
+    for entry in ENTRIES:
+        check_closure(out, entry)
+    run_controls(out, traces)
+    run_counted(out, "odin/workspace_host", HOST_TESTS, "host")
+    run_counted(out, "odin/workspace_host/consumer", PIXEL_TESTS, "pixels")
+
+
+if __name__ == "__main__":
+    main()

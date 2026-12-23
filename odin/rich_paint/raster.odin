@@ -10,6 +10,7 @@ import "core:strings"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
+import rl "../rich_layout"
 import text "../../vendor/gekko/text"
 
 Glyph_Rect :: CG.Rect
@@ -24,6 +25,38 @@ Font_Rec :: struct {
 	size:   f32,
 	ref:    rawptr, // owned CTFontRef
 	ascent: f64,
+	// Set when the View carried details. `identity` is then part of the key.
+	enriched: bool,
+	identity: rl.Face_Identity,
+}
+
+// Outcome of looking a face up among a painter's resident fonts.
+Font_Admission :: enum u8 {
+	Hit,
+	Create,
+	Bad_Face,
+	Limit,
+}
+
+// font_admit validates a request and finds its resident id. A hit needs equal
+// name, size and, for a request with a detail, identity. Records made with and
+// without a detail never serve each other.
+font_admit :: proc(fonts: []Font_Rec, max_fonts: int, name: string, size: f32, detail: ^rl.Face_Detail) -> (id: int, admission: Font_Admission) {
+	if len(name) == 0 || len(name) > 255 || !finite32(size) || !(size > 0) || size > 4096 {
+		return 0, .Bad_Face
+	}
+	if detail != nil && !rl.face_valid(rl.Face{name, size}, detail^) {
+		return 0, .Bad_Face
+	}
+	for f, i in fonts {
+		if f.size == size && f.name == name && f.enriched == (detail != nil) && (detail == nil || f.identity == detail.identity) {
+			return i, .Hit
+		}
+	}
+	if len(fonts) >= max_fonts {
+		return 0, .Limit
+	}
+	return len(fonts), .Create
 }
 
 @(private = "file")
@@ -129,24 +162,70 @@ ui_variant_for :: proc(name: string, size: f32, cluster: string) -> (font: CT.Fo
 	return nil, created, .None
 }
 
-// font_resolve returns the painter-local id of the exact font (PostScript name, size),
-// creating and verifying it on first use. A CoreText substitute (different returned
-// name or size) is an explicit error, never a silent fallback.
-font_resolve :: proc(p: ^Painter, name: string, size: f32, cluster: string) -> (id: u32, err: Error) {
-	if len(name) == 0 || len(name) > 255 || !finite32(size) || !(size > 0) || size > 4096 {
+// font_resolve returns the painter-local id of the exact face, creating and
+// verifying it on first use. With a detail rich_layout checks the complete
+// identity. Without one only name and size are known. A CoreText substitute is
+// an explicit error, never a silent fallback.
+font_resolve :: proc(p: ^Painter, name: string, size: f32, cluster: string, detail: ^rl.Face_Detail = nil) -> (id: u32, err: Error) {
+	found, admission := font_admit(p.fonts[:], p.limits.max_fonts, name, size, detail)
+	switch admission {
+	case .Hit:
+		return u32(found), .None
+	case .Bad_Face:
 		return 0, .Bad_Face
+	case .Limit:
+		return 0, .Limit
+	case .Create:
 	}
-	for f, i in p.fonts {
-		if f.size == size && f.name == name {
-			return u32(i), .None
+	font: rawptr
+	if detail == nil {
+		legacy, lerr := legacy_font(name, size, cluster)
+		if lerr != .None {
+			return 0, lerr
+		}
+		font = legacy
+	} else {
+		exact, status := rl.resolve_face(rl.Face{name, size}, detail^, cluster)
+		switch status {
+		case .Ok:
+			font = rawptr(exact)
+		case .Bad_Face:
+			return 0, .Bad_Face
+		case .Substituted:
+			return 0, .Face_Substituted
+		case .Native:
+			return 0, .Native
 		}
 	}
-	if len(p.fonts) >= p.limits.max_fonts {
-		return 0, .Limit
+	owned, clone_err := strings.clone(name, p.allocator)
+	if clone_err != nil {
+		CF.Release(CF.TypeRef(font))
+		return 0, .Out_Of_Memory
 	}
+	rec := Font_Rec {
+		name     = owned,
+		size     = size,
+		ref      = font,
+		ascent   = CT.FontGetAscent(CT.FontRef(font)),
+		enriched = detail != nil,
+	}
+	if detail != nil {
+		rec.identity = detail.identity
+	}
+	if _, aerr := append(&p.fonts, rec); aerr != nil {
+		delete(owned, p.allocator)
+		CF.Release(CF.TypeRef(font))
+		return 0, .Out_Of_Memory
+	}
+	return u32(len(p.fonts) - 1), .None
+}
+
+// legacy_font recreates a face known only by name and size, +1 owned.
+@(private = "file")
+legacy_font :: proc(name: string, size: f32, cluster: string) -> (result: rawptr, err: Error) {
 	cf_name := cf_string_new(name)
 	if cf_name == nil {
-		return 0, .Native
+		return nil, .Native
 	}
 	defer CF.Release(CF.TypeRef(cf_name))
 	font: rawptr
@@ -157,20 +236,20 @@ font_resolve :: proc(p: ^Painter, name: string, size: f32, cluster: string) -> (
 		// an exact name and size match is accepted, nothing is shaped or guessed.
 		ui, created, uerr := ui_variant_for(name, size, cluster)
 		if uerr != .None {
-			return 0, uerr
+			return nil, uerr
 		}
 		if ui == nil {
 			if created {
-				return 0, Error.Face_Substituted
+				return nil, Error.Face_Substituted
 			}
-			return 0, Error.Bad_Face
+			return nil, Error.Bad_Face
 		}
 		font = rawptr(ui)
 	} else {
 		font = rawptr(CT.FontCreateWithName(CF.StringRef(cf_name), f64(size), nil))
 	}
 	if font == nil {
-		return 0, .Bad_Face
+		return nil, .Bad_Face
 	}
 	psn := rawptr(CT.FontCopyPostScriptName(CT.FontRef(font)))
 	same, ok := cf_string_equals(psn, name)
@@ -179,29 +258,13 @@ font_resolve :: proc(p: ^Painter, name: string, size: f32, cluster: string) -> (
 	}
 	if !ok {
 		CF.Release(CF.TypeRef(font))
-		return 0, .Native
+		return nil, .Native
 	}
 	if !same || CT.FontGetSize(CT.FontRef(font)) != f64(size) {
 		CF.Release(CF.TypeRef(font))
-		return 0, .Face_Substituted
+		return nil, .Face_Substituted
 	}
-	owned, clone_err := strings.clone(name, p.allocator)
-	if clone_err != nil {
-		CF.Release(CF.TypeRef(font))
-		return 0, .Out_Of_Memory
-	}
-	rec := Font_Rec {
-		name   = owned,
-		size   = size,
-		ref    = font,
-		ascent = CT.FontGetAscent(CT.FontRef(font)),
-	}
-	if _, aerr := append(&p.fonts, rec); aerr != nil {
-		delete(owned, p.allocator)
-		CF.Release(CF.TypeRef(font))
-		return 0, .Out_Of_Memory
-	}
-	return u32(len(p.fonts) - 1), .None
+	return font, .None
 }
 
 fonts_destroy :: proc(p: ^Painter) {

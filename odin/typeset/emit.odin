@@ -20,12 +20,14 @@ Node_Kind :: enum {
 	Math,
 	Shape,
 	Break,
+	Item, // one list or enumeration item of a standalone document
 }
 
 // Conservative size of one top level node in points.
 Node_Est :: struct {
-	kind: Node_Kind,
-	w, h: u64,
+	kind:   Node_Kind,
+	w, h:   u64,
+	gutter: u64, // width reserved on every wrapped line of an item
 }
 
 Emitter :: struct {
@@ -35,6 +37,7 @@ Emitter :: struct {
 	lines:     int, // LF bytes in the emitted body
 	relative:  bool, // some dimension was a percentage
 	depth:     int, // inline nesting of spans and groups
+	tokens:    int, // punctuation tokens, charged with the nodes
 	allocator: runtime.Allocator,
 }
 
@@ -102,14 +105,34 @@ put_byte :: proc(e: ^Emitter, c: u8) -> bool {
 	return true
 }
 
-add_node :: proc(e: ^Emitter, kind: Node_Kind, w, h: u64) -> bool {
+// Nodes and punctuation tokens share one bound over the whole request.
+charge_token :: proc(e: ^Emitter) -> bool {
 	if e.fail != .None {
 		return false
 	}
-	if len(e.est) >= MAX_NODES {
+	if len(e.est) + e.tokens >= MAX_NODES {
 		return reject(e)
 	}
-	if _, err := append(&e.est, Node_Est{kind, w, h}); err != nil {
+	e.tokens += 1
+	return true
+}
+
+add_node :: proc(e: ^Emitter, kind: Node_Kind, w, h: u64) -> bool {
+	return add_estimate(e, Node_Est{kind = kind, w = w, h = h})
+}
+
+add_item :: proc(e: ^Emitter, w, h, gutter: u64) -> bool {
+	return add_estimate(e, Node_Est{kind = .Item, w = w, h = h, gutter = gutter})
+}
+
+add_estimate :: proc(e: ^Emitter, n: Node_Est) -> bool {
+	if e.fail != .None {
+		return false
+	}
+	if len(e.est) + e.tokens >= MAX_NODES {
+		return reject(e)
+	}
+	if _, err := append(&e.est, n); err != nil {
 		return oom(e)
 	}
 	return true
@@ -165,6 +188,13 @@ scalar_width :: proc "contextless" (s: string, i: int) -> int {
 		if s[i + k] & 0xC0 != 0x80 {
 			return 0
 		}
+	}
+	// RFC 3629 second byte limits: overlong, surrogates and above U+10FFFF.
+	if (c == 0xE0 && s[i + 1] < 0xA0) ||
+	   (c == 0xED && s[i + 1] >= 0xA0) ||
+	   (c == 0xF0 && s[i + 1] < 0x90) ||
+	   (c == 0xF4 && s[i + 1] >= 0x90) {
+		return 0
 	}
 	if c == 0xC2 && s[i + 1] >= 0x80 && s[i + 1] <= 0x9F {
 		return 0

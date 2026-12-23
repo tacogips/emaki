@@ -7,14 +7,17 @@ import sl "../strip_layout"
 import ui "../../vendor/gekko/ui"
 import scene "../editor_scene"
 import ed "../editor"
+import ci "../code_input"
+import ce "../code_editor"
 import vr "../mac/vim_route"
 import dh "../document_host"
 import graph "./diagram_pane"
 import di "../diagram_input"
 import dec "./decision"
+import vsrc "../viewer_source"
 
 pointer_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
-	return body_hit(b,point) || book_tool_at(b,point) >= 0
+	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point)
 }
 
 body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
@@ -120,13 +123,17 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if !finite64(dy) {return {}}
 		local := ev.window - [2]f64{b.body.x,b.body.y}
 		switch b.kind {
-		case .Reader, .Catalog: return book_wheel(b,ev)
+		case .Reader, .Catalog, .Scans: return book_wheel(b,ev)
 		case .Diagram:
 			if ev.shift || .Shift in ev.mods || abs(ev.dx) > abs(ev.dy) {return {}}
 			ok, changed := graph.event(&b.graph,di.Wheel{pos=local,delta={0,dy},zoom=true})
 			return {handled=ok,damage=changed}
-		case .Code: ed.engine_scroll_by(&b.eng,-f32(dy))
-		case .Document: if dh.scroll_by(&b.doc_host,-f32(dy)) != .None {return {}}
+		case .Code:
+			ed.engine_scroll_by(&b.eng,-f32(dy))
+			if b.ime.preview.ready {ed.engine_scroll_by(&b.ime.preview,-f32(dy))}
+		case .Document:
+			if !b.doc_ready || dh.scroll_by(&b.doc_host,-f32(dy)) != .None {return {}}
+			b.doc_reload, _, _ = vsrc.step(b.doc_reload, .Scroll)
 		case .Rich:
 			w := ev
 			w.local = local
@@ -137,11 +144,16 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Key_Event:
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key {return {}}
 		switch b.kind {
-		case .Code: return code_key(b,ev)
+		case .Code:
+			// An edit from outside interpretation never lands on a mark.
+			if !code_rollback(b) {return {handled=true}}
+			return code_key(b,ev)
 		case .Document: return document_key(b,ev)
-		case .Rich: return rich_key(b,ev)
+		case .Rich:
+			if lasso_escape(b,ev) {return {handled=true,damage=true}}
+			return rich_key(b,ev)
 		case .Draw: return sketch_key(b,ev)
-		case .Reader, .Catalog: return book_key(b,ev)
+		case .Reader, .Catalog, .Scans: return book_key(b,ev)
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
@@ -153,14 +165,11 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Code {
+			if !code_rollback(b) {return {handled=true}}
 			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
-			if snap, enabled := ed.engine_vim_snapshot(&b.eng); enabled && snap.mode != .Insert && snap.mode != .Replace {
-				_ = code_modal(b,ev.text,false)
-				return {handled=true,damage=true}
-			}
-			changed, err := ed.engine_insert_text(&b.eng,ev.text)
-			if err != .None {fail(ws,.Component)}
-			return {handled=true,damage=changed}
+			out := ce.dispatch_text(code_host_refs(b),ev.text)
+			if out.err != .None {fail(ws,.Component)}
+			return {handled=out.handled,damage=out.damage}
 		}
 	}
 	return {}
@@ -203,20 +212,26 @@ replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u6
 }
 
 component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
+	if reply, routed := lasso_control_pointer(b,ev); routed {return reply}
 	local := ev.window - [2]f64{b.body.x,b.body.y}
 	reply: sw.Reply
 	switch b.kind {
 	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
-	case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
+	case .Rich:
+		if routed, ok := lasso_pointer(b,ev); ok {return routed}
+		reply = rich_pointer(b,ev.phase,local,ev.mods)
 	case .Draw: reply = sketch_pointer(b,ev.phase,local)
-	case .Reader, .Catalog: reply = book_pointer(b, ev)
+	case .Reader, .Catalog, .Scans: reply = book_pointer(b, ev)
 	case .Diagram: reply = diagram_pointer(b,ev,local)
 	case .Code:
+		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
+		// Independent selection cancels the composition before it moves.
+		if ev.phase == .Down && !code_rollback(b) {return {handled=true}}
 		switch ev.phase {
-		case .Down: scene.adapter_pointer_down(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-		case .Move: scene.adapter_pointer_move(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-		case .Up: scene.adapter_pointer_up(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		case .Down: scene.adapter_pointer_down(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
+		case .Move: scene.adapter_pointer_move(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
+		case .Up: scene.adapter_pointer_up(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
 		}
 		reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
 	}
@@ -239,6 +254,7 @@ code_modal :: proc(b: ^Pane_Box, name: string, ctrl: bool) -> bool {
 }
 
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
+	if lasso_escape(b,ev) {return {handled=true,damage=true}}
 	extend := .Shift in ev.mods
 	if reply, owned := code_hop_key(b,ev); owned {return reply}
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
@@ -259,24 +275,31 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		}
 	}
 	if .Control in ev.mods || .Option in ev.mods {return {}}
-	err: ed.Error
-	switch ev.code {
-	case 123: ed.engine_move_left(&b.eng,extend)
-	case 124: ed.engine_move_right(&b.eng,extend)
-	case 125: ed.engine_move_down(&b.eng,extend)
-	case 126: ed.engine_move_up(&b.eng,extend)
-	case 115: ed.engine_move_line_start(&b.eng,extend)
-	case 119: ed.engine_move_line_end(&b.eng,extend)
-	case 51: _,err = ed.engine_delete_backward(&b.eng)
-	case 117: _,err = ed.engine_delete_forward(&b.eng)
-	case 48:
-		if !ed.engine_allows_text_input(&b.eng) {return {}}
-		_,err = ed.engine_insert_text(&b.eng,"\t")
-	case 36,76: _,err = ed.engine_insert_text(&b.eng,"\n")
-	case: return {}
-	}
+	name := code_named_key(ev.code)
+	if name == "" || (name == ci.KEY_TAB_NAME && !ed.engine_allows_text_input(&b.eng)) {return {}}
+	// Return stays consumed on a read-only document. The command then refuses the edit.
+	command, ok := ci.map_keystroke(name,{shift=extend},false,true)
+	if !ok {return {}}
+	_, err := ci.apply_command(&b.eng,command,b.allocator)
 	if err != .None {fail(b.ws,.Component)}
 	return {handled=true,damage=true}
+}
+
+// The keymap names of the native editing keys.
+code_named_key :: proc(code: u16) -> string {
+	switch code {
+	case 123: return "left"
+	case 124: return "right"
+	case 125: return "down"
+	case 126: return "up"
+	case 115: return "home"
+	case 119: return "end"
+	case 51: return "backspace"
+	case 117: return "delete"
+	case 48: return ci.KEY_TAB_NAME
+	case KEY_RETURN, KEY_KEYPAD_ENTER: return ci.KEY_ENTER_NAME
+	}
+	return ""
 }
 
 diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw.Reply {

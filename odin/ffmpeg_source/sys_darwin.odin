@@ -8,17 +8,12 @@ package ffmpeg_source
 // One serialized owner reads, signals and reaps each child.
 
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 import mp "../media_playback"
 
 foreign import libc "system:System"
-
-when ODIN_ARCH == .amd64 {
-	STAT_SYMBOL :: "stat$INODE64"
-} else {
-	STAT_SYMBOL :: "stat"
-}
 
 Pollfd :: struct {
 	fd:      i32,
@@ -44,8 +39,6 @@ foreign libc {
 	c_killpg :: proc(pgrp: i32, sig: i32) -> i32 ---
 	@(link_name = "access")
 	c_access :: proc(path: cstring, mode: i32) -> i32 ---
-	@(link_name = STAT_SYMBOL)
-	c_stat :: proc(path: cstring, buf: rawptr) -> i32 ---
 	@(link_name = "__error")
 	c_errno :: proc() -> ^i32 ---
 	@(link_name = "posix_spawn")
@@ -85,8 +78,6 @@ EAGAIN :: i32(35)
 SIGKILL :: i32(9)
 WNOHANG :: i32(1)
 X_OK :: i32(1)
-S_IFMT :: u16(0o170000)
-S_IFREG :: u16(0o100000)
 SPAWN_SETPGROUP :: i16(0x0002)
 SPAWN_SETSIGDEF :: i16(0x0004)
 SPAWN_SETSIGMASK :: i16(0x0008)
@@ -127,19 +118,11 @@ cpath :: proc(buf: ^[PATH_BUF]u8, s: string) -> (cstring, bool) {
 // stat follows links, so a linked installation of a tool is accepted.
 @(private = "file")
 regular_size :: proc(path: cstring) -> (i64, bool) {
-	raw: [256]u8
-	if c_stat(path, raw_data(raw[:])) != 0 {
+	info: posix.stat_t
+	if posix.stat(path, &info) != .OK || !posix.S_ISREG(info.st_mode) {
 		return 0, false
 	}
-	mode := u16(raw[4]) | u16(raw[5]) << 8
-	if mode & S_IFMT != S_IFREG {
-		return 0, false
-	}
-	size := u64(0)
-	for i in 0 ..< 8 {
-		size |= u64(raw[96 + i]) << uint(8 * i)
-	}
-	return i64(size), true
+	return i64(info.st_size), true
 }
 
 video_path_ok :: proc(path: string) -> bool {

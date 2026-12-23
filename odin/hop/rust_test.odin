@@ -10,6 +10,13 @@ import "core:strings"
 import "core:testing"
 import "../document"
 
+// The UTF-8 text of one key. Temp allocated.
+key_string :: proc(r: rune) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_rune(&b, r)
+	return strings.to_string(b)
+}
+
 // The pinned assign_labels, over one-scalar strings. Temp allocated.
 ref_expand :: proc(n: int, keys: string) -> [dynamic]string {
 	alphabet := runes_of(keys)
@@ -19,12 +26,12 @@ ref_expand :: proc(n: int, keys: string) -> [dynamic]string {
 		return labels
 	}
 	for r in alphabet {
-		append(&labels, strings.concatenate({string([]u8{u8(r)})}, context.temp_allocator))
+		append(&labels, key_string(r))
 	}
 	for len(labels) < n {
 		last := pop(&labels)
 		for r in alphabet {
-			append(&labels, strings.concatenate({last, string([]u8{u8(r)})}, context.temp_allocator))
+			append(&labels, strings.concatenate({last, key_string(r)}, context.temp_allocator))
 		}
 	}
 	resize(&labels, n)
@@ -386,14 +393,19 @@ test_rust_allocation_failure_sweep :: proc(t: ^testing.T) {
 @(test)
 test_rust_policy_validation_and_bounded_default_unchanged :: proc(t: ^testing.T) {
 	s: Session
-	// Rust accepts only the exact default alphabet, with no allocation or state left
-	testing.expect_value(t, session_init(&s, "abc", context.allocator, .Rust), Error.Bad_Config)
-	testing.expect(t, !s.ready)
-	testing.expect_value(t, session_init(&s, "zyxwvutsrqponmlkjihgfedcba", context.allocator, .Rust), Error.Bad_Config)
+	// Rust accepts any valid alphabet of two or more scalars
+	for keys in ([]string{"abc", "zyxwvutsrqponmlkjihgfedcba"}) {
+		testing.expect_value(t, session_init(&s, keys, context.allocator, .Rust), Error.None)
+		testing.expect_value(t, s.policy, Label_Policy.Rust)
+		session_destroy(&s)
+	}
 	testing.expect_value(t, session_init(&s, "aa", context.allocator, .Bounded), Error.Bad_Config)
 	// an invalid alphabet fails the same way under both policies
 	testing.expect_value(t, session_init(&s, "a", context.allocator, .Rust), Error.Bad_Config)
 	testing.expect_value(t, session_init(&s, "", context.allocator, .Rust), Error.Bad_Config)
+	testing.expect_value(t, session_init(&s, "aa", context.allocator, .Rust), Error.Bad_Config)
+	testing.expect_value(t, session_init(&s, "\xffa", context.allocator, .Rust), Error.Bad_Config)
+	testing.expect(t, !s.ready)
 	testing.expect_value(t, session_init(nil, DEFAULT_KEYS, context.allocator, .Rust), Error.Bad_Input)
 
 	// the default policy is still the fixed-depth one
@@ -413,7 +425,7 @@ test_rust_policy_validation_and_bounded_default_unchanged :: proc(t: ^testing.T)
 
 @(test)
 test_rust_fixed_depth_alphabet_independent_of_policy_layout_examples :: proc(t: ^testing.T) {
-	// Mathematical examples only (abc is rejected by the production Rust policy).
+	// Pure layout arithmetic for small and default radices.
 	// With abc and four targets the labels are a, b, ca, cb.
 	keys := []rune{'a', 'b', 'c'}
 	depth, lead, total, err := rust_layout(4, 3)
@@ -494,4 +506,110 @@ test_rust_char_start_singleton_empty_stale_restart :: proc(t: ^testing.T) {
 	res, err = session_start(&f.s, &doc2, .Line, default_scan(0), 1)
 	testing.expect_value(t, res.reason, Cancel_Reason.Empty)
 	testing.expect_value(t, len(f.s.offsets), 0)
+}
+
+// Binds a custom Rust alphabet to a document with n targets.
+custom_fixture :: proc(t: ^testing.T, f: ^Fixture, keys: string, n: int) -> bool {
+	f^ = {}
+	if !testing.expect_value(t, session_init(&f.s, keys, context.allocator, .Rust), Error.None) {
+		return false
+	}
+	if document.document_init(&f.doc, words_text(n + 1)) != .None {
+		session_destroy(&f.s)
+		testing.expect(t, false, "document_init")
+		return false
+	}
+	return true
+}
+
+// Every label of a custom alphabet against the pinned expansion, then each rank is
+// typed key by key through the production reducer.
+check_custom_alphabet :: proc(t: ^testing.T, keys: string, n: int) {
+	f: Fixture
+	if !custom_fixture(t, &f, keys, n) {return}
+	defer fixture_destroy(&f)
+	defer free_all(context.temp_allocator)
+	want := ref_expand(n, keys)
+	_, err := session_start(&f.s, &f.doc, .Word, default_scan(0), 1)
+	testing.expect_value(t, err, Error.None)
+	if !testing.expect_value(t, int(session_count(&f.s)), n) {return}
+	for i in 0 ..< n {
+		code := rune_string(session_code(&f.s, uint(i)))
+		testing.expectf(t, code == want[i], "%s n %d rank %d got %s want %s", keys, n, i, code, want[i])
+		for j in 0 ..< n {
+			testing.expectf(t, i == j || !strings.has_prefix(want[j], code), "%s n %d: %d is a prefix of %d", keys, n, i, j)
+		}
+	}
+	for r in 0 ..< n {
+		_, err = session_start(&f.s, &f.doc, .Word, default_scan(0), 1)
+		testing.expect_value(t, err, Error.None)
+		code := runes_of(want[r])
+		defer delete(code)
+		for key, x in code {
+			res, ferr := session_feed(&f.s, &f.doc, key, 1)
+			testing.expect_value(t, ferr, Error.None)
+			if x + 1 == len(code) {
+				testing.expect_value(t, res.kind, Result_Kind.Jump)
+				testing.expect_value(t, res.byte, uint(2 * (r + 1)))
+				continue
+			}
+			testing.expect_value(t, res.kind, Result_Kind.Pending)
+			typed := strings.builder_make(context.temp_allocator)
+			for pressed in code[:x + 1] {
+				strings.write_rune(&typed, pressed)
+			}
+			prefix := strings.to_string(typed)
+			live := 0
+			for label in want {
+				if !strings.has_prefix(label, prefix) {continue}
+				testing.expect_value(t, rune_string(session_suffix(&f.s, uint(live))), label[len(prefix):])
+				live += 1
+			}
+			testing.expect_value(t, int(session_count(&f.s)), live)
+		}
+	}
+	_, err = session_start(&f.s, &f.doc, .Word, default_scan(0), 1)
+	res, _ := session_feed(&f.s, &f.doc, '!', 1)
+	testing.expect_value(t, res.kind, Result_Kind.Cancel)
+	testing.expect_value(t, res.reason, Cancel_Reason.Miss)
+	testing.expect_value(t, len(f.s.runes), 0)
+}
+
+@(test)
+test_rust_custom_abc_alphabet :: proc(t: ^testing.T) {
+	// Literal fixture from the pinned rule. Four targets are a, b, ca, cb.
+	f: Fixture
+	if !custom_fixture(t, &f, "abc", 4) {return}
+	defer fixture_destroy(&f)
+	_, err := session_start(&f.s, &f.doc, .Word, default_scan(0), 1)
+	testing.expect_value(t, err, Error.None)
+	for want, i in ([]string{"a", "b", "ca", "cb"}) {
+		testing.expect_value(t, rune_string(session_code(&f.s, uint(i))), want)
+	}
+	res, _ := session_feed(&f.s, &f.doc, 'c', 1)
+	testing.expect_value(t, res.kind, Result_Kind.Pending)
+	testing.expect_value(t, rune_string(session_suffix(&f.s, 0)), "a")
+	testing.expect_value(t, rune_string(session_suffix(&f.s, 1)), "b")
+	res, _ = session_feed(&f.s, &f.doc, 'c', 1)
+	testing.expect_value(t, res.reason, Cancel_Reason.Miss)
+	free_all(context.temp_allocator)
+	for n in 2 ..= 20 {
+		check_custom_alphabet(t, "abc", n)
+	}
+}
+
+@(test)
+test_rust_custom_binary_alphabet :: proc(t: ^testing.T) {
+	for n in 2 ..= 20 {
+		check_custom_alphabet(t, "ab", n)
+	}
+}
+
+@(test)
+test_rust_custom_unicode_alphabets :: proc(t: ^testing.T) {
+	for keys in ([]string{"あいう", "αβ", "a漢😀"}) {
+		for n in ([]int{2, 3, 4, 9, 17}) {
+			check_custom_alphabet(t, keys, n)
+		}
+	}
 }

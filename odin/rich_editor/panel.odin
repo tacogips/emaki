@@ -160,6 +160,7 @@ Panel :: struct {
 	media_encode: Media_Encode,
 	media_attached: bool,
 	blocks:        ^Blocks, // editable block attachment, borrowed until close_blocks
+	block_attachments, block_presses: u64, // canvas authority stamps, never reused
 	cmds:         rc.Rich_Commands,
 	preview:       rc.Rich_Commands,
 	comp:          Composition,
@@ -325,7 +326,7 @@ load_document :: proc(p: ^Panel, input: string) -> Error {
 	if p == nil || !p.ready {return .Closed}
 	if p.busy != 0 || p.adapters != 0 || p.comp.active {return .Busy}
 	if p.input_dead {return .Native}
-	if !generation_ok(p) {return .Overflow}
+	if !generation_ok(p) || p.blocks != nil && p.blocks.document == max(u64) {return .Overflow}
 	p.busy += 1
 	defer p.busy -= 1
 	if e := rc.load_json(&p.cmds, input); e.code != .None {
@@ -426,6 +427,7 @@ bump :: proc(p: ^Panel, replaced := false) {
 	visual_damage(p)
 	p.layout_gen += 1
 	p.built = false
+	rl.invalidate(&p.plan)
 	blocks_sync(p)
 }
 

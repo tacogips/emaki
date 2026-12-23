@@ -38,7 +38,7 @@ MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 DIRECTED = [
     "visibleOrderTest", "literalResumeTest", "typedCloseTest", "unclosedTest", "inlineEscapeTest",
-    "nestedLimitResetTest", "inertFenceDepthTest", "saturationTest",
+    "nestedLimitResetTest", "inertFenceDepthTest", "saturationTest", "typedNestedCloseTest",
 ]
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -610,6 +610,45 @@ def leak_control():
 
 
 # ---------------------------------------------------------------------------------------------
+def djot_differential():
+    """Frozen pinned Rust observations against production. Never runs Rust or writes expectations.
+
+    Runs last so a missing or failing differential does not hide the evidence of the other checks."""
+    sys.path.insert(0, str(ROOT / "tests/markup_djot"))
+    import compare
+
+    compare.validate_manifest()
+    cases = OUT / "djot-cases.txt"
+    cases.write_text(compare.case_lines())
+    dumps = {}
+    for mode, flags in MODES:
+        exe = OUT / f"djot-dump-{mode}"
+        build(Path("tests/markup_djot/dump"), flags, exe, "-collection:emaki=odin")
+        proc = run(exe, cases, label=f"djot dump {mode}")
+        if "# leaks=0 bad_frees=0" not in proc.stdout:
+            fail(f"djot dump -o:{mode}: no clean tracking allocator report")
+        try:
+            records = compare.parse_records(proc.stdout)
+            compare.check_inventory(records, f"dump -o:{mode}")
+        except compare.Failure as error:
+            fail(str(error))
+        dumps[mode] = records
+        problems = compare.check_contracts(records)
+        if problems:
+            fail(f"djot contract -o:{mode}:\n" + "\n".join(problems))
+    try:
+        reference, data, pins = compare.load_reference()
+        for mode, records in dumps.items():
+            problems = compare.compare(reference, records)
+            if problems:
+                fail(f"djot differential -o:{mode}:\n" + "\n".join(problems))
+            tampered = compare.controls(reference, data, pins, records)
+            strict, divergent = compare.counts()
+            log(f"djot -o:{mode}: {strict} strict cases, {divergent} divergence cases, {tampered} controls")
+    except compare.Failure as error:
+        fail(f"djot differential: {error}")
+
+
 def main():
     log(f"artifacts {OUT}")
     log(f"run dir {RUN_DIR}")
@@ -622,6 +661,7 @@ def main():
         vectors = lean_and_oracle()
         runners, dtraces, rtraces, model = quint_and_replay(vectors)
         controls(vectors, runners, dtraces, rtraces, model)
+        djot_differential()
         status = "PASSED"
     finally:
         manifest = {"status": status, "log": str(LOG), "out": str(OUT), "seed": SEED, "commands": len(COMMANDS)}

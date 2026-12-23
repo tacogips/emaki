@@ -1,7 +1,8 @@
 #!/bin/sh
-# Compare the seeded format, vim, diff, rich and canvas rows of the Rust
-# lean_oracle.rs with the Lean interpreter. The Odin driver runs in a debug and
-# a speed build and both outputs must equal the Lean answers row for row.
+# Compare the seeded format, vim, diff, rich, canvas, hop and decor rows of the
+# Rust lean_oracle.rs and its hop_decor module with the Lean interpreter. The
+# Odin driver runs in a debug and a speed build and both outputs must equal the
+# Lean answers row for row.
 set -eu
 lean_bin=$(mise which lean)
 out=.raven/core-oracle
@@ -9,7 +10,7 @@ rm -rf "$out"
 mkdir -p "$out"
 
 # The reviewed proofs are compiled as they are. Oracle.lean imports them.
-for proof in format/proofs/Format vim/proofs/Vim diff/proofs/Diff rich/proofs/Rich drawing/proofs/Canvas; do
+for proof in format/proofs/Format vim/proofs/Vim diff/proofs/Diff rich/proofs/Rich drawing/proofs/Canvas decor/proofs/Decor; do
   dir=odin/${proof%/*/*}/proofs
   name=${proof##*/}
   "$lean_bin" --root="$dir" -o "$out/$name.olean" "$dir/$name.lean"
@@ -47,4 +48,47 @@ test "$(sed -n 1p "$out/diff.inputs")" = "0 0 0 0"
 test "$(sed -n 1p "$out/rich.inputs")" = "0 0 0 0 0 0 0"
 test "$(sed -n 1p "$out/canvas.inputs")" = "0 0 10 10 12 5 0"
 test "$(sed -n 1,6p "$out/vim.inputs" | awk '{printf "%s,%s|", $1, $3}')" = "0,0|1,0|2,0|3,0|4,0|5,0|"
+
+# Hop and decor: Lean builds the whole row, input included, without Odin data.
+compare() {
+  awk -v family="$1" -f tests/core_oracle/compare.awk "$2" "$3"
+}
+for family in hop decor; do
+  LEAN_PATH="$out" "$lean_bin" --run tests/core_oracle/HopDecorOracle.lean "$family" \
+    > "$out/$family.expected"
+  for mode in debug speed; do
+    "$out/rows-$mode" "$family" > "$out/$family-$mode.actual"
+    compare "$family" "$out/$family.expected" "$out/$family-$mode.actual"
+  done
+  cmp "$out/$family-debug.actual" "$out/$family-speed.actual"
+  total=$((total + 240))
+  echo "$family: 240 rows agree with Lean in debug and speed"
+done
+
+# Negative controls: each fault changes a passing stream and the same
+# comparator must reject it for the intended reason.
+reject() {
+  family=$1
+  mutation=$2
+  reason=$3
+  mutant="$out/$family-$mutation.mutant"
+  awk -v mutation="$mutation" -f tests/core_oracle/mutate.awk \
+    "$out/$family-debug.actual" > "$mutant"
+  if cmp -s "$out/$family-debug.actual" "$mutant"; then
+    echo "$family $mutation did not change the fixture" >&2
+    exit 1
+  fi
+  if compare "$family" "$out/$family.expected" "$mutant" > "$mutant.log"; then
+    echo "$family $mutation was accepted" >&2
+    exit 1
+  fi
+  grep -Eq "$reason" "$mutant.log"
+  echo "$family: $mutation rejected"
+}
+reject hop swap-as '^family=hop case=0 .*mismatch=input$'
+reject hop byte-position '^family=hop case=0 .*mismatch=input$'
+reject hop omit '^family=hop rows=239 want=240$'
+reject decor byte-endpoint '^family=decor case=.*mismatch=answer$'
+reject decor opacity-ceil '^family=decor case=.*mismatch=answer$'
+reject decor omit '^family=decor rows=239 want=240$'
 echo "All $total seeded rows agree with Lean"

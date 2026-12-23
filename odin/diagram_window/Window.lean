@@ -450,4 +450,32 @@ theorem close_busy_progress {s : S} (hp : s.phase = 2) (h0 : 2 ≤ s.s0.st) (h1 
   · exact Step.drain a (by rw [hap]; exact hp) ha0 hs1 (by rw [hapin]; exact hz)
   · exact Step.teardown { a with phase := 3 } rfl (by rw [hapin]; exact hz) ha0 hs1
 
+/-! Native action admission (consumer.odin): a sender is bound to the registration, menu and
+    both epochs it was built for. -/
+
+structure Selection where
+  reg : Nat
+  menu : Nat
+  sessionEpoch : Nat
+  catalogEpoch : Nat
+  deriving DecidableEq
+
+def selectionAdmitted (live busy : Bool) (current sent : Selection) : Bool :=
+  live && !busy && decide (current = sent)
+
+theorem stale_selection_refused (live busy : Bool) (current sent : Selection) (h : current ≠ sent) :
+    selectionAdmitted live busy current sent = false := by
+  simp [selectionAdmitted, h]
+
+theorem busy_selection_refused (live : Bool) (current sent : Selection) :
+    selectionAdmitted live true current sent = false := by
+  simp [selectionAdmitted]
+
+theorem closed_selection_refused (busy : Bool) (current sent : Selection) :
+    selectionAdmitted false busy current sent = false := by
+  simp [selectionAdmitted]
+
+theorem current_selection_admitted (s : Selection) : selectionAdmitted true false s s = true := by
+  simp [selectionAdmitted]
+
 end Emaki.DiagramWindow

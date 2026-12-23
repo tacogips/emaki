@@ -156,6 +156,28 @@ Font_Entry :: struct {
 	font:   rawptr,
 }
 
+// The clamped request of one attributed interval.
+@(private)
+Face_Request :: struct {
+	size:   f32,
+	weight: f32,
+	italic: bool,
+}
+
+// A retained resolved face with the request that first produced it.
+@(private)
+Native_Face :: struct {
+	font:    rawptr,
+	request: Face_Request,
+}
+
+// A request applying to the UTF-16 units from the previous span up to `to`.
+@(private)
+Request_Span :: struct {
+	to:      int,
+	request: Face_Request,
+}
+
 // Native_Fonts owns the base CTFont, the (size, weight, italic) variants and
 // the resolved faces seen in any shaped run. Face indices are stable for the
 // life of one build.
@@ -167,7 +189,7 @@ Native_Fonts :: struct {
 	base_size: f32,
 	tracking:  f32,
 	fonts:     [dynamic]Font_Entry,
-	faces:     [dynamic]rawptr,
+	faces:     [dynamic]Native_Face,
 	ready:     bool,
 }
 
@@ -240,7 +262,7 @@ native_fonts_destroy :: proc(nf: ^Native_Fonts) {
 		cf_release(entry.font)
 	}
 	for face in nf.faces {
-		cf_release(face)
+		cf_release(face.font)
 	}
 	if nf.base != nil {
 		cf_release(nf.base)
@@ -297,7 +319,7 @@ native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, reso
 	nf.base_size = spec.size
 	nf.tracking = spec.tracking
 	nf.fonts = make([dynamic]Font_Entry, 0, 0, a)
-	nf.faces = make([dynamic]rawptr, 0, 0, a)
+	nf.faces = make([dynamic]Native_Face, 0, 0, a)
 	if name, has := resolved.?; has {
 		// A catalog decision is cloned directly: no reparsing, no probing. An
 		// empty name requests the system UI face.
@@ -381,25 +403,65 @@ font_for :: proc(nf: ^Native_Fonts, size, weight: f32, italic: bool) -> (rawptr,
 	return font, .None
 }
 
+// Two fonts share a face only when CoreFoundation and their identities (slant,
+// trait and coordinates) both say they are equal.
 @(private)
-face_of :: proc(nf: ^Native_Fonts, font: rawptr) -> (u32, Error) {
+face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32, Error) {
 	for face, i in nf.faces {
-		if cf_equal(face, font) != 0 {
+		if face.font == font {
 			return u32(i), .None
+		}
+		if cf_equal(face.font, font) != 0 {
+			known, known_ok := face_identity(face.font)
+			identity, identity_ok := face_identity(font)
+			if !known_ok || !identity_ok {
+				return 0, .Native
+			}
+			if known == identity {
+				return u32(i), .None
+			}
 		}
 	}
 	retained := cf_retain(font)
-	if !push(&nf.faces, retained) {
+	if !push(&nf.faces, Native_Face{retained, request}) {
 		cf_release(retained)
 		return 0, .Out_Of_Memory
 	}
 	return u32(len(nf.faces) - 1), .None
 }
 
-// native_faces copies the resolved faces (names owned by `a`).
+// native_faces copies the resolved faces (names owned by `a`) and, aligned with
+// them, the exact identity and origin of each.
 @(private)
-native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, a: A) -> Error {
-	for font in nf.faces {
+native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]Face_Detail, a: A) -> Error {
+	if len(nf.faces) == 0 {
+		return .None
+	}
+	base := Face_Origin{system = len(nf.family) == 0, base_size = nf.base_size}
+	if !base.system {
+		name_ref := cf_made(ct_font_postscript(nf.base))
+		name, name_err := cf_to_owned(name_ref, a)
+		cf_release(name_ref)
+		if name_err != .None {
+			return name_err
+		}
+		defer if len(name) > 0 {delete(name, a)}
+		if len(name) == 0 || len(name) > MAX_FACE_NAME {
+			return .Native
+		}
+		base.name_len = u8(copy(base.name[:], name))
+	}
+	for face in nf.faces {
+		font := face.font
+		identity, identity_ok := face_identity(font)
+		if !identity_ok {
+			return .Native
+		}
+		origin := base
+		origin.size, origin.weight, origin.italic = face.request.size, face.request.weight, face.request.italic
+		if !push(details, Face_Detail{identity, origin}) {
+			return .Out_Of_Memory
+		}
 		name_ref := cf_made(ct_font_postscript(font))
 		name, name_err := cf_to_owned(name_ref, a)
 		cf_release(name_ref)
@@ -436,6 +498,7 @@ Native_Segment :: struct {
 	scalar_bytes, scalar_units:      [dynamic]uint,
 	lattice_bytes, lattice_units:    [dynamic]uint,
 	row:                             Native_Row,
+	requests:                        [dynamic]Request_Span,
 	glyph_buf:                       [dynamic]u16,
 	point_buf:                       [dynamic]CG_Point,
 	size_buf:                        [dynamic]CG_Size,
@@ -458,6 +521,7 @@ native_segment_init :: proc(ns: ^Native_Segment, a: A) {
 	ns.row.stops = make([dynamic]Row_Stop, 0, 0, a)
 	ns.row.runs = make([dynamic]Row_Run, 0, 0, a)
 	ns.row.order = make([dynamic]Run_Key, 0, 0, a)
+	ns.requests = make([dynamic]Request_Span, 0, 0, a)
 	ns.glyph_buf = make([dynamic]u16, 0, 0, a)
 	ns.point_buf = make([dynamic]CG_Point, 0, 0, a)
 	ns.size_buf = make([dynamic]CG_Size, 0, 0, a)
@@ -501,6 +565,7 @@ native_segment_destroy :: proc(ns: ^Native_Segment) {
 	delete(ns.row.stops)
 	delete(ns.row.runs)
 	delete(ns.row.order)
+	delete(ns.requests)
 	delete(ns.glyph_buf)
 	delete(ns.point_buf)
 	delete(ns.size_buf)
@@ -585,6 +650,7 @@ native_segment_begin :: proc(
 	fragments: []Size_Range,
 ) -> Error {
 	native_segment_release(ns)
+	clear(&ns.requests)
 	has_controls, prefix_ok := build_prefix(ns, text)
 	if !prefix_ok {
 		return .Out_Of_Memory
@@ -756,6 +822,10 @@ apply_fonts :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, mutable: $M, runs: [
 		from16, to16 := byte_to_unit(ns, position), byte_to_unit(ns, stop)
 		if to16 > from16 {
 			CF.AttributedStringSetAttribute(mutable, CF_Range{CF.Index(from16), CF.Index(to16 - from16)}, CT.kFontAttributeName, font)
+			request := Face_Request{size, fc.clamp_weight(style.weight), style.italic}
+			if !push(&ns.requests, Request_Span{int(to16), request}) {
+				return .Out_Of_Memory
+			}
 		}
 		position = stop
 	}
@@ -867,7 +937,14 @@ native_row :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, from, to: uint) -> Er
 		if font == nil || span.location < CF.Index(from16) || span.length < 0 || span.location + span.length > CF.Index(to16) {
 			return .Native
 		}
-		face, face_err := face_of(nf, font)
+		interval := 0
+		for interval < len(ns.requests) && ns.requests[interval].to <= int(span.location) {
+			interval += 1
+		}
+		if interval == len(ns.requests) {
+			return .Native
+		}
+		face, face_err := face_of(nf, font, ns.requests[interval].request)
 		if face_err != .None {
 			return face_err
 		}
@@ -958,6 +1035,61 @@ native_row :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, from, to: uint) -> Er
 		if !push(&row.stops, stop) {
 			return .Out_Of_Memory
 		}
+	}
+	// A logical predecessor need not be the visual left neighbour with RTL runs.
+	if !row.has_rtl {
+		return place_zero_width_stops(ns)
+	}
+	return .None
+}
+
+// Reports whether the native string holds U+200B at `unit`: a replaced hard
+// control or a literal one. cf_text survives a shape cache restore.
+@(private)
+is_zero_width_unit :: proc(ns: ^Native_Segment, unit: uint) -> bool {
+	if unit >= uint(ns.total16) {
+		return false
+	}
+	buffer: [3]u8
+	used: CF.Index
+	CF.StringGetBytes(CF.StringRef(ns.cf_text), CF_Range{CF.Index(unit), 1}, UTF8_ENCODING, 0, false, &buffer[0], CF.Index(len(buffer)), &used)
+	return used == 3 && buffer == [3]u8{0xE2, 0x80, 0x8B}
+}
+
+// Puts each stop that precedes a zero-width unit at the right edge of the
+// content before it in an all-LTR row, or at 0 without any. CoreText's string
+// offset is not relied on there. Consecutive zero-width units share that edge.
+@(private)
+place_zero_width_stops :: proc(ns: ^Native_Segment) -> Error {
+	row := &ns.row
+	keyed := false
+	cursor := 0
+	edge: f32
+	for &stop in row.stops {
+		if !is_zero_width_unit(ns, byte_to_unit(ns, stop.offset)) {
+			continue
+		}
+		if !keyed {
+			// Here a key's advance holds the glyph's right edge.
+			clear(&ns.keys)
+			for glyph in row.glyphs {
+				if is_zero_width_unit(ns, byte_to_unit(ns, glyph.from)) {
+					continue
+				}
+				if !push(&ns.keys, Cluster_Key{glyph.from, glyph.x + glyph.adv_x}) {
+					return .Out_Of_Memory
+				}
+			}
+			slice.sort_by(ns.keys[:], proc(lhs, rhs: Cluster_Key) -> bool {
+					return lhs.from < rhs.from
+				})
+			keyed = true
+		}
+		for cursor < len(ns.keys) && ns.keys[cursor].from < stop.offset {
+			edge = max(edge, ns.keys[cursor].advance)
+			cursor += 1
+		}
+		stop = Row_Stop{stop.offset, edge, edge, false}
 	}
 	return .None
 }

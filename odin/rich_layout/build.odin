@@ -1250,7 +1250,7 @@ trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: u
 @(private)
 finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 	a := b.a
-	if err := native_faces(&b.w.fonts, &stage.faces, a); err != .None {
+	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, a); err != .None {
 		return err
 	}
 	for index in 0 ..< len(stage.pieces) {
@@ -1303,6 +1303,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		media       = stage.media[:],
 		raw_media   = stage.raw_media[:],
 		backgrounds = stage.backgrounds[:],
+		details     = stage.details[:],
 	}
 	return .None
 }

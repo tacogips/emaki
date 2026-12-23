@@ -80,13 +80,10 @@ input_content_height :: proc(a: ^Adapter, pane_width: f64) -> (f64, bool) {
  }
  width := i32(pane_width - 2 * PANE_PAD)
  if width <= 0 {return 0, false}
- o := &c.riches[c.rich_index]
  preview: rich_commands.Rich_Commands
  defer rich_commands.destroy(&preview)
- if composer.controller_marked(c) {
-  if !rich_preedit_preview(a, &preview) {return 0, false}
-  o = &preview
- }
+ o, chosen := rich_document(a, &preview)
+ if !chosen {return 0, false}
  _, total, ok := layout_rich(a, o, width, 1)
  return total, ok
 }

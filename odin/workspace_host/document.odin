@@ -32,8 +32,13 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	if len(spec.doc_text) > 0 && len(b.doc_source_text) == 0 {
 		return .Allocation
 	}
-	cfg := doc_host.Config{allocator = b.allocator, vim_disabled = true}
-	if doc_host.host_init(&b.doc_host, cfg) != .None {
+	pair, aerr := new(Doc_Pair, b.allocator)
+	if aerr != nil {
+		return .Allocation
+	}
+	b.shown = pair
+	b.doc_reload = {phase = .Live} // the seed text has no producer version
+	if doc_host.host_init(&b.doc_host, document_config(b)) != .None {
 		return .Component
 	}
 	b.doc_ready = true
@@ -54,8 +59,23 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	}
 	native_doc.surface_set_fit(&b.doc_surface,true)
 	b.doc_surface.line_foreground = document_foreground
-	if !document_ranges(b) {return .Allocation}
+	pages, ok := document_pages(b, &b.doc_host)
+	if !ok {return .Allocation}
+	b.doc_pages = pages
 	return .None
+}
+
+document_config :: proc(b: ^Pane_Box) -> doc_host.Config {
+	return {allocator = b.allocator, vim_disabled = true}
+}
+
+// Releases the Surface borrows before the Host and its storage.
+doc_pair_destroy :: proc(b: ^Pane_Box, pair: ^Doc_Pair) {
+	context.allocator = b.allocator
+	if native_doc.surface_destroy(&pair.doc_surface) != .None {return} // still borrowed, never freed
+	doc_host.host_destroy(&pair.doc_host)
+	if pair.doc_markdown.ready {eh.markdown_destroy(&pair.doc_markdown)}
+	free(pair, b.allocator)
 }
 
 document_layout :: proc(b: ^Pane_Box, pl: sw.Placement) {
@@ -77,6 +97,7 @@ document_prepare :: proc(b: ^Pane_Box) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = b.allocator
 	document_layout(b, b.placement)
+	if b.doc_reload.pending {return native_doc.apply_anchor(&b.doc_surface, b.doc_reload.anchor)}
 	_, err := native_doc.surface_prepare_published(&b.doc_surface)
 	return err == .None
 }

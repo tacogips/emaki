@@ -7,6 +7,7 @@ import sw "../strip_window"
 import re "../rich_editor"
 import rl "../rich_layout"
 import dec "./decision"
+import "./code_ime"
 import ime "../../vendor/gekko/ime"
 
 Text_Client :: struct {
@@ -34,17 +35,24 @@ text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
 text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
 	if b == nil || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
 	   !ws.have_metrics || ws.metrics_suspended || b.dead || !b.registered ||
-	   !b.focused || !b.panel_ready || ws.boxes[b.spec_index] != b ||
+	   !b.focused || ws.boxes[b.spec_index] != b ||
 	   dec.focus(&ws.st) != ws.dec_keys[b.spec_index] {return false}
 	h := &ws.app.host
 	if !ws.published || ws.published_generation != h.hits_gen || !h.active || !h.hits_ok || !h.fchild_has || h.fchild != b.host_id || !sw.host_accepting(h) {return false}
 	i := sw.find_rec(h,b.host_id)
 	if i < 0 {return false}
 	rec := &h.recs[i]
-	return rec.user == b && rec.has_tier && rec.tier != .Offscreen && rec.has_placed &&
-	       rec.placed.visible && rec.placed.focused && rec.placed.generation == h.hits_gen &&
-	       rec.placed == b.placement && b.panel.focused && b.panel.vp_valid &&
-	       b.panel.vp.metrics == ws.metrics && !b.panel.input_dead && !b.bridge.dead
+	if rec.user != b || !rec.has_tier || rec.tier == .Offscreen || !rec.has_placed ||
+	   !rec.placed.visible || !rec.placed.focused || rec.placed.generation != h.hits_gen ||
+	   rec.placed != b.placement {return false}
+	#partial switch b.kind {
+	case .Rich:
+		return b.panel_ready && b.panel.focused && b.panel.vp_valid &&
+		       b.panel.vp.metrics == ws.metrics && !b.panel.input_dead && !b.bridge.dead
+	case .Code:
+		return code_text_current(ws,b)
+	}
+	return false
 }
 
 request_text_detach :: proc(b: ^Pane_Box) {
@@ -54,6 +62,7 @@ request_text_detach :: proc(b: ^Pane_Box) {
 }
 
 text_pinned :: proc(b: ^Pane_Box) -> bool {
+	if b.kind == .Code {return code_ime.pinned(&b.ime)}
 	return b.bridge.in_delivery || b.bridge.session.pins != 0 || b.bridge.session.busy != 0 || b.panel.busy != 0
 }
 
@@ -72,7 +81,12 @@ service_text_client :: proc(ws: ^Workspace) {
 		ws.ime_pending_detach = true
 	}
 	if ws.ime_pending_detach {
-		if old != nil {
+		if old != nil && old.kind == .Code {
+			code_ime.revoke(&old.ime)
+			// Cancels the preview even after routing closed, then detaches.
+			if !code_detach_session(old) {return}
+			c.owner = nil
+		} else if old != nil {
 			if text_pinned(old) {return}
 			if old.panel.comp.active || ime.has_marked_text(&old.bridge.session) {
 				err, result := re.bridge_cancel(&old.bridge)
@@ -89,7 +103,8 @@ service_text_client :: proc(ws: ^Workspace) {
 	}
 	if !ws.published || ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
 	b := box_of_key(ws,dec.focus(&ws.st))
-	if b == nil || b.kind != .Rich || !b.focused || !b.panel_ready || text_pinned(b) {return}
+	if b == nil || !b.focused || text_pinned(b) {return}
+	if !(b.kind == .Rich && b.panel_ready || b.kind == .Code && b.code_ready) {return}
 	h := &ws.app.host
 	i := sw.find_rec(h,b.host_id)
 	if i < 0 || !h.hits_ok || !h.recs[i].has_placed {return}
@@ -98,9 +113,14 @@ service_text_client :: proc(ws: ^Workspace) {
 	if pl != b.placement || b.panel.vp.metrics != ws.metrics {
 		b.placement = pl
 		compute_bands(b,pl)
-		if !rich_configure(b,pl) {return}
+		if b.kind == .Rich && !rich_configure(b,pl) {return}
 	}
+	if b.kind == .Code && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {return}
 	if !text_current(ws,b) {return}
+	if b.kind == .Code {
+		if c.owner == nil {code_attach(b)} else if c.owner == b {code_resync(b)}
+		return
+	}
 	if !b.bridge_up {
 		screen := re.Screen{user=ws,to_screen=text_screen,from_screen=text_local}
 		if re.bridge_init(&b.bridge,&b.panel,screen,b.allocator) != .None {fail(ws,.Component);return}

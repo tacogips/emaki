@@ -382,27 +382,41 @@ fs_remove_tree :: proc(path: string, depth := 0) -> bool {
 	case .Regular, .Other:
 		return c_unlink(c) == 0
 	case .Directory:
-		l: Dir_List
-		fs_list(path, &l)
-		if l.failed || l.overflow {
-			return false
-		}
-		clean := true
-		for i in 0 ..< l.count {
-			child_buf: [PATH_CAP]u8
-			child := join_into(&child_buf, path, list_name(&l, i))
-			if child == "" {
-				clean = false
-				continue
+		// Stream the directory so entry count and name length are bounded
+		// only by PATH_CAP. Unlinking while reading may skip entries, so
+		// repeat passes while each one makes progress.
+		for {
+			d := c_opendir(c)
+			if d == nil {
+				return false
 			}
-			if !fs_remove_tree(child, depth + 1) {
-				clean = false
+			seen := 0
+			removed := 0
+			for {
+				ent := c_readdir(d)
+				if ent == nil {
+					break
+				}
+				namlen := int(ent[18]) | int(ent[19]) << 8
+				name := ent[21:21 + namlen]
+				if (namlen == 1 && name[0] == '.') || (namlen == 2 && name[0] == '.' && name[1] == '.') {
+					continue
+				}
+				seen += 1
+				child_buf: [PATH_CAP]u8
+				child := join_into(&child_buf, path, string(name))
+				if child != "" && fs_remove_tree(child, depth + 1) {
+					removed += 1
+				}
+			}
+			c_closedir(d)
+			if seen == 0 {
+				return c_rmdir(c) == 0
+			}
+			if removed == 0 {
+				return false
 			}
 		}
-		if !clean {
-			return false
-		}
-		return c_rmdir(c) == 0
 	}
 	return false
 }

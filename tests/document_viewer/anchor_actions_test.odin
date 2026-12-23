@@ -79,6 +79,12 @@ anchor_top_y :: proc(view: ^NS.Object) -> f64 {
 	return f64((^AK.View)(view)->bounds().size.height) - 10
 }
 
+// The rightmost point inside the view. A hit outside the viewport is refused, so a
+// drag ending beyond a resized view would select nothing.
+anchor_right_x :: proc(view: ^NS.Object) -> f64 {
+	return f64((^AK.View)(view)->bounds().size.width) - 1
+}
+
 anchor_key :: proc(view: ^NS.Object, num: NS.Integer, code: u16, chars: string, flags: u64 = 0) {
 	s := NS.String.alloc()->initWithBytes(raw_data(chars), NS.UInteger(len(chars)), NS.UTF8StringEncoding)
 	defer s->release()
@@ -107,10 +113,13 @@ anchor_ns_text :: proc(sub: ^NS.Object) -> string {
 
 // Selects the visible row under the top edge and copies it.
 anchor_read_row :: proc(p: ^Anchor_Probe, view: ^NS.Object, num: NS.Integer) -> int {
-	y := anchor_top_y(view)
+	y, right := anchor_top_y(view), anchor_right_x(view)
+	// A failed copy reads as -1, never as the previous row.
+	delete(p.last, p.alloc)
+	p.last = ""
 	mouse(view, num, .LeftMouseDown, 1, y, {}, 1)
-	mouse(view, num, .LeftMouseDragged, 630, y, {}, 1)
-	mouse(view, num, .LeftMouseUp, 630, y, {}, 1)
+	mouse(view, num, .LeftMouseDragged, right, y, {}, 1)
+	mouse(view, num, .LeftMouseUp, right, y, {}, 1)
 	intrinsics.objc_send(nil, view, "copy:", rawptr(nil))
 	return anchor_row_no(p.last)
 }

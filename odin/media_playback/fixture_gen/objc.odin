@@ -7,6 +7,7 @@ package fixture_gen
 import "core:dynlib"
 
 // Match the compiler's declaration of objc_msgSend and cast each call to its ABI.
+@(ignore_duplicates)
 foreign import objc_lib {
 	"system:objc",
 	"system:Foundation.framework",

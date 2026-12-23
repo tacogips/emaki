@@ -157,4 +157,28 @@ theorem effective_requires_both (logical responder : Bool) :
     effective logical responder = true ↔ logical = true ∧ responder = true := by
   simp [effective]
 
+/-- A Rich insertion offset needs an emitted primary stop with exact UTF-16
+units outside a CRLF pair. -/
+def admitStop (emitted primary exactUnits crlfInterior : Bool) : Bool :=
+  emitted && primary && exactUnits && !crlfInterior
+
+theorem admitStop_exact (emitted primary exactUnits crlfInterior : Bool) :
+    admitStop emitted primary exactUnits crlfInterior = true ↔
+      emitted = true ∧ primary = true ∧ exactUnits = true ∧ crlfInterior = false := by
+  cases emitted <;> cases primary <;> cases exactUnits <;> cases crlfInterior <;> simp [admitStop]
+
+/-- The vertical part of a row inside a viewport of height `view`. -/
+def visibleSpan (top height view : Int) : Option (Int × Int) :=
+  if max top 0 < min (top + height) view then some (max top 0, min (top + height) view)
+  else none
+
+theorem visibleSpan_inside (top height view lo hi : Int)
+    (h : visibleSpan top height view = some (lo, hi)) :
+    0 ≤ lo ∧ lo < hi ∧ hi ≤ view ∧ top ≤ lo ∧ hi ≤ top + height := by
+  unfold visibleSpan at h
+  split at h
+  · simp only [Option.some.injEq, Prod.mk.injEq] at h
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> omega
+  · cases h
+
 end Composer

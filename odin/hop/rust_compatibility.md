@@ -10,7 +10,7 @@ At `6937479572a8e8fa83aecd514469fa73a44d409d`, `crates/emaki-core/src/hop.rs` ex
 
 Add a trailing optional public label policy to `session_init` and `controller_init`. Forward it unchanged into the owned Session for every start, including Char after its query. Require explicit `.Rust` for historical behavior with `DEFAULT_KEYS` (`asdghklqwertyuiopzxcvbnmfj`). Keep `.Bounded` as the existing call default and independently selectable with the same alphabet. No automatic fallback by count or failure.
 
-This preserves an existing host dependency. The Mac host passes those keys explicitly. Its smoke sequence requires `a` to narrow then `a` to jump, and native callers repeat the first key for `s.depth` steps. Rust jumps immediately on `a`. Changing the host default requires a coordinated change outside this scope. Exercise Rust through the real editor Controller and Metal view here. Keep activation inputs intact and do not claim the Mac host has switched.
+The public defaults stay `.Bounded`. The Mac editor host and its replay driver now pass `.Rust` explicitly with `DEFAULT_KEYS`, as designed in [rust_policy.md](../mac/hop_docs/rust_policy.md). Its non-activating smoke sequence uses plain `j` then `a` after Command-J, and the native tests type the whole code of the nearest target. Activation keys are unchanged. The Mac Quint model covers narrowed Rust labels only through the directed 28-word run described in [narrowing.md](../mac/hop_docs/narrowing.md). Its random domain keeps 1 to 3 words.
 
 ## Checked contract for review
 

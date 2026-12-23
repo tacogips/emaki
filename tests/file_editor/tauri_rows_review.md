@@ -49,3 +49,25 @@ This file maps the three Rust rows at 6937479572a8e8fa83aecd514469fa73a44d409d t
 * No gate log exists for the new tests in this pass, so no row is ticked.
 * The design records that the focused gate has not run in the integrated suite.
 * The frontend discard guard and shortcuts live in main.ts and belong to other rows.
+
+## Native file window
+
+This section was added with `odin/file_window`. It records what the new sources are written to exercise and is not a result or a verdict. The [design](../../odin/file_window/design.md) defines the boundary. The only source of a pass is the log from `mise run --jobs 1 verify:file-window`.
+
+| Rust behavior | Window counterpart | Exercised by |
+| --- | --- | --- |
+| Startup and CLI file | `window_open` with the launch directory as root and the session's initial selection | acceptance journey, bad and outside-root arguments |
+| Pickers and confirmations | NSOpenPanel, NSSavePanel and NSAlert behind `Choices` | injected choices only, real panels are not exercised |
+| Named open | `application:openFile:` to `Cmd_Open_Named` with confirmation | refused and accepted delegate message |
+| Discard guard | New, Open, close button, Command W and quit share the session guard | refusals, consent, callback failure |
+| Frontend title and shortcuts | native window title and menu key equivalents | title text and item metadata, not physical keys |
+| `tauri_build` | Odin compile and AppKit link | debug and speed example builds |
+| Windows release subsystem | none on macOS | retired, Windows untested |
+
+## Window gaps
+
+* Visible launch, focus, physical shortcuts, real panel interaction and the system input method are unverified.
+* The window has no Undo menu. Control undo is disabled and engine undo is not routed.
+* The delegate's deallocation is observed. Deallocation of the NSWindow and NSTextView inside AppKit is not asserted.
+* There is no bundle, so Finder document association and dock drops are not available to a user. Only the delegate message is exercised.
+* One file window exists per process.

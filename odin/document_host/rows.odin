@@ -750,6 +750,45 @@ scroll_top :: proc(h: ^Host) -> (f32, bool) {
 	return dv.scroll_top(&h.s.view)
 }
 
+// total_height and viewport_height are the measured extent and the bound view
+// height. Like scroll_top they are plain reads with no scroll or invalidation.
+total_height :: proc(h: ^Host) -> (f32, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return 0, false
+	}
+	return dv.total_height(&h.s.view)
+}
+
+viewport_height :: proc(h: ^Host) -> (f32, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return 0, false
+	}
+	return dv.viewport_height(&h.s.view)
+}
+
+// pending_anchor, entry_at_line and entry_extent are value reads of the model's
+// logical scroll position. Entry reads are false for sources without entries.
+pending_anchor :: proc(h: ^Host) -> (dv.Anchor, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return {}, false
+	}
+	return dv.pending_anchor(&h.s.view)
+}
+
+entry_at_line :: proc(h: ^Host, line: uint) -> (id: u64, rel: uint, ok: bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return
+	}
+	return dv.entry_at_line(&h.s.view, line)
+}
+
+entry_extent :: proc(h: ^Host, id: u64) -> (first, count: uint, ok: bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return
+	}
+	return dv.entry_extent(&h.s.view, id)
+}
+
 // An explicit relative scroll must reach the model even when it clamps to the
 // current position, so that a pending anchor correction is cancelled.
 scroll_by :: proc(h: ^Host, delta: f32) -> Error {

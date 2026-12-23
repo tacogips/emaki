@@ -1,0 +1,21 @@
+{
+  "vars": ["g", "gop", "glex", "gcls", "gind", "gnum"],
+  "states": [
+    {
+      "g": {"ctx": 0, "cursor": 0, "depth": 0, "base": 0, "kind": 0, "ord": 0, "blank": false, "tok": 0, "dead": false},
+      "gop": "init", "glex": "", "gcls": 0, "gind": false, "gnum": 0
+    },
+    {
+      "g": {"ctx": 0, "cursor": 0, "depth": 0, "base": 63, "kind": 0, "ord": 0, "blank": false, "tok": 0, "dead": false},
+      "gop": "base", "glex": "", "gcls": 0, "gind": false, "gnum": 63
+    },
+    {
+      "g": {"ctx": 3, "cursor": 2, "depth": 1, "base": 63, "kind": 0, "ord": 0, "blank": false, "tok": 4, "dead": false},
+      "gop": "scan", "glex": "/*", "gcls": 0, "gind": false, "gnum": 0
+    },
+    {
+      "g": {"ctx": 3, "cursor": 2, "depth": 1, "base": 63, "kind": 0, "ord": 0, "blank": false, "tok": 0, "dead": true},
+      "gop": "scan", "glex": "/*", "gcls": 0, "gind": false, "gnum": 0
+    }
+  ]
+}

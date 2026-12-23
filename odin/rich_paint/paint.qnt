@@ -57,6 +57,32 @@ module paint {
   var r_panel: int
   var led: Led
   var pre: Led
+  // Painter font lookup (weight-identity.md). Resident faces in font id order.
+  var a_face: int
+  var r_face: int
+  var fonts: List[int]
+  var pre_fonts: List[int]
+
+  // Faces 0, 1, 2 share a name and size at three coordinates, 3 has no axis, 4 has
+  // another name and 5 carries an invalid coordinate. MAXF forces the capacity error.
+  pure val MAXF: int = 3
+  pure val BAD_FACE: int = 5
+  pure val FACE_OPS: List[str] = List("face", "face", "face", "face", "face", "forget")
+
+  type Lookup_Step = { list: List[int], err: str, id: int }
+
+  pure def find_face(fs: List[int], f: int): int =
+    range(0, fs.length()).foldl(-1, (at, k) => if (at == -1 and fs.nth(k) == f) k else at)
+
+  pure def tx_face(fs: List[int], o: str, f: int): Lookup_Step =
+    if (o == "forget") { list: List(), err: "none", id: 0 }
+    else if (f == BAD_FACE) { list: fs, err: "bad_face", id: 0 }
+    else {
+      val at = find_face(fs, f)
+      if (at >= 0) { list: fs, err: "none", id: at }
+      else if (length(fs) >= MAXF) { list: fs, err: "limit", id: 0 }
+      else { list: fs.append(f), err: "none", id: length(fs) }
+    }
 
   pure def live(f: Frame): bool = or {
     f.phase == "open", f.phase == "poisoned", f.phase == "submitted"
@@ -249,6 +275,10 @@ module paint {
     r_panel' = 0,
     led' = L0,
     pre' = L0,
+    a_face' = 0,
+    r_face' = 0,
+    fonts' = List(),
+    pre_fonts' = List(),
   }
 
   action act(o: str, fi: int, sel: str, pn: int, pages: List[int], injectFailure: bool, pg: int): bool = {
@@ -266,10 +296,36 @@ module paint {
       r_panel' = st.r.panel,
       led' = st.s,
       pre' = led,
+      a_face' = 0,
+      r_face' = 0,
+      fonts' = fonts,
+      pre_fonts' = fonts,
     }
   }
 
-  action step = {
+  action face_act(o: str, f: int): bool = {
+    val st = tx_face(fonts, o, f)
+    all {
+      op' = o,
+      a_frame' = 0,
+      a_sel' = "live",
+      a_panel' = 0,
+      a_pages' = List(),
+      a_fail' = false,
+      a_page' = 0,
+      r_err' = st.err,
+      r_slot' = 0,
+      r_panel' = 0,
+      led' = led,
+      pre' = led,
+      a_face' = f,
+      r_face' = st.id,
+      fonts' = st.list,
+      pre_fonts' = fonts,
+    }
+  }
+
+  action ledger_step = {
     nondet o = OPS.oneOf()
     nondet fi = Set(0, 1).oneOf()
     nondet si = 0.to(length(SELS) - 1).oneOf()
@@ -278,6 +334,17 @@ module paint {
     nondet fl = 0.to(length(FAILS) - 1).oneOf()
     nondet pg = Set(0, 1, 2, 3).oneOf()
     act(o, fi, SELS.nth(si), pn, PAGE_SETS.nth(pi), FAILS.nth(fl), pg)
+  }
+
+  action face_step = {
+    nondet k = 0.to(length(FACE_OPS) - 1).oneOf()
+    nondet f = 0.to(BAD_FACE).oneOf()
+    face_act(FACE_OPS.nth(k), f)
+  }
+
+  action step = any {
+    ledger_step,
+    face_step,
   }
 
   // ----- independent invariants -----
@@ -383,7 +450,23 @@ module paint {
     (op == "destroy" and r_err == "none" and pre.alive) implies pre.frames.foldl(true, (b, f) => b and not(live(f))),
   }
 
+  // Resident faces never repeat, keep their ids until the painter forgets them and
+  // change only by a lookup. A successful lookup returns the id of the asked face.
+  val inv_faces: bool = and {
+    distinct(fonts),
+    length(fonts) <= MAXF,
+    fonts.foldl(true, (b, f) => b and f != BAD_FACE),
+    (r_err != "none") implies fonts == pre_fonts,
+    (op == "face" and r_err == "none") implies fonts.nth(r_face) == a_face,
+    (op != "init" and op != "forget") implies and {
+      length(fonts) >= length(pre_fonts),
+      fonts.slice(0, length(pre_fonts)) == pre_fonts,
+    },
+    (op != "face" and op != "forget") implies fonts == pre_fonts,
+  }
+
   val safe: bool = and {
+    inv_faces,
     inv_frames,
     inv_pins,
     inv_counts,
@@ -492,6 +575,34 @@ module paint {
     .then(act("complete", 0, "live", 0, List(), false, 0))
     .then(act("write", 0, "live", 0, List(), false, 0))
     .expect(r_err == "none" and led.writes == List(2, 1, 0))
+
+  // Colliding faces keep separate ids, A/B/A restores A, invalid and over capacity
+  // requests change nothing, and a new painter assigns ids in its own order.
+  run face_run = init
+    .then(face_act("face", 0))
+    .expect(r_err == "none" and r_face == 0)
+    .then(face_act("face", 1))
+    .expect(r_err == "none" and r_face == 1)
+    .then(face_act("face", 0))
+    .expect(r_face == 0 and fonts == List(0, 1))
+    .then(face_act("face", 5))
+    .expect(r_err == "bad_face" and fonts == List(0, 1))
+    .then(face_act("face", 3))
+    .expect(r_err == "none" and r_face == 2)
+    .then(face_act("face", 2))
+    .expect(r_err == "limit" and fonts == List(0, 1, 3))
+    .then(face_act("face", 4))
+    .expect(r_err == "limit")
+    .then(face_act("face", 1))
+    .expect(r_err == "none" and r_face == 1)
+    .then(face_act("forget", 0))
+    .expect(fonts == List())
+    .then(face_act("face", 1))
+    .expect(r_face == 0)
+    .then(face_act("face", 0))
+    .expect(r_face == 1)
+    .then(face_act("face", 1))
+    .expect(r_face == 0 and fonts == List(1, 0))
 
   // A failed encode poisons the frame; only abort works; the generation ceiling kills slots.
   run poison_run = init

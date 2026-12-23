@@ -21,6 +21,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import rp ".."
+import rl "../../rich_layout"
 import q "../../../vendor/raven/quint-odin"
 
 FRAMES :: 2
@@ -29,6 +30,37 @@ PAGES :: 3
 CAP :: 2
 CEIL :: 3
 OWNER :: 77
+MAXF :: 3
+
+// The face table of paint.qnt: name, wght coordinate and whether an axis exists.
+Model_Face :: struct {
+	name:  string,
+	value: f64,
+	axis:  bool,
+}
+
+MODEL_FACES := [6]Model_Face {
+	{"Face-A", 400, true},
+	{"Face-A", 500, true},
+	{"Face-A", 600, true},
+	{"Face-A", 0, false},
+	{"Face-B", 400, true},
+	{"Face-A", 0h7ff8_0000_0000_0000, true}, // NaN, inadmissible
+}
+
+Exp_Faces :: struct {
+	ids:   [MAXF]int,
+	count: int,
+}
+
+model_detail :: proc(face: Model_Face) -> (d: rl.Face_Detail) {
+	if face.axis {
+		d.identity.axis_count = 1
+		d.identity.axes[0] = rl.Face_Axis{0x77676874, face.value}
+	}
+	d.origin = rl.Face_Origin{system = true, base_size = 16, size = 16, weight = 400}
+	return d
+}
 
 Exp_Panel :: struct {
 	phase: string,
@@ -64,6 +96,7 @@ Action :: struct {
 	count: int,
 	fail:  bool,
 	page:  int,
+	face:  int,
 }
 
 Expected :: struct {
@@ -73,9 +106,15 @@ Expected :: struct {
 	panel: int,
 	led:   Exp_Led,
 	pre:   Exp_Led,
+	face_id:          int,
+	fonts, pre_fonts: Exp_Faces,
 }
 
 State :: struct {
+	fonts:     [MAXF]rp.Font_Rec,
+	n_fonts:   int,
+	pre_fonts: Exp_Faces,
+	face_id:   int,
 	l:     rp.Ledger,
 	writes: [PAGES]int, // admitted CPU texel writes per page (the painter's atlas_write gate)
 	pre:   Exp_Led,
@@ -88,6 +127,7 @@ State :: struct {
 
 VARS := []string {
 	"op", "a_frame", "a_sel", "a_panel", "a_pages", "a_fail", "a_page", "r_err", "r_slot", "r_panel", "led", "pre",
+	"a_face", "r_face", "fonts", "pre_fonts",
 }
 
 LED_FIELDS := []string{"frames", "pins", "resident", "epochs", "writes", "submitted", "retired", "aborted", "alive"}
@@ -201,6 +241,7 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Dec
 	r.count = decode_ints(q.field_value(row, "a_pages"), r.pages[:]) or_return
 	r.fail = q.expect_bool(q.field_value(row, "a_fail")) or_return
 	r.page = q.expect_int(q.field_value(row, "a_page"), int) or_return
+	r.face = q.expect_int(q.field_value(row, "a_face"), int) or_return
 	return r, nil
 }
 
@@ -212,7 +253,55 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.panel = q.expect_int(q.field_value(row, "r_panel"), int) or_return
 	r.led = decode_led(q.field_value(row, "led")) or_return
 	r.pre = decode_led(q.field_value(row, "pre")) or_return
+	r.face_id = q.expect_int(q.field_value(row, "r_face"), int) or_return
+	r.fonts.count = decode_ints(q.field_value(row, "fonts"), r.fonts.ids[:]) or_return
+	r.pre_fonts.count = decode_ints(q.field_value(row, "pre_fonts"), r.pre_fonts.ids[:]) or_return
 	return r, nil
+}
+
+// Resident production records named back to model faces by name and identity.
+resident_faces :: proc(s: ^State) -> (out: Exp_Faces) {
+	out.count = s.n_fonts
+	for rec, i in s.fonts[:s.n_fonts] {
+		out.ids[i] = -1
+		for face, id in MODEL_FACES {
+			if rec.name == face.name && rec.identity == model_detail(face).identity {
+				out.ids[i] = id
+			}
+		}
+	}
+	return out
+}
+
+// Drives the production lookup decision; a created record holds no native font.
+apply_face :: proc(s: ^State, a: Action) -> bool {
+	s.err = "none"
+	if a.op == "forget" {
+		s.n_fonts = 0
+		return true
+	}
+	if a.face < 0 || a.face >= len(MODEL_FACES) {
+		return false
+	}
+	face := MODEL_FACES[a.face]
+	detail := model_detail(face)
+	id, admission := rp.font_admit(s.fonts[:s.n_fonts], MAXF, face.name, 16, &detail)
+	switch admission {
+	case .Hit:
+		s.face_id = id
+	case .Create:
+		if id != s.n_fonts || id >= MAXF {
+			return false
+		}
+		s.fonts[id] = rp.Font_Rec{name = face.name, size = 16, enriched = true, identity = detail.identity}
+		s.n_fonts += 1
+		s.face_id = id
+	case .Bad_Face:
+		s.err = "bad_face"
+	case .Limit:
+		s.err = "limit"
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +391,11 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	l := &s.l
 	s.pre = snapshot(l, s.writes)
 	s.op = a.op
-	s.slot, s.panel = 0, 0
+	s.slot, s.panel, s.face_id = 0, 0, 0
+	s.pre_fonts = resident_faces(s)
+	if a.op == "face" || a.op == "forget" {
+		return apply_face(s, a)
+	}
 	err: rp.Error
 	h := handle_of(l, a.frame, a.sel)
 	switch a.op {
@@ -420,6 +513,11 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "r_panel", e.panel, s.panel) && ok
 	ok = check_led(diffs, "led", e.led, snapshot(&s.l, s.writes)) && ok
 	ok = check_led(diffs, "pre", e.pre, s.pre) && ok
+	ok = q.check_field(diffs, "r_face", e.face_id, s.face_id) && ok
+	want_fonts, got_fonts := e.fonts, resident_faces(s)
+	ok = q.check_list(diffs, "fonts", want_fonts.ids[:want_fonts.count], got_fonts.ids[:got_fonts.count]) && ok
+	want_before, got_before := e.pre_fonts, s.pre_fonts
+	ok = q.check_list(diffs, "pre_fonts", want_before.ids[:want_before.count], got_before.ids[:got_before.count]) && ok
 	if !rp.ledger_safe(&s.l) {
 		append(diffs, q.Field_Diff{"ledger_safe", "true", "false"})
 		ok = false

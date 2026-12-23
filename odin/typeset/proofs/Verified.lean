@@ -17,7 +17,12 @@
   * `admitPage`     - `admit_page`;
   * `foldCap`       - the repeated `fits` fold that the budget allocator, the emission buffer and
                       the node counter perform for each charge;
-  * `consume`, `depthRun` - the abstract contracts of the parser cursor and the nesting counter.
+  * `consume`, `depthRun` - the abstract contracts of the parser cursor and the nesting counter;
+  * `itemOrdinal`, `usableWidth`, `wrapLines` - `item_ordinal`, `usable_width`, `wrap_lines`.
+
+  `itemOrdinal_range` keeps every admitted ordinal in 1..4096. `usableWidth_pos` and
+  `wrapLines_sufficient` give a positive text width beside a gutter and enough charged lines for the
+  estimated width. The glyph advance and gutter sizes are assumptions of the estimate.
 
   Proved (no `sorry`, no axiom, no admit):
 
@@ -320,6 +325,73 @@ theorem useFixedHeight_boundary :
     useFixedHeight 3000 60 = false ∧ useFixedHeight 3001 0 = true ∧ useFixedHeight 0 61 = true ∧
       useFixedHeight 0 0 = false := by
   decide
+
+def maxOrdinal : Nat := 4096
+
+/-- `item_ordinal`: an automatic item follows `prev`, an explicit one carries its own number. -/
+def itemOrdinal : Bool → Nat → Nat → Option Nat
+  | true, prev, _ => if prev < maxOrdinal then some (prev + 1) else none
+  | false, _, number => if 1 ≤ number ∧ number ≤ maxOrdinal then some number else none
+
+theorem itemOrdinal_range (auto : Bool) (prev number r : Nat) (h : itemOrdinal auto prev number = some r) :
+    1 ≤ r ∧ r ≤ maxOrdinal := by
+  cases auto
+  · simp only [itemOrdinal] at h
+    by_cases hc : 1 ≤ number ∧ number ≤ maxOrdinal
+    · rw [ite_t hc] at h
+      injection h with h
+      omega
+    · rw [ite_f hc] at h
+      simp at h
+  · simp only [itemOrdinal] at h
+    by_cases hc : prev < maxOrdinal
+    · rw [ite_t hc] at h
+      injection h with h
+      omega
+    · rw [ite_f hc] at h
+      simp at h
+
+/-- `usable_width`: the text width of an item beside its reserved gutter. -/
+def usableWidth (content gutter : Nat) : Option Nat :=
+  if gutter < content then some (content - gutter) else none
+
+theorem usableWidth_pos (content gutter u : Nat) (h : usableWidth content gutter = some u) :
+    0 < u ∧ u + gutter = content := by
+  unfold usableWidth at h
+  by_cases hc : gutter < content
+  · rw [ite_t hc] at h
+    injection h with h
+    omega
+  · rw [ite_f hc] at h
+    simp at h
+
+/-- `wrap_lines`: lines charged for an unwrapped width. -/
+def wrapLines (width avail : Nat) : Option Nat :=
+  if avail = 0 then none else if width = 0 then some 1 else some ((width - 1) / avail + 1)
+
+theorem wrapLines_sufficient (width avail lines : Nat) (h : wrapLines width avail = some lines) :
+    1 ≤ lines ∧ width ≤ lines * avail := by
+  unfold wrapLines at h
+  by_cases ha : avail = 0
+  · rw [ite_t ha] at h
+    simp at h
+  · rw [ite_f ha] at h
+    by_cases hw : width = 0
+    · rw [ite_t hw] at h
+      injection h with h
+      subst h
+      subst hw
+      exact ⟨Nat.le_refl 1, Nat.zero_le _⟩
+    · rw [ite_f hw] at h
+      injection h with h
+      subst h
+      have hd := Nat.div_add_mod (width - 1) avail
+      have hm := Nat.mod_lt (width - 1) (Nat.pos_of_ne_zero ha)
+      generalize (width - 1) % avail = r at hd hm
+      generalize (width - 1) / avail = q at hd ⊢
+      rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm q avail]
+      generalize avail * q = p at hd ⊢
+      exact ⟨Nat.le_add_left 1 q, by omega⟩
 
 /-- Abstract parser cursor. Every step consumes at least one byte and stays inside the input. -/
 def consume (len : Nat) : Nat → List Nat → Option Nat

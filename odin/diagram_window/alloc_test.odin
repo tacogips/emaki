@@ -351,3 +351,56 @@ save_paths_leave_no_allocation_behind :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+// The action menu belongs to h.allocator: nothing may come from context.allocator, every
+// injected failure (string clones and dynamic array growth) leaves no leak and a zeroed menu.
+@(test)
+action_menu_uses_host_allocator_and_cleans_up_every_failure :: proc(t: ^testing.T) {
+	base := context.allocator
+	ctx_track: mem.Tracking_Allocator
+	// Tracker bookkeeping stays on base, so neither tracker records the other's internals.
+	mem.tracking_allocator_init(&ctx_track, base, base)
+	defer mem.tracking_allocator_destroy(&ctx_track)
+	context.allocator = mem.tracking_allocator(&ctx_track)
+	menu_track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&menu_track, base, base)
+	defer mem.tracking_allocator_destroy(&menu_track)
+	for read_only in ([?]bool{false, true}) {
+		h, ok := host_make_open(SMOKE_FIXTURE, read_only)
+		if !testing.expect(t, ok, "open") {
+			return
+		}
+		saved := h.allocator
+		failed_runs, built := 0, false
+		for n in 0 ..< 400 {
+			fa := Fail_Nth {
+				inner     = mem.tracking_allocator(&menu_track),
+				countdown = n,
+			}
+			h.allocator = mem.Allocator{procedure = fail_nth_proc, data = &fa}
+			before := ctx_track.total_allocation_count
+			id, mok := host_action_menu(h)
+			testing.expectf(t, ctx_track.total_allocation_count == before, "n=%d: the menu allocated on context.allocator", n)
+			if mok {
+				built = true
+				testing.expect_value(t, fa.failures, 0)
+				testing.expect(t, id != 0 && len(h.menu.entries) > 0)
+				action_menu_release(h)
+			} else {
+				failed_runs += 1
+				testing.expectf(t, fa.failures > 0, "n=%d: failed without an allocation failing", n)
+			}
+			testing.expectf(t, len(menu_track.allocation_map) == 0, "n=%d: %d leaked menu allocations", n, len(menu_track.allocation_map))
+			testing.expectf(t, h.menu.id == 0 && h.menu.session_epoch == 0 && h.menu.catalog_epoch == 0 && len(h.menu.entries) == 0 && cap(h.menu.entries) == 0, "n=%d: menu not zeroed", n)
+			if built {
+				break
+			}
+		}
+		h.allocator = saved
+		testing.expect(t, built, "the sweep reached a countdown large enough to build the menu")
+		testing.expectf(t, failed_runs > 5, "only %d injected failures", failed_runs)
+		host_free(h)
+	}
+	testing.expect_value(t, len(ctx_track.allocation_map), 0)
+	testing.expect_value(t, len(menu_track.bad_free_array), 0)
+}

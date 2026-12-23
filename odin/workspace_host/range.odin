@@ -15,29 +15,28 @@ Page_Press :: struct {
 	direction: int,
 }
 
-// The read-only host owns these keys. A transient hide drops textures,
-// never the selection. A new host starts from the first page.
-document_ranges :: proc(b: ^Pane_Box) -> bool {
-	elements,ok := dh.rich_elements(&b.doc_host)
-	if !ok {return true}
+// The read-only host owns these keys, which borrow its rich store. A transient
+// hide drops textures, never the selection. A new pane starts from the first page.
+document_pages :: proc(b: ^Pane_Box, h: ^dh.Host) -> (pages: [dynamic]pb.Media_Page, ok: bool) {
+	elements,found := dh.rich_elements(h)
+	if !found {return {},true}
 	count := 0
 	for el in elements {
 		if custom,yes := el.media.(rich.Custom); yes && custom.kind == eh.PDF_BOOK_KIND {count += 1}
 	}
-	if count == 0 {return true}
-	pages,err := make([dynamic]pb.Media_Page,0,count,b.allocator)
-	if err != nil {return false}
+	if count == 0 {return {},true}
+	list,err := make([dynamic]pb.Media_Page,0,count,b.allocator)
+	if err != nil {return {},false}
 	for el in elements {
 		custom,yes := el.media.(rich.Custom)
 		if !yes || custom.kind != eh.PDF_BOOK_KIND {continue}
 		key := eh.Key{id=el.id,kind=custom.kind,payload=custom.payload}
 		span,status := eh.pdf_range(b.ws.cfg.embeds,key,b.allocator)
-		if status == .Out_Of_Memory {delete(pages);return false}
+		if status == .Out_Of_Memory {delete(list);return {},false}
 		if status != .None || span.end-span.start < 2 {continue}
-		append(&pages,pb.Media_Page{key=key,first=span.start,count=span.end-span.start})
+		append(&list,pb.Media_Page{key=key,first=span.start,count=span.end-span.start})
 	}
-	b.doc_pages = pages
-	return true
+	return list,true
 }
 
 range_bar :: proc(b: ^Pane_Box, id: u64) -> (dec.Rect,bool) {

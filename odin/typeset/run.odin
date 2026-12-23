@@ -104,10 +104,12 @@ Translated :: struct {
 
 parse_body :: proc(e: ^Emitter, syntax: m.Syntax, body: string) -> bool {
 	switch syntax {
-	case .Typst, .Typst_Fragment:
-		return parse_typst(e, body, false)
+	case .Typst:
+		return parse_typst(e, body, .Document)
+	case .Typst_Fragment:
+		return parse_typst(e, body, .Fragment)
 	case .Typst_Math:
-		return parse_typst(e, body, true)
+		return parse_typst(e, body, .Math)
 	case .Latex:
 		return parse_latex(e, body)
 	case .Latex_Math:

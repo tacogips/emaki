@@ -9,6 +9,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import mp "../media_playback"
@@ -34,6 +35,18 @@ link_file :: proc(target, path: string) -> bool {
 	a, a_ok := cpath(&from, target)
 	b, b_ok := cpath(&to, path)
 	return a_ok && b_ok && c_symlink(a, b) == 0
+}
+
+make_fifo :: proc(path: string) -> bool {
+	buf: [PATH_BUF]u8
+	c, ok := cpath(&buf, path)
+	return ok && posix.mkfifo(c, {.IRUSR, .IWUSR, .IXUSR}) == .OK
+}
+
+set_mode :: proc(path: string, mode: posix.mode_t) -> bool {
+	buf: [PATH_BUF]u8
+	c, ok := cpath(&buf, path)
+	return ok && posix.chmod(c, mode) == .OK
 }
 
 env :: proc(t: ^testing.T, name: string) -> string {

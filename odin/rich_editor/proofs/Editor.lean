@@ -657,3 +657,108 @@ theorem capture_commits_once (capture document : Nat) (h : capture ≠ 0) :
     simp [release, h]
   exact ⟨first, by rw [first]; exact revoked_capture_cannot_publish _ _ _⟩
 end Emaki.Blocks
+
+namespace Emaki.CanvasAuthority
+-- The stamped press of canvas.odin. `eligible` stands for the drawing producing a change.
+-- Issuance is assumed checked and fresh. Pixels and native ordering are outside this model.
+structure Stamp where
+  attachment : Nat
+  document : Nat
+  layout : Nat
+  element : Nat
+  canvas : Nat
+  press : Nat
+  token : Nat
+  deriving DecidableEq
+
+structure Owner where
+  attachment : Nat
+  document : Nat
+  layout : Nat
+
+structure State where
+  owner : Owner
+  held : Option Stamp
+  published : Nat
+
+def current (o : Owner) (s : Stamp) : Bool :=
+  s.attachment == o.attachment && s.document == o.document && s.layout == o.layout
+
+def release (s : State) (incoming : Stamp) (eligible : Bool) : State × Bool :=
+  if s.held = some incoming then
+    if current s.owner incoming = true ∧ eligible = true then
+      ({ s with held := none, published := s.published + 1 }, true)
+    else ({ s with held := none }, false)
+  else (s, false)
+
+theorem publishes_only_matching (s : State) (i : Stamp) (e : Bool)
+    (h : (release s i e).2 = true) :
+    s.held = some i ∧ current s.owner i = true ∧ e = true := by
+  unfold release at h
+  split at h
+  · rename_i hm
+    split at h
+    · rename_i hc
+      exact ⟨hm, hc.1, hc.2⟩
+    · cases h
+  · cases h
+
+theorem mismatch_keeps_successor (s : State) (i : Stamp) (e : Bool) (h : s.held ≠ some i) :
+    release s i e = (s, false) := by
+  unfold release
+  split
+  · contradiction
+  · rfl
+
+theorem match_consumes (s : State) (i : Stamp) (e : Bool) (h : s.held = some i) :
+    (release s i e).1.held = none := by
+  unfold release
+  split
+  · split <;> rfl
+  · contradiction
+
+theorem publishes_at_most_once (s : State) (i j : Stamp) (e f : Bool)
+    (h : (release s i e).2 = true) : (release (release s i e).1 j f).2 = false := by
+  have gone := match_consumes s i e (publishes_only_matching s i e h).1
+  have miss : (release s i e).1.held ≠ some j := by
+    rw [gone]
+    intro x
+    cases x
+  rw [mismatch_keeps_successor _ j f miss]
+
+-- Equal canvas, element and token values do not revive an older generation.
+theorem older_generation_excluded (s : State) (i : Stamp) (e : Bool)
+    (h : i.attachment < s.owner.attachment ∨ i.document < s.owner.document ∨
+      i.layout < s.owner.layout) : (release s i e).2 = false := by
+  cases hr : (release s i e).2
+  · rfl
+  · have c := (publishes_only_matching s i e hr).2.1
+    simp only [current, Bool.and_eq_true, beq_iff_eq] at c
+    omega
+
+def issue (last ceiling : Nat) : Option Nat :=
+  if last < ceiling then some (last + 1) else none
+
+theorem issued_is_fresh (last ceiling k : Nat) (h : issue last ceiling = some k) :
+    last < k ∧ k ≤ ceiling := by
+  unfold issue at h
+  split at h
+  · cases h
+    omega
+  · cases h
+
+theorem exhausted_issues_nothing (ceiling : Nat) : issue ceiling ceiling = none := by
+  unfold issue
+  split
+  · omega
+  · rfl
+
+theorem earlier_press_cannot_consume (s : State) (old held : Stamp) (e : Bool)
+    (live : s.held = some held) (older : old.press < held.press) :
+    release s old e = (s, false) := by
+  apply mismatch_keeps_successor
+  intro h
+  have same : held = old := Option.some.inj (live.symm.trans h)
+  rw [same] at older
+  omega
+end Emaki.CanvasAuthority

@@ -8,7 +8,8 @@ import "core:math"
 import "../editor"
 import "../heightmap"
 
-@(private)
+// Anchor is the value form of one scroll correction. It names a logical line, a
+// point offset below that line's start and, for entry sources, the owning entry.
 Anchor :: struct {
 	bottom:    bool,
 	line:      uint,
@@ -55,16 +56,101 @@ restore_anchor :: proc(g: ^Gen, a: Anchor) {
 			first, count, has = en.first_line, en.line_count, true
 		}
 	}
-	line, kind := decide_anchor_line(false, has, first, count, a.rel, a.line, doc_lines)
-	switch kind {
-	case .No_Lines, .Bottom:
+	line, ok := anchor_line(has, first, count, a.rel, a.line, doc_lines)
+	if !ok {
 		editor.engine_scroll_to(&g.engine, 0)
 		return
-	case .Overflow:
-		line = min(a.line, doc_lines - 1)
-	case .Entry, .Absolute:
 	}
 	editor.engine_scroll_to(&g.engine, heightmap.line_start(hm, line) + a.offset)
+}
+
+// anchor_line is the one rule that places a saved correction on a document of
+// doc_lines lines. found says whether the saved entry exists there. It is false
+// only when there is no line to place on.
+anchor_line :: proc(found: bool, first, count, rel, abs_line, doc_lines: uint) -> (line: uint, ok: bool) {
+	chosen, kind := decide_anchor_line(false, found, first, count, rel, abs_line, doc_lines)
+	switch kind {
+	case .No_Lines, .Bottom:
+		return 0, false
+	case .Overflow:
+		return min(abs_line, doc_lines - 1), true
+	case .Entry, .Absolute:
+	}
+	return chosen, true
+}
+
+// pending_anchor reports the correction still waiting for a stable measure.
+pending_anchor :: proc(v: ^View) -> (Anchor, bool) {
+	s, e := bound(v)
+	if e != .None {
+		return {}, false
+	}
+	a, pending := s.anchor.?
+	return a, pending
+}
+
+// entry_at_line names the entry that owns a line. Only entry sources have one.
+entry_at_line :: proc(v: ^View, line: uint) -> (id: u64, rel: uint, ok: bool) {
+	s, e := bound(v)
+	if e != .None {
+		return
+	}
+	ord := entry_of_line(s.gen, line) or_return
+	en := s.gen.entries[int(ord)]
+	return en.id, line - en.first_line, true
+}
+
+// entry_extent reports where an entry's lines are. It is false for unknown ids.
+entry_extent :: proc(v: ^View, id: u64) -> (first, count: uint, ok: bool) {
+	s, e := bound(v)
+	if e != .None {
+		return
+	}
+	ord := entry_ordinal(s.gen, id) or_return
+	en := s.gen.entries[int(ord)]
+	return en.first_line, en.line_count, true
+}
+
+// entry_position names a joined-text byte as an entry and a byte offset in its
+// content. An entry owns both its boundary positions, so the separator LF lies
+// between two adjacent ones. Only entry sources have entries.
+entry_position :: proc(v: ^View, at: uint) -> (id: u64, offset: uint, ok: bool) {
+	s, e := bound(v)
+	if e != .None {
+		return
+	}
+	lo, hi := 0, len(s.gen.entries)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if s.gen.entries[mid].start <= at {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo == 0 {
+		return
+	}
+	en := s.gen.entries[lo - 1]
+	if at > en.end {
+		return
+	}
+	return en.id, at - en.start, true
+}
+
+// entry_byte is the inverse of entry_position. It refuses an unknown id, a
+// shortened entry and an offset inside a scalar.
+entry_byte :: proc(v: ^View, id: u64, offset: uint) -> (at: uint, ok: bool) {
+	s, e := bound(v)
+	if e != .None {
+		return
+	}
+	en, found := entry(v, id)
+	at = resolve_offset(found, en.start, en.end, offset) or_return
+	if !is_boundary(editor.engine_text(&s.gen.engine), at) {
+		return 0, false
+	}
+	return at, true
 }
 
 @(private)

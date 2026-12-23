@@ -1,8 +1,8 @@
 package font_catalog
 
 // Straight RGBA validation and a pure HSLA projection for the GPUI boundary
-// (color.rs to_hsla). The HSLA formula is a proposed mathematical fixture. Bit
-// equivalence with GPUI's Into<Hsla> is not verified here.
+// (color.rs to_hsla). See color-contract.md for the numerical contract. Bit
+// equivalence with GPUI's Into<Hsla> is not claimed.
 
 // Rgba is straight (not premultiplied) and normalized to [0, 1].
 Rgba :: [4]f32
@@ -35,7 +35,15 @@ to_hsla :: proc "contextless" (color: Rgba) -> (out: Hsla, status: Status) {
 	if delta == 0 {
 		return Hsla{0, 0, f32(lightness), color[3]}, .Ok
 	}
-	denominator := 1 - abs(2 * lightness - 1)
+	// Piecewise denominator of S = delta / D. Neither branch cancels a tiny
+	// channel against one, so D >= delta > 0 for every chromatic input.
+	denominator: f64
+	if top + bottom <= 1 {
+		denominator = top + bottom
+	} else {
+		denominator = (1 - top) + (1 - bottom)
+		lightness = 1 - denominator / 2
+	}
 	saturation := delta / denominator
 	sector: f64
 	switch {
@@ -50,8 +58,11 @@ to_hsla :: proc "contextless" (color: Rgba) -> (out: Hsla, status: Status) {
 	if hue < 0 {
 		hue += 1
 	}
-	if hue >= 1 {
-		hue -= 1
+	// Narrow first because a hue just below one can round to one in f32.
+	h := f32(hue)
+	if h >= 1 || h < 0 {
+		h = 0
 	}
-	return Hsla{f32(hue), f32(saturation), f32(lightness), color[3]}, .Ok
+	s := clamp(f32(saturation), 0, 1)
+	return Hsla{h, s, f32(lightness), color[3]}, .Ok
 }

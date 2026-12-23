@@ -57,12 +57,8 @@ Canvas_Block :: struct {
 	doc:     d.Canvas_Doc,
 	control: di.Controller,
 	changed: u64, // order of the first change, zero while clean
-}
-
-@(private)
-Canvas_Gesture :: struct {
-	canvas:                     ^Canvas_Block, // nil while idle
-	element, document, capture: u64,
+	saved:   d.Canvas_Camera, // camera at the latest change, the only one exported
+	pan:     bool, // primary drag pans instead of using the tool
 }
 
 @(private)
@@ -99,6 +95,7 @@ Blocks :: struct {
 	allocator: runtime.Allocator,
 	config:    Block_Config,
 	document:  u64,
+	attachment: u64, // panel-unique incarnation
 	host:      eh.Host,
 	reported:  bool,
 	error:     Error, // last failed synchronization
@@ -131,10 +128,11 @@ attach_blocks :: proc(p: ^Panel, b: ^Blocks, config: Block_Config) -> Error {
 	if p == nil || !p.ready {return .Closed}
 	if b == nil || b.self != nil || p.source_mode || p.reading {return .Invalid}
 	if p.busy != 0 || p.blocks != nil {return .Busy}
-	if !generation_ok(p) {return .Overflow}
+	if !generation_ok(p) || p.block_attachments == max(u64) {return .Overflow}
 	p.busy += 1
 	defer p.busy -= 1
-	b^ = {self = b, panel = p, allocator = p.allocator, config = config, document = 1}
+	p.block_attachments += 1
+	b^ = {self = b, panel = p, allocator = p.allocator, config = config, document = 1, attachment = p.block_attachments}
 	b.canvases.allocator = p.allocator
 	b.sources.allocator = p.allocator
 	b.slots.allocator = p.allocator
@@ -286,15 +284,6 @@ blocks_reload :: proc(p: ^Panel) {
 	b.reported = false
 }
 
-// Revoke the active gesture. Returns whether there was one.
-@(private)
-blocks_cancel :: proc(p: ^Panel) -> bool {
-	if p.blocks == nil || p.blocks.gesture.canvas == nil {return false}
-	_ = di.dispatch(&p.blocks.gesture.canvas.control, di.Cancel{})
-	p.blocks.gesture = {}
-	return true
-}
-
 @(private)
 canvas_block :: proc(b: ^Blocks, id: u64) -> ^Canvas_Block {
 	for c in b.canvases {
@@ -320,6 +309,7 @@ add_canvas :: proc(p: ^Panel, anchor: rich.Canvas) -> Error {
 	}
 	if !found {derr = d.canvas_init(&c.doc, c.id, anchor.title, b.allocator)}
 	if derr == .None {derr = di.init(&c.control, &c.doc, true, b.allocator)}
+	c.saved = c.doc.camera
 	if derr != .None {
 		d.canvas_destroy(&c.doc)
 		free(c, b.allocator)
@@ -436,70 +426,6 @@ block_request :: proc(view: rl.View, vp: Viewport, raw, published: rl.Media) -> 
 	return
 }
 
-// The topmost visible canvas slot under the point consumes the press.
-@(private)
-blocks_press :: proc(p: ^Panel, x, y: f64) -> (handled, changed: bool) {
-	b := p.blocks
-	view := rl.view(&p.plan)
-	#reverse for raw in view.raw_media {
-		for published in view.media {
-			if published.id != raw.id {continue}
-			req, visible := block_request(view, p.vp, raw, published)
-			c := req.clip
-			if !visible || x < c.x || y < c.y || x >= c.x + c.width || y >= c.y + c.height {break}
-			for el in rc.elements(owner(p)) {
-				if el.id != raw.id {continue}
-				anchor, ok := el.media.(rich.Canvas)
-				if !ok {return}
-				block := canvas_block(b, anchor.canvas_id)
-				if block == nil {return true, false}
-				blocks_cancel(p)
-				bounds := di.Bounds{origin = {f32(req.slot.x), f32(req.slot.y)}, size = {f32(req.slot.width), f32(req.slot.height)}}
-				_ = di.dispatch(&block.control, di.Set_Bounds{bounds = {true, bounds}})
-				result := di.dispatch(&block.control, di.Down{button = .Left, position = {f32(x), f32(y)}})
-				if capture := di.state(&block.control).left; capture != 0 {
-					b.gesture = {block, el.id, b.document, capture}
-				}
-				return true, .Redraw in result.events
-			}
-			return
-		}
-	}
-	return
-}
-
-@(private)
-gesture_live :: proc(p: ^Panel) -> bool {
-	return p.blocks != nil && p.blocks.gesture.canvas != nil && p.blocks.gesture.document == p.blocks.document
-}
-
-@(private)
-blocks_drag :: proc(p: ^Panel, x, y: f64) -> (changed: bool, err: Error) {
-	g := p.blocks.gesture
-	result := di.dispatch(&g.canvas.control, di.Move{capture = g.capture, position = {f32(x), f32(y)}})
-	if result.err == .Out_Of_Memory {err = .Allocation}
-	return .Redraw in result.events, err
-}
-
-// published reports one committed shape.
-@(private)
-blocks_up :: proc(p: ^Panel, x, y: f64) -> (published: bool, err: Error) {
-	b := p.blocks
-	g := b.gesture
-	result := di.dispatch(&g.canvas.control, di.Up{button = .Left, capture = g.capture, position = {f32(x), f32(y)}})
-	if result.err != .None {err = .Allocation if result.err == .Out_Of_Memory else .Invalid}
-	blocks_cancel(p) // drops the capture when Up was rejected
-	b.gesture = {}
-	if .Changed in result.events {
-		published = true
-		if g.canvas.changed == 0 {
-			b.changes += 1
-			g.canvas.changed = b.changes
-		}
-	}
-	return
-}
-
 // ---------------------------------------------------------------------------
 // Persistence
 
@@ -520,15 +446,17 @@ blocks_to_json :: proc(p: ^Panel, dst: ^codec.Encoded, allocator: runtime.Alloca
 		for c in b.canvases {
 			if c.changed != order {continue}
 			replaced := false
+			header := c.doc // borrowed, with the camera of the latest change
+			header.camera = c.saved
 			for &row in rows {
 				if row.id == c.id {
-					row = c.doc
+					row = header
 					replaced = true
 					break
 				}
 			}
 			if !replaced {
-				if _, aerr := append(&rows, c.doc); aerr != nil {return oom}
+				if _, aerr := append(&rows, header); aerr != nil {return oom}
 			}
 		}
 	}
@@ -603,21 +531,23 @@ draw_canvas :: proc(b: ^Blocks, anchor: rich.Canvas, enc: ^gpu.Encoder, req: ^rp
 	if !ensure_painters(b, req.renderer) {return false}
 	slot := free_drawing(b)
 	if slot == nil {return false}
+	layout := canvas_layout(req.slot)
 	preview, has := di.preview(&block.control)
 	input := dv.Prepare_Input {
 		doc      = &block.doc,
 		preview  = &preview if has else nil,
 		camera   = block.doc.camera,
-		viewport = req.slot,
-		clip     = req.clip,
+		viewport = layout.body,
+		clip     = rp.rect_intersect(layout.body, req.clip),
 		target   = {req.logical, req.pixels},
 	}
 	painters := dv.Painters{req.renderer, &b.paths, &b.text}
 	if dv.frame_prepare(&slot.frame, painters, input, b.allocator) != .None {return false}
 	slot.state = .Encoding
 	submission, err := dv.frame_encode(&slot.frame, enc, req.target, input.target)
-	slot.submission = submission
-	return err == .None
+	slot.submission = submission // recorded even on a late failure
+	if err != .None {return false}
+	return draw_toolbar(b, block, layout, enc, req)
 }
 
 @(private)

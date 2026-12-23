@@ -3,6 +3,7 @@
 package emaki_workspace_host
 
 import "core:testing"
+import ce "../code_editor"
 import "../document"
 import ed "../editor"
 import sw "../strip_window"
@@ -229,4 +230,51 @@ code_hop_cancelled_by_blur_and_offscreen :: proc(t: ^testing.T) {
 	pane_visibility(b.host_id,b,.Offscreen)
 	testing.expect(t,!code_hop_active(b))
 	testing.expect(t,!ws.failed)
+}
+
+// A direct edit makes the session stale. The shared paint gate cancels it
+// before any label is placed.
+@(test)
+code_hop_stale_badges_are_cancelled :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !hop_fixture(t,&ws,&app,"ab cd ef") {return}
+	b := ws.boxes[0]
+	e := &b.eng
+	_ = code_key(b,HOP_CHORD)
+	testing.expect(t,ce.hop_badges_visible(&b.hop,e,true,false))
+	testing.expect(t,!ce.hop_badges_visible(&b.hop,e,false,false))
+	testing.expect(t,!ce.hop_badges_visible(&b.hop,e,true,true))
+	_,err := ed.engine_insert_text(e,"x")
+	testing.expect_value(t,err,ed.Error.None)
+	testing.expect(t,!ce.hop_badges_visible(&b.hop,e,true,false))
+	badges: [dynamic]ce.Badge
+	defer delete(badges)
+	testing.expect(t,ce.hop_place_badges(&b.hop,e,nil,{0,0,100,100},CODE_GUTTER,{0,0,100,100},
+		true,false,ce.hop_style_default(),code_badge_measure,e,&badges))
+	testing.expect(t,len(badges) == 0 && !code_hop_active(b))
+	testing.expect(t,!ws.failed)
+}
+
+// Only Command alone is the Hop and submit chord (Mods has just Shift, Control, Option and
+// Command). Any extra modifier falls through, matching the exact sets of code_shortcut.
+@(test)
+code_hop_chords_reject_extra_modifiers :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !hop_fixture(t,&ws,&app,"ab cd ef") {return}
+	b := ws.boxes[0]
+	extras := [?]sw.Mods{{.Command,.Shift},{.Command,.Option},{.Command,.Control},{.Command,.Shift,.Option,.Control}}
+	codes := [?]u16{36,76,38}
+	for mods in extras {
+		for code in codes {
+			ev := sw.Key_Event{code=code,mods=mods}
+			if code == 38 {ev.shortcut = 'j'}
+			reply,owned := code_hop_key(b,ev)
+			testing.expectf(t,!owned && !reply.handled,"mods %v code %d was captured",mods,code)
+			testing.expect(t,!code_hop_active(b))
+		}
+	}
 }

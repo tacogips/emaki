@@ -1,0 +1,10 @@
+[package]
+name = "emaki-djot-reference"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jotdown = "=0.10.0"
+
+[workspace]

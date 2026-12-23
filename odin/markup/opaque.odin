@@ -165,6 +165,19 @@ consume :: proc(p: ^Parser, r: ^Region, l, il: Line) -> bool {
 	return true
 }
 
+// hi moved before one trailing LF or CRLF of s[lo:hi].
+@(private)
+before_eol :: proc "contextless" (s: string, lo, hi: int) -> int {
+	e := hi
+	if e > lo && s[e - 1] == '\n' {
+		e -= 1
+		if e > lo && s[e - 1] == '\r' {
+			e -= 1
+		}
+	}
+	return e
+}
+
 @(private)
 run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	src := p.src
@@ -190,6 +203,11 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	no := ln.no + 1
 	closed := false
 	dropped := false
+	// A recognized language div closes at the first bare fence at least as long as its
+	// own, as in jotdown. `orphans` counts the nested openers that this leaves unmatched.
+	_, typed := language_of(src[op.lang.lo:op.lang.hi])
+	typed &&= op.div
+	orphans := 0
 	cl, cil, drop: Line
 	if !op.div {
 		for pos < n {
@@ -266,7 +284,14 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 						return
 					}
 				} else if c == ':' {
-					if cnt, cok := closes(src, il, ':', 3); cok && cnt >= lens[len(lens) - 1] {
+					cnt, cok := closes(src, il, ':', 3)
+					if cok && typed && cnt >= op.cnt {
+						orphans = len(lens) - 1
+						closed = true
+						cl, cil = l, il
+						break scan
+					}
+					if cok && cnt >= lens[len(lens) - 1] {
 						pop(&lens)
 						if len(lens) == 0 {
 							closed = true
@@ -294,6 +319,18 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	if closed {
 		p.skip_to = cl.next
 		p.skip_no = cl.no + 1
+		// Consume the closers of those nested openers when they directly follow.
+		for ; orphans > 0 && p.skip_to < n; orphans -= 1 {
+			l, il, ok := body_line(p, p.skip_to, p.skip_no, qd)
+			if !ok {
+				break
+			}
+			if _, cok := closes(src, il, ':', 3); !cok {
+				break
+			}
+			p.skip_to = l.next
+			p.skip_no = l.no + 1
+		}
 		anchor := Anchor{bytes = {alo, cl.hi}, line = line}
 		lang := src[op.lang.lo:op.lang.hi]
 		body_end := len(r.qb)
@@ -329,10 +366,19 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 			}
 			emit_code(p, rl, cl.hi, anchor, depth, line, qd, ck)
 		} else {
+			// A raw block (`=format`) excludes the final line ending of its body.
+			raw := len(lang) > 0 && lang[0] == '='
+			body_hi := cl.lo
 			if r.quoted {
 				ck.body = string(r.qb[body_off:body_end])
+				if raw {
+					ck.body = ck.body[:before_eol(ck.body, 0, len(ck.body))]
+				}
 			}
-			emit_code(p, fence_lo, cl.lo, anchor, depth, line + 1, qd, ck)
+			if raw {
+				body_hi = before_eol(src, fence_lo, cl.lo)
+			}
+			emit_code(p, fence_lo, body_hi, anchor, depth, line + 1, qd, ck)
 		}
 		return
 	}

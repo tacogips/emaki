@@ -9,6 +9,8 @@ import pair "./reading"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import dec "./decision"
+import page "../page"
+import "base:runtime"
 
 Book :: struct {
 	pages: pair.Pair,
@@ -26,24 +28,43 @@ Book_Frame :: struct {
 	catalog: rd.Frame_Id,
 }
 
+// The PDF Reader and the Scans reader each own one Book: cache, registry, reader, painter
+// and Gpu. They never share selection, tickets or source lifetime.
+book_of :: proc(b: ^Pane_Box) -> ^Book {
+	return &b.ws.scans if b.kind == .Scans else &b.ws.book
+}
+
+book_is_reader :: proc(b: ^Pane_Box) -> bool {
+	return b.kind == .Reader || b.kind == .Scans
+}
+
 book_attach :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
-	p := &ws.book
 	for spec,i in ws.specs {
-		if spec.kind != .Reader {continue}
-		p.reader_key = ws.dec_keys[i]
-		if paths.painter_init(&p.paths,app.renderer) != .None {return false}
-		if rd.gpu_init(&p.gpu,app.renderer,&p.paths,&app.tp) != .None {
-			paths.painter_destroy(&p.paths)
-			return false
+		#partial switch spec.kind {
+		case .Reader:
+			if !book_attach_one(&ws.book,app,ws.cfg.book,ws.dec_keys[i],false,ws.allocator) {return false}
+		case .Scans:
+			if !book_attach_one(&ws.scans,app,ws.cfg.scans,ws.dec_keys[i],true,ws.allocator) {return false}
 		}
-		if !pair.init(&p.pages,ws.cfg.book,gm.borrow_device(app.renderer),ws.allocator) {
-			rd.gpu_destroy(&p.gpu)
-			paths.painter_destroy(&p.paths)
-			return false
-		}
-		p.live = true
-		break
 	}
+	return true
+}
+
+book_attach_one :: proc(p: ^Book, app: ^sw.App, src: page.Page_Source, key: u64, reader_only: bool, allocator: runtime.Allocator) -> bool {
+	p.reader_key = key
+	if paths.painter_init(&p.paths,app.renderer) != .None {return false}
+	if rd.gpu_init(&p.gpu,app.renderer,&p.paths,&app.tp) != .None {
+		paths.painter_destroy(&p.paths)
+		return false
+	}
+	device := gm.borrow_device(app.renderer)
+	ok := pair.init_reader(&p.pages,src,device,allocator) if reader_only else pair.init(&p.pages,src,device,allocator)
+	if !ok {
+		rd.gpu_destroy(&p.gpu)
+		paths.painter_destroy(&p.paths)
+		return false
+	}
+	p.live = true
 	return true
 }
 
@@ -62,7 +83,11 @@ book_busy :: proc(p: ^Book) -> bool {
 }
 
 book_service :: proc(ws: ^Workspace) {
-	p := &ws.book
+	book_service_one(ws,&ws.book)
+	book_service_one(ws,&ws.scans)
+}
+
+book_service_one :: proc(ws: ^Workspace, p: ^Book) {
 	if !p.live {return}
 	if p.focus_reader {
 		p.focus_reader = false
@@ -74,16 +99,16 @@ book_service :: proc(ws: ^Workspace) {
 }
 
 book_visibility :: proc(b: ^Pane_Box, visible: bool) {
-	p := &b.ws.book
+	p := book_of(b)
 	if !p.live {return}
-	if b.kind == .Reader && rd.reader_set_visible(&p.pages.reader,visible) != .None {fail(b.ws,.Component)}
+	if book_is_reader(b) && rd.reader_set_visible(&p.pages.reader,visible) != .None {fail(b.ws,.Component)}
 	if b.kind == .Catalog && cv.set_visible(p.pages.catalog,visible) != .None {fail(b.ws,.Component)}
 }
 
 book_cancel :: proc(b: ^Pane_Box) {
-	p := &b.ws.book
+	p := book_of(b)
 	if !p.live {return}
-	if b.kind == .Reader {p.pressed = 0; rd.reader_cancel_drag(&p.pages.reader)}
+	if book_is_reader(b) {p.pressed = 0; rd.reader_cancel_drag(&p.pages.reader)}
 	if b.kind == .Catalog {
 		_ = cv.cancel(p.pages.catalog)
 		p.capture = {}
@@ -91,7 +116,7 @@ book_cancel :: proc(b: ^Pane_Box) {
 }
 
 book_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if !b.ws.book.live || !fill_body_clip(b,pl,c,{0.15,0.16,0.18,1}) {return .Failed}
+	if !book_of(b).live || !fill_body_clip(b,pl,c,{0.15,0.16,0.18,1}) {return .Failed}
 	if dec.rect_empty(b.body_clip) {return .Ok}
 	s := pin_for_draw(b,c.slot)
 	if s == nil {return .Failed}
@@ -101,10 +126,10 @@ book_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 book_prepare :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.Target) -> bool {
 	s := (^Ticket_Slot)(user)
 	b := s.box
-	p := &b.ws.book
+	p := book_of(b)
 	r, c := b.body,b.body_clip
 	params := rd.Frame_Params{logical=b.placement.logical,pixels=b.placement.pixels,clip={c.x,c.y,c.w,c.h}}
-	if b.kind == .Reader {
+	if book_is_reader(b) {
 		reader := &p.pages.reader
 		if rd.reader_set_bounds(reader,true,{f32(r.x),f32(r.y),f32(r.w),f32(r.h)}) != .None {return false}
 		t,err := rd.reader_prepare(reader,&p.gpu,params)
@@ -122,7 +147,7 @@ book_prepare :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.Target
 
 book_encode :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool {
 	s := (^Ticket_Slot)(user)
-	if s.kind == .Reader {
+	if s.kind == .Reader || s.kind == .Scans {
 		e,_ := rd.ticket_encode(s.book.reader,enc,attachment)
 		return e == .None
 	}
@@ -147,7 +172,7 @@ book_retire :: proc(user: rawptr) {
 }
 
 book_catalog_reply :: proc(b: ^Pane_Box, reply: cv.Result) -> sw.Reply {
-	p := &b.ws.book
+	p := book_of(b)
 	if reply.err != .None {return {}}
 	r := sw.Reply{handled=reply.consumed,damage=reply.invalidate}
 	if reply.capture.serial != 0 {p.capture = reply.capture; r.capture = .Acquire}
@@ -163,7 +188,7 @@ book_catalog_reply :: proc(b: ^Pane_Box, reply: cv.Result) -> sw.Reply {
 }
 
 book_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
-	p := &b.ws.book
+	p := book_of(b)
 	if !p.live {return {}}
 	if b.kind == .Catalog {
 		h := p.pages.catalog
@@ -204,7 +229,7 @@ book_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 }
 
 book_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
-	p := &b.ws.book
+	p := book_of(b)
 	if !p.live || ev.shift || .Shift in ev.mods || abs(ev.dx) > abs(ev.dy) {return {}}
 	unit := rd.Scroll_Unit.Lines if ev.lines else rd.Scroll_Unit.Pixels
 	if b.kind == .Catalog {
@@ -215,9 +240,9 @@ book_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 }
 
 book_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
-	p := &b.ws.book
+	p := book_of(b)
 	if !p.live {return {}}
-	if b.kind == .Reader && ev.mods == {.Command} && !ev.is_repeat {
+	if book_is_reader(b) && ev.mods == {.Command} && !ev.is_repeat {
 		letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
 		if letter != 'c' || len(p.selection.selection.text) == 0 {return {}}
 		clip := workspace_clipboard(b)
@@ -246,8 +271,8 @@ book_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	next := r.cur
 	switch ev.code {
 	case 53: return {handled=true,damage=book_clear_selection(p)}
-	case 116,126: if next > 0 {next -= 1}
-	case 121,125: if next+1 < r.count {next += 1}
+	case 116,126: next = dec.page_step(r.cur,r.count,false)
+	case 121,125: next = dec.page_step(r.cur,r.count,true)
 	case: return {}
 	}
 	changed := next != r.cur && rd.reader_go_to_page(r,next)

@@ -49,6 +49,8 @@ mise run --jobs 1 verify:ffmpeg-source
 
 The task needs local `ffmpeg` and `ffprobe` with FFV1 and PCM S16LE. It runs checked and speed builds. Binaries and logs stay under `.raven`.
 
+The task refuses to start unless `.raven` is the configured Raven placement and holds an executable `raven`. Odin, Quint and Lean come from mise at the versions pinned in `mise.toml`. The Rust evaluator that the installed Quint names must already be cached. The gate runs with a private `HOME`.
+
 Coverage has these gaps.
 
 * The Lean theorems cover rate arithmetic. They do not cover parsing, processes or pixels.

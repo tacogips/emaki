@@ -54,7 +54,8 @@ Shape_Entry :: struct {
 	lattice_bytes, lattice_units:    []uint,
 	stops:                           []Stop,
 	row:                             Stored_Row,
-	faces:                           []rawptr, // retained CTFont, logical-pass encounter order
+	faces:                           []Native_Face, // retained fonts, logical-pass encounter order
+	requests:                        []Request_Span,
 }
 
 @(private)
@@ -69,7 +70,7 @@ Layout_Row :: struct {
 Layout_Entry :: struct {
 	breaks: []uint,
 	rows:   []Layout_Row,
-	faces:  []rawptr, // retained CTFont of the non-alias rows
+	faces:  []Native_Face, // retained fonts of the non-alias rows
 }
 
 // Seg_Cache is the per-segment borrow state of one build. Tickets are the only
@@ -83,7 +84,7 @@ Seg_Cache :: struct {
 	capturing:     bool,
 	layout_key:    tc.Layout_Key,
 	cand_rows:     [dynamic]Layout_Row,
-	cand_faces:    [dynamic]rawptr,
+	cand_faces:    [dynamic]Native_Face,
 	shape_map:     [dynamic]u32,
 	layout_map:    [dynamic]u32,
 }
@@ -170,18 +171,18 @@ stored_row_free :: proc(row: ^Stored_Row, a: A) {
 // local_face returns the entry-local index of build face `id`, retaining the
 // CTFont on first sight.
 @(private)
-local_face :: proc(nf: ^Native_Fonts, faces: ^[dynamic]rawptr, id: u32) -> (u32, bool) {
+local_face :: proc(nf: ^Native_Fonts, faces: ^[dynamic]Native_Face, id: u32) -> (u32, bool) {
 	if int(id) >= len(nf.faces) {
 		return 0, false
 	}
-	font := nf.faces[id]
+	face := nf.faces[id]
 	for known, index in faces^ {
-		if known == font {
+		if known.font == face.font {
 			return u32(index), true
 		}
 	}
-	retained := cf_retain(font)
-	if !push(faces, retained) {
+	retained := cf_retain(face.font)
+	if !push(faces, Native_Face{retained, face.request}) {
 		cf_release(retained)
 		return 0, false
 	}
@@ -191,7 +192,7 @@ local_face :: proc(nf: ^Native_Fonts, faces: ^[dynamic]rawptr, id: u32) -> (u32,
 // capture_row copies a measured scratch row into owned storage and translates
 // its glyph faces. On failure nothing owned by `dst` remains.
 @(private)
-capture_row :: proc(dst: ^Stored_Row, src: ^Native_Row, nf: ^Native_Fonts, faces: ^[dynamic]rawptr, a: A) -> bool {
+capture_row :: proc(dst: ^Stored_Row, src: ^Native_Row, nf: ^Native_Fonts, faces: ^[dynamic]Native_Face, a: A) -> bool {
 	dst^ = {}
 	ok: bool
 	dst.glyphs, ok = clone_slice(src.glyphs[:], a)
@@ -254,10 +255,10 @@ restore_row :: proc(dst: ^Native_Row, src: ^Stored_Row, faces: []u32) -> bool {
 // replay_faces interns an entry's face table into the current build in table
 // order and records the build indices.
 @(private)
-replay_faces :: proc(nf: ^Native_Fonts, faces: []rawptr, out: ^[dynamic]u32) -> Error {
+replay_faces :: proc(nf: ^Native_Fonts, faces: []Native_Face, out: ^[dynamic]u32) -> Error {
 	clear(out)
-	for font in faces {
-		id, err := face_of(nf, font)
+	for face in faces {
+		id, err := face_of(nf, face.font, face.request)
 		if err != .None {
 			return err
 		}
@@ -284,9 +285,10 @@ shape_entry_destroy :: proc(e: ^Shape_Entry, a: A) {
 		cf_release(e.cf_text)
 	}
 	for face in e.faces {
-		cf_release(face)
+		cf_release(face.font)
 	}
 	free_slice(e.faces, a)
+	free_slice(e.requests, a)
 	free_slice(e.scalar_bytes, a)
 	free_slice(e.scalar_units, a)
 	free_slice(e.lattice_bytes, a)
@@ -306,6 +308,7 @@ shape_entry_cost :: proc(e: ^Shape_Entry) -> tc.Cost {
 	sum_slice(&sum, e.stops)
 	sum_row(&sum, &e.row)
 	sum_slice(&sum, e.faces)
+	sum_slice(&sum, e.requests)
 	if !sum.ok {
 		return tc.Cost{max(u64), max(u64)}
 	}
@@ -334,7 +337,7 @@ layout_entry_destroy :: proc(e: ^Layout_Entry, a: A) {
 	}
 	free_slice(e.rows, a)
 	for face in e.faces {
-		cf_release(face)
+		cf_release(face.font)
 	}
 	free_slice(e.faces, a)
 	free_slice(e.breaks, a)
@@ -482,7 +485,7 @@ count_intervals :: proc(ns: ^Native_Segment, runs: []Text_Run, fragments: []Size
 capture_shape :: proc(w: ^Workspace, runs: []Text_Run, fragments: []Size_Range) -> (entry: Shape_Entry, ok: bool) {
 	a := w.cache_alloc
 	ns := &w.seg
-	faces := make([dynamic]rawptr, 0, 0, a)
+	faces := make([dynamic]Native_Face, 0, 0, a)
 	e: Shape_Entry
 	e.total16 = ns.total16
 	e.intervals = count_intervals(ns, runs, fragments)
@@ -501,6 +504,9 @@ capture_shape :: proc(w: ^Workspace, runs: []Text_Run, fragments: []Size_Range) 
 		e.stops, good = clone_slice(w.stops[:], a)
 	}
 	if good {
+		e.requests, good = clone_slice(ns.requests[:], a)
+	}
+	if good {
 		good = capture_row(&e.row, &ns.row, &w.fonts, &faces, a)
 	}
 	if good {
@@ -508,7 +514,7 @@ capture_shape :: proc(w: ^Workspace, runs: []Text_Run, fragments: []Size_Range) 
 	}
 	if !good {
 		for face in faces {
-			cf_release(face)
+			cf_release(face.font)
 		}
 		delete(faces)
 		shape_entry_destroy(&e, a)
@@ -542,6 +548,10 @@ restore_shape :: proc(w: ^Workspace, e: ^Shape_Entry) -> Error {
 	clear(&ns.lattice_bytes)
 	clear(&ns.lattice_units)
 	clear(&w.stops)
+	clear(&ns.requests)
+	if _, err := append(&ns.requests, ..e.requests); err != nil {
+		return .Out_Of_Memory
+	}
 	if _, err := append(&ns.scalar_bytes, ..e.scalar_bytes); err != nil {
 		return .Out_Of_Memory
 	}
@@ -643,7 +653,7 @@ candidate_discard :: proc(w: ^Workspace) {
 	}
 	clear(&sc.cand_rows)
 	for face in sc.cand_faces {
-		cf_release(face)
+		cf_release(face.font)
 	}
 	clear(&sc.cand_faces)
 	sc.capturing = false

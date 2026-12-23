@@ -37,8 +37,14 @@ test_rust_controller_policy_is_forwarded_and_validated :: proc(t: ^testing.T) {
 	defer harness_destroy(&h)
 	testing.expect_value(t, h.ctl.s.policy, Label_Policy.Rust)
 	other: Controller
-	testing.expect_value(t, controller_init(&other, &h.eng, &h.view, "abc", {}, context.allocator, .Rust), Error.Bad_Config)
-	testing.expect(t, !other.ready)
+	testing.expect_value(t, controller_init(&other, &h.eng, &h.view, "abc", {}, context.allocator, .Rust), Error.None)
+	testing.expect(t, other.ready)
+	testing.expect_value(t, other.s.policy, Label_Policy.Rust)
+	controller_destroy(&other)
+	for keys in ([]string{"a", "", "aa", "\xffa"}) {
+		testing.expect_value(t, controller_init(&other, &h.eng, &h.view, keys, {}, context.allocator, .Rust), Error.Bad_Config)
+		testing.expect(t, !other.ready)
+	}
 	// the explicit bounded policy and the default stay selectable with the same alphabet
 	testing.expect_value(t, controller_init(&other, &h.eng, &h.view, DEFAULT_KEYS, {}, context.allocator, .Bounded), Error.None)
 	testing.expect_value(t, other.s.policy, Label_Policy.Bounded)

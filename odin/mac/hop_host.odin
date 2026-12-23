@@ -63,7 +63,7 @@ hop_active :: proc(h: ^Host) -> bool {
 }
 
 hop_init :: proc(h: ^Host) -> bool {
-	if err := hop.controller_init(&h.hop, &h.eng, &h.view, hop.DEFAULT_KEYS, {}, h.allocator); err != .None {
+	if err := hop.controller_init(&h.hop, &h.eng, &h.view, hop.DEFAULT_KEYS, {}, h.allocator, .Rust); err != .None {
 		fail(h, "hop controller init failed: %v", err)
 		return false
 	}

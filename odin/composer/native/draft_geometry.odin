@@ -4,14 +4,18 @@ package composer_native
 import composer ".."
 import text "../../../vendor/gekko/text"
 import rich_commands "../../rich_commands"
+import rl "../../rich_layout"
 
-// Geometry is in view-local points, with y increasing downward. Each hard line
-// is shaped from the current preview, so marked text and committed text agree.
+// Geometry is in view-local points, with y increasing downward. Both modes read
+// the current preview, so marked text and committed text agree. Rich answers come
+// from the renderer's visual rows. Code answers shape each hard line.
 Draft_Rect :: struct { x, y, width, height: f64 }
 Draft_Hit :: struct { byte_offset, utf16_offset: uint }
 
 draft_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, bool) {
- if a == nil || a.controller == nil || a.editor_font_size <= 0 || a.layout_empty && a.scene == nil {return {}, 0, false}
+ if a == nil || a.controller == nil || a.editor_font_size <= 0 {return {}, 0, false}
+ if composer.controller_mode(a.controller) == .Rich {return rich_caret_rect(a, offset_utf16)}
+ if a.layout_empty && a.scene == nil {return {}, 0, false}
  value := composer.controller_preview(a.controller)
  if offset_utf16 > rich_commands.byte_to_utf16(value, uint(len(value))) {return {}, 0, false}
  target := rich_commands.utf16_to_byte(value, offset_utf16)
@@ -40,7 +44,9 @@ draft_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, 
 }
 
 draft_hit_test :: proc(a: ^Adapter, x, y: f64) -> (Draft_Hit, bool) {
- if a == nil || a.controller == nil || a.editor_font_size <= 0 || a.layout_empty && a.scene == nil {return {}, false}
+ if a == nil || a.controller == nil || a.editor_font_size <= 0 {return {}, false}
+ if composer.controller_mode(a.controller) == .Rich {return rich_hit_test(a, x, y)}
+ if a.layout_empty && a.scene == nil {return {}, false}
  value := composer.controller_preview(a.controller)
  start := 0
  top := a.editor_y - a.editor_scroll_y
@@ -62,4 +68,74 @@ draft_hit_test :: proc(a: ^Adapter, x, y: f64) -> (Draft_Hit, bool) {
   if value[end] == '\r' && start < len(value) && value[start] == '\n' {start += 1}
   top += height
  }
+}
+
+// A CR and its LF are one grapheme although layout splits paragraphs at the LF.
+@(private="file")
+inside_crlf :: proc(value: string, offset: uint) -> bool {
+ return offset > 0 && offset < uint(len(value)) && value[offset - 1] == '\r' && value[offset] == '\n'
+}
+
+// Resolve the live panes and lay the preview out the way the renderer does. The
+// view borrows the adapter plan and must be consumed before the next build.
+@(private="file")
+rich_query :: proc(a: ^Adapter, preview: ^rich_commands.Rich_Commands) -> (rl.View, bool) {
+ if a.busy {return {}, false}
+ _, pane, ok := sync_panes(a)
+ if !ok || !(abs(a.editor_x) < f64(max(i32))) || !(abs(a.editor_y) < f64(max(i32))) {return {}, false}
+ o, chosen := rich_document(a, preview)
+ if !chosen {return {}, false}
+ view, built := build_rich(a, pane, o)
+ if !built || view.text != composer.controller_preview(a.controller) {return {}, false}
+ return view, true
+}
+
+// Only an exact primary stop answers. A wrapped row does not emit its end, so
+// the continuation owns the shared offset even when it is clipped away.
+@(private="file")
+rich_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, bool) {
+ value := composer.controller_preview(a.controller)
+ if offset_utf16 > rich_commands.byte_to_utf16(value, uint(len(value))) {return {}, 0, false}
+ target := rich_commands.utf16_to_byte(value, offset_utf16)
+ if rich_commands.byte_to_utf16(value, target) != offset_utf16 || inside_crlf(value, target) {return {}, 0, false}
+ preview: rich_commands.Rich_Commands
+ defer rich_commands.destroy(&preview)
+ view, ok := rich_query(a, &preview)
+ if !ok {return {}, 0, false}
+ width, height := f32(view.inputs.viewport.w), f32(view.inputs.viewport.h)
+ for row in view.rows {
+  for p in row.positions {
+   if p.secondary || p.offset != target || p.units != offset_utf16 {continue}
+   top, bottom := max(row.y, 0), min(row.y + row.height, height)
+   // The insertion point may touch either side edge but needs visible height.
+   if !(p.x >= 0 && p.x <= width && bottom > top) {return {}, 0, false}
+   return {a.editor_x + f64(p.x), a.editor_y + f64(top), 1, f64(bottom - top)}, offset_utf16, true
+  }
+ }
+ return {}, 0, false
+}
+
+@(private="file")
+rich_hit_test :: proc(a: ^Adapter, x, y: f64) -> (Draft_Hit, bool) {
+ preview: rich_commands.Rich_Commands
+ defer rich_commands.destroy(&preview)
+ view, ok := rich_query(a, &preview)
+ if !ok {return {}, false}
+ point := rl.Point{f32(x - a.editor_x), f32(y - a.editor_y)}
+ hit, found := rl.hit_test(&a.render.plan, view.inputs, point)
+ if !found {return {}, false}
+ best := hit.position
+ if inside_crlf(view.text, best.offset) {
+  // Take the nearest legal stop of the same row with the layout tie rules.
+  found = false
+  for p in view.rows[hit.row].positions {
+   if inside_crlf(view.text, p.offset) {continue}
+   d, bd := abs(p.x - point.x), abs(best.x - point.x)
+   if !found || d < bd || d == bd && (p.offset < best.offset || p.offset == best.offset && !p.secondary && best.secondary) {
+    best, found = p, true
+   }
+  }
+  if !found {return {}, false}
+ }
+ return {best.offset, best.units}, true
 }

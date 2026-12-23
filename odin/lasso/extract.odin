@@ -119,37 +119,73 @@ Group :: struct {
 	block:  int,
 }
 
-// extract tests every target against the polygon and builds the selection
-// for the hits, atomically: any error returns the zero Selection and frees
-// everything it staged. No hits (including a polygon of fewer than three
-// samples) is a successful empty selection. Hits keep target order; text is
-// grouped by the first hit of each block; every distinct hit block is
-// resolved once. A reversed span collapses at its own start before merging.
+// Overlap_Predicate decides whether one target box is hit by the polygon. user is
+// borrowed only for the duration of the filter_hits_with call.
+Overlap_Predicate :: proc(poly: []Point, box: Box, user: rawptr) -> bool
+
+// filter_hits_with returns the targets that pred accepts, in target order. The
+// caller owns hits and frees them with delete(hits, a). No hits is nil. A polygon
+// of fewer than three samples, or no targets, is a successful empty result that
+// neither calls pred nor allocates. Otherwise pred runs once per target in order.
+// A nil pred is Invalid_Data.
+filter_hits_with :: proc(poly: []Point, targets: []Target, pred: Overlap_Predicate, user: rawptr, a: Allocator) -> (hits: []Target, err: Error) {
+	if pred == nil {
+		return nil, .Invalid_Data
+	}
+	if len(poly) < 3 || len(targets) == 0 {
+		return nil, .None
+	}
+	hit := alloc_n(bool, uint(len(targets)), a) or_return
+	defer free_n(hit, a)
+	count: uint
+	for t, i in targets {
+		if pred(poly, t.box, user) {
+			hit[i] = true
+			count += 1
+		}
+	}
+	hits = alloc_n(Target, count, a) or_return
+	n := 0
+	for t, i in targets {
+		if hit[i] {
+			hits[n] = t
+			n += 1
+		}
+	}
+	return hits, .None
+}
+
+@(private)
+default_overlap :: proc(poly: []Point, box: Box, _: rawptr) -> bool {
+	return overlaps(poly, box)
+}
+
+// filter_hits is filter_hits_with over the closed-polygon overlap test.
+filter_hits :: proc(poly: []Point, targets: []Target, a: Allocator) -> (hits: []Target, err: Error) {
+	return filter_hits_with(poly, targets, default_overlap, nil, a)
+}
+
+// extract builds the selection for the targets that filter_hits accepts,
+// atomically: any error returns the zero Selection and frees everything it
+// staged. No hits (including a polygon of fewer than three samples) is a
+// successful empty selection. Hits keep target order; text is grouped by the
+// first hit of each block; every distinct hit block is resolved once. A reversed
+// span collapses at its own start before merging.
 extract :: proc(poly: []Point, targets: []Target, blocks: []Block, a: Allocator) -> (sel: Selection, err: Error) {
 	sel.allocator = a
-	if len(poly) < 3 || len(targets) == 0 {
+	hits, hits_err := filter_hits(poly, targets, a)
+	if hits_err != .None {
+		return {}, hits_err
+	}
+	defer free_n(hits, a)
+	if len(hits) == 0 {
 		return sel, .None
 	}
-	hit, hit_err := alloc_n(bool, uint(len(targets)), a)
-	if hit_err != .None {
-		return {}, hit_err
-	}
-	defer free_n(hit, a)
 
-	crop: Box
-	has_crop := false
+	crop := hits[0].box
 	text_hits, media_hits: uint
-	for t, i in targets {
-		if !overlaps(poly, t.box) {
-			continue
-		}
-		hit[i] = true
-		if has_crop {
-			crop = Box{min(crop.x0, t.box.x0), min(crop.y0, t.box.y0), max(crop.x1, t.box.x1), max(crop.y1, t.box.y1)}
-		} else {
-			crop = t.box
-			has_crop = true
-		}
+	for t in hits {
+		crop = Box{min(crop.x0, t.box.x0), min(crop.y0, t.box.y0), max(crop.x1, t.box.x1), max(crop.y1, t.box.y1)}
 		// Exhaustive on kind: a corrupted enum value is invalid data, never
 		// silently counted as media, so the counts always match the fills.
 		switch t.kind {
@@ -161,9 +197,6 @@ extract :: proc(poly: []Point, targets: []Target, blocks: []Block, a: Allocator)
 			return {}, .Invalid_Data
 		}
 	}
-	if !has_crop {
-		return sel, .None
-	}
 
 	groups, group_err := alloc_n(Group, text_hits, a)
 	if group_err != .None {
@@ -171,8 +204,8 @@ extract :: proc(poly: []Point, targets: []Target, blocks: []Block, a: Allocator)
 	}
 	defer free_n(groups, a)
 	count: uint
-	for t, i in targets {
-		if !hit[i] || t.kind != .Text {
+	for t in hits {
+		if t.kind != .Text {
 			continue
 		}
 		// A reversed span collapses at its own start.
@@ -255,8 +288,8 @@ extract :: proc(poly: []Point, targets: []Target, blocks: []Block, a: Allocator)
 		ranges[g] = Text_Range{grp.id, grp.lo, grp.hi}
 	}
 	m := 0
-	for t, i in targets {
-		if hit[i] && t.kind == .Media {
+	for t in hits {
+		if t.kind == .Media {
 			media[m] = t.id
 			m += 1
 		}

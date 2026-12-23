@@ -127,6 +127,10 @@ emit_selected_outline :: proc(request: ^Block_Request) -> bool {
 media_context :: struct {
 	surface:  ^Surface,
 	renderer: ^gpu.Renderer,
+	// The rich_paint draw being dispatched, set only for one synchronous
+	// provider call. A resource owner copies it to call a rich_paint provider
+	// with its own resource id. It never outlives that call.
+	draw:     ^rp.Media_Draw,
 }
 
 media_provider :: proc(ctx: ^media_context) -> rp.Media_Provider {
@@ -142,6 +146,9 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Dra
 	}
 	s := ctx.surface
 	s.provider_calls += 1
+	outer_draw := ctx.draw
+	ctx.draw = media
+	defer ctx.draw = outer_draw
 	snap, snap_ok := host.snapshot(s.host)
 	if !snap_ok || snap.source_epoch != s.prepared_epoch {
 		return false // stale publication: fail closed

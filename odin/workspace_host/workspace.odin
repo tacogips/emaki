@@ -22,7 +22,7 @@ import dec "./decision"
 
 import page "../page"
 
-MAX_PANES :: 7
+MAX_PANES :: 8
 SLOTS :: 2
 
 Error :: enum u8 {
@@ -47,6 +47,7 @@ Kind :: enum u8 {
 	Diagram,
 	Reader,
 	Catalog,
+	Scans, // reader-only view of Config.scans, independent of the PDF Reader
 }
 
 Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
@@ -61,6 +62,7 @@ Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
 		return .Draw_Canvas
 	case .Reader: return .Pdf_Reader
 	case .Catalog: return .Pdf_Catalog
+	case .Scans: return .Page_Images
 	case .Diagram:
 		return .Diagram_Canvas
 	}
@@ -89,6 +91,10 @@ Observer :: struct {
 	// The Rust CodeEditorEvent::Submitted carried no payload and no text is
 	// inserted. A repeated key submits again.
 	submitted: proc(user: rawptr, index: int, key: u64),
+	// Called on the UI thread for each keyboard submission the Rich editor
+	// reports. The Rust RichEditorEvent::Submitted carried no payload. A repeated
+	// key submits again. Do not reenter the host or mutate the workspace.
+	rich_submitted: proc(user: rawptr, index: int, key: u64),
 }
 
 Config :: struct {
@@ -97,6 +103,9 @@ Config :: struct {
 	embeds: eh.Provider,
 	// Borrow until destroy. Reader and Catalog must be adjacent, in that order.
 	book: page.Page_Source,
+	// Borrow until destroy. Required and nonempty exactly when a Scans pane exists.
+	// The workspace never owns, copies or reopens it.
+	scans: page.Page_Source,
 	// Borrow user until destroy. Only an omitted board selects AppKit.
 	// Missing operations on an explicit board remain unavailable.
 	clipboard: Maybe(re.Clipboard),
@@ -182,6 +191,7 @@ Staged_Click :: struct {
 
 Workspace :: struct {
 	book: Book,
+	scans: Book,
 	click: Staged_Click,
 	admitted_clicks: u64,
 	published_metrics: window.Metrics,
@@ -260,7 +270,10 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if len(s.title) == 0 || !utf8_valid(s.title) {
 			return .Invalid
 		}
-		if int(s.kind) > int(Kind.Catalog) {
+		if int(s.kind) > int(Kind.Scans) {
+			return .Invalid
+		}
+		if s.kind == .Scans && (cfg.scans.table == nil || page.page_source_page_count(cfg.scans) == 0) {
 			return .Invalid
 		}
 		if s.kind in seen {
@@ -332,7 +345,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 	}
 	sel: u64 = 1 if len(specs) > 0 else 0
 	ws.st = dec.init(ws.dec_storage[:len(specs)], ws.dec_keys[:len(specs)], sel)
-	for &p, i in ws.st.panes {p.bridge_gone = specs[i].kind != .Rich}
+	for &p, i in ws.st.panes {p.bridge_gone = specs[i].kind != .Rich && specs[i].kind != .Code}
 	ws.modal_ok = true
 	// Initial focus choice (before any driver cycles).
 	if len(specs) > 0 {

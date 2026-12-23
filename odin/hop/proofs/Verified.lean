@@ -880,6 +880,27 @@ theorem rcode_alpha_unique {α : Type} (b D r1 r2 : Nat) (hb : 0 < b) (hD : 0 < 
       (fun x hx => Nat.lt_succ_of_le (rcode_digits_le b D r1 hb h1 x hx))
       (fun x hx => Nat.lt_succ_of_le (rcode_digits_le b D r2 hb h2 x hx)) h)
 
+/-- With any alphabet of b + 1 distinct keys, no displayed label is a prefix of another. -/
+theorem rcode_alpha_prefix_free {α : Type} (b D r1 r2 : Nat) (hb : 0 < b) (hD : 0 < D)
+    (alpha : Nat → α)
+    (hinj : ∀ x y, x < b + 1 → y < b + 1 → alpha x = alpha y → x = y)
+    (h1 : r1 < (D - 1) * b + b + 1) (h2 : r2 < (D - 1) * b + b + 1)
+    (hp : PreG ((rcode b D r1).map alpha) ((rcode b D r2).map alpha)) : r1 = r2 := by
+  obtain ⟨t, ht⟩ := hp
+  have digits : ∀ r, r < (D - 1) * b + b + 1 → ∀ x ∈ rcode b D r, x < b + 1 :=
+    fun r hr x hx => Nat.lt_succ_of_le (rcode_digits_le b D r hb hr x hx)
+  have hlen : ((rcode b D r1).map alpha).length = (rcode b D r1).length := by simp
+  have htake := congrArg (List.take (rcode b D r1).length) ht
+  rw [List.take_left' hlen, ← List.map_take] at htake
+  have heq : rcode b D r1 = (rcode b D r2).take (rcode b D r1).length :=
+    map_inj_on (b + 1) alpha hinj _ _ (digits r1 h1)
+      (fun x hx => digits r2 h2 x (List.mem_of_mem_take hx)) htake
+  apply rcode_prefix_free b D r1 r2 hb hD h1 h2
+  refine ⟨(rcode b D r2).drop (rcode b D r1).length, ?_⟩
+  have hsplit := List.take_append_drop (rcode b D r1).length (rcode b D r2)
+  rw [← heq] at hsplit
+  exact hsplit
+
 /-- Total stored digits of the first n codes. -/
 def rtotal (b D : Nat) : Nat → Nat
   | 0 => 0

@@ -1,0 +1,772 @@
+#+build darwin
+package file_window
+
+// The AppKit host. One main-thread owner holds the Session, the delegate and the views.
+// Every read or write decision stays in file_editor. This file only moves committed text,
+// commands, titles and decisions between AppKit and the session.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:strings"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+import "../document"
+import ed "../editor"
+import fe "../file_editor"
+
+// The decisions a user makes. A nil callback is a failure, never consent. A picked path
+// stays valid until the next callback.
+Choices :: struct {
+	user:              rawptr,
+	pick_open:         proc(user: rawptr) -> fe.Pick,
+	pick_save:         proc(user: rawptr, suggested: string) -> fe.Pick,
+	confirm_open_path: proc(user: rawptr, path: string) -> fe.Choice,
+	confirm_save_path: proc(user: rawptr, path: string) -> fe.Choice,
+	confirm_overwrite: proc(user: rawptr, path: string) -> fe.Choice,
+	confirm_discard:   proc(user: rawptr) -> fe.Choice,
+}
+
+Options :: struct {
+	root:          string, // trusted absolute directory, also the working directory
+	argv:          []string,
+	hidden:        bool, // never ordered in, decisions come only from `choices`
+	choices:       Choices, // ignored unless hidden
+	map_allocator: runtime.Allocator, // see file_editor.Config
+}
+
+Open_Error :: enum u8 {
+	None,
+	Not_Main_Thread,
+	Busy, // this process already has a file window
+	Activation, // hidden mode could not keep activation prohibited
+	Native,
+	Session,
+}
+
+Destroy_Error :: enum u8 {
+	None,
+	Busy, // called from inside a callback
+	Not_Closed, // no approved close happened
+}
+
+// Caller-owned and address-stable: never copy a File_Window after window_open. The package
+// and AppKit callbacks keep its address, so the storage must stay alive until window_destroy
+// returns .None. A process-lifetime variable satisfies this on every return path.
+File_Window :: struct {
+	session:             fe.Session,
+	ctx:                 runtime.Context,
+	choices:             Choices,
+	phase:               Phase,
+	opened:              bool,
+	hidden:              bool,
+	busy:                bool,
+	projecting:          bool,
+	unfaithful:          bool, // the control cannot show the document bytes exactly
+	bom:                 bool, // a leading U+FEFF is kept outside the control
+	stop:                bool,
+	depth:               int,
+	answer:              fe.Choice, // last discard answer
+	last:                fe.Outcome,
+	// Counters for observation.
+	text_notifications:  int,
+	close_notifications: int,
+	vetoes:              int,
+	releases:            int,
+	// Native objects. Private to this package by convention.
+	app:                 rawptr,
+	window:              rawptr,
+	scroll:              rawptr,
+	view:                rawptr,
+	label:               rawptr,
+	delegate:            rawptr,
+	menu:                rawptr,
+	app_menu:            rawptr, // borrowed from menu
+	file_menu:           rawptr, // borrowed from menu
+	root_buf:            [1024]u8,
+	root_len:            int,
+	pick_buf:            [4096]u8,
+}
+
+@(private)
+g_window: ^File_Window
+
+@(private)
+g_launched: bool
+
+// Zeroing weak reference to the last built delegate, for observation. The Objective-C
+// runtime keeps this address, so it has static storage and not caller storage.
+@(private)
+g_weak_delegate: rawptr
+
+@(private)
+POLICY_REGULAR :: 0
+@(private)
+POLICY_PROHIBITED :: 2
+
+// ---------------------------------------------------------------------------
+// Open and close
+
+window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocator) -> Open_Error {
+	if pthread_main_np() != 1 {
+		return .Not_Main_Thread
+	}
+	if g_window != nil {
+		return .Busy
+	}
+	NS.scoped_autoreleasepool()
+	w^ = {}
+	if len(opts.root) == 0 || len(opts.root) > len(w.root_buf) || NSApplicationMain == nil {
+		return .Native
+	}
+	w.ctx = context
+	w.hidden = opts.hidden
+	w.choices = opts.choices if opts.hidden else native_choices(w)
+	w.root_len = copy(w.root_buf[:], opts.root)
+
+	app := intrinsics.objc_send(Id, class_id("NSApplication"), "sharedApplication")
+	if app == nil {
+		return .Native
+	}
+	w.app = app
+	policy := NS.Integer(POLICY_PROHIBITED if opts.hidden else POLICY_REGULAR)
+	intrinsics.objc_send(bool, app, "setActivationPolicy:", policy)
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != policy ||
+	   (opts.hidden && intrinsics.objc_send(bool, app, "isActive")) {
+		return .Activation
+	}
+	if !g_launched {
+		disable_argument_opening()
+		intrinsics.objc_send(nil, app, "finishLaunching")
+		g_launched = true
+	}
+	w.opened = true
+	if !build_native(w) {
+		teardown(w)
+		w.phase = .Released
+		return .Native
+	}
+	g_window = w
+	host := fe.Host {
+		user              = w,
+		pick_open_path    = cb_pick_open,
+		pick_save_path    = cb_pick_save,
+		confirm_open_path = cb_confirm_open,
+		confirm_save_path = cb_confirm_save,
+		confirm_overwrite = cb_overwrite,
+		confirm_discard   = cb_discard,
+		set_title         = cb_title,
+	}
+	cfg := fe.Config {
+		root          = opts.root,
+		cwd           = opts.root,
+		argv          = opts.argv,
+		host          = host,
+		map_allocator = opts.map_allocator,
+	}
+	if fe.session_init(&w.session, cfg, allocator) != .None {
+		// Failed construction cleans up without a lifecycle approval.
+		teardown(w)
+		w.phase = .Released
+		return .Session
+	}
+	project(w, true)
+	if err := fe.session_startup_error(&w.session); err != .None {
+		set_status(w, fe.error_text(err))
+	} else {
+		set_status(w, "Ready")
+	}
+	if !opts.hidden {
+		window := Id(w.window)
+		intrinsics.objc_send(nil, window, "center")
+		intrinsics.objc_send(nil, window, "makeKeyAndOrderFront:", Id(nil))
+		intrinsics.objc_send(bool, window, "makeFirstResponder:", Id(w.view))
+		intrinsics.objc_send(nil, app, "activateIgnoringOtherApps:", bool(true))
+	}
+	return .None
+}
+
+// AppKit otherwise treats command line arguments as files to open, which would bypass the
+// session's own single initial selection. The registration lives only in this process.
+@(private)
+disable_argument_opening :: proc() {
+	key := ns_string("NSTreatUnknownArgumentsAsOpen")
+	value := ns_string("NO")
+	defer release_obj(key)
+	defer release_obj(value)
+	dict := intrinsics.objc_send(Id, class_id("NSDictionary"), "dictionaryWithObject:forKey:", value, key)
+	defaults := intrinsics.objc_send(Id, class_id("NSUserDefaults"), "standardUserDefaults")
+	intrinsics.objc_send(nil, defaults, "registerDefaults:", dict)
+}
+
+// window_destroy releases a window whose close was approved. It is inert afterwards.
+window_destroy :: proc(w: ^File_Window) -> Destroy_Error {
+	if !w.opened {
+		return .None
+	}
+	if w.depth > 0 || w.busy {
+		return .Busy
+	}
+	step := lifecycle_step(w.phase, .Complete, Facts{})
+	if !step.release {
+		return .None if w.phase == .Released else .Not_Closed
+	}
+	w.phase = step.phase
+	teardown(w)
+	w.releases += 1
+	return .None
+}
+
+// Detach targets and delegates, destroy the session, then release in reverse order. Safe
+// on a partially built window and safe to repeat.
+@(private)
+teardown :: proc(w: ^File_Window) {
+	NS.scoped_autoreleasepool()
+	if w.window != nil {
+		intrinsics.objc_send(nil, Id(w.window), "setDelegate:", Id(nil))
+	}
+	if w.view != nil {
+		intrinsics.objc_send(nil, Id(w.view), "setDelegate:", Id(nil))
+	}
+	if w.app != nil && w.delegate != nil {
+		app := Id(w.app)
+		if intrinsics.objc_send(rawptr, app, "delegate") == w.delegate {
+			intrinsics.objc_send(nil, app, "setDelegate:", Id(nil))
+		}
+		if w.menu != nil && intrinsics.objc_send(rawptr, app, "mainMenu") == w.menu {
+			intrinsics.objc_send(nil, app, "setMainMenu:", Id(nil))
+		}
+	}
+	if w.window != nil && w.close_notifications == 0 {
+		intrinsics.objc_send(nil, Id(w.window), "close")
+	}
+	fe.session_destroy(&w.session)
+	release_obj(Id(w.menu))
+	release_obj(Id(w.label))
+	release_obj(Id(w.view))
+	release_obj(Id(w.scroll))
+	release_obj(Id(w.window))
+	release_obj(Id(w.delegate))
+	w.menu, w.app_menu, w.file_menu = nil, nil, nil
+	w.label, w.view, w.scroll, w.window, w.delegate = nil, nil, nil, nil, nil
+	if g_window == w {
+		g_window = nil
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+
+@(private)
+build_native :: proc(w: ^File_Window) -> bool {
+	cls := delegate_class()
+	if cls == nil {
+		return false
+	}
+	delegate := intrinsics.objc_send(Id, intrinsics.objc_send(Id, cls, "alloc"), "init")
+	if delegate == nil {
+		return false
+	}
+	w.delegate = delegate
+
+	frame := NS.Rect{origin = {0, 0}, size = {640, 480}}
+	window := intrinsics.objc_send(Id, alloc_of("NSWindow"), "initWithContentRect:styleMask:backing:defer:", frame, NS.UInteger(15), NS.UInteger(2), bool(false))
+	if window == nil {
+		return false
+	}
+	w.window = window
+	intrinsics.objc_send(nil, window, "setReleasedWhenClosed:", bool(false))
+	intrinsics.objc_send(nil, window, "setRestorable:", bool(false))
+
+	scroll := intrinsics.objc_send(Id, class_id("NSTextView"), "scrollableTextView")
+	if scroll == nil {
+		return false
+	}
+	retain_obj(scroll)
+	w.scroll = scroll
+	view := intrinsics.objc_send(Id, scroll, "documentView")
+	if view == nil {
+		return false
+	}
+	retain_obj(view)
+	w.view = view
+	intrinsics.objc_send(nil, scroll, "setFrame:", NS.Rect{origin = {0, 22}, size = {640, 458}})
+	intrinsics.objc_send(nil, scroll, "setAutoresizingMask:", NS.UInteger(18))
+	intrinsics.objc_send(nil, view, "setRichText:", bool(false))
+	intrinsics.objc_send(nil, view, "setImportsGraphics:", bool(false))
+	// Undo lives in the engine. The control must not rewrite bytes on its own.
+	intrinsics.objc_send(nil, view, "setAllowsUndo:", bool(false))
+	intrinsics.objc_send(nil, view, "setAutomaticQuoteSubstitutionEnabled:", bool(false))
+	intrinsics.objc_send(nil, view, "setAutomaticDashSubstitutionEnabled:", bool(false))
+	intrinsics.objc_send(nil, view, "setAutomaticTextReplacementEnabled:", bool(false))
+	intrinsics.objc_send(nil, view, "setAutomaticSpellingCorrectionEnabled:", bool(false))
+	intrinsics.objc_send(nil, view, "setContinuousSpellCheckingEnabled:", bool(false))
+	intrinsics.objc_send(nil, view, "setSmartInsertDeleteEnabled:", bool(false))
+
+	label := intrinsics.objc_send(Id, alloc_of("NSTextField"), "initWithFrame:", NS.Rect{origin = {0, 0}, size = {640, 22}})
+	if label == nil {
+		return false
+	}
+	w.label = label
+	intrinsics.objc_send(nil, label, "setEditable:", bool(false))
+	intrinsics.objc_send(nil, label, "setBezeled:", bool(false))
+	intrinsics.objc_send(nil, label, "setDrawsBackground:", bool(false))
+	intrinsics.objc_send(nil, label, "setAutoresizingMask:", NS.UInteger(2))
+
+	content := intrinsics.objc_send(Id, window, "contentView")
+	intrinsics.objc_send(nil, content, "addSubview:", scroll)
+	intrinsics.objc_send(nil, content, "addSubview:", label)
+
+	if !build_menu(w) {
+		return false
+	}
+	intrinsics.objc_send(nil, window, "setDelegate:", delegate)
+	intrinsics.objc_send(nil, view, "setDelegate:", delegate)
+	intrinsics.objc_send(nil, Id(w.app), "setDelegate:", delegate)
+	intrinsics.objc_send(nil, Id(w.app), "setMainMenu:", Id(w.menu))
+	objc_destroyWeak(&g_weak_delegate)
+	objc_initWeak(&g_weak_delegate, w.delegate)
+	return true
+}
+
+@(private)
+add_item :: proc(menu: Id, title: string, action: cstring, key: string, target: Id) {
+	title_string := ns_string(title)
+	key_string := ns_string(key)
+	defer release_obj(title_string)
+	defer release_obj(key_string)
+	item := intrinsics.objc_send(Id, alloc_of("NSMenuItem"), "initWithTitle:action:keyEquivalent:", title_string, ObjC.sel_registerName(action), key_string)
+	intrinsics.objc_send(nil, item, "setTarget:", target)
+	intrinsics.objc_send(nil, menu, "addItem:", item)
+	release_obj(item)
+}
+
+// The returned menu is borrowed from the bar.
+@(private)
+add_submenu :: proc(bar: Id, title: string) -> Id {
+	title_string := ns_string(title)
+	defer release_obj(title_string)
+	menu := intrinsics.objc_send(Id, alloc_of("NSMenu"), "initWithTitle:", title_string)
+	item := new_of("NSMenuItem")
+	intrinsics.objc_send(nil, item, "setSubmenu:", menu)
+	intrinsics.objc_send(nil, bar, "addItem:", item)
+	release_obj(item)
+	release_obj(menu)
+	return menu
+}
+
+@(private)
+build_menu :: proc(w: ^File_Window) -> bool {
+	bar := new_of("NSMenu")
+	if bar == nil {
+		return false
+	}
+	w.menu = bar
+	delegate := Id(w.delegate)
+
+	app_menu := add_submenu(bar, "emaki")
+	add_item(app_menu, "Quit", "terminate:", "q", Id(w.app))
+	w.app_menu = app_menu
+
+	// Item order matches the Command enum.
+	file_menu := add_submenu(bar, "File")
+	add_item(file_menu, "New", "newDocument:", "n", delegate)
+	add_item(file_menu, "Open…", "openDocument:", "o", delegate)
+	add_item(file_menu, "Save", "saveDocument:", "s", delegate)
+	add_item(file_menu, "Save As…", "saveDocumentAs:", "S", delegate) // uppercase implies Shift
+	add_item(file_menu, "Close", "performClose:", "w", Id(w.window))
+	w.file_menu = file_menu
+
+	edit_menu := add_submenu(bar, "Edit")
+	add_item(edit_menu, "Cut", "cut:", "x", nil)
+	add_item(edit_menu, "Copy", "copy:", "c", nil)
+	add_item(edit_menu, "Paste", "paste:", "v", nil)
+	add_item(edit_menu, "Select All", "selectAll:", "a", nil)
+	return true
+}
+
+@(private)
+delegate_class :: proc() -> Id {
+	NAME :: "EmakiFileWindowDelegate"
+	if existing := class_id(NAME); existing != nil {
+		return existing
+	}
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), NAME, 0)
+	if cls == nil {
+		return nil
+	}
+	ok := bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("newDocument:"), auto_cast new_imp, "v@:@"))
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("openDocument:"), auto_cast open_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("saveDocument:"), auto_cast save_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("saveDocumentAs:"), auto_cast save_as_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("windowShouldClose:"), auto_cast should_close_imp, "B@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("windowWillClose:"), auto_cast will_close_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("textDidChange:"), auto_cast text_changed_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("applicationShouldTerminate:"), auto_cast should_terminate_imp, "Q@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("application:openFile:"), auto_cast open_file_imp, "B@:@@")) && ok
+	if !ok {
+		ObjC.objc_disposeClassPair(cls)
+		return nil
+	}
+	ObjC.objc_registerClassPair(cls)
+	return class_id(NAME)
+}
+
+// ---------------------------------------------------------------------------
+// Delegate entry points
+
+@(private)
+owner_of :: proc "contextless" (self: rawptr) -> ^File_Window {
+	w := g_window
+	if w == nil || self != w.delegate {
+		return nil
+	}
+	return w
+}
+
+@(private)
+new_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		shortcut(w, 'n', false)
+	}
+}
+
+@(private)
+open_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		shortcut(w, 'o', false)
+	}
+}
+
+@(private)
+save_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		shortcut(w, 's', false)
+	}
+}
+
+@(private)
+save_as_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		shortcut(w, 's', true)
+	}
+}
+
+@(private)
+should_close_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) -> bool {
+	w := owner_of(self)
+	if w == nil {
+		return false
+	}
+	context = w.ctx
+	return should_close(w)
+}
+
+@(private)
+will_close_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		w.close_notifications += 1
+		if w.phase == .Closing {
+			w.stop = true
+		}
+	}
+}
+
+@(private)
+text_changed_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		NS.scoped_autoreleasepool()
+		w.text_notifications += 1
+		w.depth += 1
+		sync_text(w)
+		w.depth -= 1
+	}
+}
+
+// Quit takes the same guard as the close button. The process never terminates from here:
+// an approved close stops the loop and the program returns normally.
+@(private)
+should_terminate_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) -> NS.UInteger {
+	if w := owner_of(self); w != nil {
+		context = w.ctx
+		NS.scoped_autoreleasepool()
+		if w.phase == .Live {
+			intrinsics.objc_send(nil, Id(w.window), "performClose:", Id(nil))
+		}
+	}
+	return 0 // NSTerminateCancel
+}
+
+// A file dropped on the application is a named open with its own confirmation.
+@(private)
+open_file_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr, name: rawptr) -> bool {
+	w := owner_of(self)
+	if w == nil {
+		return false
+	}
+	context = w.ctx
+	NS.scoped_autoreleasepool()
+	path, ok := ns_bytes(Id(name))
+	if !ok {
+		return false
+	}
+	out, ran := run_command(w, fe.Cmd_Open_Named{path = path})
+	return ran && out.kind == .Done
+}
+
+@(private)
+shortcut :: proc(w: ^File_Window, key: u8, shift: bool) {
+	NS.scoped_autoreleasepool()
+	run_command(w, fe.Cmd_Shortcut{key = key, shift = shift})
+}
+
+// ---------------------------------------------------------------------------
+// Commands, close and text
+
+@(private)
+has_marked :: proc(w: ^File_Window) -> bool {
+	return w.view != nil && intrinsics.objc_send(bool, Id(w.view), "hasMarkedText")
+}
+
+@(private)
+run_command :: proc(w: ^File_Window, cmd: fe.Command) -> (out: fe.Outcome, ran: bool) {
+	marked := has_marked(w)
+	if w.phase != .Live || w.busy || marked {
+		w.vetoes += 1
+		if marked {
+			set_status(w, "Finish the text composition first")
+		}
+		return {}, false
+	}
+	w.depth += 1
+	defer w.depth -= 1
+	sync_text(w)
+	generation := fe.session_generation(&w.session)
+	w.busy = true
+	out = fe.dispatch(&w.session, cmd)
+	w.busy = false
+	w.last = out
+	project(w, fe.session_generation(&w.session) != generation)
+	show_outcome(w, out)
+	return out, true
+}
+
+@(private)
+should_close :: proc(w: ^File_Window) -> bool {
+	if w.phase != .Live {
+		return w.phase == .Closing
+	}
+	NS.scoped_autoreleasepool()
+	w.depth += 1
+	defer w.depth -= 1
+	facts := Facts {
+		busy   = w.busy,
+		marked = has_marked(w),
+	}
+	out: fe.Outcome
+	if !facts.busy && !facts.marked {
+		sync_text(w)
+		w.answer = .Decline
+		w.busy = true
+		out = fe.dispatch(&w.session, fe.Cmd_Close{})
+		w.busy = false
+		w.last = out
+		facts.permitted = out.close == .Approved
+	}
+	e := fe.session_engine(&w.session)
+	facts.live = ed.engine_text(e)
+	facts.baseline = ed.engine_clean_baseline(e)
+	facts.answer = w.answer
+	step := lifecycle_step(w.phase, .Close, facts)
+	w.phase = step.phase
+	if !step.close {
+		w.vetoes += 1
+		if facts.marked {
+			set_status(w, "Finish the text composition first")
+		} else if !facts.busy {
+			show_outcome(w, out)
+		}
+	}
+	return step.close
+}
+
+// sync_text applies a committed control edit and the selection to the session engine.
+// Marked text stays local. A rejected edit restores the engine's text.
+@(private)
+sync_text :: proc(w: ^File_Window) {
+	if w.projecting || w.busy || w.unfaithful || w.phase != .Live || w.view == nil || has_marked(w) {
+		return
+	}
+	view := Id(w.view)
+	str := intrinsics.objc_send(Id, view, "string")
+	if str == nil {
+		return
+	}
+	prefix := 3 if w.bom else 0
+	units := intrinsics.objc_send(NS.UInteger, str, "length")
+	text: string
+	ok := u64(units) <= u64(fe.MAX_FILE_BYTES)
+	if ok {
+		text, ok = ns_bytes(str)
+	}
+	if !ok || len(text) > fe.MAX_FILE_BYTES - prefix {
+		project(w, false)
+		set_status(w, "Edit rejected")
+		return
+	}
+	e := fe.session_engine(&w.session)
+	from, to, insert, changed := change_between(ed.engine_text(e)[prefix:], text)
+	if changed {
+		start := uint(prefix) + from
+		applied, err := ed.engine_apply_edit(
+			e,
+			document.Edit{start, uint(prefix) + to, insert},
+			document.selection_cursor(start + uint(len(insert))),
+			.Input_Type,
+			true,
+		)
+		if !applied || err != .None {
+			project(w, false)
+			set_status(w, "Edit rejected")
+			return
+		}
+	}
+	selected := intrinsics.objc_send(NS._NSRange, view, "selectedRange")
+	anchor, anchor_ok := utf16_to_byte(text, uint(selected.location))
+	head, head_ok := utf16_to_byte(text, uint(selected.location) + uint(selected.length))
+	if anchor_ok && head_ok {
+		ed.engine_set_selection(e, document.Selection{uint(prefix) + anchor, uint(prefix) + head})
+	}
+	fe.session_sync(&w.session)
+	if fe.session_title_failed(&w.session) {
+		set_status(w, "The title could not be shown")
+	}
+}
+
+// project makes the control show the engine's text. When AppKit cannot hold the bytes
+// exactly the control becomes read-only so it can never write a lossy copy back.
+@(private)
+project :: proc(w: ^File_Window, reset_selection: bool) {
+	if w.view == nil {
+		return
+	}
+	view := Id(w.view)
+	text := ed.engine_text(fe.session_engine(&w.session))
+	w.bom = strings.has_prefix(text, "\uFEFF")
+	shown := text[3:] if w.bom else text
+	current, ok := ns_bytes(intrinsics.objc_send(Id, view, "string"))
+	faithful := ok && current == shown
+	if !faithful {
+		str := ns_string(shown)
+		defer release_obj(str)
+		if str != nil {
+			w.projecting = true
+			intrinsics.objc_send(nil, view, "setString:", str)
+			w.projecting = false
+			back, back_ok := ns_bytes(intrinsics.objc_send(Id, view, "string"))
+			faithful = back_ok && back == shown
+		}
+	}
+	w.unfaithful = !faithful
+	intrinsics.objc_send(nil, view, "setEditable:", bool(faithful))
+	if reset_selection {
+		intrinsics.objc_send(nil, view, "setSelectedRange:", NS._NSRange{0, 0})
+	}
+}
+
+@(private)
+show_outcome :: proc(w: ^File_Window, out: fe.Outcome) {
+	message := out.status
+	if out.err != .None {
+		message = fe.error_text(out.err)
+	}
+	if fe.session_title_failed(&w.session) {
+		message = "The title could not be shown"
+	}
+	set_status(w, message)
+}
+
+@(private)
+set_status :: proc(w: ^File_Window, message: string) {
+	if w.label == nil {
+		return
+	}
+	text := strings.concatenate({message, " · files are limited to ", string(w.root_buf[:w.root_len])}, context.temp_allocator)
+	str := ns_string(text)
+	if str == nil {
+		return
+	}
+	defer release_obj(str)
+	intrinsics.objc_send(nil, Id(w.label), "setStringValue:", str)
+}
+
+// ---------------------------------------------------------------------------
+// Session host callbacks
+
+@(private)
+cb_title :: proc(user: rawptr, title: string) -> bool {
+	w := (^File_Window)(user)
+	str := ns_string(title)
+	if str == nil || w.window == nil {
+		release_obj(str)
+		return false
+	}
+	defer release_obj(str)
+	intrinsics.objc_send(nil, Id(w.window), "setTitle:", str)
+	return true
+}
+
+@(private)
+cb_pick_open :: proc(user: rawptr) -> fe.Pick {
+	w := (^File_Window)(user)
+	if w.choices.pick_open == nil {
+		return fe.Pick{status = .Failed}
+	}
+	return w.choices.pick_open(w.choices.user)
+}
+
+@(private)
+cb_pick_save :: proc(user: rawptr, suggested: string) -> fe.Pick {
+	w := (^File_Window)(user)
+	if w.choices.pick_save == nil {
+		return fe.Pick{status = .Failed}
+	}
+	return w.choices.pick_save(w.choices.user, suggested)
+}
+
+@(private)
+ask_path :: proc(w: ^File_Window, f: proc(user: rawptr, path: string) -> fe.Choice, path: string) -> fe.Choice {
+	if f == nil {
+		return .Failed
+	}
+	return f(w.choices.user, path)
+}
+
+@(private)
+cb_confirm_open :: proc(user: rawptr, path: string) -> fe.Choice {
+	return ask_path((^File_Window)(user), (^File_Window)(user).choices.confirm_open_path, path)
+}
+
+@(private)
+cb_confirm_save :: proc(user: rawptr, path: string) -> fe.Choice {
+	return ask_path((^File_Window)(user), (^File_Window)(user).choices.confirm_save_path, path)
+}
+
+@(private)
+cb_overwrite :: proc(user: rawptr, path: string) -> fe.Choice {
+	return ask_path((^File_Window)(user), (^File_Window)(user).choices.confirm_overwrite, path)
+}
+
+@(private)
+cb_discard :: proc(user: rawptr) -> fe.Choice {
+	w := (^File_Window)(user)
+	w.answer = .Failed
+	if w.choices.confirm_discard != nil {
+		w.answer = w.choices.confirm_discard(w.choices.user)
+	}
+	return w.answer
+}

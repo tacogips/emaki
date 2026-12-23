@@ -87,6 +87,9 @@ View :: struct {
 	visible:               []Visual_Row,
 	media, raw_media:      []Media,
 	backgrounds:           []Background,
+	// Exact identity of each entry of `faces`, same length and order. Empty only
+	// for a View assembled by hand, which then resolves by name and size.
+	details:               []Face_Detail,
 }
 
 Hit :: struct {
@@ -108,6 +111,7 @@ Plan_Data :: struct {
 	view:         View,
 	text:         string,
 	faces:        [dynamic]Face,
+	details:      [dynamic]Face_Detail,
 	rows:         [dynamic]Row,
 	heights:      [dynamic]f32,
 	visible:      [dynamic]Visual_Row,
@@ -274,6 +278,7 @@ sweep_collect :: proc(sw: ^Sweep, from, to: uint, out: ^[dynamic]uint) -> bool {
 plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage^ = {}
 	stage.faces = make([dynamic]Face, 0, 0, a)
+	stage.details = make([dynamic]Face_Detail, 0, 0, a)
 	stage.rows = make([dynamic]Row, 0, 0, a)
 	stage.heights = make([dynamic]f32, 0, 0, a)
 	stage.visible = make([dynamic]Visual_Row, 0, 0, a)
@@ -313,6 +318,7 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 		delete(stage.text, a)
 	}
 	delete(stage.faces)
+	delete(stage.details)
 	delete(stage.rows)
 	delete(stage.heights)
 	delete(stage.visible)
@@ -391,7 +397,7 @@ workspace_init_with_cache :: proc(w: ^Workspace, a: A, store_allocator: A, budge
 	sweep_init(&w.spans_sweep, a)
 	sweep_init(&w.marks_sweep, a)
 	w.sc.cand_rows = make([dynamic]Layout_Row, 0, 0, store_allocator)
-	w.sc.cand_faces = make([dynamic]rawptr, 0, 0, store_allocator)
+	w.sc.cand_faces = make([dynamic]Native_Face, 0, 0, store_allocator)
 	w.sc.shape_map = make([dynamic]u32, 0, 0, a)
 	w.sc.layout_map = make([dynamic]u32, 0, 0, a)
 	w.ready = true

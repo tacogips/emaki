@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import pb "../pdf_bridge"
+import vsrc "../viewer_source"
 import wv "./video"
 
 import sw "../strip_window"
@@ -27,6 +28,8 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	}
 	b.placement, b.has_placement = pl,true
 	compute_bands(b, pl)
+	// Composition started since the last frame disarms the button before it paints.
+	lasso_yield(b)
 	if !paint_chrome(b, c, pl) {
 		return .Failed
 	}
@@ -39,7 +42,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 		return rich_draw(b, pl, c)
 	case .Draw:
 		return draw_draw(b, pl, c)
-	case .Reader, .Catalog: return book_draw(b, pl, c)
+	case .Reader, .Catalog, .Scans: return book_draw(b, pl, c)
 	case .Diagram:
 		return diagram_draw(b, pl, c)
 	}
@@ -96,8 +99,29 @@ rich_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 	if slot == nil {
 		return .Failed
 	}
+	// Optional editable lasso. The layout is made current first so the
+	// projection and the paint come from the same frame revision.
+	proj: Lasso_Projection
+	collect := false
+	ready := false
+	lasso_yield(b)
+	if b.lasso.up {
+		ready = rich_configure(b, pl)
+		collect = ready && lasso_wants_projection(b)
+		if collect {
+			lasso_projection_begin(&proj, b, 0, 0, 0, 0)
+			lasso_project_rich(&proj, b)
+		}
+	}
 	op := sw.Custom_Op{user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc}
-	return custom_submit(b, c, op)
+	status := custom_submit(b, c, op)
+	if b.lasso.up {
+		lasso_finish(b, &proj, collect, ready && status == .Ok && sw.canvas_ok(c))
+		if status == .Ok {
+			lasso_paint(b, c)
+		}
+	}
+	return status
 }
 
 rich_prepare_proc :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.Target) -> bool {
@@ -105,6 +129,7 @@ rich_prepare_proc :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.T
 	b := s.box
 	compute_bands(b, b.placement)
 	if b.kind == .Document {
+		s.doc_serial = b.doc_reload.serial
 		return document_prepare(b)
 	}
 	if !rich_configure(b, b.placement) {
@@ -190,6 +215,9 @@ rich_retire_proc :: proc(user: rawptr) {
 			_ = rich_paint.complete(painter, tok)
 			if b.kind == .Rich && s.rp_ok && outcome == .Success {
 				_ = rich_editor.frame_finished(&b.panel, s.rp_gen, true)
+			}
+			if b.kind == .Document && s.rp_ok && outcome == .Success {
+				b.doc_reload, _, _ = vsrc.step(b.doc_reload, .Publish, {serial = s.doc_serial, current = true})
 			}
 		} else {
 			_ = rich_paint.abort(painter, s.rp_frame)

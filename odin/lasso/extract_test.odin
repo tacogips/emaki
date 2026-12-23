@@ -235,3 +235,111 @@ corrupt_kind_is_invalid_data_atomically :: proc(t: ^testing.T) {
 	selection_destroy(&sel)
 	testing.expect_value(t, fs.live, 0)
 }
+
+// Records every predicate call and accepts the boxes whose x0 bit is set in mask.
+Probe :: struct {
+	mask:  int,
+	seen:  [4]i32,
+	calls: int,
+}
+
+probe_overlap :: proc(_: []Point, box: Box, user: rawptr) -> bool {
+	p := (^Probe)(user)
+	p.seen[p.calls] = box.x0
+	p.calls += 1
+	return p.mask & (1 << uint(box.x0)) != 0
+}
+
+probe_targets :: proc() -> [4]Target {
+	return {
+		media_target(10, Box{0, 0, 0, 0}),
+		text_target(1, 0, 1, Box{1, 0, 1, 0}),
+		media_target(12, Box{2, 0, 2, 0}),
+		text_target(3, 0, 1, Box{3, 0, 3, 0}),
+	}
+}
+
+@(test)
+filter_hits_with_keeps_order_and_calls_once_per_target :: proc(t: ^testing.T) {
+	targets := probe_targets()
+	p := Probe{mask = 0b1010}
+	hits, err := filter_hits_with(BIG[:3], targets[:], probe_overlap, &p, context.allocator)
+	defer delete(hits)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, p.calls, 4)
+	for want, i in ([]i32{0, 1, 2, 3}) {
+		testing.expect_value(t, p.seen[i], want)
+	}
+	if testing.expect_value(t, len(hits), 2) {
+		testing.expect_value(t, hits[0], targets[1])
+		testing.expect_value(t, hits[1], targets[3])
+	}
+}
+
+@(test)
+filter_hits_with_never_calls_pred_on_invalid_input :: proc(t: ^testing.T) {
+	targets := probe_targets()
+	fs: Fail_State
+	a := fail_allocator(&fs)
+	p := Probe{mask = 0b1111}
+	for n in 0 ..< 3 {
+		hits, err := filter_hits_with(BIG[:n], targets[:], probe_overlap, &p, a)
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, hits == nil)
+	}
+	hits, err := filter_hits_with(BIG[:], nil, probe_overlap, &p, a)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, hits == nil)
+	hits, err = filter_hits_with(BIG[:], targets[:], nil, &p, a)
+	testing.expect_value(t, err, Error.Invalid_Data)
+	testing.expect(t, hits == nil)
+	testing.expect_value(t, p.calls, 0)
+	testing.expect_value(t, fs.count, 0)
+	// No accepted target is nil with nothing left live.
+	p.mask = 0
+	hits, err = filter_hits_with(BIG[:], targets[:], probe_overlap, &p, a)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, hits == nil)
+	testing.expect_value(t, p.calls, 4)
+	testing.expect_value(t, fs.live, 0)
+}
+
+@(test)
+filter_hits_allocation_failures_are_clean :: proc(t: ^testing.T) {
+	targets := probe_targets()
+	// The hit mask and the result are the two allocations.
+	for fail in 1 ..= 2 {
+		for custom in ([]bool{false, true}) {
+			fs := Fail_State{fail_at = fail}
+			a := fail_allocator(&fs)
+			p := Probe{mask = 0b1111}
+			hits: []Target
+			err: Error
+			if custom {
+				hits, err = filter_hits_with(BIG[:], targets[:], probe_overlap, &p, a)
+			} else {
+				hits, err = filter_hits(BIG[:], targets[:], a)
+			}
+			testing.expect_value(t, err, Error.Out_Of_Memory)
+			testing.expect(t, hits == nil)
+			testing.expect_value(t, fs.live, 0)
+		}
+	}
+}
+
+@(test)
+filter_hits_agrees_with_extract :: proc(t: ^testing.T) {
+	targets := []Target{media_target(4, Box{3, 4, 8, 9}), media_target(7, Box{900, 900, 901, 901}), media_target(2, Box{-7, 0, -2, 2})}
+	hits, err := filter_hits(BIG[:], targets, context.allocator)
+	defer delete(hits)
+	testing.expect_value(t, err, Error.None)
+	sel, sel_err := extract(BIG[:], targets, nil, context.allocator)
+	defer selection_destroy(&sel)
+	testing.expect_value(t, sel_err, Error.None)
+	if testing.expect_value(t, len(hits), 2) && testing.expect_value(t, len(sel.media), 2) {
+		testing.expect_value(t, hits[0].id, u64(4))
+		testing.expect_value(t, hits[1].id, u64(2))
+		testing.expect_value(t, sel.media[0], hits[0].id)
+		testing.expect_value(t, sel.media[1], hits[1].id)
+	}
+}

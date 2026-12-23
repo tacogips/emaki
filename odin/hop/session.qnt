@@ -20,7 +20,8 @@
 // session state `s` (derived observables dp, us, lv, sf included), the document
 // revision `rev` (bumped by `bump`, a stand-in for any edit) and whether the
 // session generation matched at the time of the action (`fresh`).
-// Ops: init, start(ikind, idoc), feed(isc), cancel, bump.
+// Ops: init, start(ikind, idoc), start_rust(ikind, idoc), start_rust_abc(idoc),
+// feed(isc), cancel, bump.
 //
 // Result kinds (res.k): 0 pending, 1 jump, 2 cancel, 3 none yet.
 // Cancel reasons (res.why): 1 empty, 2 miss, 3 requested, 4 stale, 5 invalid,
@@ -124,14 +125,22 @@ module session {
   // Typing filters the labels by prefix. A label that equals the typed keys jumps.
   pure val rust_alpha: List[int] = range(100, 126)
 
-  pure def rust_step(ls: List[List[int]]): List[List[int]] = {
+  // Kind 5 is Word under the Rust policy with the custom alphabet "abc", key ids 0..2.
+  pure val abc_alpha: List[int] = [0, 1, 2]
+
+  pure def alphabet_of(kd: int): List[int] = if (kd == 5) abc_alpha else rust_alpha
+
+  pure def has_key(alpha: List[int], sc: int): bool = alpha.indices().exists(i => alpha.nth(i) == sc)
+
+  pure def rust_step(alpha: List[int], ls: List[List[int]]): List[List[int]] = {
     val last = ls.nth(ls.length() - 1)
-    ls.slice(0, ls.length() - 1).concat(rust_alpha.foldl([], (acc, c) => acc.append(last.append(c))))
+    ls.slice(0, ls.length() - 1).concat(alpha.foldl([], (acc, c) => acc.append(last.append(c))))
   }
 
-  pure def rust_labels(n: int): List[List[int]] = {
-    val init = rust_alpha.foldl([], (acc, c) => acc.append([c]))
-    range(0, 3).foldl(init, (ls, _x) => if (ls.length() >= n) ls else rust_step(ls)).slice(0, n)
+  // Every expansion adds at least one label, so n rounds always suffice.
+  pure def rust_labels(alpha: List[int], n: int): List[List[int]] = {
+    val init = alpha.foldl([], (acc, c) => acc.append([c]))
+    range(0, n).foldl(init, (ls, _x) => if (ls.length() >= n) ls else rust_step(alpha, ls)).slice(0, n)
   }
 
   pure def has_prefix(l: List[int], p: List[int]): bool =
@@ -140,7 +149,7 @@ module session {
   pure def rust_live(ls: List[List[int]], typed: List[int]): List[int] =
     range(0, ls.length()).select(r => has_prefix(ls.nth(r), typed))
 
-  pure def fix_kind(kd: int): int = if (kd >= 3) kd - 3 else kd
+  pure def fix_kind(kd: int): int = if (kd == 5) 0 else if (kd >= 3) kd - 3 else kd
 
   // Ranks whose leading digits equal the typed prefix.
   pure def live_ranks(tl: List[int], typed: List[int]): List[int] =
@@ -160,7 +169,7 @@ module session {
   // Observables under the Rust policy: depth is the longest label and each live
   // suffix is its label after the typed keys.
   pure def rust_obs(t: St): St = {
-    val ls = rust_labels(t.tl.length())
+    val ls = rust_labels(alphabet_of(t.kind), t.tl.length())
     val lr = rust_live(ls, t.typed)
     val u = t.typed.length()
     {
@@ -205,7 +214,7 @@ module session {
   // Rust narrowing: filter by prefix. No label left misses, a label equal to the
   // typed keys jumps to its target, otherwise the typed keys stay pending.
   pure def narrow_rust(t: St, sc: int): St = {
-    val ls = rust_labels(t.tl.length())
+    val ls = rust_labels(alphabet_of(t.kind), t.tl.length())
     val typed2 = t.typed.append(sc)
     val lr = rust_live(ls, typed2)
     val done = lr.select(r => ls.nth(r).length() == typed2.length())
@@ -219,7 +228,7 @@ module session {
     else if (t.gen != r) idle_st(t, cancel_res(4))
     else if (sc == 6) idle_st(t, cancel_res(5))
     else if (t.phase == 1) begin({ ...t, q: sc }, fixture(t.doc, 2, sc))
-    else if (t.kind >= 3) (if (sc >= 100 and sc <= 125) narrow_rust(t, sc) else idle_st(t, cancel_res(2)))
+    else if (t.kind >= 3) (if (has_key(alphabet_of(t.kind), sc)) narrow_rust(t, sc) else idle_st(t, cancel_res(2)))
     else if (sc > 2) idle_st(t, cancel_res(2))
     else narrow(t, sc)
 
@@ -262,9 +271,31 @@ module session {
     fresh' = true,
   }
 
-  // Keys of a Rust session are ids 100..125. Id 4 (space) and 6 (invalid) probe misses.
+  action start_rust_abc_with(d: int): bool = all {
+    s' = with_obs(start(s, rev, 5, d)),
+    rev' = rev,
+    op' = "start_rust_abc",
+    ikind' = 0,
+    idoc' = d,
+    isc' = 0,
+    fresh' = true,
+  }
+
+  // Scalar ids 0..6 against the "abc" session. Ids 0..2 are its keys.
+  action feed_abc_with(sc: int): bool = all {
+    s.kind == 5,
+    s' = with_obs(feed(s, rev, sc)),
+    rev' = rev,
+    op' = "feed",
+    ikind' = 0,
+    idoc' = 0,
+    isc' = sc,
+    fresh' = (s.phase == 0 or s.gen == rev),
+  }
+
+  // Keys of a default Rust session are ids 100..125. Id 4 (space) and 6 (invalid) probe misses.
   action feed_rust_with(sc: int): bool = all {
-    s.kind >= 3,
+    s.kind == 3 or s.kind == 4,
     s' = with_obs(feed(s, rev, sc)),
     rev' = rev,
     op' = "feed",
@@ -317,6 +348,10 @@ module session {
     start_rust_with(rk, rd),
     nondet ri = 0.to(27).oneOf()
     feed_rust_with(if (ri < 26) 100 + ri else if (ri == 26) 4 else 6),
+    nondet ad = 0.to(4).oneOf()
+    start_rust_abc_with(ad),
+    nondet ac = 0.to(6).oneOf()
+    feed_abc_with(ac),
     cancel_with,
     bump_with,
   }
@@ -337,10 +372,9 @@ module session {
   )
   // Under the Rust policy no label is a prefix of another label.
   val rust_free = s.phase != 2 or s.kind < 3 or (
-    rust_labels(s.tl.length()).indices().forall(i =>
-      rust_labels(s.tl.length()).indices().forall(j =>
-        i == j or not(has_prefix(rust_labels(s.tl.length()).nth(j), rust_labels(s.tl.length()).nth(i)))
-      )
+    val ls = rust_labels(alphabet_of(s.kind), s.tl.length())
+    ls.indices().forall(i =>
+      ls.indices().forall(j => i == j or not(has_prefix(ls.nth(j), ls.nth(i))))
     )
   )
   // Stable membership: while choosing, the targets are exactly the fixture's.
@@ -403,5 +437,14 @@ module session {
   run rustEmptyTest = init.then(start_rust_with(1, 5)).expect(s.res.k == 2 and s.res.why == 1 and s.phase == 0 and s.kind == 4)
   run rustCancelTest = init.then(start_rust_with(0, 5)).then(feed_rust_with(125)).then(cancel_with).expect(s.phase == 0 and s.res.why == 3 and s.lv == [] and s.sf == [])
   run rustSingleKeyLabelsTest = init.then(start_rust_with(0, 0)).then(feed_rust_with(101)).expect(s.res.k == 1 and s.res.b == 4)
+  // Custom alphabet "abc" over the four targets of document 4. Labels are a, b, ca, cb.
+  run rustAbcLabelsTest = init.then(start_rust_abc_with(4)).expect(s.phase == 2 and s.kind == 5 and s.dp == 2 and s.lv == [2, 4, 6, 8] and s.sf == [[0], [1], [2, 0], [2, 1]])
+  run rustAbcNarrowTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(2)).expect(s.phase == 2 and s.us == 1 and s.lv == [6, 8] and s.sf == [[0], [1]])
+  run rustAbcShortATest = init.then(start_rust_abc_with(4)).then(feed_abc_with(0)).expect(s.res.k == 1 and s.res.b == 2 and s.sel == 2 and s.phase == 0)
+  run rustAbcShortBTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(1)).expect(s.res.k == 1 and s.res.b == 4 and s.sel == 4 and s.phase == 0)
+  run rustAbcCaTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(2)).then(feed_abc_with(0)).expect(s.res.k == 1 and s.res.b == 6 and s.sel == 6 and s.phase == 0)
+  run rustAbcCbTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(2)).then(feed_abc_with(1)).expect(s.res.k == 1 and s.res.b == 8 and s.sel == 8 and s.phase == 0)
+  run rustAbcCcMissTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(2)).then(feed_abc_with(2)).expect(s.res.k == 2 and s.res.why == 2 and s.phase == 0 and s.sel == 0)
+  run rustAbcUnknownMissTest = init.then(start_rust_abc_with(4)).then(feed_abc_with(3)).expect(s.res.k == 2 and s.res.why == 2 and s.phase == 0 and s.sel == 0)
   run docZeroBTest =init.then(start_with(2, 0)).then(feed_with(1)).expect(s.res.k == 1 and s.sel == 2)
 }

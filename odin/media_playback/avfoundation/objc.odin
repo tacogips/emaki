@@ -12,6 +12,7 @@ import "core:dynlib"
 import "core:sync"
 
 // Use the system Objective-C entry point. Typed sends select the message ABI.
+@(ignore_duplicates)
 foreign import objc_lib {
 	"system:objc",
 	"system:Foundation.framework",

@@ -401,6 +401,17 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 	}
+	if h.mode == .Edit {
+		// Registered before the service timer can deliver a reload. Headless hosts have no window.
+		window_object: ^NS.Object
+		if !h.headless {
+			window_object = (^NS.Object)(native.window)
+		}
+		if !consumer_install(h, window_object) {
+			fail(h, "cannot register the native actions")
+			return false
+		}
+	}
 	if host_watch_live(h) && !timer_start(h) {
 		fail(h, "cannot start the library service timer")
 		return false
@@ -413,6 +424,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
 	host_watch_stop(h) // admission first, then the timer, then everything it can reach
+	consumer_release(h)
     if h.mode == .Journey && h.journey.info.id != 0 {
         _ = window.release_frame_capture(w, h.journey.info.id)
     }

@@ -56,15 +56,20 @@ action_menu_release :: proc(h: ^Host) {
 }
 
 @(private = "file")
-menu_add :: proc(h: ^Host, key, label: string, enabled := true) -> bool {
-	k, kerr := strings.clone(key, h.allocator)
+menu_add :: proc(h: ^Host, key, label: string, enabled := true, key_prefix := "") -> bool {
+	// The key is built directly on the host allocator: no temp or context allocation.
+	k, kerr := strings.concatenate({key_prefix, key}, h.allocator)
 	l, lerr := strings.clone(label, h.allocator)
 	if kerr != nil || lerr != nil {
 		delete(k, h.allocator)
 		delete(l, h.allocator)
 		return false
 	}
-	append(&h.menu.entries, Action_Entry{key = k, label = l, enabled = enabled})
+	if _, err := append(&h.menu.entries, Action_Entry{key = k, label = l, enabled = enabled}); err != nil {
+		delete(k, h.allocator)
+		delete(l, h.allocator)
+		return false
+	}
 	return true
 }
 
@@ -78,13 +83,14 @@ host_action_menu :: proc(h: ^Host) -> (id: u64, ok: bool) {
 	if !mok {
 		return 0, false
 	}
+	h.menu.entries = make([dynamic]Action_Entry, 0, 0, h.allocator)
 	h.menu.id = mid
 	h.menu.session_epoch = h.binding.session_epoch
 	h.menu.catalog_epoch = h.binding.catalog_epoch
 	good := menu_add(h, "select", "Select")
 	if !h.read_only {
 		for s in shape_defs(h) {
-			good = good && menu_add(h, strings.concatenate({"shape:", s.id}, context.temp_allocator), s.id)
+			good = good && menu_add(h, s.id, s.id, true, "shape:")
 		}
 		good = good && menu_add(h, "straight", "Straight") && menu_add(h, "orthogonal", "Orthogonal")
 		good = good && menu_add(h, "flip_h", "Flip H") && menu_add(h, "flip_v", "Flip V")

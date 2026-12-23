@@ -4,6 +4,7 @@ package markup
 // prose lines. Every loop advances a monotone cursor by a positive width.
 
 import "base:runtime"
+import "core:slice"
 
 @(private)
 Seg :: struct {
@@ -80,6 +81,8 @@ Parser :: struct {
 	spans:    [dynamic]BSpan,
 	run_link: [dynamic]int,
 	fb:       [dynamic]Span,
+	defs:     [dynamic]string, // sorted reference definition labels, built on demand
+	defs_ok:  bool,
 	link_seq: int,
 	cur:      Cur,
 	// inline emission state
@@ -129,6 +132,7 @@ parser_destroy :: proc(p: ^Parser) {
 	delete(p.spans)
 	delete(p.run_link)
 	delete(p.fb)
+	delete(p.defs)
 }
 
 @(private)
@@ -377,7 +381,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		return
 	}
 	// List marker
-	if m, ok := parse_marker(src, rl, ln.hi); ok {
+	if m, ok := parse_marker(src, rl, ln.hi); ok && admits_marker(p, m, ind) {
 		if m.content_lo >= ln.hi || blank_from(src, m.content_lo, ln.hi) {
 			flush_group(p)
 			literal_paragraph(p, ln)
@@ -482,10 +486,53 @@ is_link_def :: proc(src: string, lo, hi: int) -> bool {
 	return !all_hws(src, i, hi)
 }
 
+// Whether the source has a `[label]:` line, after quote prefixes, indentation and
+// list markers. Deliberately broader than is_link_def, also counting empty and
+// opaque definitions, so that a possibly defined reference stays literal. ok is
+// false on allocation failure.
+@(private)
+label_defined :: proc(p: ^Parser, label: string) -> (defined, ok: bool) {
+	if !p.defs_ok {
+		p.defs = make([dynamic]string, p.a)
+		src := p.src
+		for pos := 0; pos < len(src); {
+			ln := read_line(p, pos, 0)
+			pos = ln.next
+			_, cp, _ := quote_scan(src, ln.lo, ln.hi, p.lim.depth)
+			at, _ := indent_of(src, cp, ln.hi)
+			for at < ln.hi {
+				m, is_marker := parse_marker(src, at, ln.hi)
+				if !is_marker {
+					break
+				}
+				at = m.content_lo
+			}
+			if at >= ln.hi || src[at] != '[' {
+				continue
+			}
+			j := at + 1
+			for j < ln.hi && src[j] != ']' && src[j] != '[' {
+				j += 1
+			}
+			if j + 1 < ln.hi && src[j] == ']' && src[j + 1] == ':' {
+				if !push(p, &p.defs, src[at + 1:j]) {
+					return false, false
+				}
+			}
+		}
+		slice.sort(p.defs[:])
+		p.defs_ok = true
+	}
+	_, found := slice.binary_search(p.defs[:], label)
+	return found, true
+}
+
 @(private)
 Marker :: struct {
 	family:      u8,
 	ordered:     bool,
+	alpha:       bool, // single ASCII letter
+	roman:       bool, // the letter is also a roman numeral
 	number:      u64,
 	task:        u8, // 0 none, 1 unchecked, 2 checked
 	width:       int, // bytes of the marker itself
@@ -493,7 +540,8 @@ Marker :: struct {
 	text_col_off: int, // columns from marker start to content start
 }
 
-// A bullet or decimal list marker followed by horizontal space or EOL.
+// A bullet, decimal or single-letter list marker followed by horizontal space or
+// EOL. An alphabetic marker also needs admits_marker.
 @(private)
 parse_marker :: proc(src: string, lo, hi: int) -> (m: Marker, ok: bool) {
 	c := src[lo]
@@ -522,6 +570,20 @@ parse_marker :: proc(src: string, lo, hi: int) -> (m: Marker, ok: bool) {
 		m.ordered = true
 		m.number = num
 		j = k + 1
+	case (c | 0x20) >= 'a' && (c | 0x20) <= 'z' && lo + 1 < hi && (src[lo + 1] == '.' || src[lo + 1] == ')'):
+		// Four families: letter case and delimiter.
+		m.family = 'a' if c >= 'a' else 'A'
+		if src[lo + 1] == ')' {
+			m.family += 1
+		}
+		m.ordered = true
+		m.alpha = true
+		switch c | 0x20 {
+		case 'i', 'v', 'x', 'l', 'c', 'd', 'm':
+			m.roman = true
+		}
+		m.number = u64((c | 0x20) - 'a') + 1
+		j = lo + 2
 	case:
 		return {}, false
 	}
@@ -564,6 +626,24 @@ parse_marker :: proc(src: string, lo, hi: int) -> (m: Marker, ok: bool) {
 		}
 	}
 	return m, true
+}
+
+// An alphabetic marker continues a sibling list of its own family. Otherwise it
+// opens a list only where no text is open, and never with a roman numeral letter,
+// whose list style and number this subset does not resolve.
+@(private)
+admits_marker :: proc(p: ^Parser, m: Marker, ind: int) -> bool {
+	if !m.alpha {
+		return true
+	}
+	k := len(p.frames)
+	for k > 0 && p.frames[k - 1].content_col > ind && ind < p.frames[k - 1].marker_col {
+		k -= 1
+	}
+	if k > 0 && p.frames[k - 1].content_col > ind && p.frames[k - 1].family == m.family {
+		return true
+	}
+	return !m.roman && !p.g.active
 }
 
 @(private)

@@ -150,6 +150,12 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	check(tt, &ok, lhs.text == rhs.text, label, "text", 0, loc)
 	check(tt, &ok, inputs_equal(lhs.inputs, rhs.inputs), label, "inputs", 0, loc)
 	check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
+	check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)
+	if len(lhs.details) == len(rhs.details) {
+		for index in 0 ..< len(lhs.details) {
+			check(tt, &ok, lhs.details[index] == rhs.details[index], label, "detail", index, loc)
+		}
+	}
 	if len(lhs.faces) == len(rhs.faces) {
 		for index in 0 ..< len(lhs.faces) {
 			check(tt, &ok, lhs.faces[index] == rhs.faces[index], label, "face", index, loc)
@@ -587,7 +593,7 @@ every_store_allocation_failure_recovers_with_identical_output :: proc(tt: ^testi
 		ok = ok && frame(tt, &rig, data, options, "retry warm")
 		// Every live store allocation is charged, except the workspace's
 		// reusable candidate scratch capacity.
-		scratch_bytes := cap(rig.cached.sc.cand_rows) * size_of(Layout_Row) + cap(rig.cached.sc.cand_faces) * size_of(rawptr)
+		scratch_bytes := cap(rig.cached.sc.cand_rows) * size_of(Layout_Row) + cap(rig.cached.sc.cand_faces) * size_of(Native_Face)
 		charged := int(workspace_cache_stats(&rig.cached).odin_bytes + workspace_cache_stats(&rig.cached).index_bytes)
 		testing.expect_value(tt, rig.store.live_bytes, charged + scratch_bytes)
 		rig_destroy(&rig)

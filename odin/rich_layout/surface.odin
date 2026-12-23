@@ -52,6 +52,9 @@ next_line :: proc(text: string, from: uint) -> (to: uint, more: bool) {
 // to the line start. Absence is not an error and a current plan may have no
 // targets. Release a present frame with frame_destroy.
 plan_frame :: proc(p: ^Plan, live: Inputs, a: A) -> (out: Frame, present: bool, err: Error) {
+	if a.procedure == nil {
+		return {}, false, .Invalid_Data
+	}
 	if !is_current(p, live) {
 		return {}, false, .None
 	}

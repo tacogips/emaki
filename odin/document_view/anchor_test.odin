@@ -48,6 +48,33 @@ anchor_follows_entry_after_earlier_entry_grows :: proc(t: ^testing.T) {
 }
 
 @(test)
+scroll_position_queries_are_value_reads :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	entries := [2]stream.Entry_View{{id = 4, content = "a\nb"}, {id = 9, content = "c\nd\ne"}}
+	v := open_entries(t, entries[:])
+	defer destroy(&v)
+	testing.expect_value(t, set_viewport_height(&v, 20), Error.None)
+	g := generation(&v)
+	waiting, pending := pending_anchor(&v)
+	testing.expect(t, pending)
+	id, rel, found := entry_at_line(&v, 3)
+	testing.expect(t, found && id == 9 && rel == 1)
+	first, count, known := entry_extent(&v, 9)
+	testing.expect(t, known && first == 2 && count == 3)
+	_, _, known = entry_extent(&v, 5)
+	testing.expect(t, !known)
+	again, still := pending_anchor(&v)
+	testing.expect(t, still && again == waiting)
+	testing.expect_value(t, generation(&v), g)
+	line, placed := anchor_line(true, 2, 3, 7, 0, 5)
+	testing.expect(t, placed && line == 4)
+	line, placed = anchor_line(false, 0, 0, 0, 7, 5)
+	testing.expect(t, placed && line == 4)
+	_, placed = anchor_line(false, 0, 0, 0, 0, 0)
+	testing.expect(t, !placed)
+}
+
+@(test)
 bottom_stays_pinned_when_stream_grows :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	a := [1]stream.Entry_View{{id = 0, content = numbered(20)}}

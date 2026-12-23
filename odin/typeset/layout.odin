@@ -107,6 +107,21 @@ plan_layout :: proc(e: ^Emitter, syntax: m.Syntax) -> (l: Layout, ok: bool) {
 				return l, false
 			}
 			h = prod
+		} else if n.kind == .Item {
+			// the marker and gutter are reserved on every wrapped line
+			avail, uok := usable_width(content_w, n.gutter)
+			if !uok {
+				return l, false
+			}
+			lines, wok := wrap_lines(n.w, avail)
+			if !wok {
+				return l, false
+			}
+			prod, pok := mul_capped(lines, n.h, 1 << 32)
+			if !pok {
+				return l, false
+			}
+			h = prod
 		}
 		if !fits(seg, 1 << 32, h + BLOCK_GAP_PT) {
 			return l, false

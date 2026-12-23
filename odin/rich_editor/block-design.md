@@ -46,7 +46,7 @@ The attachment is [blocks.odin](blocks.odin). Cases are in [blocks_test.odin](bl
 
 The following parts of the plan are not covered.
 
-* The canvas block has no toolbar, tool choice, middle button pan or zoom. It edits with the stored drawing defaults.
-* Quint and production replay are unchanged. The [Lean](proofs/Editor.lean) gesture theorems describe a model only.
+* Canvas toolbar, tool choice, pan, zoom and their authority model and replay follow [canvas controls](canvas-controls.md). Physical middle button delivery remains unavailable.
+* The [Lean](proofs/Editor.lean) gesture theorems describe a model only.
 * No case covers the window adapter completion drain, late drawing encode failure, output from the real PDF provider, scrubber progress pixels or fractional scale. Custom raster pixels use a synthetic renderer.
 * Allocation sweeps cover attachment and saving a changed drawing only.

@@ -121,6 +121,11 @@ Host :: struct {
 	last_reload:    Reload_Outcome,
 	on_reloaded:    Reloaded_Hook, // LibrariesReloaded notification, cleared at stop
 	menu:           Action_Menu, // the one live native action menu, released on replacement
+	consumer:       ^Consumer, // the native registration of that menu and the result receiver
+	recover:        bool, // only the application's Edit startup accepts the builtin baseline
+	degraded:       bool, // the builtin catalog stands in for unavailable libraries
+	warning:        [watch.MAX_DIAG_BYTES]u8, // library warning, cleared by a verified replacement
+	warning_len:    int,
 	stopping:      bool, // admission closed: no further reload work may start
 	fake_clock:     bool, // tests: host_clock returns clock_value
 	clock_value:    u64,
@@ -233,6 +238,17 @@ set_save_failure :: proc(h: ^Host, msg: string) {
 	update_title(h)
 }
 
+// Records the library warning. It is kept apart from tool status and save failures.
+set_library_warning :: proc(h: ^Host, msg: string) {
+	n := min(len(msg), len(h.warning))
+	for n < len(msg) && n > 0 && (msg[n] & 0xC0) == 0x80 {
+		n -= 1
+	}
+	copy(h.warning[:n], msg[:n])
+	h.warning_len = n
+	update_title(h)
+}
+
 set_status :: proc(h: ^Host, msg: string) {
 	n := min(len(msg), len(h.status))
 	// Never keep half of a multibyte scalar: back up to a lead byte boundary.
@@ -324,7 +340,14 @@ build_title :: proc(h: ^Host, sb: ^strings.Builder) {
 		strings.write_string(sb, " — ")
 		strings.write_string(sb, string(h.save_fail[:h.save_fail_len]))
 	}
-	if h.status_len > 0 {
+	warning := ""
+	if h.warning_len > 0 {
+		warning = strings.concatenate({"libraries: ", string(h.warning[:h.warning_len])}, context.temp_allocator)
+		strings.write_string(sb, " — ")
+		strings.write_string(sb, warning)
+	}
+	// A status that only repeats the start of the warning is not written twice.
+	if h.status_len > 0 && !(len(warning) > 0 && strings.has_prefix(warning, string(h.status[:h.status_len]))) {
 		strings.write_string(sb, " — ")
 		strings.write_string(sb, string(h.status[:h.status_len]))
 	}
@@ -408,7 +431,12 @@ host_open_document :: proc(h: ^Host, source: string, label: string, libs: []stri
 	codec.parse_doc_jsonl(source, &pr, h.allocator)
 	defer codec.parse_result_destroy(&pr)
 	if !pr.ok {
-		diag(h, "%s:%d: %s", label, pr.err.line, pr.err.message)
+		if h.degraded {
+			// A refused recovery reports exactly what a strict open reports.
+			diag(h, "%s", watch.diag_string(&h.libs.diag))
+		} else {
+			diag(h, "%s:%d: %s", label, pr.err.line, pr.err.message)
+		}
 		return false
 	}
 	shapes := catalog.view(h.active_cat)
@@ -417,6 +445,10 @@ host_open_document :: proc(h: ^Host, source: string, label: string, libs: []stri
 		// exists, so a refusal leaves nothing but the catalog and watcher to unwind.
 		rep: edit.Compat_Report
 		if !edit.catalog_validate_doc(&pr.doc.doc, shapes, h.allocator, &rep) {
+			if h.degraded {
+				diag(h, "%s", watch.diag_string(&h.libs.diag))
+				return false
+			}
 			tx: watch.Text
 			diag(h, "%s: libraries: %s", label, compat_message(&tx, rep))
 			return false
@@ -471,8 +503,11 @@ host_open_document :: proc(h: ^Host, source: string, label: string, libs: []stri
 		return false
 	}
 	h.shape_idx = default_shape_index(h)
-	if h.libs != nil && !host_libs_finish(h) {
-		return false
+	if h.libs != nil {
+		if h.degraded {
+			return host_degraded_finish(h)
+		}
+		return host_libs_finish(h)
 	}
 	return true
 }
@@ -519,7 +554,11 @@ host_single_authority :: proc(h: ^Host) -> bool {
 		return false
 	}
 	if h.libs != nil {
-		if h.active_cat != watch.active_catalog(h.libs) || h.sess.catalog != catalog.view(h.active_cat) {
+		published := watch.active_catalog(h.libs)
+		if h.degraded && !h.libs.has_active && published == nil {
+			published = &h.catalog_res.catalog
+		}
+		if h.active_cat != published || h.sess.catalog != catalog.view(h.active_cat) {
 			return false
 		}
 	} else if h.active_cat != &h.catalog_res.catalog {
@@ -537,6 +576,7 @@ host_destroy :: proc(h: ^Host) {
 		return // pending completion blocks still point into the host
 	}
 	host_watch_stop(h) // close admission first
+	consumer_release(h) // revoke the native senders before anything they reach is freed
 	action_menu_release(h)
 	timer_invalidate(h) // then make the timer unreachable before anything it reaches is freed
 	host_destroy_render(h)
@@ -671,6 +711,7 @@ host_leave :: proc(h: ^Host) {
 		h.title_dirty = false
 		update_title(h)
 	}
+	consumer_refresh(h) // results recorded inside the section reach AppKit outside it
 	if h.close_pending && h.win != nil {
 		h.close_pending = false
 		window.request_close(h.win)
@@ -707,8 +748,12 @@ dispatch :: proc(h: ^Host, ev: input.Event) -> input.Status {
 	before := probe_of(h)
 	out: input.Outcome
 	st := input.handle_event(&h.ctrl, ev, &out, h.allocator)
+	published := out.doc_changed // a successful edit, undo or redo, even back to clean
 	input.outcome_destroy(&out)
 	host_after(h, before)
+	if published {
+		consumer_note(h, .Changed)
+	}
 	if st != .Ok && st != .Stale {
 		set_status(h, input.status_string(st))
 	}

@@ -120,9 +120,19 @@ smoke_interpret :: proc "c" (self: rawptr,_: NS.SEL,events: rawptr) {
 	app := (^sw.App)(w.user)
 	ws := (^host.Workspace)(app.cfg.user)
 	s := (^Smoke)(ws.cfg.user)
-	s.interpretations += 1
 	view := (^NS.Object)(self)
 	session := ime.bound_session(self)
+	// The Code pane interprets too. Commit the synthetic event characters
+	// without consulting the input source of this machine.
+	if b := ws.text_client.owner; b != nil && b.kind == .Code {
+		event := intrinsics.objc_send(^NS.Object,(^NS.Object)(events),"firstObject")
+		chars := intrinsics.objc_send(^NS.Object,event,"characters")
+		c := &ws.text_client
+		c.test_view,c.test_payload,c.test_sel = self,chars,intrinsics.objc_find_selector("insertText:replacementRange:")
+		intrinsics.objc_send(nil,view,"insertText:replacementRange:",chars,host.missing_range())
+		return
+	}
+	s.interpretations += 1
 	if session == nil || session.pins == 0 || !ws.st.panes[2].ime_pinned ||
 	   !current_queries(view) {return}
 	if s.stage == 0 {

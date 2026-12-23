@@ -126,9 +126,9 @@ label_encode :: proc(out: []rune, keys: []rune, rank: uint) {
 }
 
 // Label assignment policy. Bounded is the fixed-depth contract of design.md.
-// Rust reproduces the historical expand-the-last-leaf assignment exactly and is
-// accepted only for DEFAULT_KEYS, which bounds label storage (see
-// rust_compatibility.md).
+// Rust reproduces the historical expand-the-last-leaf assignment exactly. It takes
+// any validated alphabet of two or more scalars, capped at MAX_KEYS. rust_layout
+// bounds label storage with checked arithmetic.
 Label_Policy :: enum u8 {
 	Bounded,
 	Rust,

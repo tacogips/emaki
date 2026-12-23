@@ -65,6 +65,8 @@ video_option :: proc(t: ^testing.T) {
 		{"--video", "/a/b.Mov", "--offscreen", "--focus", "Code"},
 		{"--focus", "Reader", "--video", "/a/clip.mov"},
 		{"--video", "/a/clip.mov", "--", "-notes.md"},
+		{"--video", "/a.mov", "--offscreen", "--focus", "Reader"},
+		{"--focus", "Catalog", "--offscreen", "--video", "/a.mov"},
 	}) {
 		opts, ok := parse(args)
 		testing.expect(t, ok && movie_path(opts.video))
@@ -85,8 +87,8 @@ video_option :: proc(t: ^testing.T) {
 		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.avi"},
 		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"}, {"--video", "/mov"},
 		{"--video", "/a.mov", "--smoke"}, {"--smoke", "--video", "/a.mov"},
-		{"--video", "/a.mov", "--offscreen", "--focus", "Reader"},
-		{"--focus", "Catalog", "--offscreen", "--video", "/a.mov"},
+		{"--video", "/a.mov", "--offscreen", "--focus", "Reader", "--smoke"},
+		{"--smoke", "--video", "/a.mov", "--focus", "Catalog", "--offscreen"},
 	}) {
 		_, accepted := parse(bad)
 		testing.expect(t, !accepted)
@@ -95,12 +97,12 @@ video_option :: proc(t: ^testing.T) {
 	testing.expect(t, ok && literal.path == "--video" && literal.video == "")
 }
 
-// The Rust CLI also accepted --images. The Odin consumer does not, and a
-// relative movie name stays a usage error.
+// A relative movie name stays a usage error. --images is covered by
+// images_switch below.
 @(test)
 unported_switches_are_usage_errors :: proc(t: ^testing.T) {
 	for bad in ([][]string{
-		{"--video", "clip.mov"}, {"--images", "scans"}, {"--version"}, {"-h"},
+		{"--video", "clip.mov"}, {"--version"}, {"-h"},
 		{"--focus=Draw"}, {"--smoke", "--focus"}, {"--offscreen", "--offscreen"},
 	}) {
 		_, accepted := parse(bad)
@@ -109,6 +111,35 @@ unported_switches_are_usage_errors :: proc(t: ^testing.T) {
 	// After the literal marker the same text is a path, not a switch.
 	opts, ok := parse([]string{"--focus", "Code", "--", "--images"})
 	testing.expect(t, ok && opts.path == "--images" && opts.focus == "Code")
+}
+
+// One borrowed scans directory. Switch-like values, duplicates and empty or missing
+// values are usage errors, and the switch never reinterprets a positional path.
+@(test)
+images_switch :: proc(t: ^testing.T) {
+	opts, ok := parse([]string{"--images", "scans dir", "--focus", "Scans", "main.rs"})
+	testing.expect(t, ok && opts.images == "scans dir" && opts.focus == "Scans" && opts.path == "main.rs")
+	plain, plain_ok := parse([]string{"scans"})
+	testing.expect(t, plain_ok && plain.images == "" && plain.path == "scans")
+	literal, literal_ok := parse([]string{"--images", "a", "--", "--images"})
+	testing.expect(t, literal_ok && literal.images == "a" && literal.path == "--images")
+	// Video and scans are independent, in either order.
+	for args in ([][]string{
+		{"--video", "/a.mov", "--images", "a", "--offscreen"},
+		{"--offscreen", "--images", "a", "--video", "/a.mov"},
+	}) {
+		both, both_ok := parse(args)
+		testing.expect(t, both_ok && both.video == "/a.mov" && both.images == "a" && both.mode == .Offscreen)
+	}
+	for bad in ([][]string{
+		{"--images"}, {"--images", ""}, {"--images", "--vim"}, {"--images", "a", "--images", "b"},
+		{"--images", "-a"}, {"--images=a"}, {"--images", "a", "--video", "/a.mov", "--smoke"},
+	}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	_, invalid := parse([]string{"--images", "\xff"})
+	testing.expect(t, !invalid)
 }
 
 // Each mode choice stands alone and leaves the path and the Vim default alone.

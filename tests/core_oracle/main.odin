@@ -2,6 +2,7 @@ package main
 
 // Row generator for the five seeded families of crates/emaki-core/tests/lean_oracle.rs
 // at 6937479 that have no other Lean executable: format, vim, diff, rich and canvas.
+// The hop and decor rows of its hop_decor module are in hop_decor.odin.
 //
 //   core-oracle FAMILY
 //
@@ -284,7 +285,7 @@ run_canvas :: proc() {
 
 main :: proc() {
 	if len(os.args) != 2 {
-		fmt.eprintln("usage: core-oracle format|vim|diff|rich|canvas")
+		fmt.eprintln("usage: core-oracle format|vim|diff|rich|canvas|hop|decor")
 		os.exit(2)
 	}
 	switch os.args[1] {
@@ -293,6 +294,8 @@ main :: proc() {
 	case "diff": run_diff()
 	case "rich": run_rich()
 	case "canvas": run_canvas()
+	case "hop": run_hop()
+	case "decor": run_decor()
 	case:
 		fmt.eprintln("unknown family", os.args[1])
 		os.exit(2)

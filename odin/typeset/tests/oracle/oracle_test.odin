@@ -250,13 +250,41 @@ typeset_oracle :: proc(t: ^testing.T) {
 					bad += 1
 				}
 			}
+		case "ordinal":
+			a, ok := oracle_args(f, 3)
+			want, present, wok := oracle_opt(last)
+			if !ok || !wok {
+				bad += 1
+				continue
+			}
+			got, gok := item_ordinal(a[0] == 1, a[1], a[2])
+			if gok != present || (present && got != want) {
+				bad += 1
+			}
+		case "usable", "wrap":
+			a, ok := oracle_args(f, 2)
+			want, present, wok := oracle_opt(last)
+			if !ok || !wok {
+				bad += 1
+				continue
+			}
+			got: u64
+			gok: bool
+			if f[0] == "usable" {
+				got, gok = usable_width(a[0], a[1])
+			} else {
+				got, gok = wrap_lines(a[0], a[1])
+			}
+			if gok != present || (present && got != want) {
+				bad += 1
+			}
 		case:
 			bad += 1
 		}
 	}
 	testing.expect_value(t, bad, 0)
-	testing.expect_value(t, len(counts), 10)
-	for family in ([]string{"fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold"}) {
+	testing.expect_value(t, len(counts), 13)
+	for family in ([]string{"fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold", "ordinal", "usable", "wrap"}) {
 		testing.expect(t, counts[family] >= 10, "enough vectors of each family")
 	}
 	total := 0

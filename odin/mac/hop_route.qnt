@@ -9,6 +9,11 @@
 // byte, from the collapsed selection. Labels are one digit (at most four targets), the
 // default alphabet begins "a s d g": tokens k0..k3 are those keys, kz is a key without label.
 //
+// One directed witness (rustNarrowTest) uses n = 28, where the Rust label policy differs from
+// the bounded one: literal one key labels for the 25 nearest targets, then "ja" and "js".
+// `kj` is a plain j. The random domain stays n in 1..3, where `used` and `suffix` are
+// constant (0 and empty).
+//
 // Key tokens (a token is a complete NSEvent in the replay):
 //   chords    cmd-j (Word)  cmd-sj (Line)  cmd-cj (Char)  cmd-csj (Char, cursor row only)
 //   scalars   x y (query text) k0 k1 k2 k3 (label keys) kz (no label)
@@ -31,7 +36,8 @@
 // swallowed by the host instead (oe = 0, consumed) so it can never become a label or text;
 // hop_native_test.odin covers that difference, the replay drives the equivalent model.
 //
-// Not modeled: label depth above one (pixel tests at 1x and 2x cover narrowed suffixes), GPU
+// Not modeled: label depth above one except the directed 28-word witness (pixel tests at 1x
+// and 2x cover narrowed suffixes), GPU
 // contents (separate pixel tests), scroll geometry, event conversion failures (host tests).
 module hop_route {
   type S = {
@@ -56,6 +62,8 @@ module hop_route {
     own: str, // key token whose first press Hop consumed
     cmds: int, // mapped commands run
     geo: bool, // the committed geometry is stale (the revision changed): a start prepares first
+    used: int, // label scalars consumed (only the 28-word witness)
+    suffix: List[int], // per live label in rank order: scalar count, then scalars (28 words)
   }
 
   type R = { s: S, oh: int, oe: int, oc: int, cons: bool, vis: bool, jmp: bool, prp: bool }
@@ -90,6 +98,7 @@ module hop_route {
   pure val ZERO: S = {
     foc: false, mark: false, vimok: true, ph: 0, kd: 0, ro: false, live: 0, fresh: true, rk: List(), pr: false,
     n: 1, m: 0, sel: 0, rev: 0, hist: 0, fr: List(), gen: 0, dirty: false, own: "", cmds: 0, geo: false,
+    used: 0, suffix: List(),
   }
   pure val NO_R: R = { s: ZERO, oh: 0, oe: 0, oc: 0, cons: false, vis: false, jmp: false, prp: false }
 
@@ -122,16 +131,30 @@ module hop_route {
     ranked(f, s.n, s.sel)
   }
 
+  // ----- the 28-word Rust-policy witness -----
+
+  // Labels "asdghklqwertyuiopzxcvbnmf", "ja" and "js", each as its length then its Unicode
+  // scalars. Literal values from the reviewed policy table, never derived.
+  pure val RUST_SUFFIX: List[int] = List(
+    1, 97, 1, 115, 1, 100, 1, 103, 1, 104, 1, 107, 1, 108, 1, 113, 1, 119, 1, 101, 1, 114, 1, 116,
+    1, 121, 1, 117, 1, 105, 1, 111, 1, 112, 1, 122, 1, 120, 1, 99, 1, 118, 1, 98, 1, 110, 1, 109,
+    1, 102, 2, 106, 97, 2, 106, 115,
+  )
+  // After a plain j: "a" and "s" on the two farthest targets.
+  pure val RUST_NARROWED: List[int] = List(1, 97, 1, 115)
+
   // ----- session transitions -----
 
-  pure def idle_s(s: S): S = { ...s, ph: 0, kd: 0, ro: false, live: 0, fresh: true, rk: List(), pr: false }
+  pure def idle_s(s: S): S =
+    { ...s, ph: 0, kd: 0, ro: false, live: 0, fresh: true, rk: List(), pr: false, used: 0, suffix: List() }
 
   pure def vis_of(a: S, b: S): bool = a.ph != b.ph or a.kd != b.kd or a.ro != b.ro or a.live != b.live
 
   pure def enter(s: S, kind: int, ro: bool, t: List[int]): { s: S, jmp: bool } =
     if (length(t) == 0) { s: idle_s(s), jmp: false }
     else if (length(t) == 1) { s: { ...idle_s(s), sel: nth(t, 0) }, jmp: true }
-    else { s: { ...s, ph: 2, kd: kind, ro: ro, live: length(t), fresh: true, rk: t, pr: false }, jmp: false }
+    else { s: { ...s, ph: 2, kd: kind, ro: ro, live: length(t), fresh: true, rk: t, pr: false, used: 0,
+      suffix: if (s.n == 28) RUST_SUFFIX else List() }, jmp: false }
 
   pure def begin(s: S, key: str): { s: S, jmp: bool } = {
     val b = idle_s(s)
@@ -144,12 +167,27 @@ module hop_route {
   pure def label_ix(key: str): int =
     if (key == "k0") 0 else if (key == "k1") 1 else if (key == "k2") 2 else if (key == "k3") 3 else -1
 
+  pure def jump_to(s: S, b: int): { s: S, jmp: bool } = { s: { ...idle_s(s), sel: b }, jmp: true }
+
+  // The 28-word labels. At depth zero "a" jumps to byte 2 and "j" is the pending prefix (the
+  // other first keys are not driven); behind "j", "a" is byte 52 and "s" is byte 54.
+  pure def rust_feed(s: S, key: str): { s: S, jmp: bool } =
+    if (s.used == 0) {
+      if (key == "kj") { s: { ...s, used: 1, live: 2, rk: List(52, 54), suffix: RUST_NARROWED }, jmp: false }
+      else if (key == "k0") jump_to(s, 2)
+      else { s: idle_s(s), jmp: false }
+    }
+    else if (key == "k0") jump_to(s, 52)
+    else if (key == "k1") jump_to(s, 54)
+    else { s: idle_s(s), jmp: false }
+
   pure def feed(s: S, key: str): { s: S, jmp: bool } =
     if (not(s.fresh)) { s: idle_s(s), jmp: false }
     else if (s.ph == 1) {
       val b = idle_s(s)
       enter(b, 2, s.ro, tgt(b, 2, s.ro, if (key == "x") "x" else "?"))
     }
+    else if (s.n == 28) rust_feed(s, key)
     else {
       val i = label_ix(key)
       if (i >= 0 and i < s.live) { s: { ...idle_s(s), sel: nth(s.rk, i) }, jmp: true }
@@ -506,7 +544,18 @@ module hop_route {
     st.gen >= pre.gen,
   }
 
+  // Consumed depth and suffixes exist only while Choosing on the 28-word witness, with one
+  // suffix per live label.
+  val inv_suffix: bool = and {
+    (st.n != 28 or st.ph != 2) implies (st.used == 0 and st.suffix == List()),
+    (st.n == 28 and st.ph == 2) implies or {
+      and { st.used == 0, st.live == 27, st.suffix == RUST_SUFFIX },
+      and { st.used == 1, st.live == 2, st.suffix == RUST_NARROWED },
+    },
+  }
+
   val safe: bool = and {
+    inv_suffix,
     inv_owner,
     inv_unavailable,
     inv_repeat,
@@ -713,4 +762,54 @@ module hop_route {
       .then(drawA(false))
       .then(completeA(true))
       .expect(safe and not(st.dirty))
+
+  // 28 words, caret at byte 0: the Rust policy labels 27 targets where the bounded policy would
+  // give every label two keys. Each branch starts from a fresh Word chord.
+  pure val RUST_RANKS: List[int] = List(
+    2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54,
+  )
+  val rustStart: bool = and {
+    safe, st.ph == 2, st.live == 27, st.used == 0, st.rk == RUST_RANKS, st.suffix == RUST_SUFFIX,
+    st.sel == 0, not(jmp), oh == 1, calls == 1,
+  }
+  val rustPending: bool = and {
+    safe, st.ph == 2, st.live == 2, st.used == 1, st.rk == List(52, 54), st.suffix == List(1, 97, 1, 115),
+    st.sel == 0, not(jmp), vis, cons, oh == 1, calls == 1,
+  }
+  pure def rustEnded(s: S, b: int): bool =
+    s.ph == 0 and s.sel == b and s.live == 0 and s.used == 0 and s.rk == List() and s.suffix == List()
+
+  run rustNarrowTest =
+    initWith(28, 0, 0, true)
+      .then(keyA("cmd-j", false, false))
+      .expect(rustStart)
+      .then(keyA("kj", false, false))
+      .expect(rustPending)
+      .then(drawA(false))
+      .then(completeA(true))
+      .expect(safe and not(st.dirty) and length(st.fr) == 0)
+      .then(keyA("k1", false, false))
+      .expect(safe and rustEnded(st, 54) and jmp and cons and calls == 1)
+      .then(drawA(false))
+      .then(completeA(true))
+      .expect(safe and not(st.dirty) and length(st.fr) == 0)
+      .then(selectTo(0))
+      .then(keyA("cmd-j", false, false))
+      .expect(rustStart)
+      .then(keyA("kj", false, false))
+      .expect(rustPending)
+      .then(keyA("k0", false, false))
+      .expect(safe and rustEnded(st, 52) and jmp and calls == 1)
+      .then(selectTo(0))
+      .then(keyA("cmd-j", false, false))
+      .expect(rustStart)
+      .then(keyA("k0", false, false))
+      .expect(safe and rustEnded(st, 2) and jmp and calls == 1)
+      .then(selectTo(0))
+      .then(keyA("cmd-j", false, false))
+      .expect(rustStart)
+      .then(keyA("kj", false, false))
+      .expect(rustPending)
+      .then(keyA("k2", false, false))
+      .expect(safe and rustEnded(st, 0) and not(jmp) and cons and calls == 1)
 }

@@ -17,7 +17,7 @@ import ime "../../../vendor/gekko/ime"
 import gm "../../../vendor/gekko/gpu"
 import win "../../../vendor/gekko/window"
 
-Layout_Phase :: enum u8 {Seed, Wide, Narrow, Done, Failed}
+Layout_Phase :: enum u8 {Seed, Wide, Narrow, Caret, Done, Failed}
 
 Layout_Journey :: struct {
 	adapter:    native.Adapter, // must stay first
@@ -28,6 +28,7 @@ Layout_Journey :: struct {
 	retries:    int,
 	start_ns:   i64,
 	submitted:  int,
+	step:       Caret_Step,
 }
 #assert(offset_of(Layout_Journey, adapter) == 0)
 
@@ -101,8 +102,13 @@ attempt_edits :: proc(j: ^Layout_Journey) -> bool {
 // The input method rectangle of offset zero, converted back to view points from
 // the top left. All zero when the adapter answers with no rectangle.
 ime_rect :: proc(a: ^native.Adapter) -> (x, top, height: f64) {
+	x, top, height, _ = ime_rect_at(a, 0)
+	return
+}
+
+ime_rect_at :: proc(a: ^native.Adapter, units: uint) -> (x, top, height: f64, actual: NS._NSRange) {
 	view := (^NS.Object)(a.native.view)
-	screen := intrinsics.objc_send(NS.Rect, view, "firstRectForCharacterRange:actualRange:", NS._NSRange{0, 0}, (^NS._NSRange)(nil))
+	screen := intrinsics.objc_send(NS.Rect, view, "firstRectForCharacterRange:actualRange:", NS._NSRange{NS.UInteger(units), 0}, &actual)
 	if screen.size.height == 0 {return}
 	in_window := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.window), "convertRectFromScreen:", screen)
 	local := intrinsics.objc_send(NS.Rect, view, "convertRect:fromView:", in_window, (^NS.Object)(nil))
@@ -260,7 +266,7 @@ layout_tick :: proc(j: ^Layout_Journey) {
 		return
 	}
 	width, height := 640.0, 420.0
-	if j.phase == .Narrow {width, height = 600, 301}
+	if j.phase == .Narrow || j.phase == .Caret {width, height = 600, 301}
 	metrics, published := win.current_metrics(a.window)
 	if !published || metrics.width != width || metrics.height != height || !visible {win.request_display(a.window); return}
 	if !j.requested {
@@ -305,6 +311,20 @@ layout_tick :: proc(j: ^Layout_Journey) {
 	if len(image.bgra) != image.info.width * image.info.height * 4 {layout_fail(j, "capture metadata mismatch"); return}
 	half := height / 2
 	if a.history_layout.history_height != half || a.editor_y != half + 6 {layout_fail(j, "pane metrics"); return}
+	if j.phase == .Caret {
+		if !caret_verify(j, image, height) {layout_fail(j, fmt.tprintf("caret pixels %v", j.step)); return}
+		j.step = Caret_Step(int(j.step) + 1)
+		if j.step == .Finished {
+			j.phase = .Done
+			win.request_close(a.window)
+			return
+		}
+		if !caret_prepare(j) {layout_fail(j, fmt.tprintf("caret setup %v", j.step)); return}
+		j.requested = false
+		j.retries = 0
+		win.request_display(a.window)
+		return
+	}
 	if !pane_pixels(image, height) {layout_fail(j, "pane pixels"); return}
 	if !route_checks(j, half) {layout_fail(j, "event routing"); return}
 	witness := layout_witness
@@ -319,6 +339,14 @@ layout_tick :: proc(j: ^Layout_Journey) {
 	if j.phase == .Wide {
 		j.phase = .Narrow
 		if !win.resize_content_by(a.window, -40, -119) {layout_fail(j, "resize rejected"); return}
+		win.request_display(a.window)
+		return
+	}
+	if composer.controller_mode(&j.controller) == .Rich {
+		if !rich_checks(j, half) {layout_fail(j, "rich draft queries"); return}
+		j.phase = .Caret
+		j.step = .Focused
+		if !caret_prepare(j) {layout_fail(j, "caret setup"); return}
 		win.request_display(a.window)
 		return
 	}

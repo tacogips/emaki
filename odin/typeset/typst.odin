@@ -1,11 +1,13 @@
 #+private
 package typeset
 
-// The typed Typst grammar. A line oriented parser with a forward only cursor
-// admits headings, paragraphs with strong and emphasized spans and inline math,
-// display math lines, explicit page breaks and the six drawing calls with
-// literal labels. A drawing call's argument list may span lines. Every accepted construct is re-emitted from a fixed
-// template. Anything else is rejected before a process exists.
+// The typed Typst grammar. Standalone documents additionally admit the markup
+// of document.odin (document-grammar.md). A line oriented parser with a forward
+// only cursor admits headings, paragraphs with strong and emphasized spans and
+// inline math, display math lines, explicit page breaks and the six drawing
+// calls with literal labels. A drawing call's argument list may span lines.
+// Every accepted construct is re-emitted from a fixed template. Anything else is
+// rejected before a process exists.
 
 Unit :: enum u8 {
 	None,
@@ -302,8 +304,9 @@ arg_ws :: proc "contextless" (c: ^Cur) {
 // The source of the shape call on the line at start. When its argument list
 // closes on a later line the statement runs to the end of that line. An
 // unclosed list stays a single line, which parse_args then rejects. next is the
-// position of the following line.
-shape_statement :: proc "contextless" (src: string, start, eol: int) -> (stmt: string, next: int) {
+// position of the following line. A standalone document trims only the line
+// break and horizontal space, so a lone carriage return still rejects.
+shape_statement :: proc "contextless" (src: string, start, eol: int, doc: bool) -> (stmt: string, next: int) {
 	depth := 0
 	scan: for i in start ..< len(src) {
 		switch src[i] {
@@ -316,7 +319,17 @@ shape_statement :: proc "contextless" (src: string, start, eol: int) -> (stmt: s
 				for end < len(src) && src[end] != '\n' {
 					end += 1
 				}
-				return trim_hws(src[start:end]), end + 1
+				if !doc {
+					return trim_hws(src[start:end]), end + 1
+				}
+				stop := end
+				if end < len(src) && stop > start && src[stop - 1] == '\r' {
+					stop -= 1
+				}
+				for stop > start && (src[stop - 1] == ' ' || src[stop - 1] == '\t') {
+					stop -= 1
+				}
+				return src[start:stop], end + 1
 			}
 		case '\n':
 			if depth == 0 {
@@ -749,17 +762,37 @@ inl_done :: proc(e: ^Emitter, p: ^Para) -> bool {
 	return true
 }
 
+// Unwrapped width estimate of the text and inline math of a paragraph.
+para_width :: proc(e: ^Emitter, p: ^Para) -> (w: u64, ok: bool) {
+	chars, cok := mul_capped(p.chars, p.adv, MAX_EMIT * 64)
+	if !cok {
+		return 0, reject(e)
+	}
+	return chars + p.extra, true
+}
+
 // Node estimate of a paragraph or heading: unwrapped width and line height.
 para_node :: proc(e: ^Emitter, p: ^Para, kind: Node_Kind) -> bool {
 	h := p.line_h
 	if kind == .Heading {
 		h = max(h, HEADING_LINE_PT)
 	}
-	w, ok := mul_capped(p.chars, p.adv, MAX_EMIT * 64)
-	if !ok {
-		return reject(e)
+	w := para_width(e, p) or_return
+	return add_node(e, kind, w, h)
+}
+
+// A strong or emphasis delimiter: closes the innermost span of its kind,
+// otherwise opens one that is not already open.
+inl_toggle :: proc(e: ^Emitter, p: ^Para, k: Span_Kind) -> bool {
+	if p.sp > 0 && p.spans[p.sp - 1] == k {
+		return inl_close(e, p, k)
 	}
-	return add_node(e, kind, w + p.extra, h)
+	for q in 0 ..< p.sp {
+		if p.spans[q] == k {
+			return reject(e)
+		}
+	}
+	return inl_open(e, p, k)
 }
 
 // One line of Typst inline text.
@@ -776,17 +809,7 @@ typst_inline :: proc(e: ^Emitter, p: ^Para, s: string) -> bool {
 		switch s[i] {
 		case '*', '_':
 			flush(e, p, s, rs, i) or_return
-			k := Span_Kind.Strong if s[i] == '*' else Span_Kind.Emph
-			if p.sp > 0 && p.spans[p.sp - 1] == k {
-				inl_close(e, p, k) or_return
-			} else {
-				for q in 0 ..< p.sp {
-					if p.spans[q] == k {
-						return reject(e)
-					}
-				}
-				inl_open(e, p, k) or_return
-			}
+			inl_toggle(e, p, .Strong if s[i] == '*' else .Emph) or_return
 			i += 1
 			rs = i
 		case '$':
@@ -832,33 +855,82 @@ typst_inline :: proc(e: ^Emitter, p: ^Para, s: string) -> bool {
 // ---------------------------------------------------------------------------
 // Document
 
-parse_typst :: proc(e: ^Emitter, src: string, math_only: bool) -> bool {
-	if math_only {
+Typst_Mode :: enum u8 {
+	Fragment,
+	Math,
+	Document,
+}
+
+parse_typst :: proc(e: ^Emitter, src: string, mode: Typst_Mode) -> bool {
+	if mode == .Math {
 		return emit_display(e, typst_math, src) && put_byte(e, '\n')
 	}
+	doc := mode == .Document
 	pos := 0
 	para: Para
 	in_para := false
-	end_para :: proc(e: ^Emitter, p: ^Para, in_para: ^bool) -> bool {
+	group: Group
+	end_para :: proc(e: ^Emitter, p: ^Para, in_para: ^bool, break_text := "\n\n") -> bool {
 		if !in_para^ {
 			return true
 		}
 		in_para^ = false
 		inl_done(e, p) or_return
-		put(e, "\n\n") or_return
+		put(e, break_text) or_return
 		return para_node(e, p, .Para)
+	}
+	// Advances the list group of a document. Fragments have no groups.
+	block_step :: proc(e: ^Emitter, g: ^Group, class: Line_Class, indented: bool, number: u64 = 0) -> (ordinal: u64, ok: bool) {
+		next, value, admitted := group_step(g^, class, indented, number)
+		if !admitted {
+			return 0, reject(e)
+		}
+		g^ = next
+		return value, true
 	}
 	for pos < len(src) {
 		eol := pos
 		for eol < len(src) && src[eol] != '\n' {
 			eol += 1
 		}
-		start := pos
-		line := trim_hws(src[pos:eol])
-		pos = eol + 1
+		// Every construct that runs past its first line moves next to its end.
+		next := eol + 1
+		start := pos // the first byte of line in a document
+		indented := false
+		line: string
+		if doc {
+			stop := eol
+			if eol < len(src) && stop > pos && src[stop - 1] == '\r' {
+				stop -= 1
+			}
+			for start < stop && (src[start] == ' ' || src[start] == '\t') {
+				start += 1
+			}
+			indented = start > pos
+			for stop > start && (src[stop - 1] == ' ' || src[stop - 1] == '\t') {
+				stop -= 1
+			}
+			line = src[start:stop]
+		} else {
+			line = trim_hws(src[pos:eol])
+		}
 		if len(line) == 0 {
 			end_para(e, &para, &in_para) or_return
+			if doc {
+				// keep one blank separator between items and what follows them
+				if group.kind != .None && !group.blank {
+					put_byte(e, '\n') or_return
+				}
+				_ = block_step(e, &group, .Blank, indented) or_return
+			}
+			pos = next
 			continue
+		}
+		class, number, marker := Line_Class.Prose, u64(0), 0
+		math, math_next, display := "", 0, false
+		if doc {
+			class, number, marker = line_marker(line)
+			math, math_next, display = doc_display(src, start, line)
 		}
 		switch {
 		case line[0] == '=':
@@ -876,16 +948,29 @@ parse_typst :: proc(e: ^Emitter, src: string, math_only: bool) -> bool {
 				put_byte(e, '=') or_return
 			}
 			put_byte(e, ' ') or_return
-			text := trim_hws(line[level:])
-			if len(text) == 0 {
-				return reject(e)
+			if doc {
+				_ = block_step(e, &group, .Block, indented) or_return
+				x := doc_extent(src, start + level)
+				if !x.ok || x.first < 0 {
+					return reject(e)
+				}
+				doc_inline(e, &hp, src, start + level, x) or_return
+				next = x.next
+			} else {
+				text := trim_hws(line[level:])
+				if len(text) == 0 {
+					return reject(e)
+				}
+				typst_inline(e, &hp, text) or_return
 			}
-			typst_inline(e, &hp, text) or_return
 			inl_done(e, &hp) or_return
 			put_byte(e, '\n') or_return
 			para_node(e, &hp, .Heading) or_return
 		case line[0] == '#':
 			end_para(e, &para, &in_para) or_return
+			if doc {
+				_ = block_step(e, &group, .Block, indented) or_return
+			}
 			c := Cur{line, 1}
 			name := cur_word(&c)
 			switch name {
@@ -925,24 +1010,95 @@ parse_typst :: proc(e: ^Emitter, src: string, math_only: bool) -> bool {
 				if !found {
 					return reject(e)
 				}
-				stmt, next := shape_statement(src, start, eol)
-				pos = next
+				stmt, after := shape_statement(src, start, eol, doc)
+				next = after
 				call := Cur{stmt, c.i}
 				emit_shape(e, &call, kind) or_return
 			}
+		case display:
+			end_para(e, &para, &in_para) or_return
+			_ = block_step(e, &group, .Block, indented) or_return
+			emit_display(e, typst_math, math) or_return
+			put(e, "\n\n") or_return
+			next = math_next
 		case line[0] == '$' && len(line) >= 4 && line[1] == ' ' && line[len(line) - 1] == '$' && line[len(line) - 2] == ' ':
 			end_para(e, &para, &in_para) or_return
+			if doc {
+				_ = block_step(e, &group, .Block, indented) or_return
+			}
 			emit_display(e, typst_math, line[2:len(line) - 2]) or_return
 			put(e, "\n\n") or_return
+		case class != .Prose:
+			// a tight list stays attached to the paragraph before it
+			end_para(e, &para, &in_para, "\n") or_return
+			ordinal := block_step(e, &group, class, indented, number) or_return
+			body := start + marker
+			x := doc_extent(src, body)
+			if !x.ok || x.first < 0 {
+				return reject(e)
+			}
+			// no block directly inside an item
+			k := body
+			for k < len(src) && (src[k] == ' ' || src[k] == '\t') {
+				k += 1
+			}
+			if x.first == k {
+				rest := src[k:start + len(line)]
+				inner, _, _ := line_marker(rest)
+				if inner != .Prose || rest[0] == '=' {
+					return reject(e)
+				}
+			}
+			gutter := u64(BULLET_GUTTER_PT)
+			if class == .Bullet {
+				put(e, "- ") or_return
+			} else {
+				gutter = ENUM_GUTTER_PT
+				put_milli(e, ordinal * 1000) or_return
+				put(e, ". ") or_return
+			}
+			ip: Para
+			para_init(&ip)
+			doc_inline(e, &ip, src, body, x) or_return
+			inl_done(e, &ip) or_return
+			put_byte(e, '\n') or_return
+			width := para_width(e, &ip) or_return
+			add_item(e, width, ip.line_h, gutter) or_return
+			next = x.next
 		case:
+			x: Extent
+			if doc {
+				x = doc_extent(src, start)
+				if !x.ok {
+					return reject(e)
+				}
+				next = x.next
+				if x.first < 0 {
+					pos = next // only comments: not a blank line
+					continue
+				}
+				_ = block_step(e, &group, .Prose, indented) or_return
+			}
 			if !in_para {
 				para_init(&para)
 				in_para = true
 			} else {
 				put_byte(e, ' ') or_return
+				if doc {
+					para.chars += 1
+				}
 			}
-			typst_inline(e, &para, line) or_return
+			if doc {
+				doc_inline(e, &para, src, start, x) or_return
+			} else {
+				typst_inline(e, &para, line) or_return
+			}
 		}
+		pos = next
 	}
-	return end_para(e, &para, &in_para)
+	end_para(e, &para, &in_para) or_return
+	if doc && len(e.est) == 0 {
+		return reject(e)
+	}
+	return true
 }

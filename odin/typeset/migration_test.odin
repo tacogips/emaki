@@ -165,7 +165,8 @@ historical_sources_match_hand_written_typst_pages :: proc(t: ^testing.T) {
 }
 
 // A measured difference from the Rust preview, which compiled the source as
-// Typst markup. The closed grammar keeps quotes and dashes literal.
+// Typst markup. Djot fragments keep quotes and dashes literal. Standalone
+// documents are covered by document_raster_test.odin.
 @(test)
 typst_quotes_and_dashes_stay_literal_unlike_the_historical_markup :: proc(t: ^testing.T) {
 	cfg, ok := real_config(t)
@@ -173,7 +174,7 @@ typst_quotes_and_dashes_stay_literal_unlike_the_historical_markup :: proc(t: ^te
 		return
 	}
 	before := stats_snapshot()
-	doc, dok := parse_text(t, `say "hi" -- done`, .Typst)
+	doc, dok := parse_text(t, "::: typst\nsay \"hi\" -- done\n:::\n")
 	if !dok {
 		return
 	}

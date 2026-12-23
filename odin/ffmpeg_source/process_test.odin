@@ -17,6 +17,56 @@ import "../rich"
 
 VALID_PROBE :: `{"streams":[{"width":2,"height":2,"avg_frame_rate":"10/1","duration":"1.000"}]}`
 
+// Real filesystem entries decide each case, including what a link points to.
+@(test)
+test_path_metadata :: proc(t: ^testing.T) {
+	child := env(t, "FFMPEG_SOURCE_CHILD")
+	work := env(t, "FFMPEG_SOURCE_WORK")
+	at :: proc(dir, name: string) -> string {
+		path := fmt.tprintf("%s/metadata-%s", dir, name)
+		_ = os.remove(path)
+		return path
+	}
+
+	tool := at(work, "tool-link")
+	testing.expect(t, link_file(child, tool), "cannot link the child")
+	testing.expect(t, tool_path_ok(tool), "linked executable rejected")
+
+	plain := at(work, "plain")
+	testing.expect(t, os.write_entire_file_from_string(plain, "x") == nil)
+	testing.expect(t, set_mode(plain, {.IRUSR, .IWUSR}), "cannot clear execute bits")
+	testing.expect(t, !tool_path_ok(plain), "tool without execute access accepted")
+	testing.expect(t, video_path_ok(plain), "one byte video rejected")
+
+	video := at(work, "video-link")
+	testing.expect(t, link_file(plain, video), "cannot link the video")
+	testing.expect(t, video_path_ok(video), "linked video rejected")
+
+	broken := at(work, "broken-link")
+	testing.expect(t, link_file("/nonexistent/target", broken), "cannot make a broken link")
+	testing.expect(t, !tool_path_ok(broken) && !video_path_ok(broken), "broken link accepted")
+
+	directory := at(work, "directory-link")
+	testing.expect(t, link_file(work, directory), "cannot link the directory")
+	testing.expect(t, !tool_path_ok(work) && !video_path_ok(work), "directory accepted")
+	testing.expect(t, !tool_path_ok(directory) && !video_path_ok(directory), "linked directory accepted")
+
+	fifo := at(work, "fifo")
+	testing.expect(t, make_fifo(fifo), "cannot make a FIFO")
+	testing.expect(t, !tool_path_ok(fifo) && !video_path_ok(fifo), "FIFO accepted")
+
+	sized := at(work, "sized")
+	testing.expect(t, os.write_entire_file_from_string(sized, "") == nil)
+	testing.expect(t, !video_path_ok(sized), "empty video accepted")
+	for size in ([?]i64{1, 1 << 30}) {
+		testing.expect(t, resize_file(sized, size), "cannot make a sparse file")
+		testing.expectf(t, video_path_ok(sized), "size %d rejected", size)
+	}
+	testing.expect(t, resize_file(sized, 1 << 30 + 1), "cannot make a sparse file")
+	testing.expect(t, !video_path_ok(sized), "oversized video accepted")
+	_ = os.remove(sized)
+}
+
 @(test)
 test_paths_rejected :: proc(t: ^testing.T) {
 	p: Provider

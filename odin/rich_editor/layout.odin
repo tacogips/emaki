@@ -84,6 +84,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	}
 	if !p.vp_valid {
 		p.built = false
+		rl.invalidate(&p.plan)
 		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	return r
@@ -147,7 +148,10 @@ build_locked :: proc(p: ^Panel) -> Error {
 	completed := false
 	defer {
 		p.slots_current = completed
-		if !completed {blocks_cancel(p)}
+		if !completed {
+			rl.invalidate(&p.plan)
+			blocks_cancel(p)
+		}
 		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	if src := p.source_previews; p.source_mode && src.resolve != nil {
@@ -252,6 +256,33 @@ view :: proc(p: ^Panel) -> (rl.View, bool) {
 		return {}, false
 	}
 	return rl.view(&p.plan), true
+}
+
+// plan_frame lists the targets of the current layout publication. A stale or
+// unconfigured panel is absent, not an error. Release a present frame with
+// rl.frame_destroy.
+plan_frame :: proc(p: ^Panel, allocator := context.allocator) -> (out: rl.Frame, present: bool, err: Error) {
+	if allocator.procedure == nil {
+		return {}, false, .Invalid
+	}
+	if p == nil || !p.ready || !is_current(p) {
+		return {}, false, .None
+	}
+	frame, found, ferr := rl.plan_frame(&p.plan, live_inputs(p), allocator)
+	if ferr != .None {
+		return {}, false, layout_error(ferr)
+	}
+	return frame, found, .None
+}
+
+// line_text returns logical line `id` without its LF while `revision` is the
+// current publication. The string borrows the plan until the next rebuild or
+// destroy.
+line_text :: proc(p: ^Panel, revision: u64, id: u64) -> (string, bool) {
+	if p == nil || !p.ready || !is_current(p) {
+		return "", false
+	}
+	return rl.line_text(&p.plan, live_inputs(p), revision, id)
 }
 
 @(private)

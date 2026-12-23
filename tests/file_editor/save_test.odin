@@ -441,3 +441,56 @@ callbacks_cannot_reenter_or_destroy_the_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, fe.session_destroy(&w.s), fe.Error.None)
 	w.up = false
 }
+
+// publish_title runs from session_init and session_sync outside dispatch. The title callback is
+// still a host callback, so nested dispatch, begin_save and destroy must be rejected there too.
+Title_Probe :: struct {
+	s:     ^fe.Session,
+	calls: int,
+	bad:   int,
+}
+
+title_probe_cb :: proc(user: rawptr, title: string) -> bool {
+	p := (^Title_Probe)(user)
+	p.calls += 1
+	nested := fe.dispatch(p.s, fe.Cmd_Save{})
+	_, saved := fe.begin_save(p.s, .Save)
+	destroy := fe.session_destroy(p.s)
+	if nested.kind != .Failed || nested.err != .Reentrant || saved.kind != .Failed || saved.err != .Reentrant || destroy != .Reentrant {
+		p.bad += 1
+	}
+	return true
+}
+
+@(test)
+title_callback_cannot_reenter_during_init_and_sync :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "a\n")
+	probe := Title_Probe {
+		s = &w.s,
+	}
+	host := fx.host_of(&w.f)
+	host.user = &probe
+	host.set_title = title_probe_cb
+	cfg := fe.Config {
+		root = w.root,
+		cwd  = w.root,
+		argv = {"bin", "a.txt"},
+		host = host,
+	}
+	if !testing.expect_value(t, fe.session_init(&w.s, cfg, context.allocator), fe.Error.None) {return}
+	w.up = true
+	testing.expect(t, probe.calls > 0, "init published a title")
+	testing.expect_value(t, probe.bad, 0)
+	testing.expect_value(t, text_of(&w), "a\n")
+	after_init := probe.calls
+	append_text(t, &w, "d") // session_sync publishes the dirty title
+	testing.expect(t, probe.calls > after_init, "sync published a title")
+	testing.expect_value(t, probe.bad, 0)
+	testing.expect_value(t, text_of(&w), "a\nd")
+	testing.expect(t, fe.session_dirty(&w.s))
+	_, bound := fe.session_path(&w.s)
+	testing.expect(t, bound)
+}

@@ -111,7 +111,8 @@ shapes_labels_and_attributes_are_typed :: proc(t: ^testing.T) {
 text_literals_and_escapes_stay_literal :: proc(t: ^testing.T) {
 	expect_body(t, .Typst, "a \\* b", "#\"a \"#\"* b\"\n\n")
 	expect_body(t, .Typst, "a < b @ c ~ d `x`", "#\"a < b @ c ~ d `x`\"\n\n")
-	expect_body(t, .Typst, "say \"hi\" \\\\ done", "#\"say \\\"hi\\\" \"#\"\\\\ done\"\n\n")
+	// fragments keep quotes literal, standalone documents treat them as markup
+	expect_body(t, .Typst_Fragment, "say \"hi\" \\\\ done", "#\"say \\\"hi\\\" \"#\"\\\\ done\"\n\n")
 	expect_body(t, .Typst, "日本語 テキスト", "#\"日本語 テキスト\"\n\n")
 	// a raw hash can never reach the output as code
 	expect_reject(t, .Typst, "text #read(\"x\") more")
@@ -406,4 +407,62 @@ budget_allocator_charges_resizes_and_limits :: proc(t: ^testing.T) {
 	}
 	delete(d)
 	testing.expect_value(t, b.live, 0)
+}
+
+@(test)
+scalar_width_follows_rfc_3629 :: proc(t: ^testing.T) {
+	bad := []string{"\xE0\x80\xAF", "\xED\xA0\x80", "\xED\xBF\xBF", "\xF0\x80\x80\xAF", "\xF4\x90\x80\x80", "\xF5\x80\x80\x80"}
+	for s in bad {
+		testing.expectf(t, scalar_width(s, 0) == 0, "%q must be refused", s)
+	}
+	good := []string{"ࠀ", "퟿", "\uE000", "\U00010000", "\U0010FFFF"}
+	for s in good {
+		testing.expectf(t, scalar_width(s, 0) == len(s), "%q must be admitted", s)
+	}
+	// Every code point, encoded by hand so that surrogates are produced too. The
+	// policy also excludes controls, line separators and bidirectional controls.
+	wrong, first := 0, u32(0)
+	for r in u32(0) ..= 0x10FFFF {
+		buf: [4]u8
+		n := 0
+		switch {
+		case r < 0x80:
+			buf[0], n = u8(r), 1
+		case r < 0x800:
+			buf[0], buf[1], n = u8(0xC0 | r >> 6), u8(0x80 | r & 0x3F), 2
+		case r < 0x10000:
+			buf[0], buf[1], buf[2], n = u8(0xE0 | r >> 12), u8(0x80 | r >> 6 & 0x3F), u8(0x80 | r & 0x3F), 3
+		case:
+			buf[0], buf[1], n = u8(0xF0 | r >> 18), u8(0x80 | r >> 12 & 0x3F), 4
+			buf[2], buf[3] = u8(0x80 | r >> 6 & 0x3F), u8(0x80 | r & 0x3F)
+		}
+		refused := (r < 0x20 && r != '\t' && r != '\n') || (r >= 0x7F && r <= 0x9F) || (r >= 0xD800 && r <= 0xDFFF) ||
+			(r >= 0x2028 && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+		s := string(buf[:n])
+		// a truncated encoding is never admitted
+		if scalar_width(s, 0) != (0 if refused else n) || scalar_width(s[:n - 1], 0) != 0 {
+			if wrong == 0 {
+				first = r
+			}
+			wrong += 1
+		}
+	}
+	testing.expectf(t, wrong == 0, "%d code points misjudged, the first is U+%X", wrong, first)
+}
+
+@(test)
+front_ends_reject_malformed_utf8 :: proc(t: ^testing.T) {
+	bad := []string{"\xE0\x80\xAF", "\xED\xA0\x80", "\xF0\x80\x80\xAF", "\xF4\x90\x80\x80", "\x80", "\xC3", "\xE2\x80", "\xF0\x90\x80"}
+	syntaxes := []m.Syntax{.Typst, .Typst_Fragment, .Typst_Math, .Latex, .Latex_Math}
+	for s in bad {
+		// inside the input and cut off at its end
+		text := strings.concatenate({"a ", s, " b"})
+		defer delete(text)
+		tail := strings.concatenate({"a ", s})
+		defer delete(tail)
+		for syn in syntaxes {
+			testing.expectf(t, fail_of(syn, text) != .None, "%v accepted %q", syn, s)
+			testing.expectf(t, fail_of(syn, tail) != .None, "%v accepted a trailing %q", syn, s)
+		}
+	}
 }

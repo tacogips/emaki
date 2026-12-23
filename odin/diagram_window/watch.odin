@@ -112,10 +112,31 @@ host_libs_start :: proc(h: ^Host, libs: []string) -> bool {
 		return false
 	}
 	if watch.observe(w, 0) != .Proposal {
+		if h.recover && watch.recovery_safe(w) {
+			h.degraded = true // the builtin catalog stays active and the watcher keeps polling
+			return true
+		}
 		diag(h, "%s", watch.diag_string(&w.diag))
 		return false
 	}
 	h.active_cat = watch.proposal_catalog(w)
+	return true
+}
+
+// Completes a degraded startup once every builtin owner exists and is coherent. Only then is the
+// first diagnostic kept as the warning and written once. Nothing is accepted or retired.
+host_degraded_finish :: proc(h: ^Host) -> bool {
+	w := h.libs
+	text := watch.diag_string(&w.diag)
+	if !host_single_authority(h) {
+		diag(h, "%s", text)
+		return false
+	}
+	set_library_warning(h, text)
+	if !h.quiet {
+		fmt.eprintfln("diagram-window: libraries: %s", text)
+	}
+	watch.note_attempt(w, host_clock(h))
 	return true
 }
 
@@ -191,10 +212,25 @@ host_watch_tick :: proc(h: ^Host, now: u64) -> Reload_Outcome {
 	w := h.libs
 	if w == nil || h.stopping || h.failed || !lc_live(&h.lc) || .Controller not_in h.up {return .Skipped}
 	if h.busy || h.unwinding_draw || !watch.due(w, now) {return .Skipped}
+	return host_watch_run(h, now, false)
+}
+
+// The manual Reload Libraries action: the same transaction, without waiting for the cadence or
+// suppressing an unchanged set.
+host_reload_libraries :: proc(h: ^Host) -> Reload_Outcome {
+	w := h.libs
+	if w == nil || h.stopping || h.failed || !lc_live(&h.lc) || .Controller not_in h.up {return .Skipped}
+	if h.busy || h.unwinding_draw || w.stopped {return .Skipped}
+	return host_watch_run(h, host_clock(h), true)
+}
+
+@(private = "file")
+host_watch_run :: proc(h: ^Host, now: u64, force: bool) -> Reload_Outcome {
+	w := h.libs
 	if !host_enter(h) {return .Skipped}
 	h.reload.ticks += 1
 	seq := w.diag.seq
-	out, want := host_watch_poll(h)
+	out, want := host_watch_poll(h, force)
 	if out == .Committed && h.mode == .Smoke {
 		smoke_on_reload(h) // before any display request is issued
 	}
@@ -206,7 +242,9 @@ host_watch_tick :: proc(h: ^Host, now: u64) -> Reload_Outcome {
 		if !h.quiet {
 			fmt.eprintfln("diagram-window: libraries: %s", text)
 		}
+		set_library_warning(h, text)
 		set_status(h, fmt.tprintf("libraries: %s", text))
+		consumer_note(h, .Library_Error)
 	}
 	before := h.display_requests
 	host_leave(h)
@@ -220,10 +258,10 @@ host_watch_tick :: proc(h: ^Host, now: u64) -> Reload_Outcome {
 }
 
 @(private = "file")
-host_watch_poll :: proc(h: ^Host) -> (out: Reload_Outcome, want: bool) {
+host_watch_poll :: proc(h: ^Host, force: bool) -> (out: Reload_Outcome, want: bool) {
 	w := h.libs
 	gen := edit.generation(&h.sess)
-	switch watch.observe(w, gen) {
+	switch watch.observe(w, gen, force) {
 	case .Busy:
 		return .Skipped, false
 	case .Unchanged:
@@ -391,7 +429,10 @@ host_reload_stage :: proc(h: ^Host, gen: u64) -> (Reload_Outcome, bool) {
 	}
 	if !host_single_authority(h) {
 		fail(h, "internal: document authority is not single after a catalog reload")
+		return .Committed, false // no success status or delivery for an incoherent host
 	}
+	h.degraded = false
+	h.warning_len = 0 // only a verified replacement clears the library warning
 	set_status(h, "libraries reloaded")
 	action_menu_release(h) // entries built against the old catalog are stale
 	if hook := h.on_reloaded; hook.call != nil {

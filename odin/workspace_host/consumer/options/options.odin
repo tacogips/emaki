@@ -8,7 +8,7 @@ import video "emaki:editor_video/decisions"
 Mode :: enum {Interactive, Offscreen, Smoke}
 Options :: struct {
 	mode: Mode,
-	path, focus, video: string,
+	path, focus, video, images: string,
 	vim: bool,
 }
 
@@ -50,6 +50,13 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 				if strings.has_prefix(value, "-") || !movie_path(value) {return}
 				opts.video = value
 				continue
+			case "--images":
+				i += 1
+				if opts.images != "" || i >= len(args) {return}
+				dir := args[i]
+				if dir == "" || strings.has_prefix(dir, "-") || !utf8.valid_string(dir) {return}
+				opts.images = dir
+				continue
 			case "--smoke", "--offscreen":
 				if opts.mode != .Interactive {return}
 				opts.mode = .Smoke if arg == "--smoke" else .Offscreen
@@ -61,12 +68,8 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 		if opts.path != "" {return}
 		opts.path = arg
 	}
-	// Smoke scripts fix the pane contents. Offscreen Reader and Catalog use a
-	// book-only capture that has no movie pane.
-	if opts.video != "" {
-		if opts.mode == .Smoke {return}
-		if opts.mode == .Offscreen && (opts.focus == "Reader" || opts.focus == "Catalog") {return}
-	}
+	// Smoke scripts fix the pane contents.
+	if opts.video != "" && opts.mode == .Smoke {return}
 	return opts, true
 }
 

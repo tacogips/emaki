@@ -65,6 +65,7 @@ Hop_Smoke :: struct {
 	sel_ok:   bool,
 	sel0:     uint, // selection recorded before a cancellation
 	rev0_m:   u64,
+	live0:    uint, // visible Word targets after Command-J (more than 26)
 	width0:   f64,
 	height0:  f64,
 }
@@ -261,29 +262,35 @@ hop_smoke_tick :: proc(h: ^Host) {
 			hop_smoke_fail(h, "cannot create the Command-J event")
 			return
 		}
-		if !hop_phase_is(h, .Choosing) || hr.observe(&h.hop).live < 2 {
-			hop_smoke_fail(h, "Command-J did not show several labels")
+		if !hop_phase_is(h, .Choosing) || hr.observe(&h.hop).live <= 26 {
+			hop_smoke_fail(h, "Command-J did not show more than 26 labels")
 			return
 		}
+		h.hsmoke.live0 = hr.observe(&h.hop).live
 		hop_smoke_expect(h)
 		hop_smoke_next(h, .Word_Open)
 
 	case .Word_Open:
-		// The first label key narrows to the first 26 ranks without jumping.
-		if !hop_smoke_key(h, keys[:1], 0, 0) || !hop_phase_is(h, .Choosing) || hr.observe(&h.hop).used != 1 {
-			hop_smoke_fail(h, "the first label key did not narrow")
+		// Rust labels give the first 25 ranks one key each. The last default key
+		// is the shared prefix of every later rank, so plain j narrows without jumping.
+		if !hop_smoke_key(h, "j", 0, 0) || !hop_phase_is(h, .Choosing) {
+			hop_smoke_fail(h, "the shared prefix did not narrow")
+			return
+		}
+		if o := hr.observe(&h.hop); o.used != 1 || o.live != h.hsmoke.live0 - 25 {
+			hop_smoke_fail(h, "the narrowed frame has the wrong used count or label count")
 			return
 		}
 		hop_smoke_expect(h)
 		hop_smoke_next(h, .Word_Narrow)
 
 	case .Word_Narrow:
-		// The second key completes rank zero: the nearest target.
-		if len(h.hop.s.targets) == 0 {
-			hop_smoke_fail(h, "no targets")
+		// The suffix a completes rank 25, the first target under the shared prefix.
+		if len(h.hop.s.targets) <= 25 {
+			hop_smoke_fail(h, "too few targets")
 			return
 		}
-		want := h.hop.s.targets[0].byte
+		want := h.hop.s.targets[25].byte
 		if !hop_smoke_key(h, keys[:1], 0, 0) || !hop_phase_is(h, .Idle) {
 			hop_smoke_fail(h, "the completed label did not end the session")
 			return

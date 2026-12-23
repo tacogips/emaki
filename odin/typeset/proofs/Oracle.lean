@@ -16,6 +16,9 @@ import Verified
     fixedh BYTES LINES R
     page PAGES PIXELS BYTES W H ENCODED R   R is the three new totals joined by commas, or x
     fold CAP LIVE LIST R          R is the final live size or x
+    ordinal AUTO PREV NUMBER R    R is the ordinal or x
+    usable CONTENT GUTTER R       R is the width or x
+    wrap WIDTH AVAIL R            R is the line count or x
 -/
 
 open Emaki.Typeset
@@ -117,7 +120,25 @@ def foldVectors : List String :=
    foldV M 0 [4294967296, 4294967296, M - 8589934591], foldV maxPixels 0 [8000000, 8000000],
    foldV maxPixels 0 [8000000, 8000001], foldV maxDecode 0 [32000000, 32000000], foldV maxDecode 0 [32000000, 32000001]]
 
+def ordinalV (a : Bool) (p n : Nat) : String := s!"ordinal {b2 a} {p} {n} {o2 (itemOrdinal a p n)}"
+def usableV (c g : Nat) : String := s!"usable {c} {g} {o2 (usableWidth c g)}"
+def wrapV (w a : Nat) : String := s!"wrap {w} {a} {o2 (wrapLines w a)}"
+
+def ordinalVectors : List String :=
+  [ordinalV true 0 0, ordinalV true 1 0, ordinalV true 4095 0, ordinalV true 4096 0, ordinalV true 4097 0,
+   ordinalV true M 0, ordinalV false 0 0, ordinalV false 0 1, ordinalV false 0 4096, ordinalV false 0 4097,
+   ordinalV false 0 M, ordinalV false M 7, ordinalV true MI M]
+
+def usableVectors : List String :=
+  [usableV 0 0, usableV 1 0, usableV 452 40, usableV 452 120, usableV 452 451, usableV 452 452, usableV 452 453,
+   usableV 0 M, usableV M 0, usableV M M, usableV M (M - 1), usableV (M - 1) M]
+
+def wrapVectors : List String :=
+  [wrapV 0 0, wrapV 1 0, wrapV 0 332, wrapV 1 332, wrapV 332 332, wrapV 333 332, wrapV 664 332, wrapV 665 332,
+   wrapV M 1, wrapV M 2, wrapV M M, wrapV (M - 1) M, wrapV 1 M, wrapV M 0]
+
 def main : IO Unit := do
   for l in fitsVectors ++ mulVectors ++ scaleVectors ++ dimsVectors ++ rawVectors ++ allocVectors ++
-      axisVectors ++ fixedVectors ++ pageVectors ++ foldVectors do
+      axisVectors ++ fixedVectors ++ pageVectors ++ foldVectors ++ ordinalVectors ++ usableVectors ++
+      wrapVectors do
     IO.println l
