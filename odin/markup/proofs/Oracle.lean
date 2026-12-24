@@ -14,6 +14,10 @@ import Verified
     doc    hex line off        a document whose last paragraph starts after the earlier chunks:
                                its anchor line is the LF count of the consumed prefix and its
                                anchor offset is the prefix length (the last chunk is "Z")
+    roman  hex value           romanValue of the digits (bytes in reading order)
+    cont   an ae av bn be bv ok xn xv yn yv
+                               continues of (numbering, enclosure, value) pairs; the result
+                               fields are 0 when ok = 0
 -/
 
 open Emaki.Markup
@@ -105,6 +109,35 @@ def docVectors : List String :=
     let src := prefixBytes ++ [90]
     s!"doc {hexOf src} {lines 0 cs} {prefixBytes.length}")
 
+def romanLower : List Nat := [105, 118, 120, 108, 99, 100, 109]
+
+def romanStrings : List (List Nat) :=
+  let ones := romanLower.map (fun a => [a])
+  let twos := romanLower.flatMap (fun a => romanLower.map (fun b => [a, b]))
+  let threes := twos.flatMap (fun s => romanLower.map (fun c => s ++ [c]))
+  ones ++ twos ++ threes ++
+    [List.replicate 13 105, List.replicate 13 109, [109, 99, 109, 120, 99, 105, 118]]
+
+def romanVectors : List String :=
+  romanStrings.map (fun bs => s!"roman {hexOf bs} {romanValue bs.reverse}")
+
+def contA : List Nat := (List.range 26).map (· + 1) ++ [50, 100, 500, 1000]
+
+def contVectors : List String := Id.run do
+  let mut out : List String := []
+  for an in [0, 1, 2, 3, 4] do
+    for ae in [0, 1, 2] do
+      for bn in [0, 1, 2, 3, 4] do
+        for be in [ae, (ae + 1) % 3] do
+          for av in contA do
+            for bv in ([1, 5, 10, av + 1, 100] : List Nat).eraseDups do
+              let r := match continues ⟨an, ae, av⟩ ⟨bn, be, bv⟩ with
+                | some (x, y) => s!"1 {x.num} {x.val} {y.num} {y.val}"
+                | none => "0 0 0 0 0"
+              out := out ++ [s!"cont {an} {ae} {av} {bn} {be} {bv} {r}"]
+  return out
+
 def main : IO Unit := do
-  for l in stepVectors ++ budgetVectors ++ mergeVectors ++ lfVectors ++ splitVectors ++ docVectors do
+  for l in stepVectors ++ budgetVectors ++ mergeVectors ++ lfVectors ++ splitVectors ++ docVectors ++
+      romanVectors ++ contVectors do
     IO.println l

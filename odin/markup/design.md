@@ -42,7 +42,8 @@ Error :: enum {None, Invalid_Limits, Source_Limit, Invalid_UTF8,
 Span :: struct {lo, hi: int}
 Anchor :: struct {bytes: Span, line: int}
 Kind :: enum {Heading, Paragraph, Quote, List_Item, Code, Rule, Image, Typeset}
-Style_Flag :: enum u8 {Bold, Italic, Strike, Code}
+Style_Flag :: enum u8 {Bold, Italic, Strike, Code,
+                       Superscript, Subscript, Insert, Highlight}
 Style :: bit_set[Style_Flag]
 Syntax :: enum {Typst, Typst_Fragment, Typst_Math, Latex, Latex_Math}
 Placement :: enum {Inline, Display, Block, Standalone}
@@ -51,7 +52,12 @@ Run :: struct {at: Anchor, text: Span, style: Style, linked: bool,
                href: string, request: int}
 Block :: struct {kind: Kind, at: Anchor, text: string, runs: []Run,
                  level, depth, quote_depth: int, marker, target: string,
-                 request: int}
+                 request: int, footnote: string}
+Numbering :: enum u8 {Decimal, Alpha_Lower, Alpha_Upper, Roman_Lower, Roman_Upper}
+Enclosure :: enum u8 {Period, Paren, Parens}
+Ordinal :: struct {numbering: Numbering, enclosure: Enclosure, value: u64}
+roman_value :: proc(s: string) -> u64
+list_continues :: proc(prev, next: Ordinal) -> (a, b: Ordinal, ok: bool)
 Limits :: struct {source_bytes, depth, blocks, runs, requests, cooked_bytes: int}
 DEFAULT_LIMITS :: Limits{
     source_bytes = 8 * 1024 * 1024, depth = 64, blocks = 131072,
@@ -249,17 +255,25 @@ literal recovery and renderer failure.
    repeated quote prefixes, ATX headings (hash run followed by whitespace,
    clamp to 6), thematic breaks (at least three identical dash or star
    markers with optional spaces, before list detection), then list markers
-   and ordinary prose. Group same-context continuation lines. At each list
-   level store marker column, content column, family and next ordinal.
-   Tabs advance to the next multiple of four. Indentation reaching the
-   parent content column opens a child on a marker, dedent pops frames,
-   same-column siblings continue, family change resets. Decimal dot or
-   right-parenthesis markers start at their written number, later siblings
-   use the counter. A single ASCII letter with a dot or right parenthesis is
-   an ordered marker numbered a=1 to z=26, displayed in decimal, with letter
-   case and delimiter forming the family. It does not interrupt open text. The
-   roman numeral letters i, v, x, l, c, d and m continue such a list but never
-   open one. Dash, plus and star bullets display •, task prefixes
+   and ordinary prose. Group same-context continuation lines.
+   Changes from [the added constructs design](../../docs/migration/emaki-djot-constructs.md)
+   await independent review. An ATX heading stays open: a hash line with the
+   same run length, or prose, continues it (soft break). Other block starts,
+   another run length, a `{...}` line that is not a braced delimiter, and a
+   blank line end it. `^ text` is prose inside a heading. At each list level
+   store marker column, content column, bullet or first and previous ordinal.
+   Tabs advance to the next multiple of four. Indentation reaching the parent
+   content column opens a child on a marker, dedent pops frames, same-column
+   siblings continue. An ordered marker is a decimal, one ASCII letter or 1 to
+   13 roman digits of one case, followed by `.` or `)`, or enclosed `(x)`. A
+   first letter among ivxlcdm or IVXLCDM selects roman. A sibling continues
+   the list when `list_continues` accepts it, which may reread the first item
+   (`i.` then `j.` is 9, 10; `c.` then `d.` is 100, 101). Numbers are formatted
+   after all input, displayed in decimal and saturate at max u64. A decimal
+   dot or parenthesis marker and a bullet interrupt open text; a letter, roman
+   or enclosed marker does not. Text is open when a group is active that is
+   not a row or heading and the line is right of the current item's marker
+   column. Dash, plus and star bullets display •, task prefixes
    [x], [X], [ ] display [x] or [ ]. List depth starts at zero, quote_depth
    counts prefixes. List item wins over Quote. Indented prose continues the
    item. Blank-separated following prose gets no repeated marker. A bare quote
@@ -319,12 +333,22 @@ literal recovery and renderer failure.
    ranges. Use stable link occurrence IDs for O(1) comparison. Keep
    separate request runs and distinct link occurrences even for equal URLs.
    Extend end offsets only, keep original start and line. No empty runs.
+   Also pair `^x^` and `~x~` (runs of one, no space just inside, not empty)
+   and `{^x^}`, `{~x~}`, `{+x+}`, `{=x=}` (not empty, inner spaces allowed)
+   as Superscript, Subscript, Insert and Highlight. `^}`, `~}`, `+}`, `=}`
+   are always closing tokens. An opener with no possible later closer is not
+   pending, so it cannot reach the depth limit. In a table row no style
+   crosses a cell border. `<x>` with `:` or `@` and no whitespace or `<`
+   inside is an autolink whose text and address are x. `{=name}` directly
+   after code or math stays literal.
 6. At the start of a nonopaque line after container prefixes, `^ caption`
    and `: term` with horizontal separation and nonempty content produce
-   Paragraph text "caption" and "term". Suppress a whole `[id]: url` line
-   including its destination, requiring a nonempty bracket-free id without
-   leading caret, colon immediately after the bracket, horizontal separation
-   and nonblank destination. In prose render standalone `[^label]` as
+   Paragraph text "caption" and "term". Where no text is open, `[label]:`
+   (nonempty label without brackets or leading caret) is a link definition. Its
+   address is the trimmed rest plus indented continuation lines, joined without
+   separator. It shows nothing. `[^label]: content` is a footnote definition:
+   the marker is removed, the first block records `footnote` and later blocks
+   stay in place. An empty one stays visible. In prose render standalone `[^label]` as
    `[label]`, preserve `:symbol:`, map maximal runs `...`, `--`, `---`
    to …, – and —, and pair straight single and double quotes of the same
    kind within a group to ‘…’ and “…” (ignore intraword apostrophes,
@@ -336,13 +360,15 @@ literal recovery and renderer failure.
    with plain `  |  ` separators.
    Look ahead one physical line in the same context. If a row of equal
    cell count consists solely of one or more dashes per trimmed cell
-   (e.g. `|--|--|`), suppress that line and add Bold to the preceding
-   row's cells only. Test before smart substitution. Never split a literal,
-   attribute or destination on a pipe. `[text][label]` with no `[label]:` line
-   anywhere links to the label. Full jotdown grammar,
-   defined reference resolution, complex tables,
-   roman and parenthesized list markers, alignment colons in delimiter rows
-   and arbitrary attributes are outside this subset.
+   (e.g. `|--|--|`), each optionally with a leading and trailing colon,
+   suppress that line and add Bold to the preceding row's cells only.
+   Alignment is not stored. Test before smart substitution. Never split a literal,
+   attribute or destination on a pipe. `[text][label]`, `[text][]` and their
+   image forms resolve to the last definition of the label, matched by exact
+   bytes, wherever it stands, else to the label itself. A collapsed label is
+   the plain text of the brackets. Full jotdown grammar, references to heading
+   text, complex tables, raw inline, braced strong and emphasis, block starters
+   on a footnote marker line and arbitrary attributes are outside this subset.
    Leave unsupported text visible. Record these differences and any further
    gaps in tests.md before handoff.
 

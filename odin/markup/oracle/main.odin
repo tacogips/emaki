@@ -12,6 +12,9 @@ package main
 //   split HEX,HEX,... TOTAL   sum of markup.lf_count over disjoint chunks
 //   doc HEX LINE OFF          parse the document; its last block (the paragraph "Z") must carry
 //                             the anchor line LINE and byte offset OFF
+//   roman HEX VALUE           markup.roman_value
+//   cont AN AE AV BN BE BV OK XN XV YN YV
+//                             markup.list_continues (numbering, enclosure, value)
 // Any mismatch, malformed line or empty family fails (exit 1). Allocations are tracked and any
 // leak or bad free fails.
 
@@ -24,7 +27,7 @@ import "core:strings"
 import markup ".."
 
 Counts :: struct {
-	step, budget, merge, lf, split, doc, bad: int,
+	step, budget, merge, lf, split, doc, roman, cont, bad: int,
 }
 
 fail :: proc(c: ^Counts, line: string, why: string) {
@@ -180,6 +183,44 @@ main :: proc() {
 				delete(s, alloc)
 			}
 			c.doc += 1
+		case "roman":
+			if len(fields) != 3 {
+				fail(&c, line, "malformed")
+			} else {
+				s, ok := hex_bytes(fields[1], alloc)
+				n, nok := strconv.parse_u64(fields[2], 10)
+				if !ok || !nok {
+					fail(&c, line, "malformed")
+				} else if markup.roman_value(s) != n {
+					fail(&c, line, "roman_value")
+				}
+				delete(s, alloc)
+			}
+			c.roman += 1
+		case "cont":
+			v: [11]int
+			valid := parse_ints(fields[1:], v[:])
+			if valid {
+				for x in v {
+					valid &&= x >= 0
+				}
+				valid &&= v[0] <= 4 && v[3] <= 4 && v[1] <= 2 && v[4] <= 2 && v[6] <= 1
+			}
+			if !valid {
+				fail(&c, line, "malformed")
+			} else {
+				prev := markup.Ordinal{markup.Numbering(v[0]), markup.Enclosure(v[1]), u64(v[2])}
+				next := markup.Ordinal{markup.Numbering(v[3]), markup.Enclosure(v[4]), u64(v[5])}
+				a, b, ok := markup.list_continues(prev, next)
+				got: [5]int
+				if ok {
+					got = {1, int(a.numbering), int(a.value), int(b.numbering), int(b.value)}
+				}
+				if got != {v[6], v[7], v[8], v[9], v[10]} {
+					fail(&c, line, "list_continues")
+				}
+			}
+			c.cont += 1
 		case:
 			fail(&c, line, "unknown family")
 		}
@@ -193,13 +234,13 @@ main :: proc() {
 		fmt.eprintfln("oracle: leaks=%d bad_frees=%d", leaks, bads)
 		c.bad += leaks + bads
 	}
-	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 {
+	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 || c.roman == 0 || c.cont == 0 {
 		fmt.eprintln("oracle: an expected vector family is empty")
 		os.exit(1)
 	}
 	fmt.printfln(
-		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d bad=%d",
-		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.bad,
+		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d roman=%d cont=%d bad=%d",
+		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.roman, c.cont, c.bad,
 	)
 	if c.bad != 0 {
 		os.exit(1)

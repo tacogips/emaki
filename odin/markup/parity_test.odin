@@ -129,13 +129,14 @@ parity_undefined_references_link_to_the_label :: proc(t: ^testing.T) {
 			testing.expect_value(t, blocks(&d)[0].runs[0].href, "キー")
 		}
 	}
-	// Any definition of the label keeps the reference literal.
-	expect_brief(t, "[r]: u\n\n[a][r]", "P@2:[a][r]")
-	expect_brief(t, "[a][r]\n\n> [r]: u", "P@0:[a][r]")
-	expect_brief(t, "[a][r]\n\n- [r]: u", "P@0:[a][r]|L@2:[r]: u")
-	// Images, collapsed, separated and malformed references stay literal.
-	expect_brief(t, "![a][m]", "P@0:![a][m]")
-	expect_brief(t, "[a][]", "P@0:[a][]")
+	// A definition, wherever it is, resolves the reference and shows nothing.
+	expect_brief(t, "[r]: u\n\n[a][r]", "P@2:a")
+	expect_brief(t, "[a][r]\n\n> [r]: u", "P@0:a")
+	expect_brief(t, "[a][r]\n\n- [r]: u", "P@0:a")
+	// Undefined images and collapsed references use the label.
+	expect_brief(t, "![a][m]", "I@0:a", 1)
+	expect_brief(t, "[a][]", "P@0:a")
+	// Separated and malformed references stay literal.
 	expect_brief(t, "[a] [b]", "P@0:[a] [b]")
 	expect_brief(t, "[a][b", "P@0:[a][b")
 	expect_brief(t, "[a][[b]]", "P@0:[a][[b]]")
@@ -216,24 +217,24 @@ parity_alphabetic_list_families_restart_numbering :: proc(t: ^testing.T) {
 
 @(test)
 parity_alphabetic_marker_near_misses_stay_text :: proc(t: ^testing.T) {
-	// A roman numeral letter does not open a list.
-	for src in ([]string{"i. x", "v) x", "X. x", "l. x", "c. x", "D. x", "m. x"}) {
-		d, ok := must_parse(t, src)
-		if ok {
-			testing.expect_value(t, blocks(&d)[0].kind, Kind.Paragraph)
-			testing.expect_value(t, blocks(&d)[0].text, src)
-			destroy(&d)
-		}
-	}
+	// A single roman numeral letter opens a list with its roman value.
+	expect_markers(t, "i. x", {"1."})
+	expect_markers(t, "v) x", {"5."})
+	expect_markers(t, "X. x", {"10."})
+	expect_markers(t, "l. x", {"50."})
+	expect_markers(t, "c. x", {"100."})
+	expect_markers(t, "D. x", {"500."})
+	expect_markers(t, "m. x", {"1000."})
 	expect_brief(t, "ab. x", "P@0:ab. x")
 	expect_brief(t, "é. x", "P@0:é. x")
 	expect_brief(t, "a.x", "P@0:a.x")
-	expect_brief(t, "(a) x", "P@0:(a) x")
+	expect_markers(t, "(a) x", {"1."})
 	expect_brief(t, "\\a. x", "P@0:\\a. x")
 	expect_brief(t, "b. ", "P@0:b. ")
-	// An alphabetic marker does not interrupt open text or open a tight child.
+	// An alphabetic marker does not interrupt open text or open a tight child
+	// right of its item's marker.
 	expect_brief(t, "text\nb. x", "P@0:text b. x")
-	expect_brief(t, "- x\nb. y", "L@0:x b. y")
+	expect_brief(t, "- x\nb. y", "L@0:x|L@1:y")
 	expect_brief(t, "a. x\n   b. y", "L@0:x b. y")
 }
 
@@ -254,12 +255,12 @@ parity_short_table_separators :: proc(t: ^testing.T) {
 	testing.expect_value(t, styled(t, "| a | b |\n|--|--|\n"), "a:b|  |  :|b:b")
 	testing.expect_value(t, styled(t, "| 日 | é |\n|-| -- |\n"), "日:b|  |  :|é:b")
 	expect_brief(t, "> | a |\n> |-|\n\nc", "P@0:a|P@3:c")
-	// Wrong cell count, other bytes, blank cells and alignment colons are not
-	// separators. styled puts nothing between the runs of different blocks.
+	// Alignment colons are part of a separator. Wrong cell count, other bytes
+	// and blank cells are not separators. styled puts nothing between the runs of different blocks.
 	testing.expect_value(t, styled(t, "| a | b |\n|--|"), "a  |  b:–:")
 	testing.expect_value(t, styled(t, "| a |\n|-x|"), "a:-x:")
 	testing.expect_value(t, styled(t, "| a |\n|  |"), "a:")
-	testing.expect_value(t, styled(t, "| a |\n|:-:|"), "a::-::")
+	testing.expect_value(t, styled(t, "| a |\n|:-:|"), "a:b")
 	testing.expect_value(t, styled(t, "| a |\n> |-|"), "a:-:")
 }
 

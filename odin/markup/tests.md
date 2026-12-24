@@ -312,6 +312,22 @@ a `Limits` argument in `support_test.odin`, the exact-directory-set assertions i
 and the new tracker lines the consumer and replay must print. Reproduce with
 `mise run build:port-raven`, then `mise exec -- python -B odin/markup/check.py`.
 
+## Added Djot constructs (awaiting independent review)
+
+[Design](../../docs/migration/emaki-djot-constructs.md). `mise run verify:djot-constructs`
+runs the frozen differential (198 strict, 20 divergence cases) and
+[ten consumer tests](../../tests/djot_constructs/constructs_test.odin) in both
+modes, then six mutation controls (renumber, last_definition,
+definition_interrupts, heading_level, right_colon, autolink_scheme). The oracle
+gained `roman` and `cont` vector families. Four existing assertions changed
+because the Rust record contradicts them: defined references resolve, roman
+letters and `(a)` open lists, `- x` then `b. y` is two items, and `|:-:|` is a
+delimiter row. `^` joined the units of `huge_delimiter_runs_are_linear`.
+
+Open: references to heading text, complex tables, raw inline, braced strong and
+emphasis, arbitrary attributes, block starters on a footnote marker line, column
+alignment display, and no layout draws the new flags yet.
+
 ## Rust test map with production paths
 
 Markup tests live in `markup_test.odin`. Real compiler tests live in `odin/typeset/process_test.odin` (process) and `odin/typeset/migration_test.odin` (migration). `verify:markup` runs the first and `verify:typeset` runs the other two. `parse` and `image_targets` are in `odin/markup/markup.odin`, `render` in `odin/markup/render.odin`, and the compiler path starts at `odin/typeset/typeset.odin` `render` with `run.odin`.

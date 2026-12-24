@@ -40,7 +40,11 @@ Anchor :: struct {
 
 Kind :: enum {Heading, Paragraph, Quote, List_Item, Code, Rule, Image, Typeset}
 
-Style_Flag :: enum u8 {Bold, Italic, Strike, Code}
+// Fallback contract: a consumer that does not draw Superscript, Subscript,
+// Insert or Highlight draws the run as ordinary text, which is what Rust shows.
+// A consumer that ignores Block.footnote shows the definition as an ordinary
+// paragraph at its place. No consumer may treat an unknown flag as an error.
+Style_Flag :: enum u8 {Bold, Italic, Strike, Code, Superscript, Subscript, Insert, Highlight}
 Style :: bit_set[Style_Flag]
 
 Syntax :: enum {Typst, Typst_Fragment, Typst_Math, Latex, Latex_Math}
@@ -80,6 +84,7 @@ Block :: struct {
 	marker:      string,
 	target:      string,
 	request:     int,
+	footnote:    string, // label of the footnote definition this block opens, else ""
 }
 
 Limits :: struct {

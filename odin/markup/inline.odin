@@ -28,19 +28,27 @@ Tok_Kind :: enum u8 {
 	Em,
 	Quote,
 	Pipe,
+	Auto,
+	Sign,
 }
 
 @(private)
 Tok :: struct {
 	kind:    Tok_Kind,
 	lo, hi:  int, // whole token in the joined buffer
-	a, b:    int, // Code/Math: content; Close: destination
+	a, b:    int, // Code/Math/Auto: content; Close: destination or label
 	partner: int,
-	aux:     int, // Math: dollar count; Quote: 0 literal, 1 open, 2 close
+	aux:     int, // Math: dollar count; Quote: 0 literal, 1 open, 2 close; Close: REF_*; Sign: Open_Kind
 }
 
+// Close.aux of a reference; 0 is a destination.
 @(private)
-Open_Kind :: enum u8 {Bracket, Star, Under, Del}
+REF_EXPLICIT :: 1
+@(private)
+REF_COLLAPSED :: 2
+
+@(private)
+Open_Kind :: enum u8 {Bracket, Star, Under, Del, Sup, Sub, Braced_Sup, Braced_Sub, Insert, Mark}
 
 @(private)
 Open :: struct {
@@ -51,7 +59,8 @@ Open :: struct {
 @(private)
 SPECIAL := [256]bool {
 	'\\' = true, '`' = true, '$' = true, '[' = true, '!' = true, ']' = true, '*' = true, '_' = true,
-	'{' = true, '-' = true, '.' = true, '\'' = true, '"' = true, '|' = true,
+	'{' = true, '-' = true, '.' = true, '\'' = true, '"' = true, '|' = true, '<' = true, '^' = true,
+	'~' = true, '+' = true, '=' = true,
 }
 
 @(private)
@@ -77,6 +86,104 @@ opener_of :: proc(p: ^Parser, kind: Open_Kind) -> int {
 		}
 	}
 	return -1
+}
+
+// Index into Parser.signs of a sign delimiter kind.
+@(private)
+sign_flag :: proc "contextless" (k: Open_Kind) -> int {
+	#partial switch k {
+	case .Sup, .Braced_Sup:
+		return 0
+	case .Sub, .Braced_Sub:
+		return 1
+	case .Insert:
+		return 2
+	}
+	return 3
+}
+
+@(private)
+braced_kind :: proc "contextless" (c: u8) -> (k: Open_Kind, ok: bool) {
+	switch c {
+	case '^':
+		return .Braced_Sup, true
+	case '~':
+		return .Braced_Sub, true
+	case '+':
+		return .Insert, true
+	case '=':
+		return .Mark, true
+	}
+	return .Bracket, false
+}
+
+// Position of the last possible closer of each sign kind, so that an opener
+// with none after it is never pending and cannot exhaust the depth limit.
+@(private)
+last_closers :: proc(p: ^Parser) -> (last: [Open_Kind]int) {
+	jb := p.jb[:]
+	m := len(jb)
+	for &v in last {
+		v = -1
+	}
+	for i in 0 ..< m {
+		p.st.stats.scan_steps += 1
+		c := jb[i]
+		kind, ok := braced_kind(c)
+		if !ok {
+			continue
+		}
+		if i + 1 < m && jb[i + 1] == '}' {
+			last[kind] = i
+		} else if (c == '^' || c == '~') && i > 0 && !is_ws(jb[i - 1]) && !(i + 1 < m && jb[i + 1] == c) && jb[i - 1] != c {
+			last[.Sup if c == '^' else .Sub] = i
+		}
+	}
+	return
+}
+
+@(private)
+push_sign :: proc(p: ^Parser, kind: Open_Kind, lo, hi: int) -> bool {
+	if p.cg.cdepth + len(p.stk) >= p.lim.depth {
+		return fail(p, .Depth_Limit)
+	}
+	if !push(p, &p.toks, Tok{kind = .Sign, lo = lo, hi = hi, partner = -1, aux = int(kind)}) {
+		return false
+	}
+	return push(p, &p.stk, Open{tok = len(p.toks) - 1, kind = kind})
+}
+
+// Closes the pending opener at stack index `at`. Openers inside it stay literal.
+@(private)
+close_sign :: proc(p: ^Parser, at, lo, hi: int) -> bool {
+	o := p.stk[at]
+	resize(&p.stk, at)
+	if !push(p, &p.toks, Tok{kind = .Sign, lo = lo, hi = hi, partner = o.tok, aux = int(o.kind)}) {
+		return false
+	}
+	p.toks[o.tok].partner = len(p.toks) - 1
+	return true
+}
+
+// Index of the `>` closing an autolink opened at i: no whitespace or `<` between
+// and at least one `:` or `@`.
+@(private)
+autolink_end :: proc(p: ^Parser, i: int, row: bool) -> (end: int, ok: bool) {
+	jb := p.jb[:]
+	is_url := false
+	for j := i + 1; j < len(jb); j += 1 {
+		c := jb[j]
+		p.st.stats.probes += 1
+		switch {
+		case c == '>':
+			return j, is_url
+		case c == '<' || is_ws(c) || c == '\f' || (row && c == '|'):
+			return 0, false
+		case c == ':' || c == '@':
+			is_url = true
+		}
+	}
+	return 0, false
 }
 
 // Finds the next backtick run of exactly width L at or after `from`.
@@ -150,6 +257,8 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 	m := len(jb)
 	brk := 0
 	pend := [2]int{-1, -1}
+	closers: [Open_Kind]int
+	closers_known := false
 	i := 0
 	for i < m {
 		c := jb[i]
@@ -218,7 +327,7 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 		case '[':
 			if i + 1 < m && jb[i + 1] == '^' {
 				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && !is_ws(jb[j]) && jb[j] != '\\' && jb[j] != '`' {
+				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\n' && jb[j] != '\r' && jb[j] != '\\' && jb[j] != '`' {
 					j += 1
 					p.st.stats.probes += 1
 				}
@@ -271,63 +380,56 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 			if open_tok < 0 {
 				break
 			}
-			// `[text][label]` with no definition of `label` links to the label, as in
-			// jotdown. A defined reference is unsupported and stays literal.
-			if p.toks[open_tok].kind == .Open_Link && i + 2 < m && jb[i + 1] == '[' && jb[i + 2] != '^' {
+			// `[text][label]` and `[text][]`. Empty text and labels with escapes,
+			// backticks or brackets stay literal.
+			ref, q, qe, end := 0, 0, 0, 0
+			if i > p.toks[open_tok].hi && i + 2 < m && jb[i + 1] == '[' && jb[i + 2] != '^' {
 				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\\' && jb[j] != '`' && jb[j] != '\n' {
+				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\\' && jb[j] != '`' {
 					j += 1
 					p.st.stats.probes += 1
 				}
-				if j < m && jb[j] == ']' && j > i + 2 && !(j + 1 < m && jb[j + 1] == '{') {
-					defined, ok := label_defined(p, js[i + 2:j])
-					if !ok {
-						return false
-					}
-					if !defined {
-						if !push(p, &p.toks, Tok{kind = .Close, lo = i, hi = j + 1, a = i + 2, b = j, partner = open_tok}) {
-							return false
-						}
-						p.toks[open_tok].partner = len(p.toks) - 1
-					}
-					w = j + 1 - i
+				if j < m && jb[j] == ']' {
+					ref = REF_COLLAPSED if j == i + 2 else REF_EXPLICIT
+					q, qe, end = i + 2, j, j + 1
+				}
+			}
+			if ref == 0 {
+				if !(i + 1 < m && jb[i + 1] == '(') {
 					break
 				}
-			}
-			if !(i + 1 < m && jb[i + 1] == '(') {
-				break
-			}
-			q := i + 2
-			depth := 1
-			j := q
-			found := false
-			for j < m {
-				ch := jb[j]
-				p.st.stats.probes += 1
-				if ch == '\\' && j + 1 < m {
-					j += 2
+				q = i + 2
+				depth := 1
+				j := q
+				found := false
+				for j < m {
+					ch := jb[j]
+					p.st.stats.probes += 1
+					if ch == '\\' && j + 1 < m {
+						j += 2
+						continue
+					}
+					if ch == '(' {
+						depth += 1
+						if p.cg.cdepth + len(p.stk) + depth > p.lim.depth {
+							return fail(p, .Depth_Limit)
+						}
+					} else if ch == ')' {
+						depth -= 1
+						if depth == 0 {
+							found = true
+							break
+						}
+					}
+					j += 1
+				}
+				if !found {
+					// Malformed destination: everything after is literal through the group end.
+					i = m
 					continue
 				}
-				if ch == '(' {
-					depth += 1
-					if p.cg.cdepth + len(p.stk) + depth > p.lim.depth {
-						return fail(p, .Depth_Limit)
-					}
-				} else if ch == ')' {
-					depth -= 1
-					if depth == 0 {
-						found = true
-						break
-					}
-				}
-				j += 1
+				qe, end = j, j + 1
 			}
-			if !found {
-				// Malformed destination: everything after is literal through the group end.
-				i = m
-				continue
-			}
-			end := j + 1
 			tail := false
 			if end < m && jb[end] == '{' {
 				if e2, aok := scan_attr(p, end); aok {
@@ -339,7 +441,7 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 					tail = true
 				}
 			}
-			if !push(p, &p.toks, Tok{kind = .Close, lo = i, hi = end, a = q, b = j, partner = open_tok}) {
+			if !push(p, &p.toks, Tok{kind = .Close, lo = i, hi = end, a = q, b = qe, partner = open_tok, aux = ref}) {
 				return false
 			}
 			p.toks[open_tok].partner = len(p.toks) - 1
@@ -379,7 +481,71 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 				}
 			}
 			w = 1
+		case '<':
+			if j, ok := autolink_end(p, i, row); ok {
+				if !push(p, &p.toks, Tok{kind = .Auto, lo = i, hi = j + 1, a = i + 1, b = j, partner = -1}) {
+					return false
+				}
+				w = j + 1 - i
+			}
+		case '^', '~', '+', '=':
+			L := run_of(js, i, m, c) if c == '^' || c == '~' else 1
+			kind, _ := braced_kind(c)
+			if L == 1 && i + 1 < m && jb[i + 1] == '}' {
+				// Always a closing token, never a plain closer.
+				if at := opener_of(p, kind); at >= 0 && i > p.toks[p.stk[at].tok].hi {
+					if !close_sign(p, at, i, i + 2) {
+						return false
+					}
+				}
+				w = 2
+				break
+			}
+			w = L
+			if L != 1 || (c != '^' && c != '~') {
+				break
+			}
+			kind = .Sup if c == '^' else .Sub
+			if at := opener_of(p, kind); at >= 0 && i > 0 && !is_ws(jb[i - 1]) {
+				if !close_sign(p, at, i, i + 1) {
+					return false
+				}
+			} else if i + 1 < m && !is_ws(jb[i + 1]) {
+				if !closers_known {
+					closers, closers_known = last_closers(p), true
+				}
+				if closers[kind] > i + 1 && !push_sign(p, kind, i, i + 1) {
+					return false
+				}
+			}
 		case '{':
+			// A raw format suffix `{=name}` after verbatim stays as written.
+			if i + 1 < m && jb[i + 1] == '=' && len(p.toks) > 0 {
+				prev := p.toks[len(p.toks) - 1]
+				if (prev.kind == .Code || prev.kind == .Math) && prev.hi == i {
+					j := i + 2
+					for j < m && !is_ws(jb[j]) && jb[j] != '{' && jb[j] != '}' && jb[j] != '=' && jb[j] != '`' {
+						j += 1
+						p.st.stats.probes += 1
+					}
+					if j < m && jb[j] == '}' && j > i + 2 {
+						w = j + 1 - i
+						break
+					}
+				}
+			}
+			if i + 1 < m {
+				if kind, ok := braced_kind(jb[i + 1]); ok {
+					if !closers_known {
+						closers, closers_known = last_closers(p), true
+					}
+					if closers[kind] > i + 2 && !push_sign(p, kind, i, i + 2) {
+						return false
+					}
+					w = 2
+					break
+				}
+			}
 			if i + 2 < m && jb[i + 1] == '-' && !is_ws(jb[i + 2]) {
 				if p.cg.cdepth + len(p.stk) >= p.lim.depth {
 					return fail(p, .Depth_Limit)
@@ -459,6 +625,10 @@ tokenize :: proc(p: ^Parser, row: bool) -> bool {
 			w = 1
 		case '|':
 			if row {
+				// No style crosses a cell border.
+				if brk == 0 {
+					resize(&p.stk, 0)
+				}
 				if !push(p, &p.toks, Tok{kind = .Pipe, lo = i, hi = i + 1, partner = -1}) {
 					return false
 				}

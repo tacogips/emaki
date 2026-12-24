@@ -135,7 +135,9 @@ dump :: proc(id, source: string, d: ^markup.Document) {
 				die("runs do not partition the block text", id)
 			}
 			at = r.text.hi
-			piece := Piece{b.text[r.text.lo:r.text.hi], r.style, r.linked, r.href}
+			// Rust has no other flags; they are tested by tests/djot_constructs.
+			style := r.style & {.Bold, .Italic, .Strike, .Code}
+			piece := Piece{b.text[r.text.lo:r.text.hi], style, r.linked, r.href}
 			if r.request >= 0 {
 				if requests[r.request].placement != .Inline {
 					die("run owns a request that is not inline", id)

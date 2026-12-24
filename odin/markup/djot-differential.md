@@ -133,8 +133,9 @@ each difference. An entry that shows no difference fails and needs review.
 | D7 | List markers, nesting and other block starts follow the restricted line rules, including cases without a blank line that jotdown treats as continuation. An isolated empty marker stays literal. | design.md lines 249 to 270 and 404 to 407 |
 | D8 | Math and media inside labels or alt text stay literal, apart from the linked image form. Unbalanced media attributes and unmatched code openers stay visible. | design.md lines 285 to 309 |
 | D9 | Only the listed delimiter and substitution forms apply. Intraword apostrophes and unmatched quotes stay literal. | design.md lines 310 to 315 and 325 to 331 |
-| D10 | Defined reference links, roman and parenthesized list markers, complex tables, classless divs and arbitrary attributes stay visible as literal syntax. A roman numeral letter does not open an alphabetic list. Definitions are suppressed only in the single-line form. | design.md lines 252 to 265, 324 to 327 and 341 to 346 |
+| D10 | Complex tables (including unequal delimiter cell counts), classless divs, references with empty text and arbitrary attributes stay visible as literal syntax. | design.md recognition rules 3 to 6 |
 | D11 | CRLF line endings lose their CR before recognition. A soft break is one space and a backslash before the line ending is one LF. Rust keeps the CR before the space and emits no hard break in the backslash case. | design.md lines 221 to 227 and 396 to 403, `lines_crlf_soft_breaks_and_anchors` in [markup_test.odin](markup_test.odin) |
+| D13 | A reference to a heading text keeps the label as its address. Rust links to the heading anchor. | design.md recognition rule 6 |
 | D12 | A direct link destination keeps balanced nested parentheses. Rust ends it at the first `)` and leaves the rest as text. | design.md lines 288 to 289 and 411, `assets_follow_the_inline_grammar` in [markup_test.odin](markup_test.odin), the depth bounds in [review_test.odin](review_test.odin) |
 
 D11 is paired with the strict `unicode_lf` and `unicode_hard_break` cases. D12
@@ -145,6 +146,10 @@ divergences and kept alphabetic lists and short table separators strict.
 An ID permits only the listed values in its own cases. It never filters another
 case, even one with similar input. Add a strict control beside each divergence
 family, such as a recognized typed div beside D1 and a closed fence beside D2.
+
+The added constructs extend D7 (an empty footnote definition and a block starter
+on a footnote marker line stay visible) and D9 (`^` and `~` runs longer than one
+are literal).
 
 Unimplemented Djot constructs, including those in D10, remain open gaps on the
 Djot row of `ODIN-PARITY.md`. Implementing one requires a reviewed contract
@@ -194,18 +199,16 @@ and regressions in [parity_test.odin](parity_test.odin). Typed div closing,
 blank table cells, raw block line endings and undefined references were changed
 to match the observations. These design changes need independent review.
 
-The manifest declares 52 strict and 14 divergence cases. `lists_alpha` and
-`tables_short_separator` are strict and implemented in Odin. An earlier revision
-of this section treated a new untracked probe as authority for both. The design
-rules it also cited described an unimplemented subset and have been extended.
-
-Gaps next to the new support remain open. A roman numeral letter (i, v, x, l, c,
-d or m) does not open a list, so `c. x` stays literal. No frozen case covers how
-jotdown resolves these letters. Roman numerals, `(a)` markers and alignment
-colons in delimiter rows are unsupported. A delimiter row with no preceding row
-stays visible text. The frozen cases cover only `a. b` and `|--|--|`, so
-neighbouring behavior rests on hand written regressions and is not a claim of
-equivalence with jotdown.
+The manifest declares 198 strict and 20 divergence cases, including the families
+`delimiters`, `autolinks`, `headings` and `footnotes`. Roman and enclosed list
+markers, ambiguous letters, alignment colons, defined, collapsed and image
+references, autolinks, superscript, subscript, insert, highlight, footnote
+definitions and multi line headings are strict. New style flags and
+`Block.footnote` are outside this projection (the dumper masks the flags) and
+are tested by [the consumer tests](../../tests/djot_constructs/constructs_test.odin).
+The [design](../../docs/migration/emaki-djot-constructs.md) lists what stays
+open. These changes await independent review. A delimiter row with no preceding
+row stays visible text.
 
 Two production changes come from the Djot syntax rules and still await the
 paired run. A closer now matches the innermost pending opener of its own kind

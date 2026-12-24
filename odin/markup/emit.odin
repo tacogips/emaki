@@ -47,8 +47,16 @@ end_block :: proc(p: ^Parser) {
 		target      = c.target,
 		request     = c.req,
 	}
+	b.footnote = p.footnote
+	p.footnote = ""
 	if !push(p, &p.st.blocks, b) {
 		return
+	}
+	if c.list > 0 && !push(p, &p.items, Item{block = len(p.st.blocks) - 1, list = c.list - 1, nth = c.nth}) {
+		return
+	}
+	if c.ref > 0 {
+		p.refs[c.ref - 1].block = len(p.st.blocks) - 1
 	}
 	push(p, &p.spans, BSpan{c.tlo, thi, c.rlo, len(p.st.runs)})
 }
@@ -307,6 +315,9 @@ seg_line :: proc(p: ^Parser, j: int) -> int {
 
 // ---------------------------------------------------------------------------
 
+@(private, rodata)
+SIGN_FLAGS := [4]Style_Flag{.Superscript, .Subscript, .Insert, .Highlight}
+
 @(private)
 cur_style :: proc(p: ^Parser) -> Style {
 	s: Style
@@ -318,6 +329,11 @@ cur_style :: proc(p: ^Parser) -> Style {
 	}
 	if p.del > 0 {
 		s += {.Strike}
+	}
+	for flag, i in SIGN_FLAGS {
+		if p.signs[i] > 0 {
+			s += {flag}
+		}
 	}
 	return s
 }
@@ -401,14 +417,34 @@ dest_string :: proc(p: ^Parser, a, b: int) -> (string, bool) {
 	return string(buf), true
 }
 
+// The address of a destination or the label of a reference, which also records
+// the reference for resolution in freeze.
+@(private)
+address :: proc(p: ^Parser, cl: Tok, link: int) -> (s: string, ref: int, ok: bool) {
+	if cl.aux == 0 {
+		s, ok = dest_string(p, cl.a, cl.b)
+		return
+	}
+	s, ok = ref_label(p, cl)
+	if !ok {
+		return
+	}
+	n := len(p.st.runs)
+	if !push(p, &p.refs, Ref{label = s, link = link, rlo = n, rhi = n, block = -1}) {
+		return "", 0, false
+	}
+	return s, len(p.refs), true
+}
+
 @(private)
 start_link :: proc(p: ^Parser, cl: Tok) -> bool {
-	href, ok := dest_string(p, cl.a, cl.b)
+	href, ref, ok := address(p, cl, p.link_seq + 1)
 	if !ok {
 		return false
 	}
 	p.link_seq += 1
 	p.link_id = p.link_seq
+	p.link_ref = ref
 	p.href = href
 	p.linked = true
 	return true
@@ -416,9 +452,40 @@ start_link :: proc(p: ^Parser, cl: Tok) -> bool {
 
 @(private)
 end_link :: proc(p: ^Parser) {
+	if p.link_ref > 0 {
+		p.refs[p.link_ref - 1].rhi = len(p.st.runs)
+		p.link_ref = 0
+	}
 	p.link_id = 0
 	p.href = ""
 	p.linked = false
+}
+
+// An autolink is its own link occurrence, inside a label too. It has no line
+// break, so its address is a view of the retained source.
+@(private)
+emit_auto :: proc(p: ^Parser, t: Tok) -> bool {
+	id, href, linked := p.link_id, p.href, p.linked
+	p.link_seq += 1
+	p.link_id = p.link_seq
+	p.href = p.src[src_start(p, t.a):src_end(p, t.b)]
+	p.linked = true
+	ok := piece_jb_range(p, t.lo, t.hi, t.a, t.b, {})
+	p.link_id, p.href, p.linked = id, href, linked
+	return ok
+}
+
+// Djot drops the one space that separates content from its ticks.
+@(private)
+code_body :: proc(p: ^Parser, t: Tok) -> (a, b: int) {
+	a, b = t.a, t.b
+	if b - a >= 2 && p.jb[a] == ' ' && p.jb[a + 1] == '`' {
+		a += 1
+	}
+	if b - a >= 2 && p.jb[b - 1] == ' ' && p.jb[b - 2] == '`' {
+		b -= 1
+	}
+	return
 }
 
 // Whether the first top-level row structure is valid: pipes bound the line and
@@ -458,7 +525,26 @@ row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
 	return cells, true
 }
 
-// A delimiter row follows: equal cell count, each cell one or more dashes.
+// A trimmed delimiter cell `:?-+:?`. Alignment is not stored: a row is one
+// paragraph without columns.
+@(private)
+delimiter_cell :: proc "contextless" (s: string) -> bool {
+	lo, hi := 0, len(s)
+	if hi > lo && s[lo] == ':' {
+		lo += 1
+	}
+	if hi > lo && s[hi - 1] == ':' {
+		hi -= 1
+	}
+	for k in lo ..< hi {
+		if s[k] != '-' {
+			return false
+		}
+	}
+	return hi > lo
+}
+
+// A delimiter row follows: equal cell count, each cell dashes with optional colons.
 @(private)
 delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
 	src := p.src
@@ -482,13 +568,8 @@ delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
 			j += 1
 		}
 		cs := trim_ws(src, i, j)
-		if cs.hi - cs.lo < 1 {
+		if !delimiter_cell(src[cs.lo:cs.hi]) {
 			return false
-		}
-		for k in cs.lo ..< cs.hi {
-			if src[k] != '-' {
-				return false
-			}
 		}
 		count += 1
 		i = j + 1
@@ -513,7 +594,9 @@ emit_group :: proc(p: ^Parser, g: Group) {
 		return
 	}
 	p.bold, p.ital, p.del = 0, 0, 0
+	p.signs = {}
 	p.force_bold = false
+	p.footnote = g.footnote
 	end_link(p)
 	p.media = 0
 	p.link_open = -1
@@ -530,6 +613,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 	}
 	p.cg = g
 	begin_block(p, g.kind, g.level, g.depth, g.qd, g.marker, g.open_lo, g.line0)
+	p.cur.list, p.cur.nth = g.list, g.nth
 	nt := len(p.toks)
 	pos := 0
 	ti := 0
@@ -574,14 +658,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 				return
 			}
 		case .Code:
-			// Djot drops the one space that separates content from its ticks.
-			a, b := t.a, t.b
-			if b - a >= 2 && p.jb[a] == ' ' && p.jb[a + 1] == '`' {
-				a += 1
-			}
-			if b - a >= 2 && p.jb[b - 1] == ' ' && p.jb[b - 2] == '`' {
-				b -= 1
-			}
+			a, b := code_body(p, t)
 			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}) {
 				return
 			}
@@ -643,7 +720,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			} else {
 				cl := p.toks[t.partner]
 				end_block(p)
-				target, ok := dest_string(p, cl.a, cl.b)
+				target, ref, ok := address(p, cl, 0)
 				if !ok {
 					return
 				}
@@ -653,6 +730,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 				}
 				begin_block(p, .Image, 0, g.depth, g.qd, "", src_start(p, lo_j), seg_line(p, lo_j))
 				p.cur.target = target
+				p.cur.ref = ref
 				p.media = 1
 				p.img_open = ti
 			}
@@ -710,6 +788,23 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			} else {
 				touch_close(p, t.hi)
 				p.del -= 1
+			}
+		case .Auto:
+			if !emit_auto(p, t) {
+				return
+			}
+		case .Sign:
+			if t.partner < 0 {
+				advanced = false
+			} else {
+				flag := sign_flag(Open_Kind(t.aux))
+				if t.partner > ti {
+					touch_open(p, t.lo)
+					p.signs[flag] += 1
+				} else {
+					touch_close(p, t.hi)
+					p.signs[flag] -= 1
+				}
 			}
 		case .Footnote:
 			ok := piece_lit(p, "[", t.lo, t.lo + 1)
@@ -799,6 +894,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 		p.cur.hi = max(p.cur.hi, last.slo + last.len)
 	}
 	end_block(p)
+	p.footnote = ""
 }
 
 // Cooked text from [ta,tb) with the anchor of the whole token [lo,hi).

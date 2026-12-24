@@ -135,7 +135,7 @@ probe_lists_tables_and_links :: proc(t: ^testing.T) {
 		{"[a]()", "P@0:a", 0},
 		{"[a](u(v)w)", "P@0:a", 0},
 		{"[a](u(v", "P@0:[a](u(v", 0},
-		{"[a][r]\n\n[r]: u", "P@0:[a][r]", 0},
+		{"[a][r]\n\n[r]: u", "P@0:a", 0},
 	})
 }
 

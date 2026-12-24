@@ -13,7 +13,9 @@
   * `addLastLo`, `addCount`, `addHi` - the bookkeeping of one appended fragment (merge extends the
                     last interval, otherwise a new interval starts at the old end);
   * `lfCount`     - `lf_count`: LF bytes in a chunk, summed over disjoint consumed chunks to give a
-                    line number.
+                    line number;
+  * `romanValue`  - `roman_value` (odin/markup/marks.odin), digits read from the right;
+  * `alt`, `continues` - `letter_reading` and `list_continues`.
 
   Proved (no `sorry`, no axiom, no admit):
 
@@ -30,7 +32,11 @@
     last interval is nonempty and the end grows by exactly the appended length;
   * `lfCount_append`, `line_prefix`, `lfCount_le_length`, `crlf_once`: the line of an offset is the
     LF count of the whole consumed prefix, built from disjoint chunks, at most the offset itself,
-    and a CR LF pair counts once.
+    and a CR LF pair counts once;
+  * `roman_step_safe`, `roman_step_bound`, `roman_fold_safe`: roman subtraction never underflows
+    and the value is at most 1000 per digit; `alt_range`, `continues_agree`,
+    `continues_decimal`: a letter reading is in 1..26, a continued list has one numbering and
+    enclosure, and a decimal list is never reinterpreted.
 
   NOT proved here, and covered by native tests, the Raven oracle comparison and the Quint replay
   instead: UTF-8 validation, which token the scanners recognize, allocator behaviour, the string
@@ -203,5 +209,132 @@ theorem line_prefix : ∀ (cs : List (List Nat)) (acc : Nat),
 theorem crlf_once (r : List Nat) : lfCount ([13, 10] ++ r) = 1 + lfCount r := by
   have h : lfCount [13, 10] = 1 := by decide
   rw [lfCount_append, h]
+
+/-- `roman_digit`: value of a lower case roman digit byte, 0 for any other byte. -/
+def romanDigit (b : Nat) : Nat :=
+  if b = 105 then 1 else if b = 118 then 5 else if b = 120 then 10 else if b = 108 then 50
+  else if b = 99 then 100 else if b = 100 then 500 else if b = 109 then 1000 else 0
+
+/-- One digit, read from the right. State is (previous digit value, sum). -/
+def romanStep (s : Nat × Nat) (v : Nat) : Nat × Nat :=
+  if v < s.1 then (v, s.2 - v) else (v, s.2 + v)
+
+/-- `roman_value` over the digits in right to left order. -/
+def romanValue (rev : List Nat) : Nat := ((rev.map romanDigit).foldl romanStep (0, 0)).2
+
+def isDigitValue (v : Nat) : Prop :=
+  v = 1 ∨ v = 5 ∨ v = 10 ∨ v = 50 ∨ v = 100 ∨ v = 500 ∨ v = 1000
+
+/-- The sum never falls below the previous digit, so the subtraction never underflows. -/
+theorem roman_step_safe (p s v : Nat) (hp : p = 0 ∨ isDigitValue p) (hv : isDigitValue v)
+    (h : p ≤ s) : (v < p → v ≤ s) ∧ (romanStep (p, s) v).1 ≤ (romanStep (p, s) v).2 := by
+  unfold isDigitValue at *
+  unfold romanStep
+  constructor
+  · intro; omega
+  · split <;> simp_all <;> omega
+
+theorem roman_step_bound (p s v n : Nat) (hv : isDigitValue v) (h : s ≤ 1000 * n) :
+    (romanStep (p, s) v).2 ≤ 1000 * (n + 1) := by
+  unfold isDigitValue at hv
+  unfold romanStep
+  split <;> simp_all <;> omega
+
+theorem roman_fold_safe : ∀ (vs : List Nat) (st : Nat × Nat) (n : Nat), (∀ v ∈ vs, isDigitValue v) →
+    (st.1 = 0 ∨ isDigitValue st.1) → st.1 ≤ st.2 → st.2 ≤ 1000 * n →
+    (vs.foldl romanStep st).1 ≤ (vs.foldl romanStep st).2 ∧
+      (vs.foldl romanStep st).2 ≤ 1000 * (n + vs.length)
+  | [], st, n, _, _, h, hb => by simpa using ⟨h, hb⟩
+  | v :: vs, (p, s), n, hall, hp, h, hb => by
+      have hv : isDigitValue v := hall v (by simp)
+      have h1 := (roman_step_safe p s v hp hv h).2
+      have h2 := roman_step_bound p s v n hv hb
+      have hf : (romanStep (p, s) v).1 = v := by unfold romanStep; split <;> rfl
+      have ih := roman_fold_safe vs (romanStep (p, s) v) (n + 1)
+        (fun w hw => hall w (by simp [hw])) (Or.inr (by rw [hf]; exact hv)) h1 h2
+      simp only [List.foldl_cons, List.length_cons]
+      refine ⟨ih.1, ?_⟩
+      have := ih.2
+      omega
+
+/-- Numbering 0 decimal, 1 lower alpha, 2 upper alpha, 3 lower roman, 4 upper roman. -/
+structure Ord where
+  num : Nat
+  enc : Nat
+  val : Nat
+deriving DecidableEq, Repr
+
+/-- The alphabetic reading of a one letter roman numeral. -/
+def alt (o : Ord) : Option Ord :=
+  if o.num = 3 ∨ o.num = 4 then
+    let mk := fun v => some { num := o.num - 2, enc := o.enc, val := v }
+    if o.val = 1 then mk 9 else if o.val = 5 then mk 22 else if o.val = 10 then mk 24
+    else if o.val = 50 then mk 12 else if o.val = 100 then mk 3 else if o.val = 500 then mk 4
+    else if o.val = 1000 then mk 13 else none
+  else none
+
+/-- `list_continues`: the resolved (previous, next) pair, or none for a new list. -/
+def continues (a b : Ord) : Option (Ord × Ord) :=
+  if a.enc ≠ b.enc then none
+  else if a.num = b.num then some (a, b)
+  else match alt a with
+    | some a' => if a'.num = b.num ∧ a'.val + 1 = b.val then some (a', b) else none
+    | none => match alt b with
+      | some b' => if a.num = b'.num ∧ a.val + 1 = b'.val then some (a, b') else none
+      | none => none
+
+theorem alt_range (o x : Ord) (h : alt o = some x) :
+    x.enc = o.enc ∧ 1 ≤ x.val ∧ x.val ≤ 26 ∧ (x.num = 1 ∨ x.num = 2) := by
+  unfold alt at h
+  repeat' split at h
+  all_goals simp_all
+  all_goals (subst h; simp; omega)
+
+/-- A continued list has one numbering and one enclosure after resolution. -/
+theorem continues_agree (a b x y : Ord) (h : continues a b = some (x, y)) :
+    x.num = y.num ∧ x.enc = a.enc ∧ y.enc = b.enc ∧ a.enc = b.enc := by
+  unfold continues at h
+  split at h
+  · simp at h
+  · rename_i he
+    have he' : a.enc = b.enc := by simpa using he
+    split at h
+    · rename_i hn; simp at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hn, rfl, rfl, he'⟩
+    · split at h
+      · rename_i a' ha
+        have hr := alt_range a a' ha
+        split at h
+        · rename_i hc; simp at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hc.1, hr.1, rfl, he'⟩
+        · simp at h
+      · split at h
+        · rename_i b' hb
+          have hr := alt_range b b' hb
+          split at h
+          · rename_i hc; simp at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hc.1, rfl, hr.1, he'⟩
+          · simp at h
+        · simp at h
+
+/-- A decimal list is never reinterpreted. -/
+theorem continues_decimal (a b x y : Ord) (hd : a.num = 0) (h : continues a b = some (x, y)) :
+    x = a ∧ y = b := by
+  have hg := continues_agree a b x y h
+  have ha : alt a = none := by unfold alt; simp [hd]
+  unfold continues at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h; exact ⟨h.1.symm, h.2.symm⟩
+    · rw [ha] at h
+      simp only at h
+      split at h
+      · rename_i b' hb
+        have hr := alt_range b b' hb
+        split at h
+        · rename_i hc; omega
+        · simp at h
+      · simp at h
+
+example : romanValue [118, 105, 99, 120, 99, 109, 109] = 2194 := by decide
+example : continues ⟨3, 0, 1⟩ ⟨1, 0, 10⟩ = some (⟨1, 0, 9⟩, ⟨1, 0, 10⟩) := by decide
 
 end Emaki.Markup

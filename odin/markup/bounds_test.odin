@@ -432,7 +432,7 @@ huge_delimiter_runs_are_linear :: proc(t: ^testing.T) {
 			destroy(&d2)
 		}
 	}
-	for unit in ([?]string{"$", ":", "1", "_", "~", "-"}) {
+	for unit in ([?]string{"$", ":", "1", "_", "~", "-", "^"}) {
 		src := rep(unit, N)
 		defer delete(src)
 		d, ok := expect_linear(t, src)

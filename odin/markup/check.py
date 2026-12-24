@@ -35,6 +35,7 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+FAMILIES = ("step", "budget", "merge", "lf", "split", "doc", "roman", "cont")
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 DIRECTED = [
     "visibleOrderTest", "literalResumeTest", "typedCloseTest", "unclosedTest", "inlineEscapeTest",
@@ -294,9 +295,9 @@ def lean_and_oracle():
             fail(f"{name} depends on {sorted(used - ALLOWED_AXIOMS)}")
     log(f"lean: {len(names)} theorems audited")
     vec = run("lean", "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
-    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("step", "budget", "merge", "lf", "split", "doc")]
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in FAMILIES]
     families = {l.split(" ", 1)[0] for l in lines}
-    if families != {"step", "budget", "merge", "lf", "split", "doc"}:
+    if families != set(FAMILIES):
         fail(f"vector families incomplete: {sorted(families)}")
     if len(lines) != len(set(lines)):
         fail("duplicate oracle vectors")
@@ -306,7 +307,7 @@ def lean_and_oracle():
         exe = OUT / f"oracle-{mode}"
         build(PKG / "oracle", flags, exe)
         proc = run(exe, vectors, label=f"oracle {mode}")
-        m = re.search(r"oracle: step=(\d+) budget=(\d+) merge=(\d+) lf=(\d+) split=(\d+) doc=(\d+) bad=0", proc.stdout)
+        m = re.search(r"oracle: step=(\d+) budget=(\d+) merge=(\d+) lf=(\d+) split=(\d+) doc=(\d+) roman=(\d+) cont=(\d+) bad=0", proc.stdout)
         if not m or not all(int(x) > 0 for x in m.groups()) or sum(map(int, m.groups())) != len(lines):
             fail(f"oracle -o:{mode}: not every vector was compared")
     return vectors
@@ -462,6 +463,8 @@ def controls(vectors, runners, dtraces, rtraces, model):
         ("lf", "lf_count", lambda p: bump(p, 2)),
         ("split", "split total", lambda p: bump(p, 2)),
         ("doc", "anchor", lambda p: bump(p, 2)),
+        ("roman", "roman_value", lambda p: bump(p, 2)),
+        ("cont", "list_continues", lambda p: flip(p, 7)),
     )
     for family, why, edit in families:
         idx = next(i for i, l in enumerate(lines) if l.startswith(family + " ") and
