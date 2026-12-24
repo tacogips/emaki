@@ -56,7 +56,7 @@ refuses_queries :: proc(view: ^NS.Object) -> bool {
 	when host.QUERY_FIXTURE {host.query_calls = {}}
 	if !missing_queries(view) {return false}
 	when host.QUERY_FIXTURE {
-		if host.query_calls != ([8]int{}) {return false}
+		if host.query_calls != ([3]int{}) {return false}
 	}
 	return layouts == app.host.cnt.layout_calls && generation == ws.published_generation && published == ws.published
 }
@@ -108,7 +108,7 @@ current_queries :: proc(view: ^NS.Object) -> bool {
 	point.y += rect.size.height/2
 	if intrinsics.objc_send(NS.UInteger,view,"characterIndexForPoint:",point) != r.location {return false}
 	when host.QUERY_FIXTURE {
-		if host.query_calls != ([8]int{1,1,1,2,2,1,2,1}) {return false}
+		if host.query_calls != ([3]int{8,2,1}) {return false}
 	}
 	return true
 }

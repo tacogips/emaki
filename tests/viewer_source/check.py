@@ -378,7 +378,7 @@ NATIVE_MUTANTS = (
      # The discard keeps -vet from rejecting the mutant for an unused target.
      "_ = target\n\tif dh.scroll_to(s.host, 0) != .None {return .Staging_Failed}",
      ROW_TARGET, "p.staged_row"),
-    ("client slot not switched", "odin/document_host/native/viewer_refresh.odin", "\tslot^ = &cb.s\n", "\t_ = slot\n",
+    ("client slot not switched", "odin/document_host/native/viewer_refresh.odin", "\ta.client.surface = &cb.s\n", "\n",
      ROW_TARGET, "p.staged_letter"),
     # The old mutating probe: scroll to the end and back to learn the extent.
     ("geometry probes by scrolling", "odin/document_host/native/viewer_refresh.odin",

@@ -115,6 +115,7 @@ FIXTURE_HOP_NATIVE :: "one two three\nfour five six\nseven eight nine\n"
 Fixture :: struct {
 	h:        ^Host,
 	view:     rawptr,
+	window:   rawptr, // never ordered; the view is its first responder
 	fixture:  gt.Fixture,
 }
 
@@ -123,6 +124,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 	f = new(Fixture)
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
 	f.view = rawptr(intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {360, 200}}))
+	f.window = test_window(t, f.view)
 	h := new(Host)
 	f.h = h
 	h.ctx = context
@@ -147,8 +149,8 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 		testing.fail_now(t, "hop_init failed")
 	}
 	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
-	if msync.start(&h.sync, ime.Hooks{command = host_command_hook}) != .None {
-		testing.fail_now(t, "msync.start failed")
+	if host_start_text(h) != .None {
+		testing.fail_now(t, "host_start_text failed")
 	}
 	if ime.attach(f.view, &h.sess) != .None {
 		testing.fail_now(t, "ime.attach failed")
@@ -172,6 +174,7 @@ fixture_destroy :: proc(f: ^Fixture) {
 	ui.window_close(&h.scene)
 	editor.engine_destroy(&h.eng)
 	assert(gt.destroy(&f.fixture) == .Ok)
+	test_window_close(f.window)
 	(^NS.Object)(f.view)->release()
 	free(h)
 	free(f)
@@ -199,7 +202,6 @@ hop_test_class :: proc(t: ^testing.T) -> NS.Class {
 		testing.fail_now(t, "cannot override interpretKeyEvents:")
 	}
 	ObjC.objc_registerClassPair(cls)
-	testing.expect(t, saved.ready && saved.key_down != nil, "the production installer published the saved table")
 	h_class = cls
 	return cls
 }
@@ -484,9 +486,6 @@ fail_once_proc :: proc(
 	}
 	return f.inner.procedure(f.inner.data, mode, size, align, old, old_size, loc)
 }
-
-@(private = "file")
-Responder :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr)
 
 @(private = "file")
 no_block :: proc(slot: ^Frame_Slot) -> ^NS.Block {
@@ -795,11 +794,11 @@ test_native_hop_cancels_before_commands_and_projects_selection :: proc(t: ^testi
 		// Responder actions end Hop at the common command boundary, once.
 		// The production responder entry points registered for copy:, cut:, paste:, selectAll:,
 		// undo:, redo: and save:.
-		actions := [?]Responder{act_copy, act_cut, act_paste, act_select_all, act_undo, act_redo, act_save}
-		for act, i in actions {
+		actions := [?]cstring{"copy:", "cut:", "paste:", "selectAll:", "undo:", "redo:", "save:"}
+		for name, i in actions {
 			h_key(view, "j", 38, H_CMD)
 			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-			act(view, nil, nil)
+			intrinsics.objc_send(nil, (^NS.Object)(view), "performSelector:withObject:", ObjC.sel_registerName(name), rawptr(nil))
 			testing.expectf(t, h_phase(h) == .Idle, "vim=%v responder action %d cancelled Hop", vim_on, i)
 			testing.expect_value(t, h.io_calls, 0)
 		}
@@ -866,21 +865,21 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 		// Permission lost mid-session: a key cancels instead of feeding, and the draw-time
 		// recheck removes the labels before they could be painted.
 		h_key(view, "j", 38, H_CMD)
-		h.has_pending = true
+		h.have_metrics = false // a start and a feed need metrics
 		feeds := h.hop_stats.feeds
 		keys := hop.DEFAULT_KEYS
 		h_key(view, keys[:1], 0, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.hop_stats.feeds, feeds)
-		h.has_pending = false
+		h.have_metrics = true
 		h_key(view, "j", 38, H_CMD)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-		h.has_pending = true
+		h.have_metrics = false
 		cancels := h.hop_stats.cancels
 		hop_present_in_draw(h)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.hop_stats.cancels, cancels + 1)
-		h.has_pending = false
+		h.have_metrics = true
 
 		// A true recursive keyDown: from interpretKeyEvents: is inert (Vim off reaches Gekko).
 		if !vim_on {
@@ -1710,7 +1709,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 
 		start(t, h, view)
 		h_key(view, "j", 0, 0)
-		act_select_all(view, nil, nil)
+		intrinsics.objc_send(nil, (^NS.Object)(view), "selectAll:", rawptr(nil))
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.io_calls, 0)
 
@@ -1719,4 +1718,101 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		testing.expect(t, editor.engine_text(&h.eng) == text0 && editor.engine_revision(&h.eng) == rev0, "no edit")
 		testing.expect_value(t, h_probe.interprets, 0)
 	}
+}
+
+// ---- blur and the input method's composition ---------------------------------------------
+
+@(private = "file")
+Fake_Context :: struct {
+	armed: bool, // inputContext answers with the fake
+	view:  rawptr,
+	calls: int,
+}
+@(private = "file")
+fake: Fake_Context
+@(private = "file")
+fake_object: rawptr
+@(private = "file")
+real_input_context: rawptr
+
+@(private = "file")
+imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
+	if fake.armed {
+		return fake_object
+	}
+	next := cast(proc "c" (rawptr, NS.SEL) -> rawptr)real_input_context
+	return next(self, sel)
+}
+
+// The input method answers a discard with a late insertion.
+@(private = "file")
+imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
+	context = runtime.default_context()
+	fake.calls += 1
+	send_text(fake.view, "遅")
+}
+
+@(private = "file")
+imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+
+@(private = "file")
+send_text :: proc(view: rawptr, text: string) {
+	s := ns_string(text)
+	defer ns_release(s)
+	intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", s, H_NF)
+}
+
+@(private = "file")
+send_mark :: proc(view: rawptr, text: string, length: int) {
+	s := ns_string(text)
+	defer ns_release(s)
+	intrinsics.objc_send(nil, (^NS.Object)(view), "setMarkedText:selectedRange:replacementRange:", s, NS._NSRange{NS.UInteger(length), 0}, H_NF)
+}
+
+@(private = "file")
+arm_input_context :: proc(cls: NS.Class, view: rawptr) {
+	if fake_object == nil {
+		real_input_context = rawptr(ObjC.class_getMethodImplementation(intrinsics.objc_find_class("NSView"), ObjC.sel_registerName("inputContext")))
+		ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")
+		fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiMacFakeInputContext", 0)
+		ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
+		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+		ObjC.objc_registerClassPair(fc)
+		raw := intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")
+		fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(raw), "init")
+	}
+	fake = {view = view}
+}
+
+// The mac editor keeps a composition as typed on blur; what the input method sends
+// afterwards must not add it again.
+@(test)
+routed_late_text_after_blur :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f := fixture_make(t, hop_test_class(t), false, "abc\n")
+	defer fixture_destroy(f)
+	send_mark(f.view, "かな", 2)
+	host_focus(nil, f.h, false)
+	send_text(f.view, "遅")
+	testing.expect_value(t, editor.engine_text(&f.h.eng), "かなabc\n")
+}
+
+@(test)
+routed_discard_reentry :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, false, "abc\n")
+	defer fixture_destroy(f)
+	h := f.h
+	h.native.view = auto_cast f.view
+	defer h.native = {}
+	arm_input_context(cls, f.view)
+	send_mark(f.view, "かな", 2)
+	h.mode = .Edit // smoke runs never touch the input context
+	fake.armed = true
+	host_focus(nil, h, false)
+	fake.armed = false
+	h.mode = .Smoke
+	testing.expect(t, fake.calls == 1, "called once")
+	testing.expect_value(t, editor.engine_text(&h.eng), "かなabc\n")
 }

@@ -40,7 +40,7 @@ Viewer :: struct {
 	tp: text.Painter,
 	r: ^gpu.Renderer,
 	w: ^win.Window,
-	client: rawptr,
+	client: Client,
 	timer: ^NS.Timer,
 	block: ^NS.Block,
 	ctx: runtime.Context,
@@ -130,7 +130,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 	                   resize=viewer_resize}
 	if cfg.unattended {hooks.unattended_service = viewer_service}
 	out.window = win.run(cfg,hooks,a)
-	out.safe = !a.attached && !a.paint && a.retired == nil
+	out.safe = !a.attached && !a.paint && a.retired == nil && a.client.view == nil
 	out.ok = out.safe && a.closed && !a.failed && win.result_ok(out.window)
 	return
 }
@@ -166,8 +166,7 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	a.act.s.lasso_sink = a.strokes
 	a.act.s.lasso_copy = a.lasso_copy
 	if surface_attach(&a.act.s,r,&a.tp) != .None {return false}
-	if client_attach(rawptr(n.view),&a.act.s) != .None {return false}
-	a.client = rawptr(n.view)
+	if client_attach(&a.client,rawptr(n.view),&a.act.s) != .None {return false}
 	a.act.s.display_window = w
 	viewer_bind_control(a)
 	if a.unattended {return true} // retries are observed by viewer_service
@@ -252,7 +251,8 @@ viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	a.src,_,_ = vsrc.step(a.src,.Close)
 	viewer_event(a,.Stop,{})
 	if a.block != nil {a.block->release()}
-	if a.client != nil {client_detach(a.client)}
+	// A detach refused here means a frame below may still use the surface and painter.
+	if !client_detach(&a.client) {a.failed = true;return}
 	if a.attached {
 		if a.act.s.draw.sequence != 0 && surface_poll_window(&a.act.s,win.gpu_snapshot(w)) != .None {a.failed = true}
 		if a.act.s.draw.sequence != 0 || surface_destroy(&a.act.s) != .None {return}

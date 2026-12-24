@@ -1,19 +1,14 @@
 #+build darwin
 package main
 
-// AppKit text-client glue. The view class is created by Gekko window (Text_Client mode)
-// and prepared by `install_class`, which runs on the fresh unregistered pair:
+// Host side of Gekko's routed text client. The view class is created by Gekko window
+// (Text_Client mode) and prepared by `install_class`: Gekko installs NSTextInputClient,
+// the keyboard methods, performKeyEquivalent: and the responder actions, and `save:` is
+// added here. The route below decides what each message may do; the editing engine, Vim,
+// Hop and the command rules stay in this package.
 //
-//   1. ime.install adds the NSTextInputClient adapter, keyDown:, cancelOperation: and
-//      acceptsFirstResponder.
-//   2. The IMPs of doCommandBySelector:, cancelOperation:, insertText:replacementRange:,
-//      setMarkedText:selectedRange:replacementRange: and unmarkText are replaced by typed
-//      wrappers; the originals are saved. Each wrapper opens a sync transaction, calls the
-//      saved original, closes the transaction and then runs any queued editor command.
-//   3. performKeyEquivalent: (Command shortcuts, falling back to the superclass) and the
-//      responder actions copy:, cut:, paste:, selectAll:, undo:, redo: and save: are added.
-//
-// The saved IMPs are process-wide because the class is created once per process.
+// Every text message goes through one synchronizer transaction. A command selector is
+// run directly, outside any transaction.
 
 import "base:intrinsics"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -64,7 +59,19 @@ host_of :: proc "contextless" (self: rawptr) -> (h: ^Host, s: ^msync.Sync) {
 	return (^Host)(s.owner), s
 }
 
-// ---- wrappers ----------------------------------------------------------------------------
+// Routes the text session and starts it. The caller binds it to the view with ime.attach.
+host_start_text :: proc(h: ^Host) -> ime.Error {
+	hooks := ime.Hooks {
+		caret = host_caret_hook,
+		hit   = host_hit_hook,
+	}
+	if err := msync.start(&h.sync, hooks); err != .None {
+		return err
+	}
+	return ime.session_set_route(&h.sess, text_route)
+}
+
+// ---- route -------------------------------------------------------------------------------
 
 // Whether native text may change the document right now. Always true with Vim off. With
 // Vim on: the window is active, the scene focus is on the editor, the session is alive and
@@ -76,151 +83,110 @@ text_permitted :: proc(h: ^Host, s: ^msync.Sync) -> bool {
 	return h.active && h.view.adapter.focused && !s.dead && !h.failed && editor.engine_allows_text_input(&h.eng)
 }
 
-// keyDown: with the Vim route in front of Gekko. Disabled Vim (or an unbound view) forwards
-// to the saved Gekko implementation exactly as before.
-wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.key_down != nil {
-			saved.key_down(self, sel, event)
-		}
-		return
-	}
-	context = h.ctx
-	host_key_down(h, s, self, sel, event)
+@(private = "file")
+text_route := ime.Route {
+	permit     = route_permit,
+	deliver    = route_deliver,
+	key        = route_key,
+	equivalent = route_equivalent,
+	action     = route_action,
+	settled    = route_settled,
 }
 
-// One delivery in both editor modes. The outer guard covers the Hop route and, with Vim on,
-// the Vim route; a recursive keyDown: is inert. Hop decides first, from live facts, so a
-// Hop-owned key never reaches Gekko, Vim or a command. With Vim off the ordinary path is the
-// saved Gekko keyDown:, exactly as before.
-host_key_down :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, event: rawptr) {
+// The session's user is the synchronizer.
+@(private = "file")
+route_host :: proc "contextless" (user: rawptr) -> (^Host, ^msync.Sync) {
+	s := (^msync.Sync)(user)
+	return (^Host)(s.owner), s
+}
+
+@(private = "file")
+route_permit :: proc(user: rawptr, kind: ime.Message_Kind) -> bool {
+	h, s := route_host(user)
+	if h == nil {
+		return false
+	}
+	context = h.ctx
+	switch kind {
+	case .Query, .Command:
+		return true // `deliver` and run_command gate commands
+	case .Insert, .Mark, .Unmark, .Cancel:
+	}
+	if !hop_text_gate(h) {
+		return false // an unsolicited callback while Hop owns input: no bytes applied
+	}
+	if (kind == .Insert || kind == .Mark) && !text_permitted(h, s) {
+		h.vim_blocked += 1 // stale, late or unsolicited text while the controller forbids it
+		return false
+	}
+	return h.active // an inactive window takes no text, so nothing lands after a blur
+}
+
+@(private = "file")
+route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
+	h, s := route_host(user)
+	context = h.ctx
+	switch m.kind {
+	case .Insert:
+		msync.native_insert(s, m.text, m.replacement)
+	case .Mark:
+		msync.native_mark(s, m.text, m.selected, m.replacement)
+	case .Unmark:
+		msync.native_unmark(s)
+	case .Cancel:
+		msync.native_command(s, m.selector, true)
+	case .Command:
+		// An unsupported selector during Hop cancels it and is consumed.
+		if !hop_text_gate(h) || s.in_native || s.in_hook || s.dead {
+			return .Refused
+		}
+		req := command_of_selector(ime.selector_name(m.selector))
+		h.sess.last = .None if run_command(h, req, true) else .Rejected
+		return .Handled
+	case .Query:
+	}
+	if s.dead && !h.failed {
+		fail(h, "the text client session died")
+	}
+	return .Handled
+}
+
+// One delivery in both editor modes, from here to route_settled. Hop decides first, from
+// live facts, so a Hop-owned key never reaches the input method, Vim or a command. With Vim
+// on the Vim route then picks the one owner.
+@(private = "file")
+route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Route {
+	h, s := route_host(user)
+	if h == nil {
+		return .Interpret
+	}
+	context = h.ctx
 	if h.in_key {
-		return // recursive delivery, even when the outer route bypassed Gekko
+		return .Consumed // recursive delivery, even when the outer route bypassed the input method
 	}
-	h.in_key = true
-	if hop_route_event(h, s, event, false) == .Pass {
-		if editor.engine_vim_enabled(&h.eng) {
-			vim_key_down_inner(h, s, self, sel, event)
-		} else if saved.key_down != nil {
-			saved.key_down(self, sel, event)
-		}
+	h.in_key, h.key_open = true, true
+	if hop_route_event(h, s, event, false) != .Pass {
+		return .Consumed
 	}
-	h.in_key = false
+	if editor.engine_vim_enabled(&h.eng) && !vim_key_down_inner(h, s, event) {
+		return .Consumed
+	}
+	return .Interpret
+}
+
+// The last step of a delivery: it may run a deferred blur.
+@(private = "file")
+route_settled :: proc(user: rawptr) {
+	h, _ := route_host(user)
+	if h == nil || !h.key_open {
+		return
+	}
+	context = h.ctx
+	h.key_open, h.in_key = false, false
+	if !h.failed && .View in h.up {
+		vim_refresh_status(h) // the input method has run since the route was chosen
+	}
 	delivery_unwind(h)
-}
-
-after_native :: proc(h: ^Host, s: ^msync.Sync) {
-	if !msync.end_native(s) {
-		// end_native already repaired or killed the session; a dead session is fatal.
-		if s.dead {
-			fail(h, "the text client session died")
-		}
-	}
-	flush_pending(h)
-}
-
-wrap_do_command :: proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.do_command != nil {
-			saved.do_command(self, sel, command)
-		}
-		return
-	}
-	context = h.ctx
-	if !hop_text_gate(h) {
-		return // an unsupported selector during Hop cancels it and is consumed
-	}
-	if msync.begin_native(s, .Command) != .None {
-		return
-	}
-	saved.do_command(self, sel, command)
-	after_native(h, s)
-}
-
-wrap_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.cancel != nil {
-			saved.cancel(self, sel, sender)
-		}
-		return
-	}
-	context = h.ctx
-	if !hop_text_gate(h) {
-		return // cancelOperation: during Hop is a cancellation of Hop only
-	}
-	if msync.begin_native(s, .Cancel) != .None {
-		return
-	}
-	saved.cancel(self, sel, sender)
-	after_native(h, s)
-}
-
-wrap_insert :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRange) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.insert != nil {
-			saved.insert(self, sel, str, repl)
-		}
-		return
-	}
-	context = h.ctx
-	if !hop_text_gate(h) {
-		return // unsolicited commit while Hop owns input: no bytes applied, nothing queued
-	}
-	if !text_permitted(h, s) {
-		h.vim_blocked += 1 // stale, late or unsolicited commit while the controller forbids text
-		return
-	}
-	if msync.begin_native(s, .Commit, ime.Range{uint(repl.location), uint(repl.length)}) != .None {
-		return
-	}
-	saved.insert(self, sel, str, repl)
-	after_native(h, s)
-}
-
-wrap_mark :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSRange, repl: NS._NSRange) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.mark != nil {
-			saved.mark(self, sel, str, selected, repl)
-		}
-		return
-	}
-	context = h.ctx
-	if !hop_text_gate(h) {
-		return // an unsolicited mark while Hop owns input
-	}
-	if !text_permitted(h, s) {
-		h.vim_blocked += 1 // a mark while the controller forbids text
-		return
-	}
-	if msync.begin_native(s, .Mark, ime.Range{uint(repl.location), uint(repl.length)}) != .None {
-		return
-	}
-	saved.mark(self, sel, str, selected, repl)
-	after_native(h, s)
-}
-
-wrap_unmark :: proc "c" (self: rawptr, sel: NS.SEL) {
-	h, s := host_of(self)
-	if h == nil {
-		if saved.unmark != nil {
-			saved.unmark(self, sel)
-		}
-		return
-	}
-	context = h.ctx
-	if !hop_text_gate(h) {
-		return
-	}
-	if msync.begin_native(s, .Unmark) != .None {
-		return
-	}
-	saved.unmark(self, sel)
-	after_native(h, s)
 }
 
 // ---- Command shortcuts and responder actions --------------------------------------------------
@@ -264,142 +230,68 @@ key_equivalent_allowed :: proc(h: ^Host, s: ^msync.Sync) -> bool {
 	return true
 }
 
-key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
-	h, s := host_of(self)
-	if h != nil && event != nil {
-		context = h.ctx
-		// Hop chords are matched first (the Command mapping excludes Control) and consumed
-		// even when the start is refused. Another Command key cancels an active session and
-		// then takes the ordinary path below once.
-		if hop_route_event(h, s, event, true) == .Consumed {
-			return true
-		}
-		req, repeat := shortcut_request(event)
-		if req.cmd != .None && key_equivalent_allowed(h, s) {
-			if !(repeat && req.cmd == .Save) { // a held S never saves twice
-				run_command(h, req)
-			}
-			return true
-		}
+@(private = "file")
+route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
+	h, s := route_host(user)
+	if h == nil {
+		return false
 	}
-	// Anything else belongs to the superclass (menus, system shortcuts).
-	if saved.super_cls != nil {
-		m := ObjC.class_getInstanceMethod(saved.super_cls, sel)
-		if m != nil {
-			imp := Imp_Key_Equiv(ObjC.method_getImplementation(m))
-			return imp(self, sel, event)
-		}
+	context = h.ctx
+	// Hop chords are matched first (the Command mapping excludes Control) and consumed
+	// even when the start is refused. Another Command key cancels an active session and
+	// then takes the ordinary path below once.
+	if hop_route_event(h, s, event, true) == .Consumed {
+		return true
 	}
-	return false
+	req, repeat := shortcut_request(event)
+	if req.cmd != .None && key_equivalent_allowed(h, s) {
+		if !(repeat && req.cmd == .Save) { // a held S never saves twice
+			run_command(h, req)
+		}
+		return true
+	}
+	return false // anything else belongs to the superclass (menus, system shortcuts)
 }
 
-action :: proc(self: rawptr, cmd: Command) {
-	h, _ := host_of(self)
+@(private = "file")
+route_action :: proc(user: rawptr, op: ime.Edit_Op) -> bool {
+	h, _ := route_host(user)
 	if h == nil {
-		return
+		return false
+	}
+	context = h.ctx
+	cmd := Command.None
+	#partial switch op {
+	case .Copy:
+		cmd = .Copy
+	case .Cut:
+		cmd = .Cut
+	case .Paste:
+		cmd = .Paste
+	case .Select_All:
+		cmd = .Select_All
+	case .Undo:
+		cmd = .Undo
+	case .Redo:
+		cmd = .Redo
 	}
 	run_command(h, Cmd_Req{cmd, false})
+	return true
 }
 
-act_copy :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Copy)
-	}
-}
-act_cut :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Cut)
-	}
-}
-act_paste :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Paste)
-	}
-}
-act_select_all :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Select_All)
-	}
-}
-act_undo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Undo)
-	}
-}
-act_redo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if h, _ := host_of(self); h != nil {
-		context = h.ctx
-		action(self, .Redo)
-	}
-}
 act_save :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
 	if h, _ := host_of(self); h != nil {
 		context = h.ctx
-		action(self, .Save)
+		run_command(h, Cmd_Req{.Save, false})
 	}
-}
-
-// Replaces the installed implementation of `name` and returns the original.
-swap_imp :: proc(cls: NS.Class, name: cstring, imp: rawptr) -> (orig: rawptr, ok: bool) {
-	m := ObjC.class_getInstanceMethod(cls, ObjC.sel_registerName(name))
-	if m == nil {
-		return nil, false
-	}
-	orig = rawptr(ObjC.method_setImplementation(m, auto_cast imp))
-	return orig, orig != nil
 }
 
 // window.Config.installer for the Text_Client key mode.
 install_class :: proc(cls: NS.Class) -> bool {
-	if ime.install(cls) != .None {
+	if ime.install_routed(cls) != .None {
 		return false
 	}
-	ok := true
-	o: rawptr
-	saved = {}
-	// The complete set is collected locally and published only after every swap succeeded,
-	// so a failed install never leaves a half-populated table behind. The wrappers are
-	// installed on the fresh pair only; superclasses are never touched.
-	loc: Saved
-	loc.super_cls = ObjC.class_getSuperclass(cls)
-	if o, ok = swap_imp(cls, "keyDown:", auto_cast wrap_key_down); !ok {return false}
-	loc.key_down = Imp_Key_Down(o)
-	if o, ok = swap_imp(cls, "doCommandBySelector:", auto_cast wrap_do_command); !ok {return false}
-	loc.do_command = Imp_Do_Command(o)
-	if o, ok = swap_imp(cls, "cancelOperation:", auto_cast wrap_cancel); !ok {return false}
-	loc.cancel = Imp_Cancel(o)
-	if o, ok = swap_imp(cls, "insertText:replacementRange:", auto_cast wrap_insert); !ok {return false}
-	loc.insert = Imp_Insert(o)
-	if o, ok = swap_imp(cls, "setMarkedText:selectedRange:replacementRange:", auto_cast wrap_mark); !ok {return false}
-	loc.mark = Imp_Mark(o)
-	if o, ok = swap_imp(cls, "unmarkText", auto_cast wrap_unmark); !ok {return false}
-	loc.unmark = Imp_Unmark(o)
-	// The wrappers are live from the first swap on, so the table must already be visible
-	// when a message arrives; nothing can arrive before registration, which happens after
-	// this installer returns.
-	saved = loc
-	add :: proc(cls: NS.Class, name: cstring, imp: rawptr, types: cstring) -> bool {
-		return bool(ObjC.class_addMethod(cls, ObjC.sel_registerName(name), auto_cast imp, types))
-	}
-	ok = add(cls, "performKeyEquivalent:", auto_cast key_equivalent, "B@:@")
-	ok = add(cls, "copy:", auto_cast act_copy, "v@:@") && ok
-	ok = add(cls, "cut:", auto_cast act_cut, "v@:@") && ok
-	ok = add(cls, "paste:", auto_cast act_paste, "v@:@") && ok
-	ok = add(cls, "selectAll:", auto_cast act_select_all, "v@:@") && ok
-	ok = add(cls, "undo:", auto_cast act_undo, "v@:@") && ok
-	ok = add(cls, "redo:", auto_cast act_redo, "v@:@") && ok
-	ok = add(cls, "save:", auto_cast act_save, "v@:@") && ok
-	if !ok {
-		saved = {} // a failed pair is discarded by the caller; publish nothing
-		return false
-	}
-	saved.ready = true
-	return true
+	return bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("save:"), auto_cast act_save, "v@:@"))
 }
 
 // ---- pasteboard ----------------------------------------------------------------------------

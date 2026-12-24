@@ -3,10 +3,11 @@
 package document_host_native
 
 // AppKit NSTextInputClient adapter checks through a registered private
-// NSView subclass: no window, no application activation, no system
-// clipboard. One test procedure registers the class once per process.
+// NSView subclass in a window that is never ordered: no application
+// activation, no system clipboard. The class is registered once per process.
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:testing"
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
@@ -26,17 +27,35 @@ client_range :: proc(loc, length: u64) -> NS._NSRange {
 	return {NS.UInteger(loc), NS.UInteger(length)}
 }
 
+// AppKit windows need the main thread, so these run only inline.
+// Without ODIN_TEST_INLINE nothing below is compiled; -vet still sees the imports used.
+_ :: intrinsics.type_is_integer
+_ :: runtime.Context
+_ :: testing.T
+_ :: AK.View
+_ :: NS.Object
+_ :: ObjC.id
+_ :: host.Host
+_ :: ime.Session
+_ :: dv.Text_Source
+
+when #config(ODIN_TEST_INLINE, false) {
+
 // Conversion selectors can reenter the adapter. Disarm before detaching so
 // additional isFlipped queries in the same conversion remain harmless.
 @(private)
 reenter_detach: bool
+@(private)
+reenter_still_bound: bool
 
 @(private)
 imp_unflipped_reentry :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	if reenter_detach {
 		reenter_detach = false
-		if slot, ok := client_slot(self); ok {
-			slot^ = nil
+		context = runtime.default_context()
+		if sess := ime.bound_session(self); sess != nil {
+			c := (^Client)(sess.user)
+			reenter_still_bound = !client_detach(c) && ime.bound_session(self) == &c.session && c.pending
 		}
 	}
 	return false
@@ -47,40 +66,131 @@ imp_flipped_view :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	return true
 }
 
-// Counts keyDown: forwards through the shared client ivar slot, which
-// here holds a raw ^int counter instead of a Surface.
+@(private)
+forwarded_keys: int
+
 @(private)
 imp_counting_key_down :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	if slot, ok := client_slot(self); ok && slot^ != nil {
-		p := (^int)(rawptr(slot^))
-		p^ += 1
+	forwarded_keys += 1
+}
+
+@(private)
+client_view_class :: proc(t: ^testing.T) -> NS.Class {
+	name :: "EmakiDocumentClientTestView"
+	if cls := ObjC.objc_getClass(name); cls != nil {
+		return (NS.Class)(cls)
 	}
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), name, 0)
+	if !testing.expect(t, cls != nil) {
+		return nil
+	}
+	if !testing.expect(t, client_installer(cls)) {
+		ObjC.objc_disposeClassPair(cls)
+		return nil
+	}
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isFlipped"), auto_cast imp_unflipped_reentry, "B@:")))
+	ObjC.objc_registerClassPair(cls)
+	return cls
+}
+
+// A never-ordered borderless 100x20 window at the screen origin.
+@(private)
+client_window :: proc(view: rawptr) -> rawptr {
+	raw := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
+	win := intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {100, 20}}, NS.UInteger(0), NS.UInteger(2), bool(false))
+	intrinsics.objc_send(nil, (^NS.Object)(win), "setReleasedWhenClosed:", bool(false))
+	content := intrinsics.objc_send(rawptr, (^NS.Object)(win), "contentView")
+	intrinsics.objc_send(nil, (^NS.Object)(content), "addSubview:", view)
+	return win
+}
+
+@(private)
+client_new_view :: proc(cls: NS.Class) -> rawptr {
+	raw := intrinsics.objc_send(rawptr, (^NS.Object)(cls), "alloc")
+	return intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithFrame:", NS.Rect{{0, 0}, {100, 20}})
+}
+
+// One bound, focused host over BODY with a recording sink in a hidden window.
+Client_Fixture :: struct {
+	h:      host.Host,
+	s:      Surface,
+	c:      Client,
+	view:   rawptr,
+	window: rawptr,
+	copies: int,
+	close:  bool, // the sink asks for a detach
+	inside: bool, // and saw it refused while still bound
+}
+
+@(private)
+fixture_copy :: proc(user: rawptr, _: string) -> bool {
+	f := (^Client_Fixture)(user)
+	f.copies += 1
+	if f.close {
+		f.inside = !client_detach(&f.c) && ime.bound_session(f.view) == &f.c.session
+	}
+	return true
+}
+
+@(private)
+client_fixture_open :: proc(t: ^testing.T, f: ^Client_Fixture, body: string) -> bool {
+	cls := client_view_class(t)
+	if cls == nil {
+		return false
+	}
+	f.view = client_new_view(cls)
+	f.window = client_window(f.view)
+	testing.expect_value(t, host.host_init(&f.h, host.Config{sink = {f, fixture_copy}}), host.Error.None)
+	testing.expect_value(t, host.bind(&f.h, dv.Text_Source{text = body}).err, host.Error.None)
+	testing.expect_value(t, host.dispatch(&f.h, host.Focus(true)).err, host.Error.None)
+	testing.expect_value(t, host.set_selection16(&f.h, {location = 0, length = 2}, false).err, host.Error.None)
+	testing.expect_value(t, surface_init(&f.s, &f.h), Error.None)
+	return testing.expect_value(t, client_attach(&f.c, f.view, &f.s), Client_Error.None)
+}
+
+@(private)
+client_fixture_close :: proc(t: ^testing.T, f: ^Client_Fixture) {
+	testing.expect(t, client_detach(&f.c))
+	surface_destroy(&f.s)
+	host.host_destroy(&f.h)
+	intrinsics.objc_send(nil, (^NS.Object)(f.window), "close")
+	(^NS.Object)(f.window)->release()
+	(^NS.Object)(f.view)->release()
+}
+
+@(private)
+substring_of :: proc(view: rawptr, r: NS._NSRange) -> (string, NS._NSRange) {
+	actual := NS._NSRange{}
+	sub := (^AK.TextInputClient)(view)->attributedSubstringForProposedRange(r, &actual)
+	if sub == nil {
+		return "", actual
+	}
+	str := intrinsics.objc_send(^NS.String, (^NS.Object)(sub), "string")
+	return string(intrinsics.objc_send(cstring, (^NS.Object)(str), "UTF8String")), actual
 }
 
 @(test)
 document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "EmakiDocumentClientTestView", 0)
-	if !testing.expect(t, cls != nil) {
+	cls := client_view_class(t)
+	if cls == nil {
 		return
 	}
-	if e := client_install(cls); !testing.expect_value(t, e, Client_Install_Error.None) {
-		ObjC.objc_disposeClassPair(cls)
+	vptr := client_new_view(cls)
+	if !testing.expect(t, vptr != nil) {
 		return
 	}
-	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isFlipped"), auto_cast imp_unflipped_reentry, "B@:")))
-	ObjC.objc_registerClassPair(cls)
-
-	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
-	view := intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {100, 20}})
-	if !testing.expect(t, view != nil) {
-		return
+	defer (^NS.Object)(vptr)->release()
+	window := client_window(vptr)
+	defer {
+		intrinsics.objc_send(nil, (^NS.Object)(window), "close")
+		(^NS.Object)(window)->release()
 	}
-	defer (^NS.Object)(view)->release()
-	vptr := rawptr(view)
 	c := (^AK.TextInputClient)(vptr)
+	client: Client
+	missing := u64(ime.NOT_FOUND)
 
-	proto := ObjC.objc_getProtocol(CLIENT_PROTOCOL)
+	proto := ObjC.objc_getProtocol("NSTextInputClient")
 	testing.expect(t, proto != nil && ObjC.class_conformsToProtocol(cls, proto))
 	names := [?]cstring {
 		"insertText:replacementRange:", "doCommandBySelector:",
@@ -98,7 +208,6 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	}
 
 	// Unbound views are inert and report missing ranges.
-	missing := u64(CLIENT_NOT_FOUND)
 	testing.expect(t, u64(c->selectedRange().location) == missing)
 	c->insertText(NS.id(client_str("x")), client_range(missing, 0))
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "acceptsFirstResponder")))
@@ -112,8 +221,10 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	s: Surface
 	testing.expect_value(t, surface_init(&s, &h), Error.None)
 	defer surface_destroy(&s)
-	testing.expect_value(t, client_attach(vptr, &s), Client_Error.None)
-	testing.expect_value(t, client_attach(vptr, &s), Client_Error.Surface_Bound)
+	testing.expect_value(t, client_attach(&client, vptr, &s), Client_Error.None)
+	testing.expect_value(t, client_attach(&client, vptr, &s), Client_Error.Surface_Bound)
+	defer client_detach(&client)
+	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(window), "makeFirstResponder:", vptr)))
 
 	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "acceptsFirstResponder")))
 	sel := c->selectedRange()
@@ -192,13 +303,13 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	after_cmd, _ := host.text(&h)
 	testing.expect_value(t, after_cmd, before_focus)
 
-	// Coordinate conversion on the unflipped test view (bounds 100x20, no
-	// window): panel rect (0,2,10,6) must invert to view y = 20-2-6 = 12,
-	// and the inverse point conversion must round-trip its center.
-	conv := client_panel_rect_to_screen(vptr, 0, 2, 10, 6)
-	testing.expectf(t, f64(conv.origin.y) == 12 && f64(conv.size.height) == 6, "unflipped rect conversion y=%v", f64(conv.origin.y))
-	lx, ly, lok := client_screen_point_to_panel(vptr, f64(conv.origin.x) + 5, f64(conv.origin.y) + 3)
-	testing.expect(t, lok && lx == 5 && ly == 5, "unflipped point conversion round trip")
+	// Coordinate conversion on the unflipped test view (bounds 100x20, window
+	// at the screen origin): panel rect (0,2,10,6) must invert to y =
+	// 20-2-6 = 12, and the inverse point conversion must round-trip its center.
+	conv, cok := ime.view_to_screen(vptr, {0, 2, 10, 6})
+	testing.expectf(t, cok && conv.y == 12 && conv.h == 6, "unflipped rect conversion y=%v", conv.y)
+	local, lok := ime.screen_to_view(vptr, {conv.x + 5, conv.y + 3})
+	testing.expect(t, lok && local.x == 5 && local.y == 5, "unflipped point conversion round trip")
 
 	// Live published geometry: firstRect and characterIndex agree with the
 	// published stamp through the same conversion helpers.
@@ -221,23 +332,25 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	lost_idx := c->characterIndexForPoint(center)
 	testing.expect(t, !reenter_detach && bound_surface(vptr) == nil)
 	testing.expect(t, u64(lost_idx) == missing, "detached point conversion returned an index")
-	testing.expect_value(t, client_attach(vptr, &s), Client_Error.None)
+	testing.expect(t, reenter_still_bound && ime.bound_session(vptr) == &client.session && client.pending, "a detach inside a query waits")
+	testing.expect_value(t, client_attach(&client, vptr, &s), Client_Error.None)
 	reenter_detach = true
 	probe = client_range(9, 9)
 	lost_rect := c->firstRectForCharacterRange(client_range(0, 1), &probe)
 	testing.expect(t, !reenter_detach && bound_surface(vptr) == nil)
 	testing.expect(t, lost_rect == NS.Rect{} && u64(probe.location) == missing, "detached rectangle conversion returned geometry")
-	testing.expect_value(t, client_attach(vptr, &s), Client_Error.None)
+	testing.expect(t, reenter_still_bound && ime.bound_session(vptr) == &client.session && client.pending, "a detach inside a query waits")
+	testing.expect_value(t, client_attach(&client, vptr, &s), Client_Error.None)
 
 	// A reentrant resize can also publish new geometry on the same binding.
 	before_resize := s.stamp
-	testing.expect(t, client_geometry_current(vptr, &s, before_resize))
+	testing.expect(t, client_geometry_current(&client, &s, before_resize))
 	testing.expect_value(t, surface_resize(&s, 99, 20, 1), Error.None)
 	after_resize, resize_err := surface_prepare_published(&s)
 	testing.expect_value(t, resize_err, Error.None)
 	testing.expect(t, before_resize != after_resize)
-	testing.expect(t, !client_geometry_current(vptr, &s, before_resize))
-	testing.expect(t, client_geometry_current(vptr, &s, after_resize))
+	testing.expect(t, !client_geometry_current(&client, &s, before_resize))
+	testing.expect(t, client_geometry_current(&client, &s, after_resize))
 
 	// Unfocused Escape is not consumed by the shortcut path.
 	testing.expect_value(t, host.dispatch(&h, host.Focus(false)).err, host.Error.None)
@@ -263,31 +376,25 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	// Unknown modified shortcuts are forwarded to the next responder
 	// exactly once by keyDown:, never to interpretKeyEvents:.
 	{
-		rcount := 0
+		forwarded_keys = 0
 		rcls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSResponder"), "EmakiDocumentClientNextResponder", 0)
 		testing.expect(t, rcls != nil)
 		if rcls != nil {
-			testing.expect(t, bool(ObjC.class_addIvar(rcls, CLIENT_IVAR, size_of(rawptr), 3, "^v")))
 			testing.expect(t, bool(ObjC.class_addMethod(rcls, ObjC.sel_registerName("keyDown:"), auto_cast imp_counting_key_down, "v@:@")))
 			ObjC.objc_registerClassPair(rcls)
 			rraw := intrinsics.objc_send(rawptr, (^NS.Object)(rcls), "alloc")
 			rview := intrinsics.objc_send(rawptr, (^NS.Object)(rraw), "init")
 			testing.expect(t, rview != nil)
 			if rview != nil {
-				// AppKit autoreleases the former next responder on detach.
-				// Drain that work while both endpoints and the counter live.
 				defer (^NS.Object)(rview)->release()
-				defer client_detach(rview)
 				NS.scoped_autoreleasepool()
-				if slot, sok := client_slot(rview); sok {
-					slot^ = (^Surface)(rawptr(&rcount))
-				}
+				previous := intrinsics.objc_send(rawptr, (^NS.Object)(vptr), "nextResponder")
 				intrinsics.objc_send(nil, (^NS.Object)(vptr), "setNextResponder:", rview)
 				cmd_q := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("q"), NS.AT("q"), false, 12)
 				testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", cmd_q)), "unknown Cmd+Q not consumed by shortcut path")
 				intrinsics.objc_send(nil, (^NS.Object)(vptr), "keyDown:", cmd_q)
-				testing.expect_value(t, rcount, 1)
-				intrinsics.objc_send(nil, (^NS.Object)(vptr), "setNextResponder:", rawptr(nil))
+				testing.expect_value(t, forwarded_keys, 1)
+				intrinsics.objc_send(nil, (^NS.Object)(vptr), "setNextResponder:", previous)
 			}
 			ObjC.objc_disposeClassPair(rcls)
 		}
@@ -301,17 +408,19 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 		if fcls != nil {
 			testing.expect(t, bool(ObjC.class_addMethod(fcls, ObjC.sel_registerName("isFlipped"), auto_cast imp_flipped_view, "B@:")))
 			ObjC.objc_registerClassPair(fcls)
-			fraw := intrinsics.objc_send(^AK.View, (^AK.View)(fcls), "alloc")
-			fview := intrinsics.objc_send(^AK.View, fraw, "initWithFrame:", NS.Rect{{0, 0}, {100, 20}})
+			fview := client_new_view(fcls)
 			testing.expect(t, fview != nil)
 			if fview != nil {
-				frect := client_panel_rect_to_screen(rawptr(fview), 0, 2, 10, 6)
-				testing.expectf(t, f64(frect.origin.y) == 20 - 2 - 6 && f64(frect.size.height) == 6, "flipped rect conversion y=%v", f64(frect.origin.y))
-				flx, fly, flok := client_screen_point_to_panel(rawptr(fview), f64(frect.origin.x) + 5, f64(frect.origin.y) + 3)
-				testing.expect(t, flok && flx == 5 && fly == 5, "flipped point conversion round trip")
+				fwindow := client_window(fview)
+				frect, fok := ime.view_to_screen(fview, {0, 2, 10, 6})
+				testing.expectf(t, fok && frect.y == 20 - 2 - 6 && frect.h == 6, "flipped rect conversion y=%v", frect.y)
+				flocal, flok := ime.screen_to_view(fview, {frect.x + 5, frect.y + 3})
+				testing.expect(t, flok && flocal.x == 5 && flocal.y == 5, "flipped point conversion round trip")
+				intrinsics.objc_send(nil, (^NS.Object)(fwindow), "close")
+				(^NS.Object)(fwindow)->release()
 				(^NS.Object)(fview)->release()
 			}
-			ObjC.objc_disposeClassPair(fcls)
+			// The class stays registered: its window can still hold autoreleased views.
 		}
 	}
 
@@ -327,7 +436,106 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 		testing.expect_value(t, got.text, "xab")
 	}
 
-	client_detach(vptr)
+	testing.expect(t, client_detach(&client))
 	testing.expect(t, u64(c->selectedRange().location) == missing)
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "acceptsFirstResponder")))
+}
+
+@(test)
+routed_detach_in_callback :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {
+		return
+	}
+	defer client_fixture_close(t, &f)
+	f.close = true
+	c := (^AK.TextInputClient)(f.view)
+	c->doCommandBySelector(intrinsics.objc_find_selector("copy:"))
+	testing.expect(t, f.inside, "still bound inside the callback")
+	testing.expect_value(t, f.copies, 1)
+	testing.expect(t, ime.bound_session(f.view) == nil, "still bound after the message")
+	testing.expect(t, f.c.view == nil && !f.c.pending)
+	c->doCommandBySelector(intrinsics.objc_find_selector("copy:"))
+	testing.expect_value(t, f.copies, 1)
+}
+
+@(test)
+client_detach_after_query :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {
+		return
+	}
+	defer client_fixture_close(t, &f)
+	testing.expect_value(t, surface_resize(&f.s, 100, 20, 1), Error.None)
+	_, perr := surface_prepare_published(&f.s)
+	testing.expect_value(t, perr, Error.None)
+	reenter_detach = true
+	(^AK.TextInputClient)(f.view)->characterIndexForPoint({5, 5})
+	testing.expect(t, !reenter_detach && reenter_still_bound, "the query asked for a detach")
+	testing.expect(t, ime.bound_session(f.view) == &f.c.session && f.c.pending)
+	testing.expect(t, client_detach(&f.c))
+	testing.expect(t, ime.bound_session(f.view) == nil)
+	testing.expect(t, f.c.view == nil && f.c.surface == nil && !f.c.pending && !f.c.session.inited)
+	testing.expect(t, client_detach(&f.c))
+}
+
+@(test)
+routed_command_closes :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {
+		return
+	}
+	defer client_fixture_close(t, &f)
+	f.close = true
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expect_value(t, f.copies, 1)
+	testing.expect(t, f.inside && ime.bound_session(f.view) == nil)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expect_value(t, f.copies, 1)
+}
+
+@(test)
+routed_actions :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {
+		return
+	}
+	defer client_fixture_close(t, &f)
+	before, _ := host.text(&f.h)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expect_value(t, f.copies, 1)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "cut:", rawptr(nil))
+	after, _ := host.text(&f.h)
+	testing.expect_value(t, after, before)
+}
+
+@(test)
+client_source_switch :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "ab") {
+		return
+	}
+	defer client_fixture_close(t, &f)
+	h2: host.Host
+	s2: Surface
+	testing.expect_value(t, host.host_init(&h2), host.Error.None)
+	defer host.host_destroy(&h2)
+	testing.expect_value(t, host.bind(&h2, dv.Text_Source{text = "xyz"}).err, host.Error.None)
+	testing.expect_value(t, host.set_selection16(&h2, {location = 1, length = 2}, false).err, host.Error.None)
+	testing.expect_value(t, surface_init(&s2, &h2), Error.None)
+	defer surface_destroy(&s2)
+	f.c.surface = &s2
+	sel := (^AK.TextInputClient)(f.view)->selectedRange()
+	testing.expect(t, u64(sel.location) == 1 && u64(sel.length) == 2)
+	got, actual := substring_of(f.view, client_range(0, 3))
+	testing.expect_value(t, got, "xyz")
+	testing.expect(t, u64(actual.location) == 0 && u64(actual.length) == 3)
+	f.c.surface = &f.s
+}
+
 }

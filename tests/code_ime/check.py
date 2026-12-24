@@ -23,7 +23,7 @@ SCENARIOS = {
         "rich_code_rich", "draw_has_no_client", "blur_during_interpretation",
         "focus_during_interpretation", "focus_during_rich_conversion",
         "blur_during_code_conversion", "focus_during_code_conversion",
-        "close_during_interpretation",
+        "late_text_after_pane_change", "conversion_failure", "close_during_interpretation",
     ],
     "never": ["never_attached"],
 }

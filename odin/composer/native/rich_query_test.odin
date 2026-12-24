@@ -9,7 +9,6 @@ package composer_native
 import "base:runtime"
 import "core:strings"
 import "core:testing"
-import NS "core:sys/darwin/Foundation"
 import composer ".."
 import document "../../document"
 import typography "../../typography"
@@ -271,7 +270,7 @@ rich_native_ranges_reject_overflow_and_split_units :: proc(t: ^testing.T) {
   {0, 0, true}, {2, 2, true}, {4, 0, true},
   {ime.NOT_FOUND, 0, false}, {1, 0, false}, {0, 1, false}, {5, 0, false}, {4, 1, false}, {1, max(uint), false},
  }) {
-  _, _, ok := projection_range(value, NS._NSRange{NS.UInteger(k.location), NS.UInteger(k.length)})
+  _, _, ok := ime.range_to_bytes(value, {k.location, k.length})
   testing.expectf(t, ok == k.ok, "range %v", k)
  }
 }

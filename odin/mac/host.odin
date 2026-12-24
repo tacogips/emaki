@@ -16,7 +16,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
 import "../editor_scene"
@@ -134,8 +133,6 @@ Host :: struct {
 	active:          bool,
 	focus_requested: bool,
 	// commands
-	pending:         Cmd_Req,
-	has_pending:     bool,
 	in_command:      bool,
 	dirty:           bool,
 	dirty_rev:       u64,
@@ -147,6 +144,7 @@ Host :: struct {
 	// Vim (opt-in). `in_key` guards one whole keyDown: delivery, separately from
 	// in_command, sync.in_native, sync.in_hook and the Gekko busy counter.
 	in_key:          bool,
+	key_open:        bool, // this in_key is the text route's and ends when the delivery settles
 	blur_deferred:   bool,
 	focus_deferred:  bool, // window deactivation reported inside a delivery: cleanup runs after it
 	vim_seg:         [VIM_SEG_MAX]u8,
@@ -356,10 +354,7 @@ invalidate_input_context :: proc(h: ^Host) {
 	if h.mode == .Smoke {
 		return
 	}
-	ctx := AK.TextInputContext.currentInputContext()
-	if ctx != nil {
-		ctx->invalidateCharacterCoordinates()
-	}
+	ime.invalidate_coordinates(rawptr(h.native.view))
 }
 
 // Called by the synchronizer after a native text transaction.
@@ -414,12 +409,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	}
 	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
 	h.up += {.Sync}
-	hooks := ime.Hooks {
-		command = host_command_hook,
-		caret   = host_caret_hook,
-		hit     = host_hit_hook,
-	}
-	if serr := msync.start(&h.sync, hooks); serr != .None {
+	if serr := host_start_text(h); serr != .None {
 		fail(h, "text session init failed: %v", serr)
 		return false
 	}

@@ -211,9 +211,9 @@ embedded_preedit_and_submit :: proc(t: ^testing.T) {
  defer rig_close(t, r)
  testing.expect_value(t, embedded_insert(&r.a, "A\U0001F600", ime.MISSING), Edit_Outcome.Applied)
  testing.expect_value(t, embedded_mark(&r.a, "かな", {2, 0}, ime.MISSING), Edit_Outcome.Applied)
- testing.expect_value(t, embedded_marked(&r.a), ime.Range{3, 2})
+ testing.expect_value(t, marked_of(&r.a), ime.Range{3, 2})
  testing.expect_value(t, len(composer.controller_draft(&r.c)), 5)
- marked_part, sub := embedded_substring(&r.a, {3, 2})
+ marked_part, sub := substring_of(&r.a, {3, 2})
  testing.expect(t, sub && marked_part == "かな")
  result, err, accepted := submit(&r.a)
  testing.expect(t, accepted && err == .None && result == .Deferred)
@@ -221,7 +221,7 @@ embedded_preedit_and_submit :: proc(t: ^testing.T) {
 
  testing.expect_value(t, embedded_insert(&r.a, "仮名", ime.MISSING), Edit_Outcome.Applied)
  testing.expect_value(t, len(composer.controller_draft(&r.c)), 11)
- testing.expect_value(t, embedded_marked(&r.a), ime.MISSING)
+ testing.expect_value(t, marked_of(&r.a), ime.MISSING)
  result, err, accepted = submit(&r.a)
  testing.expect(t, accepted && err == .None && result == .Submitted)
  testing.expect_value(t, r.submitted, 1)
@@ -263,4 +263,21 @@ embedded_long_line_is_bounded :: proc(t: ^testing.T) {
   painted += 1
  }
  testing.expect(t, painted > 0)
+}
+
+@(private="file")
+marked_of :: proc(a: ^Adapter) -> ime.Range {
+ v, ok := embedded_snapshot(a)
+ if !ok || !v.has_mark {return ime.MISSING}
+ r, _ := ime.bytes_to_range(v.text, v.mark_lo, v.mark_hi)
+ return r
+}
+
+@(private="file")
+substring_of :: proc(a: ^Adapter, r: ime.Range) -> (string, bool) {
+ v, ok := embedded_snapshot(a)
+ if !ok {return "", false}
+ lo, hi, rok := ime.range_to_bytes(v.text, r)
+ if !rok || lo >= hi {return "", false}
+ return v.text[lo:hi], true
 }

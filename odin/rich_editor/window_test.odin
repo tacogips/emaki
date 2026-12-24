@@ -4,14 +4,13 @@ package rich_editor
 
 // Windowless AppKit tests for the production adapter in window.odin (review-r4.md R4-2, R4-3.1).
 //
-// A real, registered NSView subclass receives install_class, so every message below reaches the
-// production wrappers (wrap_insert, wrap_mark, wrap_unmark, wrap_cancel, wrap_do_command,
-// wrap_key_down, key_equivalent, act_*) and then the SAVED Gekko implementation. A real Host is
-// bound to the view with host_bind, the same wiring host_init runs; only the screen conversion
-// and the clipboard are injected (an offline bridge). No window, no application, no GUI:
-// interpretKeyEvents: is overridden on the test class so nothing reaches the system input
-// method. The class is registered once per process, so one test procedure runs the scenarios
-// sequentially.
+// A real, registered NSView subclass receives install_class, so every message below reaches
+// Gekko's implementations, which call the editor's route. A real Host is bound to the view with
+// host_bind, the same wiring host_init runs; only the screen conversion and the clipboard are
+// injected (an offline bridge). The window that makes the view first responder is never
+// ordered, and interpretKeyEvents: is overridden on the test class so nothing reaches the
+// system input method. The class is registered once per process, so one test procedure runs the
+// scenarios sequentially.
 
 import "base:intrinsics"
 import "core:strings"
@@ -38,6 +37,7 @@ Win_Rig :: struct {
 	clip:     Memory_Clip,
 	h:        ^Host,
 	view:     rawptr,
+	window:   rawptr,
 	scale:    f64,
 	focus:    bool,
 	notes:    int,
@@ -75,6 +75,15 @@ win_view :: proc() -> rawptr {
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(win_class), "alloc")
 	v := intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {400, 300}})
 	return rawptr(v)
+}
+
+win_window :: proc(view: rawptr) -> rawptr {
+	raw := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
+	w := intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {400, 300}}, NS.UInteger(0), NS.UInteger(2), bool(false))
+	intrinsics.objc_send(nil, (^NS.Object)(w), "setReleasedWhenClosed:", bool(false))
+	content := intrinsics.objc_send(rawptr, (^NS.Object)(w), "contentView")
+	intrinsics.objc_send(nil, (^NS.Object)(content), "addSubview:", view)
+	return w
 }
 
 win_str :: proc(s: string) -> ^NS.String {
@@ -148,7 +157,9 @@ win_rig_init :: proc(tt: ^testing.T, r: ^Win_Rig, text: string, scale := 1.0) ->
 		win_rig_destroy(tt, r)
 		return false
 	}
-	return true
+	// Key equivalents need a first responder: a borderless window that is never ordered.
+	r.window = win_window(r.view)
+	return testing.expect(tt, bool(intrinsics.objc_send(bool, (^NS.Object)(r.window), "makeFirstResponder:", (^NS.Object)(r.view))))
 }
 
 win_rig_destroy :: proc(tt: ^testing.T, r: ^Win_Rig) {
@@ -157,6 +168,11 @@ win_rig_destroy :: proc(tt: ^testing.T, r: ^Win_Rig) {
 		testing.expect(tt, r.h.up == {}, "host_close undoes everything bound")
 		free(r.h)
 		r.h = nil
+	}
+	if r.window != nil {
+		intrinsics.objc_send(nil, (^NS.Object)(r.window), "close")
+		(^NS.Object)(r.window)->release()
+		r.window = nil
 	}
 	if r.view != nil {
 		(^NS.Object)(r.view)->release()
@@ -280,7 +296,7 @@ run_win_ime :: proc(tt: ^testing.T, scale: f64) {
 }
 
 // The single entry point for every scenario that touches the registered view class: the class,
-// the interpretKeyEvents: counter and the adapter's saved-IMP table are process-wide, and the
+// and the interpretKeyEvents: counter are process-wide, and the
 // test runner would otherwise run them on parallel threads.
 @(test)
 windowless_adapter_scenarios :: proc(tt: ^testing.T) {
@@ -294,7 +310,7 @@ windowless_adapter_scenarios :: proc(tt: ^testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// R4-2: multiline wrap_insert, conversion failure, allocation failure in native_begin
+// R4-2: multiline insert, conversion failure, allocation failure in the payload copy
 
 run_win_insert_paths :: proc(tt: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -312,7 +328,7 @@ run_win_insert_paths :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, r.notes, n0 + 1)
 	win_agree(tt, &r, "single line")
 
-	// Multiline: wrap_insert itself must clear the stale session error (no manual assignment).
+	// Multiline: the delivery itself must clear the stale session error (no manual assignment).
 	r.h.bridge.session.last = .Invalid_Range
 	n0 = r.notes
 	c->insertText(NS.id(win_str("p\nq")), nf)
@@ -396,7 +412,7 @@ run_win_keys_and_actions :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, win_interprets, i0)
 	win_agree(tt, &r, "readline")
 
-	// An ordinary key goes through the saved keyDown: and interpretKeyEvents:.
+	// An ordinary key goes through Gekko's keyDown: and interpretKeyEvents:.
 	intrinsics.objc_send(nil, view, "keyDown:", win_key_event("x", 0))
 	testing.expect_value(tt, win_interprets, i0 + 1)
 	testing.expect_value(tt, panel_text(&r.f), "\nnext")
@@ -483,34 +499,23 @@ run_win_keys_and_actions :: proc(tt: ^testing.T) {
 // ---------------------------------------------------------------------------
 // install_class and host_close
 
-saved_equal :: proc(a, b: Saved_Imps) -> bool {
-	return a.key_down == b.key_down && a.do_command == b.do_command && a.cancel == b.cancel && a.insert == b.insert &&
-		a.mark == b.mark && a.unmark == b.unmark && a.super_cls == b.super_cls && a.ready == b.ready
-}
+win_no_op :: proc "c" (_: rawptr, _: NS.SEL, _: rawptr) {}
 
 run_win_install_and_close :: proc(tt: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	r: Win_Rig
 	if !win_rig_init(tt, &r, "abc") {return}
 	defer win_rig_destroy(tt, &r)
-	testing.expect(tt, saved.ready, "the table was published by the first install")
 
-	// A failed install publishes nothing and leaves the live table intact.
-	before := saved
 	testing.expect(tt, !install_class(nil), "a nil class fails")
-	testing.expect(tt, saved_equal(before, saved), "nil class: saved table untouched")
 	testing.expect(tt, !install_class(win_class), "a registered class cannot be installed again")
-	testing.expect(tt, saved_equal(before, saved), "registered class: saved table untouched")
 
-	// A failure after every swap succeeded (the final addMethod batch) still publishes nothing:
 	// copy: already exists on the disposable class, so the action install reports failure.
 	coll := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "RichEditorCollidingView", 0)
 	if testing.expect(tt, coll != nil, "a disposable class") {
-		pre := bool(ObjC.class_addMethod(coll, intrinsics.objc_find_selector("copy:"), auto_cast act_copy, "v@:@"))
+		pre := bool(ObjC.class_addMethod(coll, intrinsics.objc_find_selector("copy:"), auto_cast win_no_op, "v@:@"))
 		testing.expect(tt, pre, "copy: pre-added")
 		testing.expect(tt, !install_class(coll), "a colliding action method fails the install")
-		testing.expect(tt, saved_equal(before, saved), "mid-install failure: saved table untouched")
-		testing.expect(tt, saved.ready, "the live table stays published")
 		ObjC.objc_disposeClassPair(coll)
 	}
 

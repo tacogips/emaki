@@ -309,9 +309,8 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	}
 	if outcome := stage_position(&cb.s, anchor); outcome != .Committed {return outcome}
 
-	// Preflight the client slot and the old owner before any effect.
-	slot, sok := client_slot(a.client)
-	if !sok || slot^ != &old.s {return .Failed}
+	// Preflight the client binding and the old owner before any effect.
+	if a.client.view == nil || a.client.pending || a.client.surface != &old.s {return .Failed}
 	// Deliver any outstanding stroke cancellation once, still under the guard.
 	cancel_lasso(&old.s)
 	if a.src.phase != .Live || a.failed || a.closed || a.act != old || old.s.draw.sequence != 0 {return .Not_Live}
@@ -321,7 +320,7 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	a.src = next
 	if fx != .Request_Display {return outcome_of(den)}
 	// Callback-free switch: one owner, one client slot, one version.
-	slot^ = &cb.s
+	a.client.surface = &cb.s
 	a.act = cb
 	committed = true
 	// Release old borrows, plans and Surface before their Host.

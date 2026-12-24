@@ -1,18 +1,20 @@
 #+build darwin
 package emaki_workspace_host
 
-import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import sw "../strip_window"
 import re "../rich_editor"
 import rl "../rich_layout"
 import dec "./decision"
+import composer "../composer"
 import "./code_ime"
 import ime "../../vendor/gekko/ime"
 
 Text_Client :: struct {
 	owner: ^Pane_Box,
 	servicing: bool,
+	scope: Text_Scope,
+	discard_pending: bool, // a composition ended with the owner; tell the input method
 	// One exact selector invocation in a supervised window.
 	test_view, test_payload: rawptr,
 	test_sel: NS.SEL,
@@ -21,14 +23,14 @@ Text_Client :: struct {
 text_screen :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect,bool) {
 	ws := (^Workspace)(user)
 	if ws.app == nil || !ws.have_metrics {return {},false}
-	when QUERY_FIXTURE {query_calls[6] += 1}
+	when QUERY_FIXTURE {query_calls[1] += 1}
 	return re.window_to_screen(ws.app.native,ws.metrics,r)
 }
 
 text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
 	ws := (^Workspace)(user)
 	if ws.app == nil || !ws.have_metrics {return {},false}
-	when QUERY_FIXTURE {query_calls[7] += 1}
+	when QUERY_FIXTURE {query_calls[2] += 1}
 	return re.screen_to_window(ws.app.native,ws.metrics,pt)
 }
 
@@ -73,6 +75,14 @@ text_pinned :: proc(b: ^Pane_Box) -> bool {
 	return b.bridge.in_delivery || b.bridge.session.pins != 0 || b.bridge.session.busy != 0 || b.panel.busy != 0
 }
 
+@(private = "file")
+text_composing :: proc(b: ^Pane_Box) -> bool {
+	if b.dead {return false}
+	if b.kind == .Code {return code_composing(b)}
+	if b.kind == .Stream {return b.stream != nil && composer.controller_marked(&b.stream.controller)}
+	return b.panel.comp.active || ime.has_marked_text(&b.bridge.session)
+}
+
 service_text_client :: proc(ws: ^Workspace) {
 	c := &ws.text_client
 	if c.servicing {return}
@@ -88,6 +98,7 @@ service_text_client :: proc(ws: ^Workspace) {
 		ws.ime_pending_detach = true
 	}
 	if ws.ime_pending_detach {
+		if old != nil && text_composing(old) {c.discard_pending = true}
 		if old != nil && old.kind == .Code {
 			code_ime.revoke(&old.ime)
 			// Cancels the preview even after routing closed, then detaches.
@@ -111,6 +122,11 @@ service_text_client :: proc(ws: ^Workspace) {
 			c.owner = nil
 		}
 		ws.ime_pending_detach = false
+		// Detached and still servicing: a late insertion reaches no session.
+		if c.discard_pending {
+			c.discard_pending = false
+			ime.discard_marked_text(rawptr(ws.app.native.view))
+		}
 	}
 	if !ws.published || ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
 	b := box_of_key(ws,dec.focus(&ws.st))
@@ -130,7 +146,7 @@ service_text_client :: proc(ws: ^Workspace) {
 		_ = stream_layout(b)
 		if !text_current(ws,b) || c.owner != nil {return}
 		view := rawptr(ws.app.native.view)
-		if ime.attach(view,&b.stream.adapter.session) != .None {
+		if !pane_route_session(b) || ime.attach(view,&b.stream.adapter.session) != .None {
 			fail(ws,.Component)
 			return
 		}
@@ -156,7 +172,7 @@ service_text_client :: proc(ws: ^Workspace) {
 		b.bridge.clipboard = workspace_clipboard(b)
 	}
 	if c.owner == nil {
-		if re.bridge_sync(&b.bridge) != .None || ime.attach(rawptr(ws.app.native.view),&b.bridge.session) != .None {
+		if re.bridge_sync(&b.bridge) != .None || !pane_route_session(b) || ime.attach(rawptr(ws.app.native.view),&b.bridge.session) != .None {
 			fail(ws,.Component)
 			return
 		}
@@ -165,6 +181,5 @@ service_text_client :: proc(ws: ^Workspace) {
 }
 
 text_invalidate :: proc(view: rawptr) {
-	input := intrinsics.objc_send(^NS.Object,(^NS.Object)(view),"inputContext")
-	if input != nil {intrinsics.objc_send(nil,input,"invalidateCharacterCoordinates")}
+	ime.invalidate_coordinates(view)
 }

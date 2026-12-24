@@ -7,8 +7,6 @@ package main
 // nothing is copied. Session byte offsets are segment-local; msync's projection base maps
 // them to document bytes.
 
-import "base:intrinsics"
-import NS "core:sys/darwin/Foundation"
 import "../document"
 import "../editor"
 import "../editor_scene"
@@ -109,16 +107,7 @@ screen_rect :: proc(h: ^Host, x, top, w, hgt: f64) -> (r: ime.Rect, ok: bool) {
 	if h.native.view == nil || h.native.window == nil {
 		return {}, false
 	}
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
-	// Top-left rectangle -> unflipped view coordinates; the rect's bottom edge is y + height.
-	u, v, cok := window.from_top_left(x, top + hgt, f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
-	if !cok {
-		return {}, false
-	}
-	local := NS.Rect{origin = {u, v}, size = {w, hgt}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "convertRect:toView:", local, (^NS.Object)(nil))
-	scr := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectToScreen:", win_r)
-	return ime.Rect{f64(scr.origin.x), f64(scr.origin.y), f64(scr.size.width), f64(scr.size.height)}, true
+	return ime.view_to_screen(rawptr(h.native.view), {x, top, w, hgt})
 }
 
 // Intersect a caret rectangle with committed content. Empty intersection
@@ -191,16 +180,12 @@ host_hit_hook :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, 
 	if h == nil || s.proj.joined || !ensure_ready(h) || h.native.view == nil || h.native.window == nil {
 		return 0, false
 	}
-	pt := NS.Rect{origin = {p.x, p.y}, size = {0, 0}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectFromScreen:", pt)
-	vp := intrinsics.objc_send(NS.Point, (^NS.Object)(h.native.view), "convertPoint:fromView:", win_r.origin, (^NS.Object)(nil))
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
-	tx, ty, tok := window.to_top_left(f64(vp.x), f64(vp.y), f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
-	if !tok {
+	at, lok := ime.screen_to_view(rawptr(h.native.view), p)
+	if !lok {
 		return 0, false
 	}
-	fx, xok := window.narrow(tx)
-	fy, yok := window.narrow(ty)
+	fx, xok := window.narrow(at.x)
+	fy, yok := window.narrow(at.y)
 	if !xok || !yok {
 		return 0, false
 	}

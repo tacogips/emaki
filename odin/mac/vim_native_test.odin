@@ -91,11 +91,12 @@ test_native_vim_key_ownership :: proc(t: ^testing.T) {
 		testing.fail_now(t, "cannot override interpretKeyEvents:")
 	}
 	ObjC.objc_registerClassPair(cls)
-	testing.expect(t, saved.ready && saved.key_down != nil, "the production installer published the saved table")
 
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
 	view := rawptr(intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {100, 20}}))
 	defer (^NS.Object)(view)->release()
+	test_win := test_window(t, view)
+	defer test_window_close(test_win)
 
 	h := new(Host)
 	defer free(h)
@@ -122,11 +123,8 @@ test_native_vim_key_ownership :: proc(t: ^testing.T) {
 	}
 	defer metalview.destroy(&h.view)
 	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
-	hooks := ime.Hooks {
-		command = host_command_hook,
-	}
-	if msync.start(&h.sync, hooks) != .None {
-		testing.fail_now(t, "msync.start failed")
+	if host_start_text(h) != .None {
+		testing.fail_now(t, "host_start_text failed")
 	}
 	if ime.attach(view, &h.sess) != .None {
 		testing.fail_now(t, "ime.attach failed")

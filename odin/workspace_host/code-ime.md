@@ -50,6 +50,8 @@ Require engine_allows_text_input for new marks and commits. On permission loss r
 
 Delegate selectedRange, markedRange, hasMarkedText, attributed substring, first rect and point index through the saved implementations. Use the [existing miss values](design.md#ime-integration-dependency), including missing actual ranges and safe nil out pointers. Stale admission must stop before saved IMP entry. Queries never edit or republish.
 
+Superseded: Gekko now answers these queries from each pane session, and a route admits them. No saved implementation remains. See [emaki-adopt-text-input](../../docs/migration/emaki-adopt-text-input.md).
+
 Use code_layout_adapter's committed content, CODE_GUTTER, visible row heights, scroll and clip. Require layout_gen to match placement. Measure the caret or first visible fragment beginning at the requested start and return its exact covered end. Reject invisible starts and empty coverage of nonempty requests. Content already includes the pane origin. Use [window_to_screen and screen_to_window](../rich_editor/window.odin#L1066) in logical points with a real view in a never-shown window. Reject nonfinite values, invalid scales, empty clips, gutter and out-of-content hits before adapter_hit can clamp. Propagate shaping failures instead of treating zero as success. Validate hit offsets against the row before conversion. Keep pointer behavior unchanged.
 
 ## Acceptance required after approval

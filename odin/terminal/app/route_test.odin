@@ -1,0 +1,378 @@
+#+build darwin
+#+test
+package main
+
+// The terminal's route driven by real selectors on a view of an installed class, in
+// a window that is never ordered. AppKit windows need the main thread, so these run
+// only inline. No process runs and the clipboard is memory.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:strings"
+import "core:testing"
+import AK "vendor:darwin/AppKit"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+import "../../../vendor/gekko/ime"
+import window "../../../vendor/gekko/window"
+import tp "../process"
+import tv "../view"
+import term ".."
+
+// Without ODIN_TEST_INLINE nothing below is compiled; -vet still sees the imports used.
+_ :: intrinsics.type_is_integer
+_ :: runtime.Context
+_ :: strings.Builder
+_ :: testing.T
+_ :: AK.View
+_ :: NS.Object
+_ :: ObjC.id
+_ :: ime.Session
+_ :: window.Native
+_ :: tp.Runner
+_ :: tv.View
+_ :: term.Session
+
+when #config(ODIN_TEST_INLINE, false) {
+
+@(private = "file")
+Fake_Context :: struct {
+	armed: bool, // inputContext answers with the fake
+	view:  rawptr,
+	calls: int,
+	unbound: bool, // the view had no session when the discard ran
+}
+
+@(private = "file")
+fake: Fake_Context
+@(private = "file")
+fake_object: rawptr
+@(private = "file")
+real_input_context: rawptr
+@(private = "file")
+undo_calls: int
+
+@(private = "file")
+imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
+	if fake.armed {
+		return fake_object
+	}
+	next := cast(proc "c" (rawptr, NS.SEL) -> rawptr)real_input_context
+	return next(self, sel)
+}
+
+@(private = "file")
+imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
+	context = runtime.default_context()
+	fake.calls += 1
+	fake.unbound = ime.bound_session(fake.view) == nil
+	send_insert(fake.view, "遅")
+}
+
+@(private = "file")
+imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+
+@(private = "file")
+imp_undo :: proc "c" (_: rawptr, _: NS.SEL, _: rawptr) {
+	undo_calls += 1
+}
+
+@(private = "file")
+ns :: proc(s: string) -> ^NS.String {
+	o := NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding)
+	(^NS.Object)(o)->autorelease()
+	return o
+}
+
+@(private = "file")
+send_insert :: proc(view: rawptr, s: string) {
+	(^AK.TextInputClient)(view)->insertText(NS.id(ns(s)), {NS.UInteger(ime.NOT_FOUND), 0})
+}
+
+@(private = "file")
+send_mark :: proc(view: rawptr, s: string) {
+	n := u64(0)
+	for c in s {
+		n += 2 if c >= 0x10000 else 1
+	}
+	(^AK.TextInputClient)(view)->setMarkedText(NS.id(ns(s)), {NS.UInteger(n), 0}, {NS.UInteger(ime.NOT_FOUND), 0})
+}
+
+@(private = "file")
+classes :: proc(t: ^testing.T) -> (view_cls: NS.Class) {
+	name :: "EmakiTerminalRouteTestView"
+	if c := ObjC.objc_getClass(name); c != nil {
+		return (NS.Class)(c)
+	}
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), name, 0)
+	testing.expect(t, install_class(cls))
+	real_input_context = rawptr(ObjC.class_getMethodImplementation(intrinsics.objc_find_class("NSView"), ObjC.sel_registerName("inputContext")))
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")))
+	ObjC.objc_registerClassPair(cls)
+
+	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiTerminalFakeInputContext", 0)
+	ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
+	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+	ObjC.objc_registerClassPair(fc)
+	fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")), "init")
+
+	rc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSResponder"), "EmakiTerminalUndoResponder", 0)
+	ObjC.class_addMethod(rc, ObjC.sel_registerName("undo:"), auto_cast imp_undo, "v@:@")
+	ObjC.objc_registerClassPair(rc)
+	return cls
+}
+
+@(private = "file")
+Fixture :: struct {
+	h:      Host,
+	view:   rawptr,
+	window: rawptr,
+}
+
+@(private = "file")
+hold :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_Response {
+	return tp.Fake_Response{hold = true}
+}
+
+@(private = "file")
+open :: proc(t: ^testing.T, f: ^Fixture) {
+	cls := classes(t)
+	fake = {}
+	if !host_init(&f.h, .Smoke, "/work/proj", "/work", 1) {
+		testing.fail_now(t, "host_init failed")
+	}
+	if !tv.view_proj_start(&f.h.view) {
+		testing.fail_now(t, "projection init failed")
+	}
+	f.h.up += {.Proj}
+	host_use_fake(&f.h, hold)
+	host_focus(&f.h, true)
+	term.session_insert_text(&f.h.sess, "echo hi")
+	host_after(&f.h)
+
+	f.view = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(cls), "alloc")), "initWithFrame:", NS.Rect{{0, 0}, {100, 100}})
+	win := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
+	f.window = intrinsics.objc_send(rawptr, (^NS.Object)(win), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {100, 100}}, NS.UInteger(0), NS.UInteger(2), bool(false))
+	intrinsics.objc_send(nil, (^NS.Object)(f.window), "setReleasedWhenClosed:", bool(false))
+	content := intrinsics.objc_send(rawptr, (^NS.Object)(f.window), "contentView")
+	intrinsics.objc_send(nil, (^NS.Object)(content), "addSubview:", f.view)
+	f.h.native = window.Native{window = (^AK.Window)(f.window), view = auto_cast f.view}
+	testing.expect(t, host_attach_text(&f.h, f.view))
+	f.h.up += {.Attached}
+	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(f.window), "makeFirstResponder:", f.view)))
+	fake.view = f.view
+}
+
+@(private = "file")
+close :: proc(t: ^testing.T, f: ^Fixture) {
+	fake.armed = false
+	testing.expect(t, host_teardown(&f.h))
+	intrinsics.objc_send(nil, (^NS.Object)(f.window), "close")
+	(^NS.Object)(f.window)->release()
+	(^NS.Object)(f.view)->release()
+}
+
+@(private = "file")
+input :: proc(f: ^Fixture) -> string {
+	return term.session_input(&f.h.sess)
+}
+
+@(private = "file")
+key_down :: proc(view: rawptr, chars: string, code: u16, flags: NS.UInteger, repeat: bool, timestamp: f64) -> ^AK.Event {
+	return AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)flags, NS.TimeInterval(timestamp), 0, nil, ns(chars), ns(chars), repeat, code)
+}
+
+@(private = "file")
+equivalent :: proc(view: rawptr, event: ^AK.Event) -> bool {
+	return bool(intrinsics.objc_send(bool, (^NS.Object)(view), "performKeyEquivalent:", event))
+}
+
+COMMAND :: NS.UInteger(1 << 20)
+
+@(test)
+routed_late_text_after_blur :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_mark(f.view, "かな")
+	testing.expect(t, f.h.view.proj.composing)
+	host_focus(&f.h, false)
+	send_insert(f.view, "遅")
+	testing.expect_value(t, input(&f), "echo hi")
+	testing.expect(t, !strings.contains(term.session_text(&f.h.sess), "遅"), "遅 reached the document")
+}
+
+@(test)
+routed_discard_reentry :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_mark(f.view, "かな")
+	fake.armed = true
+	host_focus(&f.h, false)
+	fake.armed = false
+	testing.expect(t, fake.calls == 1, "called once")
+	testing.expect_value(t, input(&f), "echo hi")
+	testing.expect(t, !strings.contains(term.session_text(&f.h.sess), "遅"), "遅 reached the document")
+}
+
+@(test)
+routed_composition :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	c := (^AK.TextInputClient)(f.view)
+	send_mark(f.view, "´")
+	send_insert(f.view, "é")
+	testing.expect_value(t, input(&f), "echo hié")
+	send_mark(f.view, "に")
+	send_mark(f.view, "日本")
+	send_insert(f.view, "日本")
+	testing.expect_value(t, input(&f), "echo hié日本")
+	testing.expect(t, !bool(c->hasMarkedText()))
+	send_mark(f.view, "ごみ")
+	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	testing.expect_value(t, input(&f), "echo hié日本")
+	testing.expect(t, !bool(c->hasMarkedText()))
+}
+
+@(private = "file")
+Closer :: struct {
+	f:      ^Fixture,
+	bound:  bool,
+}
+
+@(private = "file")
+close_on_write :: proc(user: rawptr) {
+	c := (^Closer)(user)
+	host_close(&c.f.h)
+	c.bound = ime.bound_session(c.f.view) != nil && c.f.h.detach_pending
+}
+
+@(test)
+routed_detach_in_callback :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	closer := Closer{f = &f}
+	f.h.mem.on_op, f.h.mem.on_op_user = close_on_write, &closer
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expect(t, closer.bound, "still bound inside the callback")
+	testing.expect_value(t, f.h.mem.writes, 1)
+	testing.expect(t, ime.bound_session(f.view) == nil, "still bound after the message")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expect_value(t, f.h.mem.writes, 1)
+}
+
+@(test)
+routed_command_closes :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	closer := Closer{f = &f}
+	f.h.mem.on_op, f.h.mem.on_op_user = close_on_write, &closer
+	testing.expect(t, equivalent(f.view, key_down(f.view, "c", 8, COMMAND, false, 1)))
+	testing.expect(t, closer.bound, "still bound inside the callback")
+	testing.expect_value(t, f.h.mem.writes, 1)
+	testing.expect(t, ime.bound_session(f.view) == nil && f.h.view.proj.up == false)
+	testing.expect(t, !equivalent(f.view, key_down(f.view, "c", 8, COMMAND, false, 2)))
+	testing.expect_value(t, f.h.mem.writes, 1)
+}
+
+@(test)
+routed_discard_on_close :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for deferred in ([?]bool{false, true}) {
+		f: Fixture
+		open(t, &f)
+		send_mark(f.view, "かな")
+		fake.armed = true
+		if deferred {
+			f.h.in_native = 1
+		}
+		host_close(&f.h)
+		if deferred {
+			testing.expect_value(t, fake.calls, 0)
+			text_done(&f.h)
+		}
+		testing.expect(t, fake.calls == 1, "called once")
+		testing.expect(t, fake.unbound, "the view was still bound")
+		testing.expect(t, !strings.contains(term.session_text(&f.h.sess), "遅"), "遅 reached the document")
+		close(t, &f)
+	}
+}
+
+@(test)
+routed_equivalents :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	testing.expect(t, equivalent(f.view, key_down(f.view, "c", 8, COMMAND, false, 1)))
+	testing.expect_value(t, f.h.mem.writes, 1)
+	testing.expect(t, equivalent(f.view, key_down(f.view, "c", 8, COMMAND, true, 2)), "a repeat is consumed")
+	testing.expect_value(t, f.h.mem.writes, 1)
+	testing.expect(t, !equivalent(f.view, key_down(f.view, "q", 12, COMMAND, false, 3)))
+}
+
+@(test)
+routed_key_repeat :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	for i in 0 ..< 3 {
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", key_down(f.view, "x", 7, 0, i > 0, f64(i + 1)))
+	}
+	testing.expectf(t, input(&f) == "echo hixxx", "xxx: got %q", input(&f))
+}
+
+@(test)
+routed_actions :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	escape := 0
+	host_key_input(&f.h, Key_Input{key_code = window.KEY_ESCAPE, typed = "\x1b", chars = "\x1b", timestamp = 1, identity = &escape})
+	testing.expect(t, !tv.view_text_permitted(&f.h.view), "text input is refused in Normal mode")
+	term.session_select(&f.h.sess, term.session_prompt_start(&f.h.sess), term.session_len(&f.h.sess))
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "copy:", rawptr(nil))
+	testing.expectf(t, f.h.mem.writes == 1, "copy ran %d times", f.h.mem.writes)
+
+	rc := (^NS.Object)(ObjC.objc_getClass("EmakiTerminalUndoResponder"))
+	responder := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, rc, "alloc")), "init")
+	defer (^NS.Object)(responder)->release()
+	previous := intrinsics.objc_send(rawptr, (^NS.Object)(f.view), "nextResponder")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "setNextResponder:", responder)
+	undo_calls = 0
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "undo:", rawptr(nil))
+	testing.expect_value(t, undo_calls, 1)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "setNextResponder:", previous)
+}
+
+@(test)
+routed_conversion_failure :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	lone := [1]u16{0xD800}
+	bad := intrinsics.objc_send(^NS.String, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSString")), "alloc")), "initWithCharacters:length:", raw_data(lone[:]), NS.UInteger(1))
+	defer (^NS.Object)(bad)->release()
+	(^AK.TextInputClient)(f.view)->insertText(NS.id(bad), {NS.UInteger(ime.NOT_FOUND), 0})
+	testing.expect_value(t, input(&f), "echo hi")
+	send_insert(f.view, "a")
+	testing.expect_value(t, input(&f), "echo hia")
+}
+
+}

@@ -19,6 +19,7 @@ import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import "../../document"
 import gm "../../../vendor/gekko/gpu"
+import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import tp "../process"
 import tv "../view"
@@ -42,7 +43,7 @@ Key_Input :: struct {
 
 Disposition :: enum u8 {
 	Consumed,
-	Forward, // the saved text client interprets this event exactly once
+	Forward, // the text client interprets this event exactly once
 	Ignored,
 }
 
@@ -109,6 +110,7 @@ Host :: struct {
 	last_ts:      f64,
 	last_event:   rawptr,
 	in_key:       bool,
+	key_open:     bool, // the key hook set in_key; `settled` clears it
 	in_native:    int,
 	in_command:   bool,
 	// Runner state.
@@ -125,6 +127,7 @@ Host :: struct {
 	closed:         bool,
 	close_calls:    int,
 	detach_pending: bool,
+	discard_pending: bool, // a composition ended by close; the input method still holds it
 	started:        time.Time,
 	last_scroll:    window.Scroll,
 	// Frames (smoke observations).
@@ -473,6 +476,8 @@ host_focus :: proc(h: ^Host, active: bool) {
 			tv.view_hop_cancel(&h.view)
 		case .Composing:
 			tv.view_proj_cancel(&h.view)
+			// Text is already refused, so whatever the input method sends reaches nothing.
+			ime.discard_marked_text(rawptr(h.native.view))
 		}
 	}
 	if !active {

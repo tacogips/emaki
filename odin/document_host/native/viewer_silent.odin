@@ -38,7 +38,7 @@ viewer_facts :: proc(a: ^Viewer, w: ^win.Window, snap: win.Gpu_Snapshot) -> sp.F
 	if !f.right {return f}
 	d := win.unattended_dispatch_state(w)
 	st := win.unattended_window_state(w)
-	f.live = a.attached && !a.closed && w.phase == .Live && w.callbacks && !w.stopped && w.init_ok && a.client != nil
+	f.live = a.attached && !a.closed && w.phase == .Live && w.callbacks && !w.stopped && w.init_ok && a.client.view != nil
 	f.service = d.service_active
 	f.depth_zero = d.depth == 0 && d.draw_depth == 0 && !d.in_draw
 	f.idle = !a.life.in_driver

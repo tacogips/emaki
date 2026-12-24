@@ -18,6 +18,8 @@ The slice closes two gaps in `odin/workspace_host`:
 | The workspace has no Stream kind. `Kind` ends at `Scans` and `init` rejects anything after it | `odin/workspace_host/workspace.odin:50`, `:273` |
 | There is no room for a ninth pane. `MAX_PANES` is 8 and the duplicate check uses `bit_set[Kind; u8]`, which eight kinds already fill | `workspace.odin:25`, `:268` |
 | The composer adapter only works as the owner of a whole window. `attach` takes the responder, `install_text_client` replaces the selectors that the workspace also replaces, and `draw_frame` opens its own clearing pass | `odin/composer/native/adapter.odin:47`, `:91`, `render.odin:544` |
+
+Update: text selectors are no longer replaced. Gekko implements them and each pane sets a route. See [emaki-adopt-text-input](emaki-adopt-text-input.md).
 | Panes start at window origin 0,0 | `render.odin:161`, `layout.odin` `equal_panes` |
 | Selectors, text ownership and retirement know Code and Rich only | `odin/workspace_host/text_client.odin:35`, `:64`, `:69`, `text_selectors.odin:127`, `pane.odin:472`, `workspace.odin:348` |
 | No timed work exists for an interactive consumer. `schedule.consumer` is set only for a driver tick | `native.odin:401`, `schedule.odin:106`, `:188` |

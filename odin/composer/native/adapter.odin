@@ -2,11 +2,10 @@
 package composer_native
 
 import "base:runtime"
+import "core:unicode/utf8"
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
-import ObjC "core:sys/darwin/ObjectiveC"
-import document "../../document"
 import ime "../../../vendor/gekko/ime"
 import composer ".."
 import stream "../../stream"
@@ -28,6 +27,11 @@ Adapter :: struct {
  allocator: runtime.Allocator,
  native: win.Native,
  session: ime.Session,
+ // A detach requested while Gekko pinned the session; `settled` finishes it.
+ detach_pending: bool,
+ // The key event handed to the input method, and input_events when it was.
+ pending_event: rawptr,
+ events_before: u64,
  // Editor origin and scroll are in view-local points, with y increasing downward.
  editor_x, editor_y, editor_scroll_y, editor_font_size: f64,
  scene: ^ui.Window,
@@ -47,48 +51,19 @@ Adapter :: struct {
  origin_x, origin_y: f64,
 }
 
-// Install the text input protocol on the window view before registration.
+// Install Gekko's text client on the window view class before registration.
 install_text_client :: proc(cls: NS.Class) -> bool {
- if ime.install(cls) != .None {return false}
- // Route keyDown: through the adapter so shortcuts and Return reach the product first;
- // plain keys still flow to the IME's own implementation.
- key_sel := ObjC.sel_registerName("keyDown:")
- previous := ObjC.class_replaceMethod(cls, key_sel, auto_cast native_key_down, "v@:@")
- if previous == nil {return false}
- ime_key_down = cast(type_of(ime_key_down))rawptr(previous)
- key_installed := ObjC.class_getInstanceMethod(cls, key_sel)
- if key_installed == nil || rawptr(ObjC.method_getImplementation(key_installed)) != rawptr(native_key_down) {return false}
- items := [?]struct{name: cstring, imp: rawptr}{
-  {"insertText:replacementRange:", auto_cast native_insert},
-  {"setMarkedText:selectedRange:replacementRange:", auto_cast native_mark},
-  {"unmarkText", auto_cast native_unmark},
-  {"selectedRange", auto_cast native_selected_range},
-  {"markedRange", auto_cast native_marked_range},
-  {"hasMarkedText", auto_cast native_has_mark},
-  {"attributedSubstringForProposedRange:actualRange:", auto_cast native_substring},
-  {"firstRectForCharacterRange:actualRange:", auto_cast native_first_rect},
-  {"characterIndexForPoint:", auto_cast native_character_index},
-  {"cancelOperation:", auto_cast native_cancel},
- }
- for item in items {
-  sel := ObjC.sel_registerName(item.name)
-  m := ObjC.class_getInstanceMethod(cls, sel)
-  if m == nil {return false}
-  encoding := ObjC.method_getTypeEncoding(m)
-  if encoding == nil {return false}
-  ObjC.class_replaceMethod(cls, sel, auto_cast item.imp, encoding)
-  installed := ObjC.class_getInstanceMethod(cls, sel)
-  if installed == nil || rawptr(ObjC.method_getImplementation(installed)) != item.imp {return false}
- }
- for item in ([1]struct{name, encoding: cstring, imp: rawptr}{
-  {"performKeyEquivalent:", "B@:@", auto_cast native_key_equivalent},
- }) {
-  sel := ObjC.sel_registerName(item.name)
-  ObjC.class_replaceMethod(cls, sel, auto_cast item.imp, item.encoding)
-  installed := ObjC.class_getInstanceMethod(cls, sel)
-  if installed == nil || rawptr(ObjC.method_getImplementation(installed)) != item.imp {return false}
- }
- return true
+ return ime.install_routed(cls) == .None
+}
+
+@(private)
+route := ime.Route {
+ permit = route_permit,
+ deliver = route_deliver,
+ key = route_text_key,
+ equivalent = route_equivalent,
+ snapshot = route_snapshot,
+ settled = route_settled,
 }
 
 // Bind only after both the IME slot and the native responder are acquired.
@@ -96,8 +71,8 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
  if a == nil || controller == nil || w == nil || native.window == nil || native.view == nil || a.controller != nil || a.busy {return false}
  a.busy = true
  defer a.busy = false
- if ime.session_init(&a.session, "", 0, 0, {}, a, allocator) != .None {return false}
- if ime.attach(rawptr(native.view), &a.session) != .None {
+ if ime.session_init(&a.session, "", 0, 0, {caret = route_caret, hit = route_hit}, a, allocator) != .None {return false}
+ if ime.session_set_route(&a.session, route) != .None || ime.attach(rawptr(native.view), &a.session) != .None {
   ime.session_destroy(&a.session)
   return false
  }
@@ -138,22 +113,46 @@ set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if focused {
   granted = acquire_responder(a.native)
  }
- composer.controller_set_focus(a.controller, granted)
+ // A refused grant is not a blur: the preedit stays.
+ if focused {composer.controller_set_focus(a.controller, granted)} else {blur(a)}
  repaint(a)
  return !focused || granted
 }
 
+// A detach requested inside a text callback returns false and finishes when that
+// callback has unwound, leaving the adapter zeroed (controller == nil). One asked
+// for while busy or inside a query returns false and records nothing: call again.
 detach :: proc(a: ^Adapter) -> bool {
- if a == nil || a.controller == nil || a.busy {return false}
+ if a == nil || a.controller == nil {return false}
+ if a.session.pins != 0 {a.detach_pending = true; return false}
+ if a.busy || a.session.busy != 0 {return false}
  a.busy = true
- if ime.detach(rawptr(a.native.view)) != .None {a.busy = false; return false}
+ view := rawptr(a.native.view)
+ if ime.detach(view) != .None {a.busy = false; return false}
+ marked := composer.controller_marked(a.controller)
+ composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
+ if marked {ime.discard_marked_text(view)} // unbound: late text reaches nothing
  ime.session_destroy(&a.session)
  render_close(a)
  history_layout_destroy(&a.history_layout)
  delete(a.dirty_ids)
  a^ = {}
  return true
+}
+
+// Losing focus ends the preedit first, then the input method's composition while
+// this pane refuses text.
+@(private)
+blur :: proc(a: ^Adapter) {
+ marked := composer.controller_marked(a.controller)
+ composer.controller_cancel_preedit(a.controller)
+ composer.controller_set_focus(a.controller, false)
+ if !marked {return}
+ was := a.busy
+ a.busy = true
+ ime.discard_marked_text(rawptr(a.native.view))
+ a.busy = was
 }
 
 // Dirty tracking is conservative if allocating an ID fails.
@@ -241,27 +240,6 @@ clear_dirty :: proc(a: ^Adapter) -> bool {
  return true
 }
 
-// Convert an AppKit range against the complete visible projection. Bounds are
-// checked before conversion so overflow or a stale range cannot edit the draft.
-@(private)
-projection_range :: proc(value: string, r: NS._NSRange) -> (from, to: uint, ok: bool) {
- start, length := uint(r.location), uint(r.length)
- if start == ime.NOT_FOUND || length > max(uint) - start { return 0, 0, false }
- end := start + length
- if end > rich_commands.byte_to_utf16(value, uint(len(value))) { return 0, 0, false }
- from = rich_commands.utf16_to_byte(value, start)
- to = rich_commands.utf16_to_byte(value, end)
- if rich_commands.byte_to_utf16(value, from) != start || rich_commands.byte_to_utf16(value, to) != end {return 0, 0, false}
- return from, to, true
-}
-
-@(private)
-native_adapter :: proc "contextless" (view: rawptr) -> ^Adapter {
- s := ime.bound_session(view)
- if s == nil {return nil}
- return (^Adapter)(s.user)
-}
-
 @(private)
 native_focused :: proc(a: ^Adapter) -> bool {
  // An embedded pane has no responder of its own. The host decides native focus.
@@ -269,131 +247,6 @@ native_focused :: proc(a: ^Adapter) -> bool {
  return a != nil && a.controller != nil && a.native.window != nil && a.native.view != nil &&
   composer.controller_focused(a.controller) &&
   intrinsics.objc_send(rawptr, a.native.window, "firstResponder") == rawptr(a.native.view)
-}
-
-@(private)
-native_insert :: proc "c" (view: rawptr, sel: NS.SEL, value: rawptr, range: NS._NSRange) {
- context = runtime.default_context()
- a := native_adapter(view)
- if a != nil {a.input_events += 1}
- if a == nil || a.busy || !native_focused(a) {return}
- a.text_receipts += 1
- text, err := ime.ns_to_utf8(value, a.allocator)
- if err != .None {return}
- defer delete(text, a.allocator)
- _ = embedded_insert(a, string(text), ime.Range{uint(range.location), uint(range.length)})
-}
-
-@(private)
-native_mark :: proc "c" (view: rawptr, sel: NS.SEL, value: rawptr, selected, range: NS._NSRange) {
- context = runtime.default_context()
- a := native_adapter(view)
- if a != nil {a.input_events += 1}
- if a == nil || a.busy || !native_focused(a) {return}
- text, err := ime.ns_to_utf8(value, a.allocator)
- if err != .None {return}
- defer delete(text, a.allocator)
- _ = embedded_mark(a, string(text), ime.Range{uint(selected.location), uint(selected.length)}, ime.Range{uint(range.location), uint(range.length)})
-}
-
-@(private)
-native_unmark :: proc "c" (view: rawptr, sel: NS.SEL) {
- context = runtime.default_context()
- a := native_adapter(view)
- if a != nil {a.input_events += 1}
- if a == nil || a.busy || !native_focused(a) {return}
- _ = embedded_unmark(a)
-}
-
-@(private)
-native_cancel :: proc "c" (view: rawptr, sel: NS.SEL, sender: rawptr) {
- context = runtime.default_context()
- a := native_adapter(view)
- if a != nil {a.input_events += 1}
- if a == nil || a.busy || !native_focused(a) {return}
- composer.controller_cancel_preedit(a.controller)
- repaint(a)
-}
-
-@(private)
-native_range :: proc(c: ^composer.Controller, from, to: uint) -> NS._NSRange {
- value := composer.controller_preview(c)
- lo := rich_commands.byte_to_utf16(value, from)
- hi := rich_commands.byte_to_utf16(value, to)
- return NS._NSRange{auto_cast lo, auto_cast (hi-lo)}
-}
-@(private)
-native_selected_range :: proc "c" (view: rawptr, sel: NS.SEL) -> NS._NSRange {
- context = runtime.default_context()
- a := native_adapter(view)
- if a == nil || a.controller == nil {return NS._NSRange{auto_cast ime.NOT_FOUND, 0}}
- s := composer.controller_preedit_selection(a.controller)
- return native_range(a.controller, document.selection_from(s), document.selection_to(s))
-}
-@(private)
-native_marked_range :: proc "c" (view: rawptr, sel: NS.SEL) -> NS._NSRange {
- context = runtime.default_context()
- a := native_adapter(view)
- if a == nil || a.controller == nil {return NS._NSRange{auto_cast ime.NOT_FOUND, 0}}
- from, to, ok := composer.controller_mark_range(a.controller)
- if !ok {return NS._NSRange{auto_cast ime.NOT_FOUND, 0}}
- return native_range(a.controller, from, to)
-}
-@(private)
-native_has_mark :: proc "c" (view: rawptr, sel: NS.SEL) -> bool {
- context = runtime.default_context()
- a := native_adapter(view)
- return a != nil && a.controller != nil && composer.controller_marked(a.controller)
-}
-@(private)
-native_substring :: proc "c" (view: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> rawptr {
- context = runtime.default_context()
- if actual != nil {actual^ = NS._NSRange{auto_cast ime.NOT_FOUND, 0}}
- a := native_adapter(view)
- if a == nil || a.controller == nil {return nil}
- value := composer.controller_preview(a.controller)
- from, to, ok := projection_range(value, r)
- if !ok || from >= to {return nil}
- // Reject ranges that split a UTF-16 surrogate pair.
- if rich_commands.byte_to_utf16(value, from) != uint(r.location) || rich_commands.byte_to_utf16(value, to) != uint(r.location)+uint(r.length) {return nil}
- str := NS.String.alloc()->initWithBytes(raw_data(value[from:to]), NS.UInteger(to-from), NS.UTF8StringEncoding)
- if str == nil {return nil}
- result := NS.AttributedString.alloc()->initWithString(str)
- (^NS.Object)(str)->release()
- if result == nil {return nil}
- if actual != nil {actual^ = r}
- return rawptr((^NS.Object)(result)->autorelease())
-}
-@(private)
-native_first_rect :: proc "c" (view: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> NS.Rect {
- context = runtime.default_context()
- if actual != nil {actual^ = NS._NSRange{auto_cast ime.NOT_FOUND, 0}}
- a := native_adapter(view)
- if a == nil || a.busy || !native_focused(a) {return {}}
- _, _, valid := projection_range(composer.controller_preview(a.controller), r)
- if !valid {return {}}
- rect, offset, ok := draft_caret_rect(a, uint(r.location))
- if !ok {return {}}
- bounds := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.view), "bounds")
- local := NS.Rect{origin = {NS.Float(f64(bounds.origin.x) + rect.x), NS.Float(f64(bounds.origin.y) + f64(bounds.size.height) - rect.y - rect.height)}, size = {NS.Float(rect.width), NS.Float(rect.height)}}
- window_rect := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.view), "convertRect:toView:", local, (^NS.Object)(nil))
- screen := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.window), "convertRectToScreen:", window_rect)
- if actual != nil {actual^ = NS._NSRange{auto_cast offset, 0}}
- return screen
-}
-
-@(private)
-native_character_index :: proc "c" (view: rawptr, sel: NS.SEL, point: NS.Point) -> NS.UInteger {
- context = runtime.default_context()
- a := native_adapter(view)
- if a == nil || a.busy || !native_focused(a) {return NS.UInteger(ime.NOT_FOUND)}
- screen := NS.Rect{origin = point, size = {0, 0}}
- window_rect := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.window), "convertRectFromScreen:", screen)
- local := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.view), "convertRect:fromView:", window_rect, (^NS.Object)(nil))
- bounds := intrinsics.objc_send(NS.Rect, (^NS.Object)(a.native.view), "bounds")
- hit, ok := draft_hit_test(a, f64(local.origin.x - bounds.origin.x), f64(bounds.size.height - (local.origin.y - bounds.origin.y)))
- if !ok {return NS.UInteger(ime.NOT_FOUND)}
- return NS.UInteger(hit.utf16_offset)
 }
 
 // AppKit modifier masks and macOS virtual key codes.
@@ -416,52 +269,132 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  }
  return false
 }
-@(private)
-native_key_equivalent :: proc "c" (view: rawptr, sel: NS.SEL, event: rawptr) -> bool {
- context = runtime.default_context()
- return native_shortcut(native_adapter(view), event)
-}
-@(private)
-ime_key_down: proc "c" (view: rawptr, sel: NS.SEL, event: rawptr)
+// ---- route ----------------------------------------------------------------------------
 
 @(private)
-native_key_down :: proc "c" (view: rawptr, sel: NS.SEL, event: rawptr) {
- context = runtime.default_context()
- a := native_adapter(view)
- if a != nil && a.controller != nil {a.key_receipts += 1}
- if native_shortcut(a, event) {return}
- if !native_focused(a) {return}
+route_adapter :: proc "contextless" (user: rawptr) -> ^Adapter {
+ return (^Adapter)(user)
+}
+
+@(private)
+route_permit :: proc(user: rawptr, kind: ime.Message_Kind) -> bool {
+ a := route_adapter(user)
+ if a.detach_pending {return false}
+ #partial switch kind {
+ case .Insert, .Mark, .Unmark, .Cancel:
+  a.input_events += 1
+ }
+ return true
+}
+
+@(private)
+route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
+ a := route_adapter(user)
+ if a.busy || !native_focused(a) {return .Refused}
+ #partial switch m.kind {
+ case .Insert:
+  a.text_receipts += 1
+  _ = embedded_insert(a, m.text, m.replacement)
+ case .Mark:
+  _ = embedded_mark(a, m.text, m.selected, m.replacement)
+ case .Unmark:
+  _ = embedded_unmark(a)
+ case .Cancel:
+  composer.controller_cancel_preedit(a.controller)
+  repaint(a)
+ }
+ return .Handled
+}
+
+// Shortcuts and Return reach the product first; plain keys flow to the input method.
+@(private)
+route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Route {
+ a := route_adapter(user)
+ if a.detach_pending {return .Consumed}
+ a.key_receipts += 1
+ if native_shortcut(a, event) || !native_focused(a) {return .Consumed}
  ev := (^AK.Event)(event)
- if u16(ev->keyCode()) == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return}
+ code := u16(ev->keyCode())
+ if code == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
- if !composer.controller_marked(a.controller) && (u16(ev->keyCode()) == win.KEY_RETURN || u16(ev->keyCode()) == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
-  newline := NS.String.alloc()->initWithBytes(raw_data(string("\n")), 1, NS.UTF8StringEncoding)
-  if newline != nil {
-   native_insert(view, sel, rawptr(newline), NS._NSRange{auto_cast ime.NOT_FOUND, 0})
-   (^NS.Object)(newline)->release()
+ if !composer.controller_marked(a.controller) && (code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
+  a.input_events += 1
+  if !a.busy {
+   a.text_receipts += 1
+   _ = embedded_insert(a, "\n", ime.MISSING)
   }
+  return .Consumed
+ }
+ a.pending_event, a.events_before = event, a.input_events
+ return .Interpret
+}
+
+@(private)
+route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
+ a := route_adapter(user)
+ return !a.detach_pending && native_shortcut(a, event)
+}
+
+@(private)
+route_snapshot :: proc(user: rawptr) -> (ime.View, bool) {
+ return embedded_snapshot(route_adapter(user))
+}
+
+// The system input context may drop an event it did not originate. A plain printable
+// key that produced no input callback and no marked text is committed from the event.
+@(private)
+commit_dropped_key :: proc(a: ^Adapter, event: rawptr) {
+ ev := (^AK.Event)(event)
+ if a.input_events != a.events_before || composer.controller_marked(a.controller) || transmute(u64)ev->modifierFlags() & (CONTROL_MASK | COMMAND_MASK) != 0 {return}
+ chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
+ if chars == nil {return}
+ text, err := ime.ns_to_utf8(chars, a.allocator)
+ if err != .None {return}
+ defer delete(text, a.allocator)
+ if len(text) == 0 {return}
+ for r in string(text) {
+  if r < 0x20 || r == 0x7f || (r >= 0xF700 && r <= 0xF8FF) {return}
+ }
+ a.input_events += 1
+ if a.busy || !native_focused(a) {return}
+ a.text_receipts += 1
+ _ = embedded_insert(a, string(text), ime.MISSING)
+}
+
+// The last use of the adapter in a callback: a deferred detach zeroes it.
+@(private)
+route_settled :: proc(user: rawptr) {
+ a := route_adapter(user)
+ event := a.pending_event
+ a.pending_event = nil
+ if a.detach_pending {
+  detach(a)
   return
  }
- before := a.input_events
- if ime_key_down != nil {
-  ime_key_down(view, sel, event)
- } else {
-  array := intrinsics.objc_send(rawptr, (^NS.Object)(ObjC.objc_getClass("NSArray")), "arrayWithObject:", event)
-  intrinsics.objc_send(nil, (^NS.Object)(view), "interpretKeyEvents:", array)
- }
- // The system input context may drop an event it did not originate. A plain printable
- // key that produced no input callback and no marked text is committed from the event.
- if a.input_events == before && !composer.controller_marked(a.controller) && transmute(u64)ev->modifierFlags() & (CONTROL_MASK | COMMAND_MASK) == 0 {
-  chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
-  if chars == nil {return}
-  text, err := ime.ns_to_utf8(chars, a.allocator)
-  if err != .None {return}
-  defer delete(text, a.allocator)
-  if len(text) == 0 {return}
-  for r in string(text) {
-   if r < 0x20 || r == 0x7f || (r >= 0xF700 && r <= 0xF8FF) {return}
-  }
-  native_insert(view, sel, chars, NS._NSRange{auto_cast ime.NOT_FOUND, 0})
- }
+ if event != nil {commit_dropped_key(a, event)}
+}
+
+// ---- query hooks ----------------------------------------------------------------------
+
+@(private)
+route_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect, actual_hi: int, ok: bool) {
+ a := route_adapter(user)
+ if a.busy || !native_focused(a) {return {}, 0, false}
+ want := ime.bytes_to_range(v.text, lo, hi) or_return
+ draft, offset, cok := draft_caret_rect(a, want.location)
+ // Past the shaped prefix the caret sits at its clipped end, which may lie before the request.
+ if !cok || rich_commands.utf16_to_byte(v.text, offset) < uint(lo) {return {}, 0, false}
+ screen := ime.view_to_screen(rawptr(a.native.view), {draft.x, draft.y, draft.width, draft.height}) or_return
+ _, width := utf8.decode_rune_in_string(v.text[lo:])
+ return screen, min(hi, lo + width), true
+}
+
+@(private)
+route_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, ok: bool) {
+ a := route_adapter(user)
+ if a.busy || !native_focused(a) {return 0, false}
+ local := ime.screen_to_view(rawptr(a.native.view), p) or_return
+ hit := draft_hit_test(a, local.x, local.y) or_return
+ return int(hit.byte_offset), true
 }

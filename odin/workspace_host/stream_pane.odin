@@ -6,9 +6,7 @@ package emaki_workspace_host
 // the strip canvas, so it takes no ticket and owes no lease. See
 // docs/migration/emaki-stream-pane.md.
 
-import "base:intrinsics"
 import "core:unicode/utf8"
-import NS "core:sys/darwin/Foundation"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/gpu"
 import composer "../composer"
@@ -36,7 +34,8 @@ stream_init :: proc(b: ^Pane_Box) -> Error {
 	if err := composer.controller_init(&s.controller, composer.config_default(), b.allocator, b.allocator); err != .None {
 		return .Allocation if err == .Out_Of_Memory else .Component
 	}
-	if !cn.embedded_open(&s.adapter, &s.controller, stream_on_submitted, b, b.allocator) {return .Allocation}
+	hooks := ime.Hooks{caret = stream_caret, hit = stream_hit}
+	if !cn.embedded_open(&s.adapter, &s.controller, stream_on_submitted, b, b.allocator, hooks) {return .Allocation}
 	s.open = true
 	return .None
 }
@@ -359,41 +358,29 @@ stream_admitted :: proc(b: ^Pane_Box, view: rawptr) -> bool {
 }
 
 // The caller holds the pane pin and the Gekko dispatch scope.
-stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, rel, repl: ime.Range) {
+stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	ws := b.ws
 	a := &b.stream.adapter
-	session := &a.session
 	outcome := cn.Edit_Outcome.Refused
 	changed := false
-	switch op {
+	switch m.kind {
 	case .Mark, .Insert:
-		// Conversion calls into the payload. Busy rejects nested edits there.
-		session.busy += 1
-		bytes, err := ime.ns_to_utf8(payload, b.allocator)
-		session.busy -= 1
-		if err != .None {
-			session.last = err
-			if err == .Allocation || err == .Native {fail(ws, .Component)}
-			return
-		}
-		defer delete(bytes, b.allocator)
 		if !stream_admitted(b, self) {return}
-		outcome = cn.embedded_mark(a, string(bytes), rel, repl) if op == .Mark else cn.embedded_insert(a, string(bytes), repl)
+		outcome = cn.embedded_mark(a, m.text, m.selected, m.replacement) if m.kind == .Mark else cn.embedded_insert(a, m.text, m.replacement)
 	case .Unmark:
 		outcome = cn.embedded_unmark(a)
 	case .Cancel:
 		changed = cn.embedded_cancel(a)
 	case .Command:
-		name := ime.selector_name(payload)
+		name := ime.selector_name(m.selector)
 		marked := composer.controller_marked(&b.stream.controller)
 		switch {
-		case name == "cancelOperation:": changed = cn.embedded_cancel(a)
 		case !marked && name == "insertNewline:": outcome = cn.embedded_insert(a, "\n", ime.MISSING)
 		case !marked && name == "insertTab:": outcome = cn.embedded_insert(a, "\t", ime.MISSING)
-		case:
-			next := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "nextResponder")
-			if next != nil {intrinsics.objc_send(nil, next, "doCommandBySelector:", NS.SEL(payload))}
+		case: forward_command(self, m.selector)
 		}
+	case .Query:
+		return
 	}
 	if outcome == .Failed {
 		fail(ws, .Component)
@@ -408,34 +395,29 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, sel: NS.SEL, payload: raw
 
 // --- queries ----------------------------------------------------------------------
 
-// An autoreleased copy of the bytes for attributedSubstringForProposedRange.
-stream_attributed :: proc(value: string) -> rawptr {
-	str := NS.String.alloc()->initWithBytes(raw_data(value), NS.UInteger(len(value)), NS.UTF8StringEncoding)
-	if str == nil {return nil}
-	result := NS.AttributedString.alloc()->initWithString(str)
-	(^NS.Object)(str)->release()
-	if result == nil {return nil}
-	return rawptr((^NS.Object)(result)->autorelease())
-}
-
-stream_first_rect :: proc(b: ^Pane_Box, r: ime.Range) -> (ime.Rect, ime.Range) {
-	a := &b.stream.adapter
-	caret, at, ok := cn.draft_caret_rect(a, r.location)
-	if !ok {return {}, ime.MISSING}
-	// The input half of the body, then the visible part of the body.
+// The session's user is the adapter. The rectangle covers the input half of the body
+// and only its visible part; the actual range is the first character.
+stream_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, bool) {
+	a := (^cn.Adapter)(user)
+	b := (^Pane_Box)(a.user)
+	want, wok := ime.bytes_to_range(v.text, lo, hi)
+	if !wok {return {}, 0, false}
+	caret, _, ok := cn.draft_caret_rect(a, want.location)
+	if !ok {return {}, 0, false}
 	input := dec.Rect{b.body.x, b.body.y + b.body.h / 2, b.body.w, b.body.h - b.body.h / 2}
 	visible := dec.rect_intersect(dec.rect_intersect({caret.x, caret.y, caret.width, caret.height}, input), b.body_clip)
-	if dec.rect_empty(visible) {return {}, ime.MISSING}
+	if dec.rect_empty(visible) {return {}, 0, false}
 	screen, converted := text_screen(b.ws, {f32(visible.x), f32(visible.y), f32(visible.w), f32(visible.h)})
-	if !converted {return {}, ime.MISSING}
-	return screen, {at, 0}
+	if !converted {return {}, 0, false}
+	_, width := utf8.decode_rune_in_string(v.text[lo:])
+	return screen, min(hi, lo + width), true
 }
 
-stream_character_index :: proc(b: ^Pane_Box, p: ime.Point) -> (uint, bool) {
+stream_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (int, bool) {
+	a := (^cn.Adapter)(user)
+	b := (^Pane_Box)(a.user)
 	at, ok := text_local(b.ws, p)
-	if !ok {return 0, false}
-	a := &b.stream.adapter
-	if !cn.embedded_input_hit(a, f64(at.x), f64(at.y)) {return 0, false}
+	if !ok || !cn.embedded_input_hit(a, f64(at.x), f64(at.y)) {return 0, false}
 	hit, found := cn.draft_hit_test(a, f64(at.x), f64(at.y))
-	return hit.utf16_offset, found
+	return int(hit.byte_offset), found
 }

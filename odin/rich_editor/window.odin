@@ -2,7 +2,7 @@
 package rich_editor
 
 // The production Gekko window adapter. The client supplies the viewport (bounds, clip, focus)
-// and the media provider; the adapter owns the AppKit text-client class, the text painter, the
+// and the media provider; the adapter routes Gekko's text client and owns the text painter, the
 // rich painter, the completion slots and the service timer. See design.md "Geometry,
 // invalidation and frame ownership".
 //
@@ -11,11 +11,9 @@ package rich_editor
 // work, and reconciles encoded against submitted outside draw.
 
 import "base:intrinsics"
-import "core:strings"
 import "core:time"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
-import ObjC "core:sys/darwin/ObjectiveC"
 import pb "../../vendor/gekko/pasteboard"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/gpu"
@@ -111,6 +109,11 @@ Host :: struct {
 	life:         sp.Life, // driver admission and delivery lifecycle (value-only policy)
 	session:      ^Reading_Session, // borrowed run-owned finite session, nil for ordinary runs
 	configure_err: Error, // last configure outcome seen by resample
+	// Text route state: a detach requested inside a callback, a text message admitted but
+	// not yet delivered, and the cause of a refusal that Gekko records as Rejected.
+	detach_pending: bool,
+	awaiting_text:  bool,
+	refusal:        ime.Error,
 }
 
 // ---------------------------------------------------------------------------
@@ -234,18 +237,36 @@ fail :: proc(h: ^Host, e: Error) {
 	}
 }
 
+// host_unbind detaches the text client and destroys the bridge. A detach refused inside a
+// callback or query is finished by `settled`; until then the client is closed. A composition
+// that is still open is discarded in the input method once nothing is bound.
+@(private)
+host_unbind :: proc(h: ^Host) -> bool {
+	if .Session in h.up {
+		view := h.bridge.session.view // host_close clears h.native
+		composing := ime.has_marked_text(&h.bridge.session)
+		if ime.detach(view) != .None {
+			h.detach_pending = true
+			return false
+		}
+		h.up -= {.Session}
+		if composing {
+			ime.discard_marked_text(view)
+		}
+	}
+	if .Bridge in h.up && bridge_destroy(&h.bridge) == .None {
+		h.up -= {.Bridge}
+	}
+	h.detach_pending = false
+	return true
+}
+
 // ---------------------------------------------------------------------------
 // Results and viewport sampling
 
 @(private)
 invalidate_input :: proc(h: ^Host) {
-	if h.native.view == nil {
-		return
-	}
-	ctx := intrinsics.objc_send(^NS.Object, (^NS.Object)(h.native.view), "inputContext")
-	if ctx != nil {
-		intrinsics.objc_send(nil, ctx, "invalidateCharacterCoordinates")
-	}
+	ime.invalidate_coordinates(rawptr(h.native.view))
 }
 
 @(private)
@@ -314,7 +335,13 @@ resample :: proc(h: ^Host) {
 	}
 	vp := h.client.viewport(h.client.user, h.metrics, h.active)
 	vp.focused = h.read_key == nil && vp.focused && h.active // effective focus needs an active window and a grant
+	composing := h.panel.focused && h.panel.comp.active
 	r := configure(h.panel, vp, h.panel.style)
+	if composing && !h.panel.focused && !h.panel.comp.active {
+		// Focus loss ended the composition while the panel refuses text: drop it in the input
+		// method too.
+		ime.discard_marked_text(rawptr(h.native.view))
+	}
 	h.configure_err = r.err
 	if h.session != nil && r.err != .None && !h.failed {
 		// Finite runs fail on configuration errors even where the ordinary
@@ -392,6 +419,11 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 	h.bridge.user = h
 	h.bridge.notify = bridge_notify
 	h.bridge.invalidate = bridge_invalidate
+	if ime.session_set_route(&h.bridge.session, route) != .None {
+		h.err = .Native
+		h.failed = true
+		return false
+	}
 	if h.offscreen && view == nil {return true}
 	if ime.attach(view, &h.bridge.session) != .None {
 		h.err = .Native
@@ -863,18 +895,8 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	}
 	frames_close(&h.frames)
 	// Detach the session from the view before anything it references goes away. The bridge is
-	// independent of GPU state: destroy it as soon as it is detached (also after a failed
-	// attach, where init stopped between bridge_init and attach).
-	if .Session in h.up {
-		if ime.detach(rawptr(native.view)) == .None {
-			h.up -= {.Session}
-		}
-	}
-	if .Bridge in h.up && .Session not_in h.up {
-		if bridge_destroy(&h.bridge) == .None {
-			h.up -= {.Bridge}
-		}
-	}
+	// independent of GPU state.
+	host_unbind(h)
 	start := time.tick_now()
 	for {
 		drain_slots(h)
@@ -1067,15 +1089,7 @@ window_to_screen :: proc(native: window.Native, metrics: window.Metrics, r: rl.R
 	if native.view == nil || native.window == nil || !window.metrics_valid(metrics) {
 		return {}, false
 	}
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "bounds")
-	u, v, ok := window.from_top_left(f64(r.x), f64(r.y + r.h), f64(b.origin.x), f64(b.origin.y), metrics.width, metrics.height)
-	if !ok {
-		return {}, false
-	}
-	local := NS.Rect{origin = {NS.Float(u), NS.Float(v)}, size = {NS.Float(r.w), NS.Float(r.h)}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "convertRect:toView:", local, (^NS.Object)(nil))
-	scr := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.window), "convertRectToScreen:", win_r)
-	return ime.Rect{f64(scr.origin.x), f64(scr.origin.y), f64(scr.size.width), f64(scr.size.height)}, true
+	return ime.view_to_screen(rawptr(native.view), {f64(r.x), f64(r.y), f64(r.w), f64(r.h)})
 }
 
 // Inverse for hit testing: screen point to top-left window points.
@@ -1090,15 +1104,8 @@ screen_to_window :: proc(native: window.Native, metrics: window.Metrics, p: ime.
 	if native.view == nil || native.window == nil || !window.metrics_valid(metrics) {
 		return {}, false
 	}
-	scr := NS.Rect{origin = {NS.Float(p.x), NS.Float(p.y)}, size = {0, 0}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.window), "convertRectFromScreen:", scr)
-	loc := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "convertRect:fromView:", win_r, (^NS.Object)(nil))
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "bounds")
-	x, y, ok := window.to_top_left(f64(loc.origin.x), f64(loc.origin.y), f64(b.origin.x), f64(b.origin.y), metrics.width, metrics.height)
-	if !ok {
-		return {}, false
-	}
-	return rl.Point{f32(x), f32(y)}, true
+	local, ok := ime.screen_to_view(rawptr(native.view), p)
+	return rl.Point{f32(local.x), f32(local.y)}, ok
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,76 +1128,23 @@ pasteboard_read :: proc(user: rawptr) -> (value: string, present, ok: bool) {
 	return string(bytes), has_text, err == .None
 }
 
-// The AppKit text-client class. Each wrapper brackets exactly one native delivery: begin_native
-// captures the request, the SAVED Gekko implementation (ime's imp_*) then drives the session
-// and its hooks, and end_native verifies agreement with the panel, resynchronizes, invalidates
-// the input context and notifies the client once. The offscreen tests call the bridge_*
-// procedures, which perform the same bracket around the same ime.Session functions.
-
-Imp_Do_Command :: #type proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL)
-Imp_Cancel :: #type proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr)
-Imp_Insert :: #type proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRange)
-Imp_Mark :: #type proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSRange, repl: NS._NSRange)
-Imp_Unmark :: #type proc "c" (self: rawptr, sel: NS.SEL)
-Imp_Key_Down :: #type proc "c" (self: rawptr, sel: NS.SEL, event: rawptr)
-Imp_Key_Equiv :: #type proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool
-
-Saved_Imps :: struct {
-	key_down:   Imp_Key_Down,
-	do_command: Imp_Do_Command,
-	cancel:     Imp_Cancel,
-	insert:     Imp_Insert,
-	mark:       Imp_Mark,
-	unmark:     Imp_Unmark,
-	super_cls:  NS.Class,
-	ready:      bool,
-}
-saved: Saved_Imps // process lifetime; written only inside install_class
+// The editor's client of Gekko's text route (ime.install_routed). Each hook brackets exactly
+// one native delivery through the bridge_* procedures, which the offscreen tests call too.
 
 @(private)
-host_of :: proc "contextless" (self: rawptr) -> ^Host {
-	sess := ime.bound_session(self)
-	if sess == nil || sess.user == nil {
-		return nil
-	}
-	b := (^Bridge)(sess.user)
-	return (^Host)(b.user)
+route := ime.Route {
+	permit     = route_permit,
+	deliver    = route_deliver,
+	key        = route_key,
+	equivalent = route_equivalent,
+	action     = route_action,
+	settled    = route_settled,
 }
 
+// The session's user is the host's bridge.
 @(private)
-to_ime :: proc "contextless" (r: NS._NSRange) -> ime.Range {
-	return ime.Range{uint(r.location), uint(r.length)}
-}
-
-// native_begin is begin_native for a wrapper: a refused delivery records its outcome in the
-// session like the Gekko implementation would, and never reaches the saved IMP.
-@(private)
-native_begin :: proc(h: ^Host, op: Op, repl, rel: ime.Range, payload: string) -> bool {
-	if e := begin_native(&h.bridge, op, repl, rel, payload); e != .None {
-		if h.bridge.inited {
-			h.bridge.session.last = e
-		}
-		if e == .Allocation {
-			// The payload copy failed: fail the host and notify the client like a failed
-			// conversion instead of dropping the delivery silently.
-			settle(h, Result{handled = true, err = .Allocation})
-		}
-		return false
-	}
-	return true
-}
-
-// native_ready records a refused delivery in the session exactly like native_begin, before any
-// transient payload is converted.
-@(private)
-native_ready :: proc(h: ^Host) -> bool {
-	if e := delivery_gate(&h.bridge); e != .None {
-		if h.bridge.inited {
-			h.bridge.session.last = e
-		}
-		return false
-	}
-	return true
+route_host :: proc "contextless" (user: rawptr) -> ^Host {
+	return (^Host)((^Bridge)(user).user)
 }
 
 // conversion_failed reports a failed NSString conversion: the session records the cause, an
@@ -1202,147 +1156,75 @@ conversion_failed :: proc(h: ^Host, err: ime.Error) {
 	settle(h, Result{handled = true, err = .Allocation if err == .Allocation else .Invalid})
 }
 
+// A text message that was admitted and never delivered failed its conversion.
 @(private)
-wrap_do_command :: proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL) {
-	h := host_of(self)
-	if h == nil {
-		if saved.do_command != nil {
-			saved.do_command(self, sel, command)
-		}
-		return
+report_conversion :: proc(h: ^Host) {
+	if h.awaiting_text {
+		h.awaiting_text = false
+		conversion_failed(h, h.bridge.session.last)
 	}
+}
+
+// A refused delivery records its cause and never pays for the string conversion. A busy
+// bridge is admitted so that `deliver` can record it inside a running callback.
+@(private)
+route_permit :: proc(user: rawptr, kind: ime.Message_Kind) -> bool {
+	h := route_host(user)
 	context = h.ctx
-	// Escape reaches the text client as doCommandBySelector:@selector(cancelOperation:).
-	is_cancel := command == intrinsics.objc_find_selector("cancelOperation:")
-	if !native_begin(h, .Cancel if is_cancel else .Command, ime.MISSING, ime.MISSING, "") {
-		return
+	if h.detach_pending {
+		return false
 	}
-	if saved.do_command != nil {
-		saved.do_command(self, sel, command)
+	if kind == .Query || kind == .Command {
+		return true // copy: and the other actions use Command
 	}
-	after_native(h, end_native(&h.bridge))
+	report_conversion(h)
+	#partial switch e := delivery_gate(&h.bridge); e {
+	case .None:
+		h.awaiting_text = kind == .Insert || kind == .Mark
+	case .Busy:
+	case:
+		h.refusal = e
+		return false
+	}
+	return true
 }
 
 @(private)
-wrap_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
-	h := host_of(self)
-	if h == nil {
-		if saved.cancel != nil {
-			saved.cancel(self, sel, sender)
-		}
-		return
-	}
+route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
+	h := route_host(user)
 	context = h.ctx
-	if !native_begin(h, .Cancel, ime.MISSING, ime.MISSING, "") {
-		return
+	h.awaiting_text = false
+	if e := delivery_gate(&h.bridge); e != .None {
+		h.bridge.session.last = e
+		return .Refused
 	}
-	if saved.cancel != nil {
-		saved.cancel(self, sel, sender)
-	}
-	after_native(h, end_native(&h.bridge))
-}
-
-@(private)
-wrap_insert :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRange) {
-	h := host_of(self)
-	if h == nil {
-		if saved.insert != nil {
-			saved.insert(self, sel, str, repl)
-		}
-		return
-	}
-	context = h.ctx
-	if !native_ready(h) {
-		return
-	}
-	payload, err := ime.ns_to_utf8(str, h.allocator)
-	if err != .None {
-		conversion_failed(h, err)
-		return
-	}
-	defer delete(payload, h.allocator)
-	text := string(payload)
-	if strings.contains_rune(text, '\n') {
-		// A multiline payload cannot enter the single-line session: it goes straight through
-		// the panel (validated like the single-line path) and the session is reprojected.
-		e, r := bridge_insert(&h.bridge, text, to_ime(repl))
-		if h.bridge.inited {
-			h.bridge.session.last = e // a successful insert clears an earlier error
-		}
+	e: ime.Error
+	r: Result
+	switch m.kind {
+	case .Insert:
+		e, r = bridge_insert(&h.bridge, m.text, m.replacement)
+	case .Mark:
+		e, r = bridge_mark(&h.bridge, m.text, m.selected, m.replacement)
+	case .Unmark:
+		e, r = bridge_unmark(&h.bridge)
+	case .Cancel, .Command:
+		// Escape arrives as cancelOperation:. An unmapped command is dropped here, so
+		// Gekko never runs it a second time.
+		_, r = bridge_do_command(&h.bridge, m.selector, m.kind == .Cancel)
 		after_native(h, r)
-		return
+		return .Handled
+	case .Query:
 	}
-	if !native_begin(h, .Commit, to_ime(repl), ime.MISSING, text) {
-		return
+	if h.bridge.inited {
+		h.bridge.session.last = e
 	}
-	if saved.insert != nil {
-		saved.insert(self, sel, str, repl)
+	if e == .Allocation && r.err == .None {
+		// The payload copy failed: fail the host and tell the client once.
+		settle(h, Result{handled = true, err = .Allocation})
+	} else {
+		after_native(h, r)
 	}
-	after_native(h, end_native(&h.bridge))
-}
-
-@(private)
-wrap_mark :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSRange, repl: NS._NSRange) {
-	h := host_of(self)
-	if h == nil {
-		if saved.mark != nil {
-			saved.mark(self, sel, str, selected, repl)
-		}
-		return
-	}
-	context = h.ctx
-	if !native_ready(h) {
-		return
-	}
-	payload, err := ime.ns_to_utf8(str, h.allocator)
-	if err != .None {
-		conversion_failed(h, err)
-		return
-	}
-	defer delete(payload, h.allocator)
-	if !native_begin(h, .Mark, to_ime(repl), to_ime(selected), string(payload)) {
-		return
-	}
-	if saved.mark != nil {
-		saved.mark(self, sel, str, selected, repl)
-	}
-	after_native(h, end_native(&h.bridge))
-}
-
-@(private)
-wrap_unmark :: proc "c" (self: rawptr, sel: NS.SEL) {
-	h := host_of(self)
-	if h == nil {
-		if saved.unmark != nil {
-			saved.unmark(self, sel)
-		}
-		return
-	}
-	context = h.ctx
-	if !native_begin(h, .Unmark, ime.MISSING, ime.MISSING, "") {
-		return
-	}
-	if saved.unmark != nil {
-		saved.unmark(self, sel)
-	}
-	after_native(h, end_native(&h.bridge))
-}
-
-// Control-W and Control-U have no default AppKit key binding, so interpretKeyEvents: never
-// produces a selector for them: the Readline profile intercepts them here, outside any
-// composition. Everything else is Gekko's keyDown:.
-@(private)
-wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
-	h := host_of(self)
-	if h != nil && event != nil {
-		context = h.ctx
-		if readline_key(h, event) {
-			return
-		}
-	}
-	if saved.key_down != nil {
-		saved.key_down(self, sel, event)
-	}
+	return .Handled
 }
 
 @(private)
@@ -1377,144 +1259,93 @@ readline_key :: proc(h: ^Host, event: rawptr) -> bool {
 	return true
 }
 
+@(private)
+route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Route {
+	h := route_host(user)
+	context = h.ctx
+	if h.detach_pending || readline_key(h, event) {
+		return .Consumed
+	}
+	return .Interpret
+}
+
 // Command shortcuts arrive as key equivalents. Anything else belongs to the superclass.
 @(private)
-key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
-	h := host_of(self)
-	if h != nil && event != nil {
-		context = h.ctx
-		flags := intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags")
-		mods := window.modifiers_from_flags(flags)
-		if .Command in mods && !h.bridge.in_delivery && !h.failed {
-			chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
-			if chars != nil {
-				name := chars->odinString()
-				if name == "\r" {
-					name = "enter"
-				}
-				if name != "" {
-					resample(h)
-					r := dispatch(h.panel, Event{kind = .Key, key = name, mods = mods}, h.bridge.clipboard)
-					if r.handled {
-						settle(h, r)
-						return true
-					}
-				}
-			}
-		}
+route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
+	h := route_host(user)
+	context = h.ctx
+	if h.detach_pending || h.bridge.in_delivery || h.failed {
+		return false
 	}
-	if saved.super_cls != nil {
-		m := ObjC.class_getInstanceMethod(saved.super_cls, sel)
-		if m != nil {
-			imp := Imp_Key_Equiv(ObjC.method_getImplementation(m))
-			return imp(self, sel, event)
-		}
+	mods := window.modifiers_from_flags(intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags"))
+	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
+	if .Command not_in mods || chars == nil {
+		return false
 	}
-	return false
+	name := chars->odinString()
+	if name == "\r" {
+		name = "enter"
+	}
+	if name == "" {
+		return false
+	}
+	resample(h)
+	r := dispatch(h.panel, Event{kind = .Key, key = name, mods = mods}, h.bridge.clipboard)
+	if r.handled {
+		settle(h, r)
+	}
+	return r.handled
 }
 
 // Responder actions (Edit menu) run the same Command shortcuts through dispatch.
 @(private)
-run_action :: proc(self: rawptr, key: string, mods: window.Modifiers) {
-	h := host_of(self)
-	if h == nil {
-		return
-	}
+route_action :: proc(user: rawptr, op: ime.Edit_Op) -> bool {
+	h := route_host(user)
 	context = h.ctx
-	if h.failed || h.bridge.in_delivery {
-		return
-	}
-	resample(h)
-	r := dispatch(h.panel, Event{kind = .Key, key = key, mods = mods}, h.bridge.clipboard)
-	settle(h, r)
-}
-
-@(private)
-act_copy :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "c", {.Command})
-}
-
-@(private)
-act_cut :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "x", {.Command})
-}
-
-@(private)
-act_paste :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "v", {.Command})
-}
-
-@(private)
-act_select_all :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "a", {.Command})
-}
-
-@(private)
-act_undo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "z", {.Command})
-}
-
-@(private)
-act_redo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
-	context = runtime.default_context()
-	run_action(self, "z", {.Command, .Shift})
-}
-
-@(private)
-swap_imp :: proc(cls: NS.Class, name: cstring, imp: rawptr) -> (orig: rawptr, ok: bool) {
-	m := ObjC.class_getInstanceMethod(cls, ObjC.sel_registerName(name))
-	if m == nil {
-		return nil, false
-	}
-	orig = rawptr(ObjC.method_setImplementation(m, auto_cast imp))
-	return orig, orig != nil
-}
-
-// window.Config.installer for the Text_Client key mode. The complete table is published only
-// after every swap succeeded, so a failed install never leaves a half-populated table.
-install_class :: proc(cls: NS.Class) -> bool {
-	if ime.install(cls) != .None {
+	key: string
+	mods := window.Modifiers{.Command}
+	#partial switch op {
+	case .Copy:
+		key = "c"
+	case .Cut:
+		key = "x"
+	case .Paste:
+		key = "v"
+	case .Select_All:
+		key = "a"
+	case .Undo:
+		key = "z"
+	case .Redo:
+		key, mods = "z", {.Command, .Shift}
+	case:
 		return false
 	}
-	ok := true
-	o: rawptr
-	// The process-global table is written once, after every swap and addMethod succeeded: a
-	// failing install never clobbers the table of a live class.
-	loc: Saved_Imps
-	loc.super_cls = ObjC.class_getSuperclass(cls)
-	if o, ok = swap_imp(cls, "keyDown:", auto_cast wrap_key_down); !ok {return false}
-	loc.key_down = Imp_Key_Down(o)
-	if o, ok = swap_imp(cls, "doCommandBySelector:", auto_cast wrap_do_command); !ok {return false}
-	loc.do_command = Imp_Do_Command(o)
-	if o, ok = swap_imp(cls, "cancelOperation:", auto_cast wrap_cancel); !ok {return false}
-	loc.cancel = Imp_Cancel(o)
-	if o, ok = swap_imp(cls, "insertText:replacementRange:", auto_cast wrap_insert); !ok {return false}
-	loc.insert = Imp_Insert(o)
-	if o, ok = swap_imp(cls, "setMarkedText:selectedRange:replacementRange:", auto_cast wrap_mark); !ok {return false}
-	loc.mark = Imp_Mark(o)
-	if o, ok = swap_imp(cls, "unmarkText", auto_cast wrap_unmark); !ok {return false}
-	loc.unmark = Imp_Unmark(o)
-	add :: proc(cls: NS.Class, name: cstring, imp: rawptr, types: cstring) -> bool {
-		return bool(ObjC.class_addMethod(cls, ObjC.sel_registerName(name), auto_cast imp, types))
+	if !h.failed && !h.bridge.in_delivery {
+		resample(h)
+		settle(h, dispatch(h.panel, Event{kind = .Key, key = key, mods = mods}, h.bridge.clipboard))
 	}
-	ok = add(cls, "performKeyEquivalent:", auto_cast key_equivalent, "B@:@")
-	ok = add(cls, "copy:", auto_cast act_copy, "v@:@") && ok
-	ok = add(cls, "cut:", auto_cast act_cut, "v@:@") && ok
-	ok = add(cls, "paste:", auto_cast act_paste, "v@:@") && ok
-	ok = add(cls, "selectAll:", auto_cast act_select_all, "v@:@") && ok
-	ok = add(cls, "undo:", auto_cast act_undo, "v@:@") && ok
-	ok = add(cls, "redo:", auto_cast act_redo, "v@:@") && ok
-	if !ok {
-		return false // nothing is published
-	}
-	loc.ready = true
-	saved = loc
 	return true
+}
+
+// The last use of the host in a callback: a deferred detach destroys the bridge.
+@(private)
+route_settled :: proc(user: rawptr) {
+	h := route_host(user)
+	context = h.ctx
+	if h.refusal != .None {
+		h.bridge.session.last, h.refusal = h.refusal, .None
+	}
+	if h.detach_pending {
+		h.awaiting_text = false // the client is closed: nothing to report
+		host_unbind(h)
+		return
+	}
+	report_conversion(h)
+}
+
+// window.Config.installer for the Text_Client key mode.
+install_class :: proc(cls: NS.Class) -> bool {
+	return ime.install_routed(cls) == .None
 }
 
 // Exercise the bound text session on a scripted backend without an AppKit

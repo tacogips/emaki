@@ -173,7 +173,7 @@ hop_settle :: proc(h: ^Host, st: hr.Step) {
 }
 
 hop_start_ok :: proc(h: ^Host, s: ^msync.Sync) -> bool {
-	if msync.composing(s) || h.has_pending || !h.have_metrics {
+	if msync.composing(s) || !h.have_metrics {
 		return false
 	}
 	if !editor.engine_vim_enabled(&h.eng) {

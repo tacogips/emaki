@@ -8,13 +8,11 @@ package composer_native
 
 import "core:math"
 import "core:unicode/utf8"
-import NS "core:sys/darwin/Foundation"
 import composer ".."
 import document "../../document"
 import editor "../../editor"
 import editor_scene "../../editor_scene"
 import heightmap "../../heightmap"
-import rich_commands "../../rich_commands"
 import stream "../../stream"
 import gm "../../../vendor/gekko/gpu"
 import ime "../../../vendor/gekko/ime"
@@ -39,10 +37,10 @@ Paint_Sink :: struct {
 
 Edit_Outcome :: enum u8 {Refused, Applied, Failed} // Failed is allocation or overflow
 
-embedded_open :: proc(a: ^Adapter, c: ^composer.Controller, on_submitted: proc(user: rawptr, event: composer.Submitted), user: rawptr, allocator := context.allocator) -> bool {
+embedded_open :: proc(a: ^Adapter, c: ^composer.Controller, on_submitted: proc(user: rawptr, event: composer.Submitted), user: rawptr, allocator := context.allocator, hooks: ime.Hooks = {}) -> bool {
  if a == nil || c == nil || !c.ready || composer.controller_mode(c) != .Code || a.controller != nil || a.busy {return false}
  a^ = {}
- if ime.session_init(&a.session, "", 0, 0, {}, a, allocator) != .None {
+ if ime.session_init(&a.session, "", 0, 0, hooks, a, allocator) != .None {
   a^ = {}
   return false
  }
@@ -370,11 +368,6 @@ edit_outcome :: proc(a: ^Adapter, applied: bool, e: composer.Edit_Error) -> Edit
  return .Applied
 }
 
-@(private)
-ns_range :: proc(r: ime.Range) -> NS._NSRange {
- return NS._NSRange{auto_cast r.location, auto_cast r.length}
-}
-
 // Text for the committed selection, the mark, or an explicit preview range. An
 // explicit range during a mark is refused.
 embedded_insert :: proc(a: ^Adapter, value: string, r: ime.Range) -> Edit_Outcome {
@@ -392,7 +385,7 @@ embedded_insert :: proc(a: ^Adapter, value: string, r: ime.Range) -> Edit_Outcom
  } else {
   if composer.controller_marked(c) {return .Refused}
   valid: bool
-  from, to, valid = projection_range(composer.controller_preview(c), ns_range(r))
+  from, to, valid = preview_range(composer.controller_preview(c), r)
   if !valid {return .Refused}
  }
  if uint(len(value)) > max(uint) - from {return .Failed}
@@ -409,14 +402,14 @@ embedded_mark :: proc(a: ^Adapter, value: string, selected, r: ime.Range) -> Edi
   lo = uint(len(value))
   hi = lo
  } else {
-  lo, hi, valid = projection_range(value, ns_range(selected))
+  lo, hi, valid = preview_range(value, selected)
   if !valid {return .Refused}
  }
  explicit := !ime.is_missing(r)
  from, to: uint
  if explicit {
   if composer.controller_marked(a.controller) {return .Refused}
-  from, to, valid = projection_range(composer.controller_preview(a.controller), ns_range(r))
+  from, to, valid = preview_range(composer.controller_preview(a.controller), r)
   if !valid {return .Refused}
  }
  e := composer.controller_set_marked(a.controller, value, document.Selection{anchor = lo, head = hi}, explicit, from, to)
@@ -436,31 +429,20 @@ embedded_cancel :: proc(a: ^Adapter) -> bool {
  return true
 }
 
+// UTF-16 units to preview bytes; a stale or split range cannot edit the draft.
 @(private)
-utf16_range :: proc(c: ^composer.Controller, from, to: uint) -> ime.Range {
- value := composer.controller_preview(c)
- lo := rich_commands.byte_to_utf16(value, from)
- return {lo, rich_commands.byte_to_utf16(value, to) - lo}
+preview_range :: proc(value: string, r: ime.Range) -> (from, to: uint, ok: bool) {
+ lo, hi := ime.range_to_bytes(value, r) or_return
+ return uint(lo), uint(hi), true
 }
 
-embedded_selected :: proc(a: ^Adapter) -> ime.Range {
- if a == nil || a.controller == nil {return ime.MISSING}
+// The visible projection, its selection and mark in bytes, borrowed until the next mutation.
+embedded_snapshot :: proc(a: ^Adapter) -> (ime.View, bool) {
+ if a == nil || a.controller == nil || a.detach_pending {return {}, false}
  s := composer.controller_preedit_selection(a.controller)
- return utf16_range(a.controller, document.selection_from(s), document.selection_to(s))
-}
-
-embedded_marked :: proc(a: ^Adapter) -> ime.Range {
- if a == nil || a.controller == nil {return ime.MISSING}
- from, to, ok := composer.controller_mark_range(a.controller)
- if !ok {return ime.MISSING}
- return utf16_range(a.controller, from, to)
-}
-
-// The bytes borrow the preview until the next mutation.
-embedded_substring :: proc(a: ^Adapter, r: ime.Range) -> (string, bool) {
- if a == nil || a.controller == nil {return "", false}
- value := composer.controller_preview(a.controller)
- from, to, ok := projection_range(value, ns_range(r))
- if !ok || from >= to {return "", false}
- return value[from:to], true
+ v := ime.View{text = composer.controller_preview(a.controller), sel_lo = int(document.selection_from(s)), sel_hi = int(document.selection_to(s))}
+ if from, to, ok := composer.controller_mark_range(a.controller); ok {
+  v.has_mark, v.mark_lo, v.mark_hi = true, int(from), int(to)
+ }
+ return v, true
 }

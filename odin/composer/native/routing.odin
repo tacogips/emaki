@@ -1,6 +1,8 @@
 #+build darwin
 package composer_native
 
+import "base:intrinsics"
+import NS "core:sys/darwin/Foundation"
 import ui "../../../vendor/gekko/ui"
 import win "../../../vendor/gekko/window"
 import composer ".."
@@ -91,7 +93,7 @@ route_key :: proc(w: ^win.Window, user: rawptr, e: win.Key) -> bool {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil {return false}
  if e.kind != .Down || e.event == nil || !native_focused(a) {return false}
- native_key_down(rawptr(a.native.view), nil, rawptr(e.event))
+ intrinsics.objc_send(nil, (^NS.Object)(a.native.view), "keyDown:", (^NS.Object)(e.event))
  return true
 }
 
@@ -99,5 +101,5 @@ route_key :: proc(w: ^win.Window, user: rawptr, e: win.Key) -> bool {
 route_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil || a.busy {return}
- if !active {composer.controller_set_focus(a.controller, false); repaint(a)}
+ if !active {blur(a); repaint(a)}
 }

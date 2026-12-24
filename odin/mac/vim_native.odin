@@ -1,19 +1,18 @@
 #+build darwin
 package main
 
-// Opt-in Vim for the native editor (`emaki --vim`). The wrapper installed over Gekko's
-// keyDown: (native.odin) calls vim_key_down for every key of a Vim-enabled editor. Routing
+// Opt-in Vim for the native editor (`emaki --vim`). The text route (native.odin) calls
+// vim_key_down_inner for every key of a Vim-enabled editor that Hop passes. Routing
 // and engine dispatch live in the importable vim_route package, shared with the Quint
 // replay; this file owns only the effects the routing must not know about: AppKit event
-// reads, the saved Gekko IMP, save, status, damage and blur.
+// reads, save, status, damage and blur.
 //
 // One owner per delivery: the route is chosen from live facts before anything runs and at
-// most one of {host shortcut, Gekko keyDown:, engine key} executes. A returned Ex command is
+// most one of {host shortcut, input method, engine key} executes. A returned Ex command is
 // a continuation of the engine call, never a second route. A delivery already in progress
 // (`in_key`) makes every nested keyDown: inert.
 
 import "base:intrinsics"
-import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
 import "../metalview"
@@ -25,10 +24,9 @@ import vr "vim_route"
 VIM_SEG_MAX :: 128
 
 Key_Ctx :: struct {
-	h:     ^Host,
-	self:  rawptr,
-	sel:   NS.SEL,
-	event: rawptr,
+	h:         ^Host,
+	event:     rawptr,
+	interpret: bool, // the route gave this key to the input method
 }
 
 // Reads the facts the router needs from an NSEvent. `ev.chars` borrows `owned`, an explicit
@@ -69,23 +67,15 @@ vim_shortcut :: proc(user: rawptr, _: vr.Key_Event) {
 	run_command(c.h, req)
 }
 
+// Exactly one interpretation by the input method, after this route returns. The text
+// callbacks it triggers are gated again by the route and the synchronizer.
 vim_gekko :: proc(user: rawptr, _: vr.Key_Event) {
-	c := (^Key_Ctx)(user)
-	// Exactly one interpretation by Gekko. The text callbacks it triggers are gated again
-	// by text_permitted and by the busy flags of the synchronizer.
-	if saved.key_down != nil {
-		saved.key_down(c.self, c.sel, c.event)
-	}
+	(^Key_Ctx)(user).interpret = true
 }
 
 vim_finish_mark :: proc(user: rawptr) -> bool {
 	c := (^Key_Ctx)(user)
 	return finish_mark(c.h)
-}
-
-// Entry for every key of a Vim-enabled editor. Never reentrant.
-vim_key_down :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, event: rawptr) {
-	host_key_down(h, s, self, sel, event)
 }
 
 // Runs the cleanup that a synchronous deactivation requested inside a delivery, after the
@@ -103,7 +93,7 @@ delivery_unwind :: proc(h: ^Host) {
 }
 
 // Host-forced end of a live composition (blur, press): finishes it once through the
-// synchronizer and, for a Vim host outside smoke, discards the input method's own marked text.
+// synchronizer and, outside smoke, discards the input method's own marked text.
 // The discard runs with the synchronizer marked busy so no callback re-enters the idle session.
 vim_end_mark :: proc(h: ^Host) -> bool {
 	if !msync.composing(&h.sync) {
@@ -112,18 +102,16 @@ vim_end_mark :: proc(h: ^Host) -> bool {
 	if !finish_mark(h) {
 		return false
 	}
-	if editor.engine_vim_enabled(&h.eng) && h.mode != .Smoke {
-		ictx := AK.TextInputContext.currentInputContext()
-		if ictx != nil && !h.sync.in_native && !h.sync.in_hook {
-			h.sync.in_native = true
-			defer h.sync.in_native = false
-			intrinsics.objc_send(nil, (^NS.Object)(ictx), "discardMarkedText")
-		}
+	if h.mode != .Smoke && !h.sync.in_native && !h.sync.in_hook {
+		h.sync.in_native = true
+		defer h.sync.in_native = false
+		ime.discard_marked_text(rawptr(h.native.view))
 	}
 	return true
 }
 
-vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, event: rawptr) {
+// The Vim route of one key. Reports whether the input method is to interpret it.
+vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, event: rawptr) -> (interpret: bool) {
 	ev, owned := vim_read_event(event)
 	defer delete(owned)
 	f := vr.Facts {
@@ -151,7 +139,7 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		}
 		metalview.cancel_capture(&h.view) // a stale drag never survives a keyboard action
 	}
-	ctx := Key_Ctx{h, self, sel, event}
+	ctx := Key_Ctx{h = h, event = event}
 	deps := vr.Deps {
 		user        = &ctx,
 		shortcut    = vim_shortcut,
@@ -163,7 +151,7 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		if live {
 			vim_refresh_status(h)
 		}
-		return
+		return ctx.interpret
 	}
 	d := out.dispatch
 	if !out.sync_ok {
@@ -197,6 +185,7 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 	}
 	vim_refresh_status(h)
 	request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision
+	return
 }
 
 // Rebuilds the visible modal segment from a fresh snapshot. Borrowed strings never outlive

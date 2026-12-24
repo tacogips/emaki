@@ -12,9 +12,8 @@ package rich_editor
 // input and reports Native. Selector edits (arrow keys, deletes) are queued while a delivery
 // is open and applied when the outer delivery ends.
 //
-// The AppKit wrappers in window.odin call exactly begin_native / the saved IMP / end_native,
-// and the offscreen tests call the bridge_* procedures, which perform the same bracket around
-// the same ime.Session functions.
+// The route in window.odin and the offscreen tests call the bridge_* procedures, which perform
+// the bracket around the ime.Session functions.
 
 import "base:runtime"
 import "core:strings"
@@ -177,7 +176,7 @@ bridge_sync :: proc(b: ^Bridge) -> Error {
 // ---------------------------------------------------------------------------
 // Delivery bracket
 
-// delivery_gate is the readiness check shared by begin_native and the AppKit wrappers, which run
+// delivery_gate is the readiness check shared by begin_native and the route, which runs
 // it before converting the transient NSString so a refused delivery never pays for (or fails on)
 // the conversion.
 @(private)
@@ -507,60 +506,52 @@ bridge_command :: proc(user: rawptr, sel: rawptr) -> bool {
 	return true
 }
 
+// The panel's key for an editing selector. Word moves, deleteWordForward: and document moves
+// stay unmapped.
 @(private)
 selector_event :: proc(name: string) -> (Event, bool) {
-	key :: proc(k: string, mods: window.Modifiers = {}) -> Event {
-		return Event{kind = .Key, key = k, mods = mods}
+	command, ok := ime.edit_command(name)
+	if !ok {
+		return {}, false
 	}
-	switch name {
-	case "moveLeft:", "moveBackward:":
-		return key("left"), true
-	case "moveRight:", "moveForward:":
-		return key("right"), true
-	case "moveUp:":
-		return key("up"), true
-	case "moveDown:":
-		return key("down"), true
-	case "moveLeftAndModifySelection:":
-		return key("left", {.Shift}), true
-	case "moveRightAndModifySelection:":
-		return key("right", {.Shift}), true
-	case "moveUpAndModifySelection:":
-		return key("up", {.Shift}), true
-	case "moveDownAndModifySelection:":
-		return key("down", {.Shift}), true
-	case "moveToBeginningOfLine:", "moveToLeftEndOfLine:", "moveToBeginningOfParagraph:":
-		return key("home"), true
-	case "moveToEndOfLine:", "moveToRightEndOfLine:", "moveToEndOfParagraph:":
-		return key("end"), true
-	case "moveToBeginningOfLineAndModifySelection:":
-		return key("home", {.Shift}), true
-	case "moveToEndOfLineAndModifySelection:", "moveToRightEndOfLineAndModifySelection:", "moveToEndOfParagraphAndModifySelection:":
-		return key("end", {.Shift}), true
-	case "moveToLeftEndOfLineAndModifySelection:", "moveToBeginningOfParagraphAndModifySelection:":
-		return key("home", {.Shift}), true
-	case "moveBackwardAndModifySelection:":
-		return key("left", {.Shift}), true
-	case "moveForwardAndModifySelection:":
-		return key("right", {.Shift}), true
-	case "deleteBackward:":
-		return key("backspace"), true
-	case "deleteForward:":
-		return key("delete"), true
-	case "deleteToEndOfLine:", "deleteToEndOfParagraph:":
-		return key("k", {.Control}), true
-	case "deleteToBeginningOfLine:", "deleteToBeginningOfParagraph:":
-		return key("u", {.Control}), true
-	case "deleteWordBackward:":
-		return key("w", {.Control}), true
-	case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
-		return key("enter"), true
-	case "insertTab:":
-		return key("tab"), true
-	case "selectAll:":
-		return key("a", {.Command}), true
+	key: string
+	mods: window.Modifiers
+	#partial switch command.op {
+	case .Left:
+		key = "left"
+	case .Right:
+		key = "right"
+	case .Up:
+		key = "up"
+	case .Down:
+		key = "down"
+	case .Line_Start, .Paragraph_Start:
+		key = "home"
+	case .Line_End, .Paragraph_End:
+		key = "end"
+	case .Delete_Backward:
+		key = "backspace"
+	case .Delete_Forward:
+		key = "delete"
+	case .Delete_To_Line_End, .Delete_To_Paragraph_End:
+		key, mods = "k", {.Control}
+	case .Delete_To_Line_Start, .Delete_To_Paragraph_Start:
+		key, mods = "u", {.Control}
+	case .Delete_Word_Backward:
+		key, mods = "w", {.Control}
+	case .Newline:
+		key = "enter"
+	case .Tab:
+		key = "tab"
+	case .Select_All:
+		key, mods = "a", {.Command}
+	case:
+		return {}, false
 	}
-	return {}, false
+	if command.extend {
+		mods += {.Shift}
+	}
+	return Event{kind = .Key, key = key, mods = mods}, true
 }
 
 // Caret rectangle for a local byte span, in screen points. Native hooks lay out
@@ -631,7 +622,7 @@ bridge_hit :: proc(user: rawptr, v: ime.View, pt: ime.Point) -> (offset: int, ok
 }
 
 // ---------------------------------------------------------------------------
-// Transactions (the bodies of the AppKit wrappers)
+// Transactions (the bodies of the native deliveries)
 
 // bridge_mark is setMarkedText:selectedRange:replacementRange:.
 bridge_mark :: proc(b: ^Bridge, payload: string, selected, repl: ime.Range) -> (ime.Error, Result) {

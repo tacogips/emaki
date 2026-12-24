@@ -78,7 +78,7 @@ App :: struct {
 	h_ready:     bool,
 	surface:     native.Surface,
 	s_ready:     bool,
-	client_view: rawptr,
+	client:      native.Client,
 	tp:          text.Painter,
 	tp_ready:    bool,
 	events:      [8]Event,
@@ -138,8 +138,7 @@ h_init :: proc(w: ^window.Window, user: rawptr, nat: window.Native, renderer: ^g
 	if native.surface_attach(&a.surface, renderer, &a.tp) != .None {
 		return false
 	}
-	a.client_view = rawptr(nat.view)
-	if native.client_attach(a.client_view, &a.surface) != .None {
+	if native.client_attach(&a.client, rawptr(nat.view), &a.surface) != .None {
 		return false
 	}
 	block := NS.Block_createLocalWithParam(nil, tick)
@@ -173,9 +172,9 @@ h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: win
 		fmt.eprintfln("document_host smoke: closed early in stage %v", a.stage)
 		a.failed = true
 	}
-	if a.client_view != nil {
-		native.client_detach(a.client_view)
-		a.client_view = nil
+	if !native.client_detach(&a.client) {
+		a.failed = true
+		return
 	}
 	if a.s_ready {
 		if a.surface.draw.sequence != 0 {
@@ -420,11 +419,11 @@ send_input :: proc(a: ^App) -> bool {
 	}
 	// Native callbacks through the installed Darwin view selectors (never
 	// the system clipboard: copy goes only to the recording sink).
-	if a.client_view == nil {
+	if a.client.view == nil {
 		fail("no installed client view")
 		return false
 	}
-	cv := (^NS.Object)(a.client_view)
+	cv := (^NS.Object)(a.client.view)
 	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
 	if !bool(intrinsics.objc_send(bool, cv, "performKeyEquivalent:", cmd_c)) {
 		fail("performKeyEquivalent: did not consume Cmd+C")

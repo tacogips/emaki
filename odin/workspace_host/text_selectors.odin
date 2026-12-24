@@ -8,28 +8,20 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
 import sw "../strip_window"
-import re "../rich_editor"
 import dec "./decision"
 import "./code_ime"
 import ed "../editor"
-import composer "../composer"
-import cn "../composer/native"
 
 QUERY_FIXTURE :: #config(WORKSPACE_QUERY_FIXTURE, false)
 
 // Only the supervised consumer counts calls, on its AppKit thread.
 when QUERY_FIXTURE {
-	query_calls: [8]int // selected, marked, has, substring, rect, index, to/from screen
+	query_calls: [3]int // admitted queries, to screen, from screen
 }
 
 Client_Methods :: struct {
 	superclass: NS.Class,
 	key: proc "c" (rawptr,NS.SEL,rawptr),
-	selected, marked: proc "c" (rawptr,NS.SEL) -> NS._NSRange,
-	has_mark: proc "c" (rawptr,NS.SEL) -> bool,
-	substring: proc "c" (rawptr,NS.SEL,NS._NSRange,^NS._NSRange) -> rawptr,
-	rect: proc "c" (rawptr,NS.SEL,NS._NSRange,^NS._NSRange) -> NS.Rect,
-	index: proc "c" (rawptr,NS.SEL,NS.Point) -> NS.UInteger,
 }
 
 @(private = "file")
@@ -54,19 +46,9 @@ install_text_client :: proc(cls: NS.Class) -> bool {
 			"otherMouseDown:","otherMouseDragged:","otherMouseUp:","magnifyWithEvent:"}) {
 		if !replace(cls,name,"v@:@",auto_cast pointer_selector) {return false}
 	}
+	// Text messages stay on Gekko's methods; each pane's route admits them.
 	if !replace(cls,"keyDown:","v@:@",auto_cast client_key,auto_cast &table.key) ||
 	   !replace(cls,"acceptsFirstResponder","B@:",auto_cast client_accepts) ||
-	   !replace(cls,"insertText:replacementRange:","v@:@{_NSRange=QQ}",auto_cast client_insert) ||
-	   !replace(cls,"setMarkedText:selectedRange:replacementRange:","v@:@{_NSRange=QQ}{_NSRange=QQ}",auto_cast client_mark) ||
-	   !replace(cls,"unmarkText","v@:",auto_cast client_unmark) ||
-	   !replace(cls,"cancelOperation:","v@:@",auto_cast client_cancel) ||
-	   !replace(cls,"doCommandBySelector:","v@::",auto_cast client_command) ||
-	   !replace(cls,"selectedRange","{_NSRange=QQ}@:",auto_cast client_selected,auto_cast &table.selected) ||
-	   !replace(cls,"markedRange","{_NSRange=QQ}@:",auto_cast client_marked,auto_cast &table.marked) ||
-	   !replace(cls,"hasMarkedText","B@:",auto_cast client_has_mark,auto_cast &table.has_mark) ||
-	   !replace(cls,"attributedSubstringForProposedRange:actualRange:","@@:{_NSRange=QQ}^{_NSRange=QQ}",auto_cast client_substring,auto_cast &table.substring) ||
-	   !replace(cls,"firstRectForCharacterRange:actualRange:","{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}",auto_cast client_rect,auto_cast &table.rect) ||
-	   !replace(cls,"characterIndexForPoint:","Q@:{CGPoint=dd}",auto_cast client_index,auto_cast &table.index) ||
 	   !ObjC.class_addMethod(cls,ObjC.sel_registerName("performKeyEquivalent:"),auto_cast client_equivalent,"B@:@") {return false}
 	methods = table
 	return true
@@ -129,193 +111,7 @@ client_exit :: proc(w: ^win.Window) {
 	win.dispatch_end(w)
 }
 
-Text_Edit :: enum {Mark, Insert, Unmark, Cancel, Command}
-
-client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, rel, repl: ime.Range) {
-	w := client_scope(self)
-	if w == nil {return}
-	context = w.ctx
-	defer client_exit(w)
-	app := (^sw.App)(w.user)
-	if !client_authorized(app,self,sel,payload) {return}
-	b := client_owner(w,self)
-	if b == nil || app.host.busy || dec.blocked(&b.ws.st) {return}
-	key := b.ws.dec_keys[b.spec_index]
-	outer := !b.ws.st.panes[b.spec_index].ime_pinned
-	if outer {_ = dec.apply(&b.ws.st,.imeBegin,key,1,0,0)}
-	if !b.ws.st.panes[b.spec_index].ime_pinned {return}
-	defer if outer {record_release(b, dec.apply(&b.ws.st,.imeEnd,key,0,0,0))}
-	if b.kind == .Code {
-		code_client_edit(b,self,sel,payload,op,rel,repl)
-		return
-	}
-	if b.kind == .Stream {
-		stream_client_edit(b,self,sel,payload,op,rel,repl)
-		return
-	}
-	br := &b.bridge
-	err: ime.Error
-	result: re.Result
-	switch op {
-	case .Mark, .Insert:
-		// Conversion calls into the payload and can reenter.
-		br.session.busy += 1
-		bytes, e := ime.ns_to_utf8(payload,b.allocator)
-		br.session.busy -= 1
-		if e != .None {
-			br.session.last = e
-			if e == .Allocation || e == .Native {fail(b.ws,.Component)}
-			return
-		}
-		defer delete(bytes,b.allocator)
-		// Never deliver to a registration that lost the view during conversion.
-		if b.ws.text_client.owner != b || b.ws.ime_pending_detach || !text_current(b.ws,b) ||
-		   ime.bound_session(self) != &br.session {return}
-		if op == .Mark {err,result = re.bridge_mark(br,string(bytes),rel,repl)} else {err,result = re.bridge_insert(br,string(bytes),repl)}
-	case .Unmark: err,result = re.bridge_unmark(br)
-	case .Cancel: err,result = re.bridge_cancel(br)
-	case .Command:
-		cancel := payload == rawptr(intrinsics.objc_find_selector("cancelOperation:"))
-		handled: bool
-		handled,result = re.bridge_do_command(br,payload,cancel)
-		err = br.session.last
-		if !handled && err == .None {
-			next := intrinsics.objc_send(^NS.Object,(^NS.Object)(self),"nextResponder")
-			if next != nil {intrinsics.objc_send(nil,next,"doCommandBySelector:",NS.SEL(payload))}
-		}
-	}
-	br.session.last = err
-	if err == .Allocation || err == .Native || result.err == .Allocation || result.err == .Native || result.err == .Overflow {
-		fail(b.ws,.Component)
-		return
-	}
-	lasso_yield(b)
-	if result.redraw || result.changed || result.selection_changed {sw.host_damage(&app.host)}
-	if result.input_changed || result.changed || result.selection_changed {text_invalidate(self)}
-}
-
-ime_range :: proc "contextless" (r: NS._NSRange) -> ime.Range {return {uint(r.location),uint(r.length)}}
-ns_range :: proc "contextless" (r: ime.Range) -> NS._NSRange {return {NS.UInteger(r.location),NS.UInteger(r.length)}}
-
-client_mark :: proc "c" (self: rawptr, sel: NS.SEL, obj: rawptr, rel,repl: NS._NSRange) {
-	context = runtime.default_context()
-	client_edit(self,sel,obj,.Mark,ime_range(rel),ime_range(repl))
-}
-
-client_insert :: proc "c" (self: rawptr, sel: NS.SEL, obj: rawptr, repl: NS._NSRange) {
-	context = runtime.default_context()
-	client_edit(self,sel,obj,.Insert,ime.MISSING,ime_range(repl))
-}
-
-client_unmark :: proc "c" (self: rawptr, sel: NS.SEL) {
-	context = runtime.default_context()
-	client_edit(self,sel,nil,.Unmark,ime.MISSING,ime.MISSING)
-}
-
-client_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
-	context = runtime.default_context()
-	client_edit(self,sel,sender,.Cancel,ime.MISSING,ime.MISSING)
-}
-
-client_command :: proc "c" (self: rawptr, sel,command: NS.SEL) {
-	context = runtime.default_context()
-	client_edit(self,sel,rawptr(command),.Command,ime.MISSING,ime.MISSING)
-}
-
 missing_range :: proc "contextless" () -> NS._NSRange {return {NS.UInteger(ime.NOT_FOUND),0}}
-
-client_selected :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
-	context = runtime.default_context()
-	w := client_scope(self)
-	if w == nil {return missing_range()}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return missing_range()}
-	when QUERY_FIXTURE {query_calls[0] += 1}
-	if b.kind == .Stream {return ns_range(cn.embedded_selected(&b.stream.adapter))}
-	return methods.selected(self,sel)
-}
-
-client_marked :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
-	context = runtime.default_context()
-	w := client_scope(self)
-	if w == nil {return missing_range()}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return missing_range()}
-	when QUERY_FIXTURE {query_calls[1] += 1}
-	if b.kind == .Stream {return ns_range(cn.embedded_marked(&b.stream.adapter))}
-	return methods.marked(self,sel)
-}
-
-client_has_mark :: proc "c" (self: rawptr, sel: NS.SEL) -> bool {
-	context = runtime.default_context()
-	w := client_scope(self)
-	if w == nil {return false}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return false}
-	when QUERY_FIXTURE {query_calls[2] += 1}
-	if b.kind == .Stream {return composer.controller_marked(&b.stream.controller)}
-	return methods.has_mark(self,sel)
-}
-
-client_substring :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> rawptr {
-	context = runtime.default_context()
-	if actual != nil {actual^ = missing_range()}
-	w := client_scope(self)
-	if w == nil {return nil}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return nil}
-	when QUERY_FIXTURE {query_calls[3] += 1}
-	if b.kind == .Stream {
-		value, ok := cn.embedded_substring(&b.stream.adapter,ime_range(r))
-		if !ok {return nil}
-		result := stream_attributed(value)
-		if result != nil && actual != nil {actual^ = r}
-		return result
-	}
-	return methods.substring(self,sel,r,actual)
-}
-
-client_rect :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> NS.Rect {
-	context = runtime.default_context()
-	if actual != nil {actual^ = missing_range()}
-	w := client_scope(self)
-	if w == nil {return {}}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return {}}
-	when QUERY_FIXTURE {query_calls[4] += 1}
-	if b.kind == .Stream {
-		screen, at := stream_first_rect(b,ime_range(r))
-		if actual != nil {actual^ = ns_range(at)}
-		return {{NS.Float(screen.x),NS.Float(screen.y)},{NS.Float(screen.w),NS.Float(screen.h)}}
-	}
-	return methods.rect(self,sel,r,actual)
-}
-
-client_index :: proc "c" (self: rawptr, sel: NS.SEL, p: NS.Point) -> NS.UInteger {
-	context = runtime.default_context()
-	w := client_scope(self)
-	if w == nil {return NS.UInteger(ime.NOT_FOUND)}
-	context = w.ctx
-	defer win.dispatch_end(w)
-	b := client_owner(w,self)
-	if b == nil {return NS.UInteger(ime.NOT_FOUND)}
-	when QUERY_FIXTURE {query_calls[5] += 1}
-	if b.kind == .Stream {
-		at, ok := stream_character_index(b,{f64(p.x),f64(p.y)})
-		return NS.UInteger(at if ok else ime.NOT_FOUND)
-	}
-	return methods.index(self,sel,p)
-}
 
 client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	ws := (^Workspace)(app.cfg.user)

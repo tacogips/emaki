@@ -2,8 +2,8 @@
 package main
 
 // Editing commands. Everything funnels through run_command: selectors forwarded by the
-// text system (queued by the session hook and run after the native transaction ends),
-// Command shortcuts from performKeyEquivalent:, and the responder actions.
+// text system (run by the text route outside any native transaction), Command shortcuts
+// from performKeyEquivalent:, and the responder actions.
 //
 // Rules:
 //   * A mark is finished (kept as typed) before any command other than Save runs; Save is
@@ -12,12 +12,11 @@ package main
 //     (after_restore for undo and redo, which also clears composition metadata).
 //   * Smoke mode never touches the disk or the pasteboard.
 
-import "core:strings"
 import "../document"
 import "../editor"
-import hop "../hop"
 import "../metalview"
 import msync "sync"
+import ime "../../vendor/gekko/ime"
 
 Command :: enum u8 {
 	None,
@@ -47,63 +46,58 @@ Cmd_Req :: struct {
 	extend: bool,
 }
 
-// Pure selector-name mapping (NSResponder standard selectors).
+// NSResponder selector names to commands. Gekko owns the name table; the choice of which
+// operations this editor runs is here: word movement and deletion, line deletion and
+// backtab stay unmapped.
 command_of_selector :: proc(name: string) -> (req: Cmd_Req) {
-	switch name {
-	case "moveLeft:", "moveBackward:":
-		req = {.Move_Left, false}
-	case "moveRight:", "moveForward:":
-		req = {.Move_Right, false}
-	case "moveUp:":
-		req = {.Move_Up, false}
-	case "moveDown:":
-		req = {.Move_Down, false}
-	case "moveLeftAndModifySelection:", "moveBackwardAndModifySelection:":
-		req = {.Move_Left, true}
-	case "moveRightAndModifySelection:", "moveForwardAndModifySelection:":
-		req = {.Move_Right, true}
-	case "moveUpAndModifySelection:":
-		req = {.Move_Up, true}
-	case "moveDownAndModifySelection:":
-		req = {.Move_Down, true}
-	case "moveToBeginningOfLine:", "moveToLeftEndOfLine:", "moveToBeginningOfParagraph:":
-		req = {.Line_Start, false}
-	case "moveToEndOfLine:", "moveToRightEndOfLine:", "moveToEndOfParagraph:":
-		req = {.Line_End, false}
-	case "moveToBeginningOfLineAndModifySelection:", "moveToLeftEndOfLineAndModifySelection:":
-		req = {.Line_Start, true}
-	case "moveToEndOfLineAndModifySelection:", "moveToRightEndOfLineAndModifySelection:":
-		req = {.Line_End, true}
-	case "moveToBeginningOfDocument:":
-		req = {.Doc_Start, false}
-	case "moveToEndOfDocument:":
-		req = {.Doc_End, false}
-	case "moveToBeginningOfDocumentAndModifySelection:":
-		req = {.Doc_Start, true}
-	case "moveToEndOfDocumentAndModifySelection:":
-		req = {.Doc_End, true}
-	case "insertTab:":
-		req = {.Insert_Tab, false}
-	case "selectAll:":
-		req = {.Select_All, false}
-	case "deleteBackward:":
-		req = {.Delete_Backward, false}
-	case "deleteForward:":
-		req = {.Delete_Forward, false}
-	case "insertNewline:", "insertNewlineIgnoringFieldEditor:", "insertLineBreak:":
-		req = {.Newline, false}
-	case "undo:":
-		req = {.Undo, false}
-	case "redo:":
-		req = {.Redo, false}
-	case "copy:":
-		req = {.Copy, false}
-	case "cut:":
-		req = {.Cut, false}
-	case "paste:":
-		req = {.Paste, false}
-	case "save:", "saveDocument:":
-		req = {.Save, false}
+	if name == "save:" || name == "saveDocument:" {
+		return {.Save, false}
+	}
+	command, ok := ime.edit_command(name)
+	if !ok {
+		return
+	}
+	cmd := Command.None
+	#partial switch command.op {
+	case .Left:
+		cmd = .Move_Left
+	case .Right:
+		cmd = .Move_Right
+	case .Up:
+		cmd = .Move_Up
+	case .Down:
+		cmd = .Move_Down
+	case .Line_Start, .Paragraph_Start:
+		cmd = .Line_Start
+	case .Line_End, .Paragraph_End:
+		cmd = .Line_End
+	case .Document_Start:
+		cmd = .Doc_Start
+	case .Document_End:
+		cmd = .Doc_End
+	case .Tab:
+		cmd = .Insert_Tab
+	case .Select_All:
+		cmd = .Select_All
+	case .Delete_Backward:
+		cmd = .Delete_Backward
+	case .Delete_Forward:
+		cmd = .Delete_Forward
+	case .Newline:
+		cmd = .Newline
+	case .Undo:
+		cmd = .Undo
+	case .Redo:
+		cmd = .Redo
+	case .Copy:
+		cmd = .Copy
+	case .Cut:
+		cmd = .Cut
+	case .Paste:
+		cmd = .Paste
+	}
+	if cmd != .None {
+		req = {cmd, command.extend}
 	}
 	return
 }
@@ -111,20 +105,26 @@ command_of_selector :: proc(name: string) -> (req: Cmd_Req) {
 // Command-key equivalents for performKeyEquivalent: (character from the event ignoring
 // modifiers; `shift` is the Shift modifier, nothing else may be held).
 command_of_shortcut :: proc(chars: string, shift: bool) -> (cmd: Command) {
-	s := strings.to_lower(chars, context.temp_allocator)
-	switch s {
-	case "c":
-		return .None if shift else .Copy
-	case "x":
-		return .None if shift else .Cut
-	case "v":
-		return .None if shift else .Paste
-	case "a":
-		return .None if shift else .Select_All
-	case "s":
-		return .None if shift else .Save
-	case "z":
-		return .Redo if shift else .Undo
+	if (chars == "s" || chars == "S") && !shift {
+		return .Save
+	}
+	command, ok := ime.edit_shortcut(chars, shift, false, false)
+	if !ok {
+		return .None
+	}
+	#partial switch command.op {
+	case .Copy:
+		return .Copy
+	case .Cut:
+		return .Cut
+	case .Paste:
+		return .Paste
+	case .Select_All:
+		return .Select_All
+	case .Undo:
+		return .Undo
+	case .Redo:
+		return .Redo
 	}
 	return .None
 }
@@ -319,42 +319,6 @@ command_permitted :: proc(h: ^Host, cmd: Command, from_selector: bool) -> bool {
 		}
 	}
 	return true
-}
-
-// Session `command` hook (called inside a native transaction). The request is only
-// recorded; the wrapper runs it after the transaction has ended.
-host_command_hook :: proc(user: rawptr, sel: rawptr) -> bool {
-	s := (^msync.Sync)(user)
-	h := (^Host)(s.owner)
-	if h == nil {
-		return false
-	}
-	req := command_of_selector(selector_text(sel))
-	if req.cmd == .None || h.has_pending {
-		return false
-	}
-	if hop_ready(h) && (h.hop_in || hop.controller_active(&h.hop)) {
-		return false // never queue a selector while Hop owns input
-	}
-	h.pending = req
-	h.has_pending = true
-	return true
-}
-
-// Runs a queued selector command. Called by the native wrappers after end_native.
-flush_pending :: proc(h: ^Host) {
-	if !h.has_pending {
-		return
-	}
-	req := h.pending
-	h.pending = {}
-	h.has_pending = false
-	if hop_ready(h) && (h.hop_in || hop.controller_active(&h.hop)) {
-		hop_cancel(h) // a stale queued edit must not escape through the flush
-		h.hop_stats.blocked += 1
-		return
-	}
-	run_command(h, req, true)
 }
 
 // ---- clipboard and file commands -------------------------------------------------------

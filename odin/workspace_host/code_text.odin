@@ -5,9 +5,7 @@ package emaki_workspace_host
 // ./code_ime. This file supplies the view binding, admission observations,
 // NSString conversion and geometry. See code-ime.md.
 
-import "base:intrinsics"
 import "core:unicode/utf8"
-import NS "core:sys/darwin/Foundation"
 import gtext "../../vendor/gekko/text"
 import ime "../../vendor/gekko/ime"
 import "../document"
@@ -90,7 +88,7 @@ code_attach :: proc(b: ^Pane_Box) {
 	}
 	_, err := code_ime.sync(&b.ime)
 	if err == .Too_Large {return}
-	if err != .None || ime.attach(view,&b.ime.session) != .None {
+	if err != .None || !pane_route_session(b) || ime.attach(view,&b.ime.session) != .None {
 		fail(ws,.Component)
 		return
 	}
@@ -151,46 +149,36 @@ code_admitted :: proc(b: ^Pane_Box, view: rawptr, scope: code_ime.Scope) -> bool
 }
 
 // The caller holds the pane pin and the Gekko dispatch scope.
-code_client_edit :: proc(b: ^Pane_Box, self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, rel, repl: ime.Range) {
+code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code_ime.Scope) {
 	ws := b.ws
 	session := &b.ime.session
-	scope := code_ime.capture(&b.ime)
 	before := b.ime.projection
 	refusal: code_ime.Refusal
-	switch op {
+	switch m.kind {
 	case .Mark, .Insert:
-		// Conversion calls into the payload. Busy rejects nested edits there.
-		session.busy += 1
-		bytes, err := ime.ns_to_utf8(payload,b.allocator)
-		session.busy -= 1
-		if err != .None {
-			session.last = err
-			if err == .Allocation || err == .Native {fail(ws,.Component)}
-			return
-		}
-		defer delete(bytes,b.allocator)
 		if !code_admitted(b,self,scope) {return}
-		if op == .Mark {
-			refusal = code_ime.mark(&b.ime,scope,string(bytes),rel,repl)
+		if m.kind == .Mark {
+			refusal = code_ime.mark(&b.ime,scope,m.text,m.selected,m.replacement)
 		} else {
-			refusal = code_ime.insert(&b.ime,scope,string(bytes),repl)
+			refusal = code_ime.insert(&b.ime,scope,m.text,m.replacement)
 		}
 	case .Unmark:
 		refusal = code_ime.unmark(&b.ime,scope)
-	case .Cancel:
-		refusal = code_ime.cancel(&b.ime,scope)
-	case .Command:
-		cancel := payload == rawptr(intrinsics.objc_find_selector("cancelOperation:"))
+	case .Cancel, .Command:
+		cancel := m.kind == .Cancel
+		if cancel && ime.has_marked_text(session) {
+			refusal = code_ime.cancel(&b.ime,scope)
+			break
+		}
 		revision := ed.engine_revision(&b.eng)
-		handled := ime.command(session,payload,cancel)
+		handled := ime.command(session,m.selector,cancel)
 		if ed.engine_revision(&b.eng) != revision {
 			sw.host_damage(&ws.app.host)
 			text_invalidate(self)
 		}
-		if !handled && session.last != .Busy {
-			next := intrinsics.objc_send(^NS.Object,(^NS.Object)(self),"nextResponder")
-			if next != nil {intrinsics.objc_send(nil,next,"doCommandBySelector:",NS.SEL(payload))}
-		}
+		if !handled && session.last != .Busy {forward_command(self,m.selector)}
+	case .Query:
+		return
 	}
 	if refusal == .Allocation || refusal == .Native || refusal == .Overflow {
 		fail(ws,.Component)

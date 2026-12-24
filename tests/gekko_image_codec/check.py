@@ -81,6 +81,8 @@ def boundary(root):
 
 def copy_trees(target):
     for tree in TREES:
+        if tree == KEYS and not (REPO / tree).is_dir():
+            continue  # the retired package may be removed; the controls still create it
         shutil.copytree(REPO / tree, target / tree, ignore=shutil.ignore_patterns("__pycache__"))
     return target
 

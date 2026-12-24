@@ -46,7 +46,7 @@ h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer:
 	}
 	h.up += {.Proj}
 	h.view.to_screen, h.view.from_screen, h.view.screen_user = screen_to, screen_from, h
-	if ime.attach(rawptr(native.view), tv.view_ime_session(&h.view)) != .None {
+	if !host_attach_text(h, rawptr(native.view)) {
 		host_fail(h, "could not attach the text client")
 		return false
 	}
@@ -196,6 +196,9 @@ host_stop_timer :: proc(h: ^Host) {
 
 // Detach the text client once no callback is active, then destroy the projection.
 host_detach_text :: proc(h: ^Host) -> bool {
+	if .Proj in h.up && h.view.proj.composing {
+		h.discard_pending = true
+	}
 	if h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
 		h.detach_pending = true
 		return false
@@ -205,7 +208,11 @@ host_detach_text :: proc(h: ^Host) -> bool {
 			h.detach_pending = true
 			return false
 		}
+		if h.discard_pending {
+			ime.discard_marked_text(rawptr(h.native.view)) // unbound: late text reaches nothing
+		}
 	}
+	h.discard_pending = false
 	h.up -= {.Attached}
 	if .Proj in h.up {
 		if !tv.view_proj_destroy(&h.view) {
@@ -231,6 +238,7 @@ host_close :: proc(h: ^Host) {
 	host_forward_stop(h, stop)
 	host_stop_timer(h)
 	if .Proj in h.up {
+		h.discard_pending = h.view.proj.composing // view_proj_cancel clears `composing`
 		tv.view_proj_cancel(&h.view)
 	}
 	detached := host_detach_text(h)
@@ -271,27 +279,11 @@ host_release_view :: proc(h: ^Host) -> bool {
 // Screen conversion for IME rectangles (logical top-left view points <-> AppKit screen)
 
 screen_to :: proc(user: rawptr, x, y, w, h: f64) -> (rx, ry, rw, rh: f64, ok: bool) {
-	host := (^Host)(user)
-	view, win := (^NS.Object)(host.native.view), (^NS.Object)(host.native.window)
-	if view == nil || win == nil {
-		return 0, 0, 0, 0, false
-	}
-	bounds := intrinsics.objc_send(NS.Rect, view, "bounds")
-	r := NS.Rect{{NS.Float(x), NS.Float(f64(bounds.size.height) - y - h)}, {NS.Float(w), NS.Float(h)}}
-	wr := intrinsics.objc_send(NS.Rect, view, "convertRect:toView:", r, rawptr(nil))
-	sr := intrinsics.objc_send(NS.Rect, win, "convertRectToScreen:", wr)
-	return f64(sr.origin.x), f64(sr.origin.y), f64(sr.size.width), f64(sr.size.height), true
+	r := ime.view_to_screen(rawptr((^Host)(user).native.view), {x, y, w, h}) or_return
+	return r.x, r.y, r.w, r.h, true
 }
 
 screen_from :: proc(user: rawptr, x, y, w, h: f64) -> (rx, ry, rw, rh: f64, ok: bool) {
-	host := (^Host)(user)
-	view, win := (^NS.Object)(host.native.view), (^NS.Object)(host.native.window)
-	if view == nil || win == nil {
-		return 0, 0, 0, 0, false
-	}
-	sr := NS.Rect{{NS.Float(x), NS.Float(y)}, {0, 0}}
-	wr := intrinsics.objc_send(NS.Rect, win, "convertRectFromScreen:", sr)
-	p := intrinsics.objc_send(NS.Point, view, "convertPoint:fromView:", wr.origin, rawptr(nil))
-	bounds := intrinsics.objc_send(NS.Rect, view, "bounds")
-	return f64(p.x), f64(bounds.size.height) - f64(p.y), 0, 0, true
+	p := ime.screen_to_view(rawptr((^Host)(user).native.view), {x, y}) or_return
+	return p.x, p.y, 0, 0, true
 }

@@ -162,7 +162,7 @@ queries_miss :: proc() -> bool {
 	rect := first_rect(nsrange(0, 1), &actual)
 	ok := !has_mark() && selected() == missing() && marked() == missing() && actual == missing() &&
 	      (rect == NS.Rect{}) && index_at(0, 0) == NS.UInteger(ime.NOT_FOUND)
-	when host.QUERY_FIXTURE {ok = ok && host.query_calls == ([8]int{})}
+	when host.QUERY_FIXTURE {ok = ok && host.query_calls == ([3]int{})}
 	return ok
 }
 
@@ -647,8 +647,43 @@ converting_object :: proc() -> ^NS.Object {
 	return obj
 }
 
+// An input context that answers a discard with a late insertion, while armed.
+Discard_Probe :: struct {
+	armed: bool,
+	calls: int,
+	object: ^NS.Object,
+	next: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr,
+}
+discard_probe: Discard_Probe
+
+probe_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
+	if discard_probe.armed {return rawptr(discard_probe.object)}
+	return discard_probe.next(self, sel)
+}
+
+probe_discard :: proc "c" (self: rawptr, _: NS.SEL) {
+	context = probe.app.win.ctx
+	discard_probe.calls += 1
+	// The old session is gone and the next one is not attached yet.
+	expect(ime.bound_session(view()) == nil)
+	insert("late")
+}
+
+probe_invalidate :: proc "c" (self: rawptr, _: NS.SEL) {}
+
+install_input_context :: proc(cls: NS.Class) -> bool {
+	sel := ObjC.sel_registerName("inputContext")
+	discard_probe.next = auto_cast ObjC.class_getMethodImplementation(ObjC.class_getSuperclass(cls), sel)
+	fake := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiDiscardContext", 0)
+	ok := bool(ObjC.class_addMethod(fake, ObjC.sel_registerName("discardMarkedText"), auto_cast probe_discard, "v@:")) &&
+	      bool(ObjC.class_addMethod(fake, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast probe_invalidate, "v@:"))
+	ObjC.objc_registerClassPair(fake)
+	discard_probe.object = (^NS.Object)(ObjC.class_createInstance(fake, 0))
+	return ok && bool(ObjC.class_addMethod(cls, sel, auto_cast probe_input_context, "@@:"))
+}
+
 install :: proc(cls: NS.Class) -> bool {
-	return host.install_text_client(cls) && bool(ObjC.class_addMethod(cls,
+	return host.install_text_client(cls) && install_input_context(cls) && bool(ObjC.class_addMethod(cls,
 		ObjC.sel_registerName("interpretKeyEvents:"), auto_cast interpret, "v@:@"))
 }
 
@@ -796,6 +831,29 @@ advance :: proc() -> bool {
 	case 13:
 		focus_pane(CODE)
 	case 14:
+		scenario("late_text_after_pane_change")
+		reset()
+		mark("かな")
+		expect(composing())
+		discard_probe.armed, discard_probe.calls = true, 0
+		focus_pane(RICH)
+	case 15:
+		discard_probe.armed = false
+		expect(discard_probe.calls == 1)
+		expect(!composing() && text() == SEED && !strings.contains(rich_text(), "late") && !strings.contains(rich_text(), "かな"))
+		focus_pane(CODE)
+	case 16:
+		scenario("conversion_failure")
+		reset()
+		before := snapshot()
+		lone := [1]u16{0xd800}
+		bad := NS.String.alloc()->initWithCharacters(&lone[0], 1)
+		insert_object((^NS.Object)(bad), missing())
+		(^NS.Object)(bad)->release()
+		expect(unchanged(before) && box(CODE).ime.session.last == .Invalid_UTF8 && !probe.ws.st.panes[CODE].ime_pinned)
+		insert("n")
+		expect(text() == "A\U0001F600nZ")
+	case 17:
 		scenario("close_during_interpretation")
 		reset()
 		probe.reaction = .Close
