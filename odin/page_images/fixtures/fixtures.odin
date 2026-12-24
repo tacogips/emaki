@@ -442,3 +442,21 @@ webp_solid :: proc(w, h: int, r, g, b: u8, allocator := context.allocator) -> []
 	delete(lb.out)
 	return finish(&d, allocator)
 }
+
+// A PNG with valid checksums that declares w x h gray pixels but holds one empty row: enough
+// to test size limits without the pixels.
+png_header :: proc(w, h: u32, allocator := context.allocator) -> []u8 {
+	ihdr: [dynamic]u8
+	defer delete(ihdr)
+	put_be32(&ihdr, w)
+	put_be32(&ihdr, h)
+	append(&ihdr, 8, 0, 0, 0, 0)
+	d: [dynamic]u8
+	append(&d, 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n')
+	png_chunk(&d, "IHDR", ihdr[:])
+	z := zlib_stored({0})
+	defer delete(z)
+	png_chunk(&d, "IDAT", z)
+	png_chunk(&d, "IEND", nil)
+	return finish(&d, allocator)
+}

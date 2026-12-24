@@ -8,8 +8,47 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:testing"
+import codec "../../vendor/gekko/image_codec"
 import "../page"
 import fx "fixtures"
+
+// What Gekko's instrumentation saw on this thread since native_reset. Packages that import
+// page_images also compile these files under `odin test`, without the hooks, so everything
+// here must compile either way. test_codec_hooks_are_enabled fails a run without them.
+Native_Obs :: struct {
+	live, acquired: int, // native objects
+	fired:          bool, // the armed failure happened
+	reached:        [codec.Site]int,
+	edge:           u32, // last requested edge
+	frame:          [2]u32, // last decoded frame
+}
+
+when codec.IMAGE_CODEC_TEST_HOOKS {
+	native_reset :: proc() {codec.hooks_reset()}
+	native_arm :: proc(site: codec.Site) {codec.hooks_arm(site)}
+	native_prefill :: proc(value: u8) {codec.hooks_prefill(value)}
+	native_barrier :: proc(callback: proc(stage: codec.Stage)) {codec.hooks_barrier(callback)}
+	native_obs :: proc() -> Native_Obs {
+		s := codec.hooks_state()
+		return {s.live, s.acquired, s.fired, s.reached, s.last_edge, s.last_frame}
+	}
+} else {
+	native_reset :: proc() {}
+	native_arm :: proc(site: codec.Site) {}
+	native_prefill :: proc(value: u8) {}
+	native_barrier :: proc(callback: proc(stage: codec.Stage)) {}
+	native_obs :: proc() -> Native_Obs {return {}}
+}
+
+@(test)
+test_codec_hooks_are_enabled :: proc(t: ^testing.T) {
+	testing.expect(t, codec.IMAGE_CODEC_TEST_HOOKS, "run with -define:IMAGE_CODEC_TEST_HOOKS=true")
+}
+
+// Number of Gekko native objects still live on this thread.
+native_balance :: proc() -> int {
+	return native_obs().live
+}
 
 // Fail_Alloc fails the fail_at-th (1-based) allocating call after arm(). calls counts every
 // allocation or resize, so a first pass with fail_at = 0 measures a successful run.

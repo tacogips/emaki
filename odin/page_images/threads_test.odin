@@ -16,15 +16,23 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import codec "../../vendor/gekko/image_codec"
 import "../page"
 import fx "fixtures"
 
 // ---------------------------------------------------------------------------
 // Cross-thread handshake
 
+// A checkpoint of this package or one of Gekko's, polled through the same token.
+@(private = "file")
+Checkpoint :: union {
+	Render_Stage,
+	codec.Stage,
+}
+
 @(private = "file")
 Handshake :: struct {
-	stage:         Render_Stage,
+	stage:         Checkpoint,
 	row:           int,
 	reached:       int, // atomic: the rendering thread is parked at the barrier
 	released:      int, // atomic: the canceller has cancelled
@@ -63,14 +71,23 @@ park_here :: proc(h: ^Handshake) {
 @(private = "file")
 barrier_hook :: proc(stage: Render_Stage, row: int) {
 	h := current_handshake
-	if h != nil && stage == h.stage && (stage != .Row || row == h.row) {
+	if h != nil && h.stage == Checkpoint(stage) && (stage != .Row || row == h.row) {
 		park_here(h)
 	}
 }
 
 @(private = "file")
+codec_barrier_hook :: proc(stage: codec.Stage) {
+	h := current_handshake
+	if h != nil && h.stage == Checkpoint(stage) {
+		park_here(h)
+	}
+}
+
+// Runs before each read of the token: parks at the first poll after the injected failure.
+@(private = "file")
 fault_hook :: proc() {
-	if h := current_handshake; h != nil {
+	if h := current_handshake; h != nil && native_obs().fired {
 		park_here(h)
 	}
 }
@@ -117,13 +134,24 @@ test_cancellation_at_every_barrier :: proc(t: ^testing.T) {
 	deck, _ := deck_open([]string{scratch_write(&s, "p.png", png)}, a)
 	defer deck_destroy(&deck)
 	src := deck_source(deck)
+	defer native_reset()
 	defer render_barrier = nil
 	defer current_handshake = nil
 	base := len(tr.allocation_map)
-	stages := [?]Render_Stage{.Entry, .After_Source, .After_Decode, .Before_Alloc, .After_Draw, .Row, .Before_Transfer}
+	// Gekko's After_Decode is directly before the allocation.
+	stages := [?]Checkpoint {
+		Render_Stage.Entry,
+		codec.Stage.Entry,
+		codec.Stage.After_Source,
+		codec.Stage.After_Decode,
+		codec.Stage.After_Draw,
+		codec.Stage.Publish,
+		Render_Stage.Row,
+		Render_Stage.Before_Transfer,
+	}
 	for stage in stages {
 		for row in ([]int{0, 3, 7}) {
-			if stage != .Row && row != 0 {
+			if stage != Checkpoint(Render_Stage.Row) && row != 0 {
 				continue
 			}
 			tok, _ := page.cancel_token_create(a)
@@ -134,6 +162,8 @@ test_cancellation_at_every_barrier :: proc(t: ^testing.T) {
 			}
 			current_handshake = &h
 			render_barrier = barrier_hook
+			native_reset()
+			native_barrier(codec_barrier_hook)
 			canceller := start_canceller(&h, tok)
 			bm, rerr, res := page.page_source_render(src, 0, 8, 8, &worker, a)
 			render_barrier = nil
@@ -167,23 +197,26 @@ test_cancellation_beats_native_failure :: proc(t: ^testing.T) {
 	deck, _ := deck_open([]string{scratch_write(&s, "p.png", png)}, a)
 	defer deck_destroy(&deck)
 	src := deck_source(deck)
-	defer native_inject_at = 0
-	defer native_fault_hook = nil
+	defer native_reset()
+	defer poll_hook = nil
 	defer current_handshake = nil
-	native_calls = 0
-	native_inject_at = 0
+	native_reset()
 	bm0, e0, r0 := page.page_source_render(src, 0, 3, 3, nil, a)
 	testing.expect(t, e0.kind == .None && r0 == .None)
 	page.bitmap_destroy(&bm0)
-	n := native_calls
-	testing.expect(t, n >= 6)
+	clean := native_obs()
+	sites := 0
 	base := len(tr.allocation_map)
-	for k in 1 ..= n {
+	for site in codec.Site {
+		if clean.reached[site] == 0 {
+			continue
+		}
+		sites += 1
 		// control: the same failure without a cancellation is a Backend error
-		native_calls = 0
-		native_inject_at = k
+		native_reset()
+		native_arm(site)
 		_, plain, pres := page.page_source_render(src, 0, 3, 3, nil, a)
-		testing.expectf(t, plain.kind == .Backend && pres == .None, "site %d control: kind=%v res=%v", k, plain.kind, pres)
+		testing.expectf(t, plain.kind == .Backend && pres == .None, "%v control: kind=%v res=%v", site, plain.kind, pres)
 		page.render_error_destroy(&plain)
 
 		// the cancel arrives, from another thread, at the moment the failure is reported
@@ -191,23 +224,23 @@ test_cancellation_beats_native_failure :: proc(t: ^testing.T) {
 		worker := page.cancel_token_retain(tok)
 		h := Handshake{}
 		current_handshake = &h
-		native_fault_hook = fault_hook
+		poll_hook = fault_hook
 		canceller := start_canceller(&h, tok)
-		native_calls = 0
-		native_inject_at = k
+		native_reset()
+		native_arm(site)
 		bm, rerr, res := page.page_source_render(src, 0, 3, 3, &worker, a)
-		native_inject_at = 0
-		native_fault_hook = nil
+		poll_hook = nil
 		current_handshake = nil
 		thread.join(canceller)
 		thread.destroy(canceller)
-		testing.expectf(t, !h.timed_out && h.reached == 1, "site %d: the failure was never reached", k)
-		testing.expectf(t, rerr.kind == .Cancelled && res == .None && bm.pixels == nil && len(rerr.message) == 0, "site %d: kind=%v res=%v (cancellation must beat the native failure)", k, rerr.kind, res)
+		testing.expectf(t, !h.timed_out && h.reached == 1, "%v: the failure was never reached", site)
+		testing.expectf(t, rerr.kind == .Cancelled && res == .None && bm.pixels == nil && len(rerr.message) == 0, "%v: kind=%v res=%v (cancellation must beat the native failure)", site, rerr.kind, res)
 		page.cancel_token_release(&worker)
 		page.cancel_token_release(&tok)
-		testing.expectf(t, native_balance() == 0, "site %d leaked %d native objects", k, native_balance())
-		testing.expectf(t, len(tr.allocation_map) == base, "site %d leaked memory", k)
+		testing.expectf(t, native_balance() == 0, "%v leaked %d native objects", site, native_balance())
+		testing.expectf(t, len(tr.allocation_map) == base, "%v leaked memory", site)
 	}
+	testing.expect_value(t, sites, 9)
 }
 
 // ---------------------------------------------------------------------------
