@@ -87,6 +87,13 @@ controller_mode :: proc(c: ^Controller) -> Mode {
  return c.mode
 }
 
+// The live Code draft engine, or nil when the controller is not ready, is Rich,
+// is unfocused or has a mark. The pointer expires at the next submit.
+controller_code_engine :: proc(c: ^Controller) -> ^editor.Engine {
+ if c == nil || !c.ready || c.mode != .Code || !c.focused || c.marked { return nil }
+ return &c.engines[c.engine_index]
+}
+
 controller_focused :: proc(c: ^Controller) -> bool {
  return c.ready && c.focused
 }

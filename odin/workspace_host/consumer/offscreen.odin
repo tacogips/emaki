@@ -192,7 +192,7 @@ verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: w
 	edited.px = px
 	if !frame_guards(edited) {return false}
 	switch b.kind {
-	case .Reader, .Catalog, .Scans: return false
+	case .Reader, .Catalog, .Scans, .Stream: return false
 	case .Code:
 		return changed_region(before,px,3,48,before.span-6,50,8)
 	case .Document:

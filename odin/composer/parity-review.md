@@ -42,3 +42,15 @@ These tests run without a window and cover both kinds in `native/adapter_outcome
 The journey runs in a non-activating window and fails if the application becomes active or the window becomes key. Its new steps assert state from the controller and adapter. The pixel oracle in `tests/native_parity/run.py` is not changed.
 
 Open gaps. The journey steps and the windowless adapter tests passed in the earlier `mise run verify:composer` runs (21 adapter tests and the journey in `-o:none` and `-o:speed`, exit 0) and independent review approved them. This tree did not rerun them. Focus handle forwarding is replaced by the native first responder grant in `set_focus`. The host supplies the history and editor heights through the committed scene, so the equal half and half split of the original is not reproduced. That platform replacement has no pixel comparison against GPUI layout, and window level layout, focus handle routing and the equal split remain unverified. The row stays open.
+
+## Embedded panes in the workspace
+
+`native/embedded.odin` drives the same controller and adapter inside a host
+window, without a window or GPU object of its own, and the workspace Stream pane
+mounts it in Code mode ([design](../../docs/migration/emaki-stream-pane.md)).
+This restores the equal half and half split for the embedded path, and the
+input rows there use one measured height for painting, carets and hit tests.
+The windowed composer keeps its scene layout and its row height mismatch.
+`mise run verify:stream-pane` runs the five embedded tests, the workspace tests,
+the never-shown selector fixture and six mutation controls. Rich mode, wrapping,
+horizontal scrolling, history selection and a visible window run remain open.

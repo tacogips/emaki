@@ -22,7 +22,7 @@ import dec "./decision"
 
 import page "../page"
 
-MAX_PANES :: 8
+MAX_PANES :: 9
 SLOTS :: 2
 
 Error :: enum u8 {
@@ -48,6 +48,7 @@ Kind :: enum u8 {
 	Reader,
 	Catalog,
 	Scans, // reader-only view of Config.scans, independent of the PDF Reader
+	Stream, // composer history and input, fed by the host callbacks
 }
 
 Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
@@ -63,6 +64,7 @@ Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
 	case .Reader: return .Pdf_Reader
 	case .Catalog: return .Pdf_Catalog
 	case .Scans: return .Page_Images
+	case .Stream: return .Custom
 	case .Diagram:
 		return .Diagram_Canvas
 	}
@@ -95,6 +97,14 @@ Observer :: struct {
 	// reports. The Rust RichEditorEvent::Submitted carried no payload. A repeated
 	// key submits again. Do not reenter the host or mutate the workspace.
 	rich_submitted: proc(user: rawptr, index: int, key: u64),
+	// One committed Stream submission. text is borrowed until the callback
+	// returns. Only stream_start, stream_append and stream_finish may be called
+	// from here.
+	stream_submitted: proc(user: rawptr, index: int, key: u64, id: u64, text: string),
+	// Timed work after a submission or stream_start. Runs on the UI thread at
+	// the service cadence until it returns false. now is in milliseconds. The
+	// same three calls are allowed.
+	stream_service: proc(user: rawptr, key: u64, now: u64) -> bool,
 }
 
 Config :: struct {
@@ -265,12 +275,12 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 	if len(specs) == 0 || len(specs) > MAX_PANES {
 		return .Invalid
 	}
-	seen: bit_set[Kind; u8]
+	seen: bit_set[Kind; u16]
 	for s in specs {
 		if len(s.title) == 0 || !utf8_valid(s.title) {
 			return .Invalid
 		}
-		if int(s.kind) > int(Kind.Scans) {
+		if int(s.kind) > int(Kind.Stream) {
 			return .Invalid
 		}
 		if s.kind == .Scans && (cfg.scans.table == nil || page.page_source_page_count(cfg.scans) == 0) {
@@ -345,7 +355,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 	}
 	sel: u64 = 1 if len(specs) > 0 else 0
 	ws.st = dec.init(ws.dec_storage[:len(specs)], ws.dec_keys[:len(specs)], sel)
-	for &p, i in ws.st.panes {p.bridge_gone = specs[i].kind != .Rich && specs[i].kind != .Code}
+	for &p, i in ws.st.panes {p.bridge_gone = specs[i].kind != .Rich && specs[i].kind != .Code && specs[i].kind != .Stream}
 	ws.modal_ok = true
 	// Initial focus choice (before any driver cycles).
 	if len(specs) > 0 {

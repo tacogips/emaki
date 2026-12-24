@@ -26,7 +26,10 @@ LASSO_DOCUMENT :: 1
 LASSO_RICH :: 2
 LASSO_SAMPLE :: "A\U0001F600é かな Z\nsecond row"
 
-// A known span and the bytes a stroke across it must extract.
+// A known span and the bytes a stroke across it must extract. Publications carry
+// word runs, not grapheme clusters (docs/migration/emaki-layout-parity.md,
+// "Projection and Duplicate Shaping Removal") and extraction widens a hit to its
+// sentence (odin/lasso/design.md, expand_sentence), so each span is a sentence.
 Lasso_Want :: struct {
 	index:    int,
 	id:       u64,
@@ -99,8 +102,9 @@ open_stroke_painted :: proc(t: ^testing.T, s: ^Stage, c: [4][2]f64, token: u64) 
 	open := stage_frame(t, s)
 	defer delete(open)
 	if len(idle) == 0 || len(idle) != len(open) {return}
-	// The middle of the upper edge and of the enclosed text.
-	for at in ([2][2]f64{(c[0] + c[1]) / 2, (c[0] + c[2]) / 2}) {
+	// The middle of the upper edge, and a point inside the first enclosed word run.
+	// The exact centre can fall in the unshaded space between two runs.
+	for at in ([2][2]f64{(c[0] + c[1]) / 2, c[0] + (c[2] - c[0]) / 4}) {
 		x, y := int(at.x * s.m.scale), int(at.y * s.m.scale)
 		i := (y * s.m.pixel_w + x) * 4
 		testing.expectf(t, string(idle[i:i+4]) != string(open[i:i+4]), "no stroke ink at %v", at)
@@ -130,15 +134,16 @@ lasso_button_case :: proc(t: ^testing.T, scale: int) {
 	token := u64(0)
 	next :: proc(token: ^u64) -> u64 {token^ += 1; return token^}
 
-	// Document panes keep their read only route and offer no button.
+	// Document panes offer the button for their read only route and refuse an
+	// editable attachment (docs/migration/emaki-stream-pane.md, D1).
 	document := stage_focus(t, s, LASSO_DOCUMENT)
-	testing.expect(t, host.lasso_button(document).w == 0)
+	testing.expect(t, host.lasso_button(document).w > 0)
 	_, refused := host.attach_lasso(&s.ws, s.ws.dec_keys[LASSO_DOCUMENT], {})
 	testing.expect_value(t, refused, host.Error.Invalid)
 
 	wants := [2]Lasso_Want{
-		{LASSO_CODE, 0, 1, 12, "\U0001F600é かな", "Lasso: \U0001F600é かな"},
-		{LASSO_RICH, 2, 0, 6, "観察", "Lasso: 観察"},
+		{LASSO_CODE, 0, 0, 16, "A\U0001F600é かな Z", "Lasso: A\U0001F600é かな Z"},
+		{LASSO_RICH, 2, 0, 18, "観察したこと", "Lasso: 観察したこと"},
 	}
 	for want in wants {
 		b := stage_focus(t, s, want.index)
@@ -337,7 +342,7 @@ lasso_button_keeps_consumer_attachment :: proc(t: ^testing.T) {
 
 	click_button(t, s, b, 1)
 	testing.expect(t, b.lasso.on && b.lasso.att.lifetime == handle.lifetime)
-	corners, found := stroke_corners(t, s, b, {LASSO_CODE, 0, 1, 12, "", ""})
+	corners, found := stroke_corners(t, s, b, {LASSO_CODE, 0, 0, 16, "", ""})
 	if !found {return}
 	drag(s, corners, 2)
 	stage_refresh(t, s)

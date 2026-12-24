@@ -139,6 +139,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			w.local = local
 			return rich_wheel(b,w)
 		case .Draw: return {}
+		case .Stream: return stream_wheel(b,ev.window,dy)
 		}
 		return {handled=true,damage=true}
 	case sw.Key_Event:
@@ -154,6 +155,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			return rich_key(b,ev)
 		case .Draw: return sketch_key(b,ev)
 		case .Reader, .Catalog, .Scans: return book_key(b,ev)
+		case .Stream: return stream_key(b,ev)
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
@@ -164,6 +166,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Text_Event:
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
+		if b.kind == .Stream {return stream_text(b,ev.text)}
 		if b.kind == .Code {
 			if !code_rollback(b) {return {handled=true}}
 			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
@@ -216,12 +219,13 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	local := ev.window - [2]f64{b.body.x,b.body.y}
 	reply: sw.Reply
 	switch b.kind {
-	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
+	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods,ev.window)
 	case .Rich:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		reply = rich_pointer(b,ev.phase,local,ev.mods)
 	case .Draw: reply = sketch_pointer(b,ev.phase,local)
 	case .Reader, .Catalog, .Scans: reply = book_pointer(b, ev)
+	case .Stream: reply = stream_pointer(b, ev)
 	case .Diagram: reply = diagram_pointer(b,ev,local)
 	case .Code:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}

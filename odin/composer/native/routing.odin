@@ -40,9 +40,10 @@ route_pick :: proc(a: ^Adapter, x, y: f64) -> ui.ID {
  if a == nil {return 0}
  if a.scene == nil {
   history, input, ok := equal_panes(a.layout_width, a.layout_height)
-  if !ok || !(x >= 0 && x < history.w && y >= 0) {return 0}
-  if y < input.y {return a.history_target}
-  return a.editor_target if y < input.y + input.h else 0
+  local_x, local_y := x - a.origin_x, y - a.origin_y
+  if !ok || !(local_x >= 0 && local_x < history.w && local_y >= 0) {return 0}
+  if local_y < input.y {return a.history_target}
+  return a.editor_target if local_y < input.y + input.h else 0
  }
  if a.scene_scale <= 0 {return 0}
  return ui.window_pick(a.scene, ui.Point{f32(x * a.scene_scale), f32(y * a.scene_scale)}).id

@@ -20,6 +20,8 @@ History_Layout :: struct {
  scroll_y, history_height, editor_height: f64,
  anchor: History_Anchor,
  font_size: f64,
+ // Longest prefix of a row that is shaped, in bytes. Zero shapes whole rows.
+ shape_limit: int,
 }
 
 history_layout_init :: proc(layout: ^History_Layout, allocator := context.allocator) {
@@ -44,7 +46,7 @@ history_layout_shape_row :: proc(layout: ^History_Layout, source: string, start,
  if alloc_err != nil {return .Allocation}
  row.entry_id = entry_id
  row.start, row.end = start, end
- err := text.line_init(&row.shape, source[start:end], "", size, layout.allocator)
+ err := text.line_init(&row.shape, shaped_prefix(source[start:end], layout.shape_limit), "", size, layout.allocator)
  if err != .None {
   free(row, layout.allocator)
   return err
@@ -144,6 +146,7 @@ history_refresh :: proc(a: ^Adapter, size: f64) -> text.Error {
  layout := &a.history_layout
  staged: History_Layout
  history_layout_init(&staged, layout.allocator)
+ staged.shape_limit = layout.shape_limit
  committed := false
  defer {
   if !committed {

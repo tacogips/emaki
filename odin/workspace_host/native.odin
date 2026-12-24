@@ -195,6 +195,8 @@ focus_digit :: proc(key: win.Key) -> int {
 	case 23: return 5
 	case 22: return 6
 	case 26: return 7
+	case 28: return 8
+	case 25: return 9
 	}
 	return 0
 }

@@ -311,10 +311,14 @@ rich_cleanup_failure :: proc(b: ^Pane_Box) -> bool {
 
 rich_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
+	return detach_session(b, &b.bridge.session)
+}
+
+// Release the view binding of a pane session that nothing pins.
+detach_session :: proc(b: ^Pane_Box, session: ^ime.Session) -> bool {
 	ws := b.ws
 	view: rawptr
 	if ws.app != nil {view = rawptr(ws.app.native.view)}
-	session := &b.bridge.session
 	if view != nil && ime.bound_session(view) == session {
 		err := ime.detach(view)
 		if err == .Busy {return false}

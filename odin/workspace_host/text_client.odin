@@ -51,6 +51,8 @@ text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
 		       b.panel.vp.metrics == ws.metrics && !b.panel.input_dead && !b.bridge.dead
 	case .Code:
 		return code_text_current(ws,b)
+	case .Stream:
+		return stream_text_current(b)
 	}
 	return false
 }
@@ -63,6 +65,11 @@ request_text_detach :: proc(b: ^Pane_Box) {
 
 text_pinned :: proc(b: ^Pane_Box) -> bool {
 	if b.kind == .Code {return code_ime.pinned(&b.ime)}
+	if b.kind == .Stream {
+		if b.stream == nil || !b.stream.open {return false}
+		a := &b.stream.adapter
+		return a.busy || a.session.pins != 0 || a.session.busy != 0
+	}
 	return b.bridge.in_delivery || b.bridge.session.pins != 0 || b.bridge.session.busy != 0 || b.panel.busy != 0
 }
 
@@ -86,6 +93,10 @@ service_text_client :: proc(ws: ^Workspace) {
 			// Cancels the preview even after routing closed, then detaches.
 			if !code_detach_session(old) {return}
 			c.owner = nil
+		} else if old != nil && old.kind == .Stream {
+			if !stream_detach_session(old) {return}
+			c.owner = nil
+			if !ws.closed {sw.host_damage(&ws.app.host)}
 		} else if old != nil {
 			if text_pinned(old) {return}
 			if old.panel.comp.active || ime.has_marked_text(&old.bridge.session) {
@@ -104,12 +115,29 @@ service_text_client :: proc(ws: ^Workspace) {
 	if !ws.published || ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
 	b := box_of_key(ws,dec.focus(&ws.st))
 	if b == nil || !b.focused || text_pinned(b) {return}
-	if !(b.kind == .Rich && b.panel_ready || b.kind == .Code && b.code_ready) {return}
+	if !(b.kind == .Rich && b.panel_ready || b.kind == .Code && b.code_ready ||
+	     b.kind == .Stream && b.stream != nil && b.stream.open) {return}
 	h := &ws.app.host
 	i := sw.find_rec(h,b.host_id)
 	if i < 0 || !h.hits_ok || !h.recs[i].has_placed {return}
 	pl := h.recs[i].placed
 	if !pl.visible || !pl.focused || pl.generation != h.hits_gen || !ws.have_metrics {return}
+	if b.kind == .Stream {
+		if pl != b.placement {
+			b.placement = pl
+			compute_bands(b,pl)
+		}
+		_ = stream_layout(b)
+		if !text_current(ws,b) || c.owner != nil {return}
+		view := rawptr(ws.app.native.view)
+		if ime.attach(view,&b.stream.adapter.session) != .None {
+			fail(ws,.Component)
+			return
+		}
+		c.owner, b.session_attached, ws.ime_registered = b,true,true
+		text_invalidate(view)
+		return
+	}
 	if pl != b.placement || b.panel.vp.metrics != ws.metrics {
 		b.placement = pl
 		compute_bands(b,pl)

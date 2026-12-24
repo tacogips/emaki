@@ -41,7 +41,7 @@ rich_requires_matching_native_sample :: proc(t: ^testing.T) {
 
 @(test)
 number_commands_respect_modifiers_and_composition :: proc(t: ^testing.T) {
-	for code, i in ([7]u16{18, 19, 20, 21, 23, 22, 26}) {
+	for code, i in ([9]u16{18, 19, 20, 21, 23, 22, 26, 28, 25}) {
 		key := win.Key{kind=.Down, modifiers={.Command}, key_code=code}
 		testing.expect_value(t, focus_digit(key), i+1)
 		key.modifiers += {.Caps_Lock}

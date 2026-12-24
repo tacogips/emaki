@@ -41,6 +41,10 @@ Adapter :: struct {
  // Counts every text-input callback so a key that produced none can be recognised.
  input_events: u64,
  render: Render,
+ // Embedded panes (embedded.odin) share a host's window. The origin places the
+ // equal panes in that window and follow keeps history at its end.
+ embedded, follow: bool,
+ origin_x, origin_y: f64,
 }
 
 // Install the text input protocol on the window view before registration.
@@ -210,6 +214,7 @@ submit :: proc(a: ^Adapter) -> (composer.Submit_Result, composer.Edit_Error, boo
  result, event, err := composer.controller_submit(a.controller)
  if result == .Submitted && err == .None {
   mark_dirty(a, event.id)
+  if a.embedded {a.follow, a.editor_scroll_y = true, 0}
   if a.on_submitted != nil { a.on_submitted(a.user, event) }
   repaint(a)
  }
@@ -259,6 +264,8 @@ native_adapter :: proc "contextless" (view: rawptr) -> ^Adapter {
 
 @(private)
 native_focused :: proc(a: ^Adapter) -> bool {
+ // An embedded pane has no responder of its own. The host decides native focus.
+ if a != nil && a.embedded {return a.controller != nil && composer.controller_focused(a.controller)}
  return a != nil && a.controller != nil && a.native.window != nil && a.native.view != nil &&
   composer.controller_focused(a.controller) &&
   intrinsics.objc_send(rawptr, a.native.window, "firstResponder") == rawptr(a.native.view)
@@ -274,26 +281,7 @@ native_insert :: proc "c" (view: rawptr, sel: NS.SEL, value: rawptr, range: NS._
  text, err := ime.ns_to_utf8(value, a.allocator)
  if err != .None {return}
  defer delete(text, a.allocator)
- c := a.controller
- from, to: uint
- if uint(range.location) == ime.NOT_FOUND {
-  if composer.controller_marked(c) {
-   // A marked insertion replaces the original committed range.
-   ok, e := composer.controller_commit_marked_text(c, string(text))
-   if ok && e == .None {repaint(a)}
-   return
-  }
-  selection := composer.controller_selection(c)
-  from, to = document.selection_from(selection), document.selection_to(selection)
- } else {
-  if composer.controller_marked(c) {return}
-  valid: bool
-  from, to, valid = projection_range(composer.controller_preview(c), range)
-  if !valid {return}
- }
- if uint(len(text)) > max(uint)-from {return}
- ok, e := composer.controller_replace(c, document.Edit{from, to, string(text)}, document.selection_cursor(from+uint(len(text))))
- if ok && e == .None {repaint(a)}
+ _ = embedded_insert(a, string(text), ime.Range{uint(range.location), uint(range.length)})
 }
 
 @(private)
@@ -305,23 +293,7 @@ native_mark :: proc "c" (view: rawptr, sel: NS.SEL, value: rawptr, selected, ran
  text, err := ime.ns_to_utf8(value, a.allocator)
  if err != .None {return}
  defer delete(text, a.allocator)
- lo, hi: uint
- valid := true
- if uint(selected.location) == ime.NOT_FOUND {
-  lo = uint(len(text))
-  hi = lo
- } else {
-  lo, hi, valid = projection_range(string(text), selected)
-  if !valid {return}
- }
- explicit := uint(range.location) != ime.NOT_FOUND
- from, to: uint
- if explicit {
-  if composer.controller_marked(a.controller) {return}
-  from, to, valid = projection_range(composer.controller_preview(a.controller), range)
-  if !valid {return}
- }
- if composer.controller_set_marked(a.controller, string(text), document.Selection{anchor = lo, head = hi}, explicit, from, to) == .None {repaint(a)}
+ _ = embedded_mark(a, string(text), ime.Range{uint(selected.location), uint(selected.length)}, ime.Range{uint(range.location), uint(range.length)})
 }
 
 @(private)
@@ -330,8 +302,7 @@ native_unmark :: proc "c" (view: rawptr, sel: NS.SEL) {
  a := native_adapter(view)
  if a != nil {a.input_events += 1}
  if a == nil || a.busy || !native_focused(a) {return}
- ok, err := composer.controller_commit_preedit(a.controller)
- if ok && err == .None {repaint(a)}
+ _ = embedded_unmark(a)
 }
 
 @(private)

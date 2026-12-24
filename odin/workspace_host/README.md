@@ -15,12 +15,13 @@ The example edits in memory. Closing the window discards changes.
 | Pane | Interaction |
 | --- | --- |
 | Code | Press i to insert text and Escape to return to Vim normal mode. |
-| Document | Drag to select text and scroll with the wheel. |
+| Document | Drag to select text and scroll with the wheel. Command-C copies the selection. The Lasso button turns drags into strokes; Command-C copies the pick and Escape clears it. |
 | Rich | Type text and use Command-Z to undo an edit. |
 | Draw | Press 0 to select a shape or 1 to draw with the pen. |
 | Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
 | Reader | Command-6 focuses the reader. Scroll or use Up and Down to navigate. Choose Browse, Text or Lasso (B, T or L). Command-C copies selected text and Escape clears the selection. |
 | Catalog | Command-7 focuses the thumbnails. Click a page or use arrows and Enter. |
+| Stream | The last pane of the interactive window. Type in the lower half, Command-Return sends, and the wheel scrolls the half under the pointer. A local echo streams the reply after 300 ms. |
 
 The example embeds a five-page PDF. Reader and Catalog borrow the same source
 and bitmap cache until the last render retires. Document and Rich use the
@@ -50,7 +51,7 @@ for backward word deletion. Control-K and Control-U delete from the caret
 towards the end or start of the line. In Code these bindings apply while
 typing is enabled. Vim normal mode keeps its own bindings.
 
-The host maps Command-1 through Command-5 to the pane order above.
+The host maps Command-1 through Command-9 to the pane order.
 The handler rejects repeats and suppresses focus changes during active
 Rich composition. The focused Rich pane attaches its native text session
 after the host publishes matching layout and window metrics. A focus loss

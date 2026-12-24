@@ -76,8 +76,7 @@ document_replace :: proc(b: ^Pane_Box, update: native_doc.Viewer_Update) -> nati
 	}
 	if outcome := native_doc.stage_host(&pair.doc_host, &old.doc_host, staged); outcome != .Committed {return outcome}
 	if native_doc.surface_init(&pair.doc_surface, &pair.doc_host) != .None {return .Staging_Failed}
-	native_doc.surface_set_fit(&pair.doc_surface, true)
-	pair.doc_surface.line_foreground = document_foreground
+	document_surface_setup(b, &pair.doc_surface)
 	live := &old.doc_surface
 	if native_doc.surface_resize(&pair.doc_surface, live.width, live.height, live.scale) != .None {return .Staging_Failed}
 	anchor := b.doc_reload.anchor
@@ -107,6 +106,7 @@ document_replace :: proc(b: ^Pane_Box, update: native_doc.Viewer_Update) -> nati
 	// Callback-free switch: pair, pages and version change together.
 	delete(b.doc_pages)
 	b.shown, b.doc_pages = pair, pages
+	b.doc_lasso_done = false // the replaced pair takes its pick with it
 	committed = true
 	// Panel caches belong to the old text. No ticket is outstanding here.
 	rich_destroy_painters(b)

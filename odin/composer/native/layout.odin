@@ -76,6 +76,7 @@ input_scroll_limit :: proc(content, pane_height: f64, equal: bool) -> f64 {
 input_content_height :: proc(a: ^Adapter, pane_width: f64) -> (f64, bool) {
  c := a.controller
  if composer.controller_mode(c) == .Code {
+  if a.embedded {return embedded_content_height(a), true}
   return f64(heightmap.total_height(editor.engine_heightmap(&c.engines[c.engine_index]))), true
  }
  width := i32(pane_width - 2 * PANE_PAD)

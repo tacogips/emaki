@@ -6,8 +6,8 @@ package emaki_workspace_host
 // This file projects the current rich_layout publication of the Code or Rich
 // pane through lasso/layout.convert into lasso targets, forwards pointer,
 // Escape and blur through the existing pane routes and paints the overlay
-// inside the body clip after the content. Document panes keep their immutable
-// document_host route and are not attachable.
+// inside the body clip after the content. Document panes are not attachable:
+// lasso_document.odin drives their immutable document_host route instead.
 
 import "core:math"
 import el "../editable_lasso"
@@ -50,7 +50,7 @@ attach_lasso :: proc(ws: ^Workspace, key: u64, sink: el.Sink) -> (h: Lasso_Handl
 	if b.retiring || b.dead || b.destroyed {
 		return {}, .Busy
 	}
-	if !lasso_offered(b) {
+	if b.kind == .Document || !lasso_offered(b) {
 		return {}, .Invalid
 	}
 	if b.lasso.up {
@@ -494,18 +494,25 @@ lasso_paint :: proc(b: ^Pane_Box, c: ^sw.Canvas) {
 	}
 	dots := 0
 	for i in 0 ..< len(pts) - 1 {
-		ax, ay := f64(pts[i].x), f64(pts[i].y)
-		bx, by := f64(pts[i + 1].x), f64(pts[i + 1].y)
-		n := int(min(max(abs(bx - ax), abs(by - ay)), 4096))
-		for k in 0 ..= n {
-			if dots >= LASSO_DOT_LIMIT {
-				return
-			}
-			t := f64(k) / f64(max(n, 1))
-			x := ax + (bx - ax) * t - LASSO_STROKE_WIDTH / 2
-			y := ay + (by - ay) * t - LASSO_STROKE_WIDTH / 2
-			_ = sw.canvas_fill(c, sw.Rect{b.body.x + x, b.body.y + y, LASSO_STROKE_WIDTH, LASSO_STROKE_WIDTH}, LASSO_STROKE)
-			dots += 1
-		}
+		if !lasso_segment_paint(c, b.body.x, b.body.y, pts[i], pts[i + 1], &dots) {return}
 	}
+}
+
+// One stroke segment as a run of square dots. It reports false once the dot
+// limit is spent.
+lasso_segment_paint :: proc(c: ^sw.Canvas, x0, y0: f64, a, z: lasso.Point, dots: ^int) -> bool {
+	ax, ay := f64(a.x), f64(a.y)
+	bx, by := f64(z.x), f64(z.y)
+	n := int(min(max(abs(bx - ax), abs(by - ay)), 4096))
+	for k in 0 ..= n {
+		if dots^ >= LASSO_DOT_LIMIT {
+			return false
+		}
+		t := f64(k) / f64(max(n, 1))
+		x := ax + (bx - ax) * t - LASSO_STROKE_WIDTH / 2
+		y := ay + (by - ay) * t - LASSO_STROKE_WIDTH / 2
+		_ = sw.canvas_fill(c, sw.Rect{x0 + x, y0 + y, LASSO_STROKE_WIDTH, LASSO_STROKE_WIDTH}, LASSO_STROKE)
+		dots^ += 1
+	}
+	return true
 }

@@ -354,3 +354,12 @@ Follow .riela/workflows/workspace-host/verify.py. Keep binaries, traces and comp
    Require one successful named test result per expected scenario. Raven quint replay builds with the same runner package and default build path logic as randomized replay. Require exit 0, a complete successful replay of every input with exactly one `Replayed 43 traces` summary. Derive the expected count from the exact frozen manifest (43 in this revision). Require a complete log in the private evidence directory recording commands, seed, paths, combined output and final exit status for each command. Print that log path and statuses into the verifier log. Reject missing, extra, empty or skipped traces and any runner/build failure before accepting the controls baseline.
 
 5. In isolated copies run the targeted controls. Individually bypass current focus, admit offscreen drawing and bypass the debt predicate with host permission present and one outstanding lease. Check the same early_release assertion against an attempt to destroy at zero debt without permission at baseline. Require each compiled mutant to fail only its exact named assertion (stale_focus, wrong_visibility, early_release), reject unrelated failures and re-run restored passes. Emit WORKSPACE_HOST_CONTROLS_OK once after all three controls succeed.
+
+## Stream pane and Document lasso
+
+The Stream pane and the Document pane's Lasso toggle are specified in
+[emaki-stream-pane](../../docs/migration/emaki-stream-pane.md). A Stream pane is
+a sixth component kind in the ownership list above: it owns a
+composer.Controller and an embedded composer_native.Adapter. A Document pane
+keeps document_host as the only owner of its stroke and never arms the editable
+lasso.

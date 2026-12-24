@@ -133,9 +133,15 @@ lasso_chrome_crops_with_a_panned_pane :: proc(t: ^testing.T) {
 	lasso_pointer_at(s, .Down, outside, 1)
 	lasso_pointer_at(s, .Up, outside, 1)
 	testing.expect(t, !code.lasso.on && !code.lasso.pressed)
+	// A press reveals its pane and the strip rejects further presses until the
+	// next frame, so crop the pane again before each one.
+	_ = stage_focus(t, s, LASSO_DOCUMENT)
+	testing.expect_value(t, host.lasso_button(code), visible)
 	lasso_pointer_at(s, .Down, inside, 2)
 	lasso_pointer_at(s, .Up, outside, 2)
 	testing.expect(t, !code.lasso.on && !code.lasso.pressed)
+	_ = stage_focus(t, s, LASSO_DOCUMENT)
+	testing.expect_value(t, host.lasso_button(code), visible)
 	lasso_pointer_at(s, .Down, inside, 3)
 	lasso_pointer_at(s, .Up, inside, 3)
 	testing.expect(t, code.lasso.on && code.lasso.control)

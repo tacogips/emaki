@@ -86,7 +86,7 @@ check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
 	if !frame_guards(f) {return false}
 	fmt.eprintfln("checking %v at %d pt, %dx",b.kind,f.width,f.scale)
 	switch b.kind {
-	case .Reader, .Catalog, .Scans: return false
+	case .Reader, .Catalog, .Scans, .Stream: return false
 	case .Code:
 		if vim && (matches(f,4,617,120,20,{31,31,31}) < 900*sq ||
 		           matches(f,4,617,120,20,{225,225,225},50) < 3*sq) {return false}

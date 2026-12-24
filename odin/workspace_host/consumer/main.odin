@@ -69,6 +69,7 @@ run :: proc(args: []string) -> int {
 		storage[len(specs)] = {kind=.Scans,title="Scans",width=base[0].width}
 		specs = storage[:len(specs)+1]
 	}
+	if opts.mode == .Interactive {specs = interactive_specs(storage[:],len(specs))}
 	if opts.focus != "" {
 		known := false
 		for spec in specs {known = known || spec.title == opts.focus}
@@ -93,6 +94,10 @@ run :: proc(args: []string) -> int {
 	ws: host.Workspace
 	cfg := consumer_config(opts.focus,opts.video,&doc,scan_pages)
 	cfg.user = &smoke
+	echo: Echo
+	echo_init(&echo,&ws)
+	defer echo_destroy(&echo)
+	cfg.observer = {user = &echo, stream_submitted = echo_submitted, stream_service = echo_service}
 	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
 	if e := host.init(&ws, cfg, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)

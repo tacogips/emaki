@@ -163,6 +163,10 @@ sync_panes :: proc(a: ^Adapter) -> (history, editor_pane: Pane, ok: bool) {
  if a.scene == nil {
   equal: bool
   h, e, equal = equal_panes(a.layout_width, a.layout_height)
+  if equal {
+   h.x, h.y = h.x + a.origin_x, h.y + a.origin_y
+   e.x, e.y = e.x + a.origin_x, e.y + a.origin_y
+  }
   a.layout_empty = !equal
   if !equal {
    // Empty panes keep no hit target or viewport from the previous size.
@@ -387,9 +391,10 @@ code_measure :: proc(user: rawptr, row: uint, value: string, offset: uint) -> (f
  a := (^Adapter)(user)
  line: text.Line
  if offset > uint(len(value)) {return 0, false}
- if text.line_init(&line, value, "", a.editor_font_size, a.allocator) != .None {return 0, false}
+ shown := shaped_prefix(value, line_limit(a))
+ if text.line_init(&line, shown, "", a.editor_font_size, a.allocator) != .None {return 0, false}
  defer text.line_destroy(&line)
- caret, err := text.caret_at(&line, int(offset))
+ caret, err := text.caret_at(&line, min(int(offset), len(shown)))
  if err != .None {return 0, false}
  return f32(caret.x), true
 }

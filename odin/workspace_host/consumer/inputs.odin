@@ -73,3 +73,11 @@ pane_inputs :: proc(opts: opt.Options, scratch: []u8) -> (specs: [5]host.Pane_Sp
 	}
 	return
 }
+
+// The panes only the interactive window shows go after every other pane, so the
+// scripted runs and the first seven number commands keep their places. storage
+// holds the earlier panes in its first count slots.
+interactive_specs :: proc(storage: []host.Pane_Spec, count: int) -> []host.Pane_Spec {
+	storage[count] = {kind = .Stream, title = "Stream", width = strip.proportion(1, 2)}
+	return storage[:count + 1]
+}

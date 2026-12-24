@@ -22,17 +22,20 @@ draft_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, 
  if rich_commands.byte_to_utf16(value, target) != offset_utf16 {return {}, 0, false}
  start := 0
  y := a.editor_y - a.editor_scroll_y
+ row_h := embedded_row_height(a)
  for {
   end := start
   for end < len(value) && value[end] != '\n' && value[end] != '\r' {end += 1}
   line: text.Line
-  if text.line_init(&line, value[start:end], "", a.editor_font_size, a.allocator) != .None {return {}, 0, false}
-  height := text.line_metrics(&line).height
+  shown := shaped_prefix(value[start:end], line_limit(a))
+  if text.line_init(&line, shown, "", a.editor_font_size, a.allocator) != .None {return {}, 0, false}
+  height := row_h if a.embedded else text.line_metrics(&line).height
   if int(target) <= end {
-   caret, err := text.caret_at(&line, int(target)-start)
+   caret, err := text.caret_at(&line, min(int(target)-start, len(shown)))
    text.line_destroy(&line)
    if err != .None {return {}, 0, false}
-   actual := uint(start + caret.byte_offset)
+   // Past the shaped prefix the caret sits at its clipped end.
+   actual := target if int(target)-start > len(shown) else uint(start + caret.byte_offset)
    return {a.editor_x + caret.x, y, 1, height}, rich_commands.byte_to_utf16(value, actual), true
   }
   text.line_destroy(&line)
@@ -50,12 +53,13 @@ draft_hit_test :: proc(a: ^Adapter, x, y: f64) -> (Draft_Hit, bool) {
  value := composer.controller_preview(a.controller)
  start := 0
  top := a.editor_y - a.editor_scroll_y
+ row_h := embedded_row_height(a)
  for {
   end := start
   for end < len(value) && value[end] != '\n' && value[end] != '\r' {end += 1}
   line: text.Line
-  if text.line_init(&line, value[start:end], "", a.editor_font_size, a.allocator) != .None {return {}, false}
-  height := text.line_metrics(&line).height
+  if text.line_init(&line, shaped_prefix(value[start:end], line_limit(a)), "", a.editor_font_size, a.allocator) != .None {return {}, false}
+  height := row_h if a.embedded else text.line_metrics(&line).height
   if y < top + height || end == len(value) {
    hit, err := text.hit_test(&line, x - a.editor_x)
    text.line_destroy(&line)

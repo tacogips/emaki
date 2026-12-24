@@ -1,9 +1,10 @@
 #+build darwin
 package emaki_workspace_host
 
-// The Lasso button in Code and Rich pane chrome. A release inside the same
-// button arms or disarms the pane overlay. The button attaches the pane's own
-// sink on first use and keeps any attachment a consumer already made.
+// The Lasso button in Code, Rich and Document pane chrome. A release inside the
+// same button arms or disarms the pane overlay. On Code and Rich the button
+// attaches the pane's own sink on first use and keeps any attachment a consumer
+// already made. On Document it only toggles the document_host route.
 //
 // A stroke armed by the button yields to text composition: it is cancelled and
 // the overlay disarmed, while the mark is left alone. Explicit attach_lasso
@@ -11,6 +12,7 @@ package emaki_workspace_host
 
 import "core:fmt"
 import "core:strings"
+import composer "../composer"
 import el "../editable_lasso"
 import "../lasso"
 import sw "../strip_window"
@@ -35,12 +37,14 @@ pane_composing :: proc(b: ^Pane_Box) -> bool {
 		return code_composing(b)
 	case .Rich:
 		return b.panel_ready && (b.panel.comp.active || b.bridge_up && ime.has_marked_text(&b.bridge.session))
+	case .Stream:
+		return b.stream != nil && b.stream.open && composer.controller_marked(&b.stream.controller)
 	}
 	return false
 }
 
 lasso_offered :: proc(b: ^Pane_Box) -> bool {
-	return (b.kind == .Code && b.code_ready) || (b.kind == .Rich && b.panel_ready)
+	return (b.kind == .Code && b.code_ready) || (b.kind == .Rich && b.panel_ready) || (b.kind == .Document && b.doc_ready)
 }
 
 // Activation is refused during preedit and Code Hop.
@@ -93,6 +97,15 @@ lasso_control_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> (reply: sw.
 lasso_toggle :: proc(b: ^Pane_Box) {
 	ws := b.ws
 	key := ws.dec_keys[b.spec_index]
+	if b.kind == .Document {
+		b.lasso.on = !b.lasso.on
+		if !b.lasso.on {
+			document_lasso_cancel(b)
+			document_pick_release(b)
+		}
+		if ws.app != nil {sw.host_damage(&ws.app.host)}
+		return
+	}
 	if !b.lasso.up {
 		if _, err := attach_lasso(ws, key, el.Sink{b, lasso_pane_deliver}); err != .None {
 			fail(ws, err)
@@ -144,14 +157,23 @@ lasso_result_destroy :: proc(b: ^Pane_Box) {
 // The first line of the retained text, cut at a scalar boundary, and the media
 // count. The result aliases buffer.
 lasso_feedback :: proc(b: ^Pane_Box, buffer: []u8) -> string {
+	if b.kind == .Document {
+		if !b.doc_lasso_done || !b.doc_ready {return ""}
+		pick := &b.doc_surface.picked
+		return lasso_feedback_line(buffer, pick.text, len(pick.media))
+	}
 	r := b.lasso.result
 	if !r.present {return ""}
-	head := r.text
+	return lasso_feedback_line(buffer, r.text, r.media)
+}
+
+lasso_feedback_line :: proc(buffer: []u8, text: string, media: int) -> string {
+	head := text
 	if line := strings.index_byte(head, '\n'); line >= 0 {head = head[:line]}
 	n := min(len(head), LASSO_PREVIEW_BYTES)
 	for n > 0 && n < len(head) && head[n] & 0xC0 == 0x80 {n -= 1}
 	head = head[:n]
-	if r.media > 0 {return fmt.bprintf(buffer, "Lasso: %d media %s", r.media, head)}
+	if media > 0 {return fmt.bprintf(buffer, "Lasso: %d media %s", media, head)}
 	if len(head) == 0 {return fmt.bprintf(buffer, "Lasso: nothing selected")}
 	return fmt.bprintf(buffer, "Lasso: %s", head)
 }
@@ -159,7 +181,7 @@ lasso_feedback :: proc(b: ^Pane_Box, buffer: []u8) -> string {
 paint_lasso_button :: proc(b: ^Pane_Box, c: ^sw.Canvas, r: dec.Rect) -> bool {
 	if dec.rect_empty(r) {return true}
 	bg := TOOL_BG
-	if b.lasso.up && b.lasso.on {bg = TOOL_SELECTED}
+	if b.lasso.on && (b.lasso.up || b.kind == .Document) {bg = TOOL_SELECTED}
 	if b.lasso.pressed {bg = TOOL_PRESSED}
 	if !sw.canvas_fill(c, to_sw_rect(r), bg) {return false}
 	ink := CHROME_TEXT if lasso_control_enabled(b) else HINT_TEXT

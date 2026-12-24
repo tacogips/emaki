@@ -12,6 +12,7 @@ import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import paths "../../vendor/gekko/paths"
 import dec "./decision"
+import cn "../composer/native"
 import "./code_ime"
 import el "../editable_lasso"
 import editor "../editor"
@@ -58,6 +59,7 @@ gesture_hint :: proc(k: Kind) -> string {
 	case .Reader: return "↑ ↓ pages · wheel scroll"
 	case .Catalog: return "Arrows select · Enter opens page"
 	case .Scans: return "↑ ↓ scans · wheel scroll"
+	case .Stream: return "⌘↩ send · wheel scroll"
 	case .Diagram:
 		return "Space + drag · Scroll to zoom · F to fit"
 	}
@@ -152,6 +154,7 @@ Pane_Box :: struct {
 	embeds: [2]^pb.Bridge,
 	doc_source_text: string, // owned copy
 	doc_drag:   bool,
+	doc_lasso_done: bool, // the Surface pick holds an emitted stroke
 	doc_pages: [dynamic]pb.Media_Page,
 	doc_press: Page_Press,
 
@@ -170,6 +173,8 @@ Pane_Box :: struct {
 	draw_ready: bool,
 	ctrl:       drawing_input.Controller,
 	draw_seeded: bool,
+
+	stream: ^Stream_Box, // Stream panes only
 
 	// Diagram
 	graph: graph.Pane,
@@ -209,6 +214,8 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 	case .Draw:
 		err = draw_init(b, spec)
 	case .Reader, .Catalog, .Scans:
+	case .Stream:
+		err = stream_init(b)
 	case .Diagram:
 		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
 	}
@@ -252,7 +259,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 		delete(b.doc_pages)
 		if b.shown != nil {
 			doc_pair_destroy(b, b.shown)
-			b.shown, b.doc_ready = nil, false
+			b.shown, b.doc_ready, b.doc_lasso_done = nil, false, false
 		}
 		delete(b.doc_source_text, a)
 	case .Rich:
@@ -286,6 +293,8 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			b.draw_ready = false
 		}
 	case .Reader, .Catalog, .Scans:
+	case .Stream:
+		if !stream_destroy_box(b) {return}
 	case .Diagram:
 		graph.destroy(&b.graph)
 
@@ -358,6 +367,11 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		if b.kind == .Rich && b.panel_ready {
 			request_text_detach(b)
 		}
+		if b.kind == .Stream && b.stream != nil && b.stream.open {
+			// The draft stays. Only an unfinished mark is discarded.
+			_ = cn.embedded_cancel(&b.stream.adapter)
+			request_text_detach(b)
+		}
 	}
 }
 
@@ -368,6 +382,8 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})
 		}
 	case .Reader, .Catalog, .Scans: book_cancel(b)
+	case .Stream:
+		if b.stream != nil {b.stream.drag = false}
 	case .Diagram:
 		if b.pan_token != 0 {
 			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
@@ -386,6 +402,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		if b.lasso.up {_ = el.blur(&b.lasso.att)}
 		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win)}
 	case .Document:
+		document_lasso_cancel(b)
 		b.doc_press = {}
 		if b.shown != nil {b.doc_surface.has_anchor = false}
 	}
@@ -401,8 +418,18 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	b.focused = active
 	if !active && was && (b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog || b.kind == .Scans) {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
+	// The Document host admits keys only while focused. Blur ends a live stroke
+	// and keeps the selection.
+	if b.kind == .Document && b.doc_ready {
+		context.allocator = b.allocator
+		if !active {document_lasso_cancel(b)}
+		_ = doc_host.dispatch(&b.doc_host, doc_host.Focus(active))
+	}
 	if active {
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
+		if b.kind == .Stream && b.stream != nil && b.stream.open {
+			_ = cn.embedded_set_focus(&b.stream.adapter, true)
+		}
 		if b.kind == .Code && b.code_ready && !was {
 			// caret visibility follows placement.focused at draw time
 		}
@@ -423,6 +450,11 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			if b.session_attached {request_text_detach(b)} else {
 				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
 			}
+		}
+		if b.kind == .Stream && b.stream != nil && b.stream.open {
+			b.stream.drag = false
+			_ = cn.embedded_set_focus(&b.stream.adapter, false)
+			request_text_detach(b)
 		}
 	}
 }
@@ -476,9 +508,14 @@ service_retirement :: proc(b: ^Pane_Box) {
 	p := dec.pane_of(&ws.st,key)
 	if !p.permitted || p.ime_pinned || ws.st.callback_borrow.key == key ||
 	   ws.st.authorization.key == key {return}
-	if (b.kind == .Rich || b.kind == .Code) && !p.bridge_gone {
+	if (b.kind == .Rich || b.kind == .Code || b.kind == .Stream) && !p.bridge_gone {
 		b.retiring = true
-		ok := rich_retire(b) if b.kind == .Rich else code_retire(b)
+		ok: bool
+		#partial switch b.kind {
+		case .Rich: ok = rich_retire(b)
+		case .Code: ok = code_retire(b)
+		case .Stream: ok = stream_retire(b)
+		}
 		b.retiring = false
 		if !ok {return}
 		record_release(b, dec.apply(&ws.st,.bridgeGone,key,1,0,0))
@@ -549,6 +586,8 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Set_Bounds{bounds = drawing.Opt(drawing_input.Bounds){present = true, value = bnds}})
 		}
 	case .Reader, .Catalog, .Scans:
+	case .Stream:
+		_ = stream_layout(b)
 	case .Diagram:
 		// Camera fitting happens on first layout / fit requests.
 	}
@@ -711,6 +750,8 @@ shortcut_label :: proc(b: ^Pane_Box) -> string {
 		return "5 "
 	case 5: return "6 "
 	case 6: return "7 "
+	case 7: return "8 "
+	case 8: return "9 "
 	}
 	return ""
 }

@@ -29,7 +29,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		       win.send_synthetic_mouse(w,.Up,at.x+91,at.y+52) && !h.child_cap.active
 	}
 	switch b.kind {
-	case .Reader, .Catalog, .Scans: return false,false
+	case .Reader, .Catalog, .Scans, .Stream: return false,false
 	case .Code:
 		vim := ed.engine_vim_enabled(&b.eng)
 		switch s.action {

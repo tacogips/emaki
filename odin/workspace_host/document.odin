@@ -57,8 +57,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	if native_doc.surface_init(&b.doc_surface, &b.doc_host) != .None {
 		return .Component
 	}
-	native_doc.surface_set_fit(&b.doc_surface,true)
-	b.doc_surface.line_foreground = document_foreground
+	document_surface_setup(b, &b.doc_surface)
 	pages, ok := document_pages(b, &b.doc_host)
 	if !ok {return .Allocation}
 	b.doc_pages = pages
@@ -66,7 +65,20 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 }
 
 document_config :: proc(b: ^Pane_Box) -> doc_host.Config {
-	return {allocator = b.allocator, vim_disabled = true}
+	return {allocator = b.allocator, vim_disabled = true, sink = {user = b, write = document_clip_write}}
+}
+
+document_surface_setup :: proc(b: ^Pane_Box, s: ^native_doc.Surface) {
+	native_doc.surface_set_fit(s, true)
+	s.line_foreground = document_foreground
+	s.lasso_copy = {user = b, write = document_clip_write}
+}
+
+// The board is resolved at copy time, so a silent run without a private board
+// never reaches the shared one.
+document_clip_write :: proc(user: rawptr, value: string) -> bool {
+	board := workspace_clipboard((^Pane_Box)(user))
+	return board.write != nil && board.write(board.user, value)
 }
 
 // Releases the Surface borrows before the Host and its storage.
@@ -110,7 +122,10 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 	slot := pin_for_draw(b, c.slot)
 	if slot == nil {return .Failed}
 	result := custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
-	if result == .Ok && !draw_ranges(b,c) {return .Failed}
+	if result != .Ok {return result}
+	document_lasso_settle(b)
+	if !draw_ranges(b,c) {return .Failed}
+	document_lasso_paint(b, c)
 	return result
 }
 
@@ -151,13 +166,15 @@ document_encode :: proc(b: ^Pane_Box, phys: int, painter: ^rp.Painter, frame: rp
 	return true
 }
 
-document_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, shift: bool) -> sw.Reply {
+document_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, shift: bool, window: [2]f64 = {}) -> sw.Reply {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	if !b.doc_ready {return {}}
 	if b.doc_press.direction != 0 || (phase == .Down && !shift) {
 		if reply := range_pointer(b,phase,local); reply.handled {return reply}
 	}
 	if phase != .Down && !b.doc_drag {return {}}
+	// The toggle cannot change while a press holds the pointer.
+	if b.lasso.on {return document_lasso_pointer(b, phase, window)}
 	context.allocator = b.allocator
 	s := &b.doc_surface
 	if !document_prepare(b) {
@@ -227,7 +244,7 @@ document_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		ki.special = .End
 	case 53:
 		ki.special = .Escape
-	default:
+	case:
 		if ki.cmd {
 			// Cmd+A selects all through the host if it accepts the rune.
 			ki.rune = rune_for_code(ev.code)
@@ -238,8 +255,18 @@ document_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 			return {}
 		}
 	}
-	r := doc_host.dispatch(&b.doc_host, ki)
-	return sw.Reply{handled = r.consumed || ki.special != .None, damage = r.selection_changed || r.redraw}
+	// Escape ends a live stroke first and keeps everything else.
+	if ki.special == .Escape && document_stroke_phase(b) != .Idle {
+		document_lasso_cancel(b)
+		return sw.Reply{handled = true, damage = true}
+	}
+	context.allocator = b.allocator
+	picked := &b.doc_surface.picked
+	had := len(picked.text) > 0
+	r := native_doc.surface_key(&b.doc_surface, ki)
+	released := b.doc_lasso_done && (ki.special == .Escape || had && len(picked.text) == 0)
+	if released {document_pick_release(b)}
+	return sw.Reply{handled = r.consumed || ki.special != .None, damage = r.selection_changed || r.redraw || r.copied || released}
 }
 
 rune_for_code :: proc(code: u16) -> rune {

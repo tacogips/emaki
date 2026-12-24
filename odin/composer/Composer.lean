@@ -181,4 +181,24 @@ theorem visibleSpan_inside (top height view lo hi : Int)
     refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> omega
   · cases h
 
+/-- History offset after a layout or refresh. A following view sits at the limit;
+    otherwise the anchored offset stays, bounded by the limit. Mirrors
+    `history_follow_offset` in native/embedded.odin. -/
+def followOffset (offset limit : Int) (follow : Bool) : Int :=
+  if follow then max 0 limit else max 0 (min offset (max 0 limit))
+
+theorem followOffset_bounded (offset limit : Int) (follow : Bool) (h : 0 ≤ limit) :
+    0 ≤ followOffset offset limit follow ∧ followOffset offset limit follow ≤ limit := by
+  unfold followOffset
+  cases follow <;> simp <;> omega
+
+theorem followOffset_following (offset limit : Int) (h : 0 ≤ limit) :
+    followOffset offset limit true = limit := by
+  simp [followOffset]; omega
+
+theorem followOffset_growth (offset limit grown : Int)
+    (low : 0 ≤ offset) (within : offset ≤ limit) (growth : limit ≤ grown) :
+    followOffset offset grown false = offset := by
+  simp [followOffset]; omega
+
 end Composer

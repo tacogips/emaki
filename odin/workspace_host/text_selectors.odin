@@ -12,6 +12,8 @@ import re "../rich_editor"
 import dec "./decision"
 import "./code_ime"
 import ed "../editor"
+import composer "../composer"
+import cn "../composer/native"
 
 QUERY_FIXTURE :: #config(WORKSPACE_QUERY_FIXTURE, false)
 
@@ -99,6 +101,11 @@ client_owner :: proc(w: ^win.Window, view: rawptr) -> ^Pane_Box {
 		if _,err := code_ime.sync(&b.ime); err != .None {return nil}
 		return b
 	}
+	if b.kind == .Stream {
+		session := &b.stream.adapter.session
+		if ime.bound_session(view) != session || session.busy != 0 || b.stream.adapter.busy {return nil}
+		return b
+	}
 	if ime.bound_session(view) != &b.bridge.session ||
 	   b.bridge.in_delivery || b.panel.busy != 0 || b.bridge.session.busy != 0 {return nil}
 	return b
@@ -140,6 +147,10 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 	defer if outer {record_release(b, dec.apply(&b.ws.st,.imeEnd,key,0,0,0))}
 	if b.kind == .Code {
 		code_client_edit(b,self,sel,payload,op,rel,repl)
+		return
+	}
+	if b.kind == .Stream {
+		stream_client_edit(b,self,sel,payload,op,rel,repl)
 		return
 	}
 	br := &b.bridge
@@ -184,6 +195,7 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 }
 
 ime_range :: proc "contextless" (r: NS._NSRange) -> ime.Range {return {uint(r.location),uint(r.length)}}
+ns_range :: proc "contextless" (r: ime.Range) -> NS._NSRange {return {NS.UInteger(r.location),NS.UInteger(r.length)}}
 
 client_mark :: proc "c" (self: rawptr, sel: NS.SEL, obj: rawptr, rel,repl: NS._NSRange) {
 	context = runtime.default_context()
@@ -218,8 +230,10 @@ client_selected :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
 	if w == nil {return missing_range()}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return missing_range()}
+	b := client_owner(w,self)
+	if b == nil {return missing_range()}
 	when QUERY_FIXTURE {query_calls[0] += 1}
+	if b.kind == .Stream {return ns_range(cn.embedded_selected(&b.stream.adapter))}
 	return methods.selected(self,sel)
 }
 
@@ -229,8 +243,10 @@ client_marked :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
 	if w == nil {return missing_range()}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return missing_range()}
+	b := client_owner(w,self)
+	if b == nil {return missing_range()}
 	when QUERY_FIXTURE {query_calls[1] += 1}
+	if b.kind == .Stream {return ns_range(cn.embedded_marked(&b.stream.adapter))}
 	return methods.marked(self,sel)
 }
 
@@ -240,8 +256,10 @@ client_has_mark :: proc "c" (self: rawptr, sel: NS.SEL) -> bool {
 	if w == nil {return false}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return false}
+	b := client_owner(w,self)
+	if b == nil {return false}
 	when QUERY_FIXTURE {query_calls[2] += 1}
+	if b.kind == .Stream {return composer.controller_marked(&b.stream.controller)}
 	return methods.has_mark(self,sel)
 }
 
@@ -252,8 +270,16 @@ client_substring :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual:
 	if w == nil {return nil}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return nil}
+	b := client_owner(w,self)
+	if b == nil {return nil}
 	when QUERY_FIXTURE {query_calls[3] += 1}
+	if b.kind == .Stream {
+		value, ok := cn.embedded_substring(&b.stream.adapter,ime_range(r))
+		if !ok {return nil}
+		result := stream_attributed(value)
+		if result != nil && actual != nil {actual^ = r}
+		return result
+	}
 	return methods.substring(self,sel,r,actual)
 }
 
@@ -264,8 +290,14 @@ client_rect :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS.
 	if w == nil {return {}}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return {}}
+	b := client_owner(w,self)
+	if b == nil {return {}}
 	when QUERY_FIXTURE {query_calls[4] += 1}
+	if b.kind == .Stream {
+		screen, at := stream_first_rect(b,ime_range(r))
+		if actual != nil {actual^ = ns_range(at)}
+		return {{NS.Float(screen.x),NS.Float(screen.y)},{NS.Float(screen.w),NS.Float(screen.h)}}
+	}
 	return methods.rect(self,sel,r,actual)
 }
 
@@ -275,8 +307,13 @@ client_index :: proc "c" (self: rawptr, sel: NS.SEL, p: NS.Point) -> NS.UInteger
 	if w == nil {return NS.UInteger(ime.NOT_FOUND)}
 	context = w.ctx
 	defer win.dispatch_end(w)
-	if client_owner(w,self) == nil {return NS.UInteger(ime.NOT_FOUND)}
+	b := client_owner(w,self)
+	if b == nil {return NS.UInteger(ime.NOT_FOUND)}
 	when QUERY_FIXTURE {query_calls[5] += 1}
+	if b.kind == .Stream {
+		at, ok := stream_character_index(b,{f64(p.x),f64(p.y)})
+		return NS.UInteger(at if ok else ime.NOT_FOUND)
+	}
 	return methods.index(self,sel,p)
 }
 
@@ -339,7 +376,7 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 			ws := (^Workspace)(app.cfg.user)
 			focused := box_of_key(ws,dec.focus(&ws.st))
 			// A stale native binding never falls back to direct typing.
-			if focused != nil && (focused.kind == .Rich || focused.kind == .Code && focused.session_attached) {return}
+			if focused != nil && (focused.kind == .Rich || (focused.kind == .Code || focused.kind == .Stream) && focused.session_attached) {return}
 			chars = true
 		} else if b.kind == .Code {
 			chars = code_wants_chars(b)
