@@ -127,94 +127,12 @@ theorem offset_last_lt (w h x y : Nat) (hx : x < w) (hy : y < h) :
   have h3 : h * w = w * h := Nat.mul_comm h w
   omega
 
-/-- Source properties: admission is positivity plus the axis and pixel limits. -/
-def sourceAdmit (w h : Nat) : Prop :=
-  0 < w ∧ 0 < h ∧ w ≤ 32768 ∧ h ≤ 32768 ∧ w * h ≤ 67108864
-
-theorem sourceAdmit_fits (w h : Nat) (hs : sourceAdmit w h) :
-    w < U32 ∧ h < U32 ∧ w * h < U64 := by
-  unfold sourceAdmit at hs
-  unfold U32 U64
-  omega
-
 /-- `capacity_ok`: the subtraction form is the exact sum test and never underflows. -/
 def capacityOk (used add limit : Nat) : Prop := used ≤ limit ∧ add ≤ limit - used
 
 theorem capacityOk_iff (used add limit : Nat) :
     capacityOk used add limit ↔ used + add ≤ limit := by
   unfold capacityOk
-  omega
-
-/-! ## Thumbnail edge -/
-
-/-- `thumbnail_edge` for positive displayed axes `d`, `e` and target axes `w`, `h`:
-    `clamp (max req_w req_h) 1 (max d e)` with proportional ceilings. -/
-def thumbEdge (d e w h : Nat) : Nat :=
-  max 1 (min (max d e) (max ((min w d * max d e + d - 1) / d) ((min h e * max d e + e - 1) / e)))
-
-theorem ceilDiv_mul_ge (a d : Nat) (hd : 0 < d) : a ≤ d * ((a + d - 1) / d) := by
-  have h := Nat.div_add_mod (a + d - 1) d
-  have h2 := Nat.mod_lt (a + d - 1) hd
-  omega
-
-theorem ceilDiv_le (a d k : Nat) (hd : 0 < d) (hk : a ≤ d * k) : (a + d - 1) / d ≤ k := by
-  apply Nat.le_of_not_lt
-  intro hc
-  have hlt : k + 1 ≤ (a + d - 1) / d := by omega
-  have h1 : d * (k + 1) ≤ d * ((a + d - 1) / d) := Nat.mul_le_mul_left d hlt
-  have h2 := Nat.div_add_mod (a + d - 1) d
-  have h3 : d * (k + 1) = d * k + d := by rw [Nat.mul_add, Nat.mul_one]
-  omega
-
-/-- Products and sums before the subtraction of one fit u64 for u32 inputs. -/
-theorem thumbEdge_u64 (d e w h : Nat) (hd : 0 < d) (he : 0 < e)
-    (hd32 : d < U32) (he32 : e < U32) (hw32 : w < U32) (hh32 : h < U32) :
-    min w d * max d e + d < U64 ∧ min h e * max d e + e < U64 := by
-  unfold U32 at hd32 he32 hw32 hh32
-  unfold U64
-  have hm : max d e ≤ 4294967295 := by omega
-  have h1 : min w d * max d e ≤ 4294967295 * 4294967295 :=
-    Nat.mul_le_mul (by omega) hm
-  have h2 : min h e * max d e ≤ 4294967295 * 4294967295 :=
-    Nat.mul_le_mul (by omega) hm
-  omega
-
-theorem thumbEdge_bounds (d e w h : Nat) (hd : 0 < d) (he : 0 < e) :
-    1 ≤ thumbEdge d e w h ∧ thumbEdge d e w h ≤ max d e := by
-  unfold thumbEdge
-  omega
-
-/-- Sufficiency: the edge scales each capped target axis up to at least the target. -/
-theorem thumbEdge_sufficient (d e w h : Nat) (hd : 0 < d) (he : 0 < e) :
-    min w d * max d e ≤ thumbEdge d e w h * d ∧
-    min h e * max d e ≤ thumbEdge d e w h * e := by
-  have a1 := ceilDiv_mul_ge (min w d * max d e) d hd
-  have a2 := ceilDiv_mul_ge (min h e * max d e) e he
-  have c1 : (min w d * max d e + d - 1) / d ≤ max d e :=
-    ceilDiv_le _ d _ hd (Nat.mul_le_mul_right (max d e) (Nat.min_le_right w d))
-  have c2 : (min h e * max d e + e - 1) / e ≤ max d e :=
-    ceilDiv_le _ e _ he (Nat.mul_le_mul_right (max d e) (Nat.min_le_right h e))
-  have g1 : (min w d * max d e + d - 1) / d ≤ thumbEdge d e w h := by
-    unfold thumbEdge
-    omega
-  have g2 : (min h e * max d e + e - 1) / e ≤ thumbEdge d e w h := by
-    unfold thumbEdge
-    omega
-  have p1 := Nat.mul_le_mul_right d g1
-  have p2 := Nat.mul_le_mul_right e g2
-  have m1 := Nat.mul_comm d ((min w d * max d e + d - 1) / d)
-  have m2 := Nat.mul_comm e ((min h e * max d e + e - 1) / e)
-  constructor <;> omega
-
-/-- Leastness: any positive edge that is sufficient for both axes is at least the edge. -/
-theorem thumbEdge_least (d e w h k : Nat) (hd : 0 < d) (he : 0 < e) (hk : 0 < k)
-    (k1 : min w d * max d e ≤ k * d) (k2 : min h e * max d e ≤ k * e) :
-    thumbEdge d e w h ≤ k := by
-  have c1 := Nat.mul_comm d k
-  have c2 := Nat.mul_comm e k
-  have r1 := ceilDiv_le (min w d * max d e) d k hd (by omega)
-  have r2 := ceilDiv_le (min h e * max d e) e k he (by omega)
-  unfold thumbEdge
   omega
 
 /-! ## Unpremultiply -/
@@ -414,12 +332,7 @@ end Emaki.PageImages
 #print axioms Emaki.PageImages.renderEntry_range_iff
 #print axioms Emaki.PageImages.renderEntry_valid
 #print axioms Emaki.PageImages.offset_last_lt
-#print axioms Emaki.PageImages.sourceAdmit_fits
 #print axioms Emaki.PageImages.capacityOk_iff
-#print axioms Emaki.PageImages.thumbEdge_u64
-#print axioms Emaki.PageImages.thumbEdge_bounds
-#print axioms Emaki.PageImages.thumbEdge_sufficient
-#print axioms Emaki.PageImages.thumbEdge_least
 #print axioms Emaki.PageImages.unpremul_zero_alpha
 #print axioms Emaki.PageImages.unpremul_le
 #print axioms Emaki.PageImages.unpremul_numerator_fits
@@ -435,6 +348,4 @@ end Emaki.PageImages
 #print axioms Emaki.PageImages.freed_iff_unowned
 #print axioms Emaki.PageImages.leased_not_freed
 #print axioms Emaki.PageImages.freed_guards_false
-#print axioms Emaki.PageImages.ceilDiv_le
-#print axioms Emaki.PageImages.ceilDiv_mul_ge
 #print axioms Emaki.PageImages.retain_rejects_saturated

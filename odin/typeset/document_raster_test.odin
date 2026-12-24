@@ -213,6 +213,12 @@ document_preflight_rejection_and_cancellation_never_publish :: proc(t: ^testing.
 	defer m.destroy(&doc)
 	flag := i32(0)
 	cancelling := cfg
+	stall, sok := stall_compiler(t, cfg, "document-cancel")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
+	cancelling.compiler = stall
 	cancelling.cancel = &flag
 	raise :: proc(data: rawptr, child: ^Child) {
 		sync.atomic_store((^i32)(data), 1)
@@ -223,6 +229,7 @@ document_preflight_rejection_and_cancellation_never_publish :: proc(t: ^testing.
 	testing.expect_value(t, len(m.view(&r).pages), 0)
 	m.result_destroy(&r)
 	sync.atomic_store(&flag, 0)
+	cancelling.compiler = cfg.compiler
 	r, f, info = cached(&cancelling, &cache, &doc, 0)
 	testing.expect_value(t, f, mc.Failure.None)
 	testing.expect_value(t, info.launched, true)

@@ -14,6 +14,7 @@ prepare_storage()
 log = Path(".raven/page-images-check.log")
 commands = [
     ["exec", "--", "odin", "test", "odin/page_images", "-vet",
+     "-define:IMAGE_CODEC_TEST_HOOKS=true",
      "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/page-images-native"],
     ["exec", "--", "python", "-B", "odin/page_images/check.py"],
 ]

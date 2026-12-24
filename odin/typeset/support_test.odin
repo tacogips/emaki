@@ -176,6 +176,28 @@ stats_delta :: proc(before, after: Stats) -> Stats {
 	}
 }
 
+// The provider reads the cancel flag, the deadline and a failed wait only while
+// its child runs, and a signal reaches only a child that has not exited. A loaded
+// machine can poll after the real compiler has finished a small page, so those
+// cases run this child, which cannot finish first. `name` keeps tests apart. The
+// file is a sibling of the scratch root, which must stay empty.
+stall_compiler :: proc(t: ^testing.T, cfg: Config, name: string) -> (path: string, ok: bool) {
+	path = strings.concatenate({cfg.scratch_root, "-stall-", name})
+	script := "#!/bin/sh\nexec /bin/sleep 30\n"
+	perm := os.Permissions_Read_All + {.Write_User, .Execute_User}
+	if err := os.write_entire_file(path, script, perm); err != nil {
+		testing.expectf(t, false, "cannot write %q: %v", path, err)
+		delete(path)
+		return "", false
+	}
+	return path, true
+}
+
+remove_stall :: proc(path: string) {
+	os.remove(path)
+	delete(path)
+}
+
 page_png :: proc(res: ^m.Result, i: int) -> []u8 {
 	v := m.view(res)
 	return v.pages[i].png

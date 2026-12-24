@@ -31,6 +31,8 @@ from pathlib import Path
 
 REPO = Path.cwd().resolve()
 PKG = "odin/page_images"
+CODEC = ("vendor/gekko/image_codec", "vendor/gekko/image_codec/container")
+HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 SEED = "165"
 RAVEN = ".raven/raven"
 TIMEOUT = 3600
@@ -40,6 +42,8 @@ REQUIRED_FRAMEWORKS = {
     "/System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO",
     "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
 }
+# Gekko opens an autorelease pool around each call, which links the Objective-C runtime.
+ALLOWED_LIBRARIES = {"/usr/lib/libSystem.B.dylib", "/usr/lib/libobjc.A.dylib", "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation"}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 THEOREM_RE = re.compile(r"^#print axioms\s+(\S+)", re.M)
 RANDOM_TRACES = 50
@@ -165,11 +169,11 @@ class Gate:
 
     def audit_imports(self):
         name = "import-audit"
-        allowed_prod = re.compile(r'^(core|base):[A-Za-z0-9_/]+$|^\.\./(?:page|mac/imageio)$')
-        allowed_foreign = {"system:System", "system:CoreFoundation.framework", "system:ImageIO.framework", "system:CoreGraphics.framework"}
+        allowed_prod = re.compile(r'^(core|base):[A-Za-z0-9_/]+$|^\.\./page$|^\.\./\.\./vendor/gekko/image_codec(?:/container)?$')
+        allowed_foreign = {"system:System"}
         problems = []
         count = 0
-        for path in sorted([*(REPO / PKG).glob("*.odin"), *(REPO / "odin/mac/imageio").glob("*.odin")]):
+        for path in sorted((REPO / PKG).glob("*.odin")):
             if path.name.endswith("_test.odin"):
                 continue
             text = path.read_text(encoding="utf-8")
@@ -195,8 +199,8 @@ class Gate:
         name = "dependency-audit"
         chains = {
             "page": {"odin/page"},
-            "page_images": {"odin/page", "odin/mac/imageio", PKG},
-            "consumer": {"odin/page", "odin/mac/imageio", PKG, f"{PKG}/consumer"},
+            "page_images": {"odin/page", *CODEC, PKG},
+            "consumer": {"odin/page", *CODEC, PKG, f"{PKG}/consumer"},
         }
         entries = {"page": "odin/page", "page_images": PKG, "consumer": f"{PKG}/consumer"}
         page_tests = {}
@@ -313,7 +317,7 @@ class Gate:
                 env = {"PAGE_IMAGES_ORACLE": str(self.oracle), "PAGE_IMAGES_ORACLE_REPORT": str(report)} if label == "package" else {}
                 code, text = self.run_step(
                     f"test-{label}-{mode}",
-                    ["odin", "test", directory, "-keep-executable", "-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{binary}"],
+                    ["odin", "test", directory, "-keep-executable", "-vet", HOOKS, f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{binary}"],
                     env,
                 )
                 finished = self.parse_finished(text)
@@ -351,7 +355,7 @@ class Gate:
             _, links = self.run_step(f"otool-{mode}", ["otool", "-L", str(consumer)])
             libs = set(re.findall(r"^\s+(\S+) \(", links, re.M))
             for lib in libs:
-                if lib == "/usr/lib/libSystem.B.dylib" or lib in REQUIRED_FRAMEWORKS:
+                if lib in ALLOWED_LIBRARIES or lib in REQUIRED_FRAMEWORKS:
                     continue
                 self.fail(f"otool-{mode}", f"unexpected link {lib}")
             for lib in REQUIRED_FRAMEWORKS:
@@ -373,32 +377,14 @@ class Gate:
                              "test_alloc_failure_open_attach", "test_alloc_failure_render_and_queries"],
         "thumb_test.odin": ["test_thumbnail_requests_on_real_images", "test_thumbnail_request_per_format",
                             "test_copy_blend_replaces_nonzero_destination"],
+        "codec_test.odin": ["test_truncated_files_are_damaged", "test_open_error_mapping", "test_thumbnail_limits",
+                            "test_scaled_orientations_match_upright", "test_cancellation_beats_allocation_failure"],
+        "helpers_test.odin": ["test_codec_hooks_are_enabled"],
         "threads_test.odin": ["test_cancellation_at_every_barrier", "test_cancellation_beats_native_failure",
                               "test_alloc_failure_ocr_replacement", "test_concurrent_readers_and_writers"],
         "malformed_test.odin": ["test_truncation_sweep_all_formats", "test_corrupted_headers_never_crash", "test_unicode_and_space_paths",
                                 "test_garbage_after_valid_image_is_safe"],
     }
-
-    def audit_native_source(self):
-        """Static facts about the production CoreGraphics / ImageIO use (not a substitute for the tests)."""
-        name = "native-source-audit"
-        native = (REPO / PKG / "native_darwin.odin").read_text(encoding="utf-8")
-        m = re.search(r"^BLEND_COPY :: i32\((\d+)\)", native, re.M)
-        self.need(m is not None and m.group(1) == "17", name, "BLEND_COPY must be kCGBlendModeCopy (17) from CGContext.h")
-        prod = {p.name: p.read_text(encoding="utf-8") for p in (REPO / PKG).glob("*.odin") if not p.name.endswith("_test.odin")}
-        # The thumbnail request is the only decode path: no full-image decode or fallback API.
-        for api in ("CGImageSourceCreateImageAtIndex", "CGImageSourceCreateWithURL", "CGImageSourceCreateIncremental",
-                    "kCGImageSourceCreateThumbnailFromImageIfAbsent"):
-            for fname, text in prod.items():
-                self.need(api not in text, name, f"{fname} references the full-image decode API {api}")
-        render = prod["render_darwin.odin"]
-        self.need(len(re.findall(r"CGImageSourceCreateThumbnailAtIndex\(", render)) == 1, name, "render must call CGImageSourceCreateThumbnailAtIndex exactly once")
-        self.need("kCGImageSourceCreateThumbnailFromImageAlways" in render and "kCGImageSourceThumbnailMaxPixelSize" in render, name, "thumbnail options missing")
-        for seam in ("thumb_obs.requests", "thumb_obs.max_pixel", "dest_prefill !="):
-            idx = render.find(seam)
-            self.need(idx >= 0 and "when ODIN_TEST" in render[max(0, idx - 200):idx], name, f"test seam {seam!r} is not guarded by when ODIN_TEST")
-        self.steps.append({"step": name})
-        print(f"{'ok' if not self.failures else 'check':6} {name}", flush=True)
 
     def audit_test_inventory(self):
         """Missing evidence fails the gate: every required test must exist as an @(test) proc."""
@@ -716,7 +702,6 @@ def main():
         if gate.check_environment():
             gate.audit_imports()
             gate.audit_dependencies()
-            gate.audit_native_source()
             gate.audit_test_inventory()
             gate.lean()
             if getattr(gate, "oracle", None) and gate.oracle.exists():

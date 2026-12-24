@@ -12,6 +12,7 @@ import "core:strconv"
 import "core:strings"
 import "core:testing"
 import fx "fixtures"
+import "../../vendor/gekko/image_codec/container"
 import page "../page"
 
 @(test)
@@ -42,14 +43,14 @@ test_pixel_offsets :: proc(t: ^testing.T) {
 
 @(test)
 test_thumbnail_edge_directed :: proc(t: ^testing.T) {
-	testing.expect_value(t, thumbnail_edge(4000, 3000, 32, 24), u64(32))
-	testing.expect_value(t, thumbnail_edge(400, 100, 100, 100), u64(400))
-	testing.expect_value(t, thumbnail_edge(2000, 40, 40, 40), u64(2000))
-	testing.expect_value(t, thumbnail_edge(12, 16, 120, 160), u64(16))
-	testing.expect_value(t, thumbnail_edge(7, 3, 2, 2), u64(5))
-	testing.expect_value(t, thumbnail_edge(3000, 4000, 24, 32), u64(32))
+	testing.expect_value(t, container.thumbnail_edge(4000, 3000, 32, 24), u32(32))
+	testing.expect_value(t, container.thumbnail_edge(400, 100, 100, 100), u32(400))
+	testing.expect_value(t, container.thumbnail_edge(2000, 40, 40, 40), u32(2000))
+	testing.expect_value(t, container.thumbnail_edge(12, 16, 120, 160), u32(16))
+	testing.expect_value(t, container.thumbnail_edge(7, 3, 2, 2), u32(5))
+	testing.expect_value(t, container.thumbnail_edge(3000, 4000, 24, 32), u32(32))
 	// swapped axes mirror the plain case
-	testing.expect_value(t, thumbnail_edge(3000, 4000, 24, 32), thumbnail_edge(4000, 3000, 32, 24))
+	testing.expect_value(t, container.thumbnail_edge(3000, 4000, 24, 32), container.thumbnail_edge(4000, 3000, 32, 24))
 }
 
 // Route the Lean byte oracle through the same row kernel used by render.
@@ -172,8 +173,6 @@ field_names :: proc(op: string) -> string {
 		return "tag bytes"
 	case "entry":
 		return "tag"
-	case "edge":
-		return "edge"
 	case "unpremul":
 		return "value"
 	case "wstep":
@@ -185,8 +184,6 @@ field_names :: proc(op: string) -> string {
 	case "offset":
 		return "ok offset"
 	case "capacity":
-		return "ok"
-	case "srcadmit":
 		return "ok"
 	}
 	return ""
@@ -227,11 +224,6 @@ eval_row :: proc(op: string, args: []string) -> (out: string, ok: bool) {
 		}
 		tag := render_entry(n[0] != 0, n[1] != 0, u32(n[2]), u32(n[3]))
 		return fmt.tprintf("%s", tag_name(tag)), true
-	case "edge":
-		if len(n) != 4 {
-			return "", false
-		}
-		return fmt.tprintf("%d", thumbnail_edge(u32(n[0]), u32(n[1]), u32(n[2]), u32(n[3]))), true
 	case "unpremul":
 		if len(n) != 2 {
 			return "", false
@@ -270,8 +262,6 @@ eval_row :: proc(op: string, args: []string) -> (out: string, ok: bool) {
 		return fmt.tprintf("1 %d", off), true
 	case "capacity":
 		return fmt.tprintf("%d", b2s(capacity_ok(n[0], n[1], n[2]))), true
-	case "srcadmit":
-		return fmt.tprintf("%d", b2s(source_admit(i64(n[0]), i64(n[1])))), true
 	}
 	return "", false
 }
@@ -362,10 +352,10 @@ test_lean_oracle :: proc(t: ^testing.T) {
 			return
 		}
 	}
-	if seen["unpremul"] != 65536 || seen["edge"] < 1000 || seen["admit"] < 200 {
+	if seen["unpremul"] != 65536 || seen["admit"] < 200 {
 		report_line("ORACLE INCOMPLETE")
 		testing.expectf(t, false, "oracle: required row families are incomplete")
 		return
 	}
-	report_line(fmt.tprintf("ORACLE OK rows=%d unpremul=%d edge=%d admit=%d", total, seen["unpremul"], seen["edge"], seen["admit"]))
+	report_line(fmt.tprintf("ORACLE OK rows=%d unpremul=%d admit=%d", total, seen["unpremul"], seen["admit"]))
 }

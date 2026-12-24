@@ -59,8 +59,8 @@ policy_is_reachable_without_platform_state :: proc(t: ^testing.T) {
 // below. Rows are read by selecting the visible row and copying it to a local sink.
 
 TYPED_TURNS :: 4000
-TYPED_SCROLL_UP :: f64(300) // the chain starts at the bottom, so move up into entry two
-TYPED_BOTTOM_SCROLL :: f64(-1e7)
+TYPED_SCROLL_UP :: i32(300) // the chain starts at the bottom, so move up into entry two
+TYPED_BOTTOM_SCROLL :: i32(-10_000_000)
 TYPED_MARKER_ID :: u64(7)
 TYPED_MARKER_WIDTH :: 40
 TYPED_MARKER_HEIGHT :: 20
@@ -73,6 +73,8 @@ Typed_Probe :: struct {
 	mark:                             u32,
 	turns, phase:                     int,
 	last, kept:                       string, // owned clones
+	bottom_row:                       string, // top row before the scroll up, owned clone
+	scrolled_up:                      bool,
 	stopped, exhausted:               bool,
 	draws, draws_at_refusal:          int,
 	marker_sized:                     bool,
@@ -255,9 +257,12 @@ typed_drive :: proc(user: rawptr, w: ^win.Window) {
 		p.chain_committed = text && duplicate == .Duplicate && rich_ok && stream_ok
 		p.chain_read = typed_starts(view, "one00")
 	case 2:
-		win.send_synthetic_scroll(w, TYPED_SCROLL_UP, 0)
+		p.bottom_row = strings.clone(typed_top_row(p, view, n), p.alloc)
+		_, p.scrolled_up = win.send_synthetic_scroll(w, TYPED_SCROLL_UP, 0)
 	case 3: // entry one grows above the visible line of entry two
 		p.kept = strings.clone(typed_top_row(p, view, n), p.alloc)
+		// Kept rows prove an anchor only when the view has left the pinned bottom.
+		p.scrolled_up = p.scrolled_up && strings.has_prefix(p.bottom_row, "two") && p.kept < p.bottom_row
 		grown := typed_stream(p, 5, typed_lines("one", 12), second)
 		// The selection follows entry two before any new pointer input.
 		p.selection_followed = grown && typed_selected(p, view) == p.kept
@@ -308,6 +313,7 @@ typed_sources_replace_through_the_public_entry :: proc(t: ^testing.T) {
 	defer {
 		delete(p.last, p.alloc)
 		delete(p.kept, p.alloc)
+		delete(p.bottom_row, p.alloc)
 	}
 	store: rich.Rich_Store
 	initial := typed_rich_update(&p, 1, &store, TYPED_RICH)
@@ -321,6 +327,7 @@ typed_sources_replace_through_the_public_entry :: proc(t: ^testing.T) {
 	testing.expect_value(t, p.refused_kept, true)
 	testing.expect_value(t, p.chain_committed, true)
 	testing.expect_value(t, p.chain_read, true)
+	testing.expect_value(t, p.scrolled_up, true)
 	testing.expect_value(t, p.entry_grown, true)
 	testing.expect_value(t, p.entry_returned, true)
 	testing.expect_value(t, p.selection_followed, true)

@@ -15,8 +15,6 @@ MAX_PATH_BYTES :: 4096
 MAX_PATHS_TOTAL :: 16 << 20
 MAX_ENCODED_PAGE :: 64 << 20
 MAX_ENCODED_TOTAL :: 512 << 20
-MAX_SRC_AXIS :: 32_768
-MAX_SRC_PIXELS :: 64 << 20
 MAX_TGT_AXIS :: 16_384
 MAX_TGT_PIXELS :: 16 << 20
 MAX_JSON_BYTES :: 16 << 20
@@ -77,15 +75,6 @@ pixel_offset :: proc "contextless" (w, h, x, y: u32) -> (off: u64, ok: bool) {
 	return 4 * (u64(y) * u64(w) + u64(x)), true
 }
 
-// Source image admission for a decoded property pair (signed, as read from CFNumber).
-@(private)
-source_admit :: proc "contextless" (w, h: i64) -> bool {
-	if w <= 0 || h <= 0 || w > MAX_SRC_AXIS || h > MAX_SRC_AXIS {
-		return false
-	}
-	return u64(w) * u64(h) <= MAX_SRC_PIXELS
-}
-
 // used + add <= limit without overflow or underflow. A used value above the limit is
 // already a violation.
 @(private)
@@ -94,17 +83,6 @@ capacity_ok :: proc "contextless" (used, add, limit: u64) -> bool {
 		return false
 	}
 	return add <= limit - used
-}
-
-// Smallest proportional edge that is sufficient for both capped target axes.
-// Requires positive displayed axes (the caller has admitted them).
-@(private)
-thumbnail_edge :: proc "contextless" (d, e, w, h: u32) -> u64 {
-	dd, ee := u64(d), u64(e)
-	m := max(dd, ee)
-	req_w := (u64(min(w, d)) * m + dd - 1) / dd
-	req_h := (u64(min(h, e)) * m + ee - 1) / ee
-	return clamp(max(req_w, req_h), 1, m)
 }
 
 // One step of word placement. hit is an absolute index from find_bytes (negative = miss).
@@ -179,22 +157,4 @@ path_key :: proc(paths: []string) -> u64 {
 		id = (id ~ 0) * 0x100000001b3
 	}
 	return id
-}
-
-// Checks of the dimensions ImageIO returned for a thumbnail request.
-@(private)
-thumbnail_dims_ok :: proc "contextless" (tw, th: u64, d, e, w, h: u32, edge: u64) -> bool {
-	need_w := u64(min(w, d))
-	need_h := u64(min(h, e))
-	if tw < need_w || th < need_h || tw > u64(d) || th > u64(e) || tw > edge || th > edge {
-		return false
-	}
-	if tw * th > MAX_SRC_PIXELS {
-		return false
-	}
-	m := u64(max(d, e))
-	if edge == m {
-		return tw == u64(d) && th == u64(e)
-	}
-	return true
 }
