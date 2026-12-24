@@ -13,6 +13,7 @@ import rl "../rich_layout"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
+import ui "../../vendor/gekko/ui"
 
 @(private)
 BAR_HEIGHT :: 44.0
@@ -74,17 +75,11 @@ cell_rect :: proc(layout: Canvas_Layout, cell: Canvas_Cell) -> gpu.Rect {
 	return {layout.bar.x + f64(i % BAR_COLUMNS) * width, layout.bar.y + f64(i / BAR_COLUMNS) * CELL_HEIGHT, width, CELL_HEIGHT}
 }
 
-// Half-open logical containment.
-@(private)
-contains :: proc(r: gpu.Rect, x, y: f64) -> bool {
-	return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
-}
-
 @(private)
 cell_at :: proc(layout: Canvas_Layout, clip: gpu.Rect, x, y: f64) -> (Canvas_Cell, bool) {
 	if !layout.has_bar {return {}, false}
 	for cell in Canvas_Cell {
-		if contains(rp.rect_intersect(cell_rect(layout, cell), clip), x, y) {return cell, true}
+		if ui.area_contains(rp.rect_intersect(cell_rect(layout, cell), clip), x, y) {return cell, true}
 	}
 	return {}, false
 }
@@ -240,7 +235,7 @@ canvas_hit :: proc(p: ^Panel, x, y: f64) -> (req: rp.Media_Request, canvas: u64,
 	view := rl.view(&p.plan)
 	#reverse for raw in view.raw_media {
 		placed, visible := canvas_placement(p, view, raw)
-		if !visible || !contains(placed.clip, x, y) {continue}
+		if !visible || !ui.area_contains(placed.clip, x, y) {continue}
 		for el in rc.elements(owner(p)) {
 			if el.id != raw.id {continue}
 			anchor, is_canvas := el.media.(rich.Canvas)
@@ -282,7 +277,7 @@ blocks_press :: proc(p: ^Panel, x, y: f64) -> (handled, changed: bool, err: Erro
 		changed = true
 		return
 	}
-	if !contains(rp.rect_intersect(layout.body, req.clip), x, y) {return}
+	if !ui.area_contains(rp.rect_intersect(layout.body, req.clip), x, y) {return}
 	body := layout.body
 	bounds := di.Bounds{origin = {f32(body.x), f32(body.y)}, size = {f32(body.width), f32(body.height)}}
 	set := di.dispatch(&block.control, di.Set_Bounds{bounds = {true, bounds}})
@@ -397,7 +392,7 @@ blocks_wheel :: proc(p: ^Panel, ev: Event) -> (handled, changed: bool, err: Erro
 	if ev.mods & {.Shift, .Control, .Option, .Command} != {} {return}
 	if ensure_layout(p) != .None {return}
 	req, canvas, hit := canvas_hit(p, ev.x, ev.y)
-	if !hit || !contains(rp.rect_intersect(canvas_layout(req.slot).body, req.clip), ev.x, ev.y) {return}
+	if !hit || !ui.area_contains(rp.rect_intersect(canvas_layout(req.slot).body, req.clip), ev.x, ev.y) {return}
 	block := canvas_block(p.blocks, canvas)
 	if block == nil {return}
 	handled = true

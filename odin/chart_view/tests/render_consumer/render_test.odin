@@ -16,6 +16,7 @@ import gm "../../../../vendor/gekko/gpu"
 import paths "../../../../vendor/gekko/paths"
 import gt "../../../../vendor/gekko/gputest"
 import NS "core:sys/darwin/Foundation"
+import rf "../../../../tests/render_frame"
 
 W :: 360
 H :: 260
@@ -132,11 +133,8 @@ commit_readback :: proc(t: ^testing.T, sub: Submission) -> bool {
 }
 
 decode :: proc(t: ^testing.T, sub: Submission) -> (Image, bool) {
-	px, status := gt.take_bgra(sub.cmd, context.temp_allocator)
+	px, status := rf.take_rgba(sub.cmd, context.temp_allocator)
 	if !testing.expect_value(t, status, gt.Status.Ok) {return {}, false}
-	for i := 0; i < len(px); i += 4 {
-		px[i], px[i + 2] = px[i + 2], px[i]
-	}
 	return Image{sub.pw, sub.ph, px}, true
 }
 

@@ -103,11 +103,8 @@ render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, back
 		return
 	}
 	testing.expect(t, bv.painter_idle(&f.p), "retired after completion")
-	bytes, read := gt.take_bgra(&frame.work, context.temp_allocator)
+	bytes, read := rf.take_rgba(&frame.work, context.temp_allocator)
 	if !testing.expect_value(t, read, gt.Status.Ok) {return}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
-	}
 	img = Image{w = pw, h = ph, px = bytes}
 	return img, true
 }

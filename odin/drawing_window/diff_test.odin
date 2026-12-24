@@ -10,6 +10,7 @@ package emaki_drawing_window
 import "core:mem"
 import "core:testing"
 import d "../drawing"
+import window "../../vendor/gekko/window"
 
 // Deterministic xorshift64*; the seed is part of every failure message.
 Rng :: struct {
@@ -391,8 +392,8 @@ test_diff_read_only_integration_changes_no_document_state :: proc(t: ^testing.T)
 	shapes_before := len(shapes_of(h))
 	press_ctl(h, .Rect)
 	drag_rect(h, 40, 48, 160, 112)
-	_ = key(h, KC_Z, {.Command})
-	_ = key(h, KC_Z, {.Command, .Shift})
+	_ = key(h, window.KEY_Z, {.Command})
+	_ = key(h, window.KEY_Z, {.Command, .Shift})
 	testing.expect_value(t, len(shapes_of(h)), shapes_before)
 	testing.expect(t, h.lc.gen == gen && h.lc.clean, "a read-only session stays at its generation and clean")
 	ok, why := lc_invariants(&h.lc)

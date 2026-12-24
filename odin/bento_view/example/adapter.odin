@@ -9,17 +9,6 @@ import bv ".."
 import bi "../interaction"
 import window "../../../vendor/gekko/window"
 
-// macOS hardware key codes.
-KC_RETURN :: 36
-KC_TAB :: 48
-KC_SPACE :: 49
-KC_ESCAPE :: 53
-KC_KEYPAD_ENTER :: 76
-KC_LEFT :: 123
-KC_RIGHT :: 124
-KC_DOWN :: 125
-KC_UP :: 126
-
 Outcome :: struct {
 	redraw:   bool,
 	consumed: bool,
@@ -48,21 +37,21 @@ adapter_init :: proc(ad: ^Adapter, v: ^bi.View) {
 
 key_code :: proc(code: u16) -> bi.Key_Code {
 	switch code {
-	case KC_TAB:
+	case window.KEY_TAB:
 		return .Tab
-	case KC_SPACE:
+	case window.KEY_SPACE:
 		return .Space
-	case KC_RETURN, KC_KEYPAD_ENTER:
+	case window.KEY_RETURN, window.KEY_KEYPAD_ENTER:
 		return .Return
-	case KC_ESCAPE:
+	case window.KEY_ESCAPE:
 		return .Escape
-	case KC_UP:
+	case window.KEY_UP:
 		return .Up
-	case KC_DOWN:
+	case window.KEY_DOWN:
 		return .Down
-	case KC_LEFT:
+	case window.KEY_LEFT:
 		return .Left
-	case KC_RIGHT:
+	case window.KEY_RIGHT:
 		return .Right
 	}
 	return .Other

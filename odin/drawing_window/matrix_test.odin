@@ -12,6 +12,7 @@ import "core:testing"
 import d "../drawing"
 import g "../drawing_input"
 import c "../rich_codec"
+import window "../../vendor/gekko/window"
 
 // ---- tools -----------------------------------------------------------------------------------
 
@@ -201,7 +202,7 @@ test_save_preallocation_failure_keeps_edits_and_disk :: proc(t: ^testing.T) {
 			fail_at = k,
 		}
 		h.allocator = failing(&fa)
-		testing.expect(t, key(h, KC_S, {.Command}))
+		testing.expect(t, key(h, window.KEY_S, {.Command}))
 		got, _ := read_back(path)
 		if h.lc.baseline == 2 {
 			testing.expect(t, h.lc.clean && got != SMOKE_FIXTURE, "the save went through")

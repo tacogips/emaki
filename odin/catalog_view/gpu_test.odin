@@ -22,6 +22,7 @@ import gfx "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
+import rf "../../tests/render_frame"
 
 GCLEAR :: [4]u8{51, 102, 153, 255}
 
@@ -135,12 +136,9 @@ draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int, label: str
 	if !testing.expect_value(t, gt.wait(&cmd), gt.Status.Ok) || !testing.expect_value(t, staged, gt.Status.Ok) {
 		return
 	}
-	bytes, read := gt.take_bgra(&cmd, context.temp_allocator)
+	bytes, read := rf.take_rgba(&cmd, context.temp_allocator)
 	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), w * hh * 4) {
 		return
-	}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
 	}
 	await_gpu_retirement(e)
 	// A completed command is not evidence that the registry has retired its

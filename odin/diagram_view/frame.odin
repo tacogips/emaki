@@ -7,6 +7,7 @@ import dg "../diagram"
 import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
+import ui "../../vendor/gekko/ui"
 
 // ---------------------------------------------------------------------------------------
 // Prepared generation.
@@ -137,12 +138,10 @@ Touch :: struct {
 	prev: u64,
 }
 
+// Half-open overlap; the zero rectangle when it is empty.
 rect_intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
-	x0 := max(a.x, b.x)
-	y0 := max(a.y, b.y)
-	x1 := min(a.x + a.width, b.x + b.width)
-	y1 := min(a.y + a.height, b.y + b.height)
-	return gpu.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 rect_empty :: proc(r: gpu.Rect) -> bool {

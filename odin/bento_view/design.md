@@ -301,8 +301,8 @@ deps=.agents/skills/odin-package-design/scripts/deps.py
 odin version
 odin build vendor/raven/cli -out:"$d/raven"
 odin check "$p" -no-entry-point -vet
-python "$deps" "$p/interaction" --require odin/bento_grid --forbid vendor/gekko --forbid vendor/raven
-python "$deps" "$p/replay" --require "$p/interaction" --forbid vendor/gekko
+python "$deps" "$p/interaction" --require odin/bento_grid --require vendor/gekko/ui --require vendor/gekko/popup --forbid vendor/gekko/gpu --forbid vendor/gekko/window --forbid vendor/raven
+python "$deps" "$p/replay" --require "$p/interaction" --forbid vendor/gekko/gpu --forbid vendor/gekko/window
 python "$deps" "$p" --require vendor/gekko/gpu --require vendor/gekko/shapes --forbid vendor/gekko/window --forbid vendor/raven
 python "$deps" "$p/example" --require vendor/gekko/window --require "$p/interaction"
 "$d/raven" lean prove "$p/proofs/View.lean"

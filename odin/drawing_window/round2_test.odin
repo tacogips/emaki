@@ -62,7 +62,7 @@ test_cmd_s_on_a_clean_file_writes_nothing :: proc(t: ^testing.T) {
 	}
 	defer host_free(h)
 	testing.expect(t, h.lc.clean)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, h.io_calls, 1) // the open only
 	testing.expect_value(t, h.lc.baseline, u64(1))
 	testing.expect(t, !h.lc.saving && !h.lc.save_off)
@@ -72,7 +72,7 @@ test_cmd_s_on_a_clean_file_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	// Negative control: once the document is modified the same shortcut does write.
 	draw_one_rect(h)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, h.io_calls, 2)
 	testing.expect_value(t, h.lc.baseline, u64(2))
 	testing.expect(t, fs_ident_of(t, path) != before)
@@ -85,15 +85,15 @@ test_escape_clears_space_and_cancels_a_pressed_button :: proc(t: ^testing.T) {
 	h := demo_host(t, false)
 	if h == nil {return}
 	defer host_free(h)
-	_ = key(h, KC_SPACE)
+	_ = key(h, window.KEY_SPACE)
 	testing.expect(t, h.space)
-	_ = key(h, KC_ESCAPE)
+	_ = key(h, window.KEY_ESCAPE)
 	testing.expect(t, !h.space, "Escape drops the Space pan state")
 	x, y := cell_center(h.layout.cells[Ctl.Rect])
 	pointer(h, .Down, x, y)
 	testing.expect(t, h.route == .Button && h.has_pressed)
 	before := h.display_requests
-	_ = key(h, KC_ESCAPE)
+	_ = key(h, window.KEY_ESCAPE)
 	testing.expect(t, h.route == .None && !h.has_pressed)
 	testing.expect(t, h.display_requests > before, "the cancelled press is redrawn")
 	pointer(h, .Up, x, y)
@@ -194,8 +194,8 @@ alert_queues_work :: proc(h: ^Host, can_save: bool) -> Close_Choice {
 	// What AppKit delivers while the modal alert spins its own event loop.
 	host_resize(nil, h, SMALL_METRICS)
 	host_focus(nil, h, false)
-	_ = key(h, KC_SPACE, {}, .Up)
-	_ = key(h, KC_W, {.Command})
+	_ = key(h, window.KEY_SPACE, {}, .Up)
+	_ = key(h, window.KEY_W, {.Command})
 	return .Cancel
 }
 
@@ -215,7 +215,7 @@ test_close_decision_applies_work_queued_during_the_alert :: proc(t: ^testing.T) 
 	if h == nil {return}
 	defer host_free(h)
 	draw_one_rect(h)
-	_ = key(h, KC_SPACE)
+	_ = key(h, window.KEY_SPACE)
 	testing.expect(t, h.space)
 	h.ask = alert_queues_work
 	testing.expect(t, !host_close_intent(h))
@@ -495,7 +495,7 @@ test_save_refuses_a_replaced_inode_with_identical_bytes :: proc(t: ^testing.T) {
 	hook := Swap_Hook{path, sandbox_path(dir, "swap.json"), SMOKE_FIXTURE}
 	h.fs.hooks.user = &hook
 	h.fs.hooks.before_rename = swap_inode_hook
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1 && !h.lc.save_off && h.lc.phase == .Live)
 	testing.expect(t, strings.contains(status_text(h), "changed"), "the replacement is reported as an external change")
 	got, _ := read_back(path)
@@ -521,7 +521,7 @@ test_save_survives_short_writes_and_fails_on_zero_progress :: proc(t: ^testing.T
 	}
 	h.fs.hooks.user = &stall
 	h.fs.hooks.write = short_write_hook
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect(t, stall.calls == 3 && !h.lc.clean && h.lc.baseline == 1)
 	testing.expect(t, strings.contains(status_text(h), "write failed"))
 	got, _ := read_back(path)
@@ -529,7 +529,7 @@ test_save_survives_short_writes_and_fails_on_zero_progress :: proc(t: ^testing.T
 	// Short writes that keep making progress complete and verify.
 	steady: Write_Plan
 	h.fs.hooks.user = &steady
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect(t, steady.calls > 3, "the payload needed several short writes")
 	testing.expect(t, h.lc.clean && h.lc.baseline == 2)
 	got, _ = read_back(path)
@@ -555,7 +555,7 @@ test_save_refuses_a_parent_replaced_by_a_symbolic_link :: proc(t: ^testing.T) {
 		// descriptor still names the same directory, the path no longer does.
 		testing.expect_value(t, sys_renameat(AT_FDCWD, cstr(sub), AT_FDCWD, cstr(sub2)), 0)
 		testing.expect_value(t, sys_symlink(cstr("sub2"), cstr(sub)), 0)
-		testing.expect(t, key(h, KC_S, {.Command}))
+		testing.expect(t, key(h, window.KEY_S, {.Command}))
 		got, _ := read_back(sandbox_path(sub2, "fixture.json"))
 		testing.expect_value(t, got, SMOKE_FIXTURE)
 		testing.expect(t, !h.lc.clean && h.lc.baseline == 1)
@@ -694,9 +694,9 @@ test_two_saves_preserve_every_unrelated_row :: proc(t: ^testing.T) {
 	}
 	press_ctl(h, .Rect)
 	drag_rect(h, 40, 48, 160, 112)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	drag_rect(h, 200, 60, 320, 140)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, h.lc.baseline, u64(3))
 	host_free(h)
 	got, _ := read_back(path)

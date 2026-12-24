@@ -126,7 +126,7 @@ native_selections_deliver_one_changed_per_published_edit_only :: proc(t: ^testin
 	h := installed_host(t, ZOOM_BOXES)
 	if h == nil {return}
 	defer host_free(h)
-	testing.expect(t, press(h, KC_A, {.Command}))
+	testing.expect(t, press(h, window.KEY_A, {.Command}))
 	testing.expect_value(t, h.consumer.changed, 0)
 	red := func_flip(h, "red")
 	native_choose(t, h, "flip_h")
@@ -178,7 +178,7 @@ key_and_gesture_edits_reach_the_same_receiver :: proc(t: ^testing.T) {
 	drag_box(h, 90, 160)
 	testing.expect(t, x_of(h, "box") > 40, "the drag published a move")
 	testing.expect_value(t, h.consumer.changed, 1)
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, h.consumer.changed, 2)
 }
 

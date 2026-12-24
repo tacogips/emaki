@@ -504,9 +504,9 @@ apply_tool :: proc(h: ^win.Host) -> bool {
 apply_history :: proc(h: ^win.Host, undo: bool) -> bool {
 	before := h.display_requests
 	if undo {
-		_ = win.key(h, win.KC_Z, {.Command})
+		_ = win.key(h, window.KEY_Z, {.Command})
 	} else {
-		_ = win.key(h, win.KC_Z, {.Command, .Shift})
+		_ = win.key(h, window.KEY_Z, {.Command, .Shift})
 	}
 	return h.display_requests > before
 }

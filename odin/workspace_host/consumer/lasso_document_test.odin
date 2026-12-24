@@ -15,6 +15,7 @@ import hl "emaki:highlight"
 import "emaki:lasso"
 import host "emaki:workspace_host"
 import sw "emaki:strip_window"
+import window "../../../vendor/gekko/window"
 
 DOCUMENT_PANE :: 1
 DOCUMENT_TEXT :: "Alpha beta.\n\nSecond paragraph."
@@ -160,7 +161,7 @@ document_lasso_cancels :: proc(t: ^testing.T) {
 	document_open_stroke(s, c, 3)
 	testing.expect_value(t, document_phase(b), lasso.Phase.Drawing)
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	testing.expect_value(t, document_phase(b), lasso.Phase.Idle)
 	lasso_pointer_at(s, .Up, c[3], 3)
 	stage_refresh(t, s)
@@ -258,7 +259,7 @@ document_lasso_copy_and_reload :: proc(t: ^testing.T) {
 
 	// Escape releases the pick.
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	testing.expect_value(t, document_picked(b), "")
 	document_feedback(t, b, "")
 

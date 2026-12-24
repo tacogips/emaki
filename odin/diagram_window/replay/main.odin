@@ -556,16 +556,16 @@ generation :: proc(h: ^win.Host) -> u64 {
 // A document change is observed, not asserted: the generation moved.
 apply_edit :: proc(h: ^win.Host, k: int) -> bool {
 	before := generation(h)
-	press(h, win.KC_H if k == 0 else win.KC_V)
+	press(h, window.KEY_H if k == 0 else window.KEY_V)
 	return generation(h) != before
 }
 
 apply_history :: proc(h: ^win.Host, undo: bool) -> bool {
 	before := generation(h)
 	if undo {
-		press(h, win.KC_Z, {.Command})
+		press(h, window.KEY_Z, {.Command})
 	} else {
-		press(h, win.KC_Z, {.Command, .Shift})
+		press(h, window.KEY_Z, {.Command, .Shift})
 	}
 	return generation(h) != before
 }
@@ -573,7 +573,7 @@ apply_history :: proc(h: ^win.Host, undo: bool) -> bool {
 // A display request caused by a real selection event, which changes only the overlay.
 apply_overlay :: proc(h: ^win.Host) -> bool {
 	before := h.display_requests
-	press(h, win.KC_A, {.Command})
+	press(h, window.KEY_A, {.Command})
 	return h.display_requests > before
 }
 

@@ -43,6 +43,14 @@ finish :: proc(f: ^Frame, capture := false) -> gt.Status {
 	return gt.wait(&f.work)
 }
 
+// The pixels of a finished, captured command as packed top-down RGBA. gputest.finish_image
+// also commits and waits, which a caller that checks its own frame lifecycle cannot use.
+take_rgba :: proc(k: ^gt.Command, allocator := context.allocator) -> (bytes: []u8, st: gt.Status) {
+	bytes, st = gt.take_bgra(k, allocator)
+	for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}
+	return
+}
+
 release :: proc(f: ^Frame) {
 	if f.submitted {
 		assert(gt.close(&f.work) == .Ok)

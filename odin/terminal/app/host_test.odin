@@ -10,6 +10,7 @@ import "core:testing"
 import tp "../process"
 import tv "../view"
 import term ".."
+import window "../../../vendor/gekko/window"
 
 respond_ok :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_Response {
 	return tp.Fake_Response{stdout = "out\n"}
@@ -43,7 +44,7 @@ tv_sync :: proc(h: ^Host) {
 
 @(private = "file")
 ret :: proc(ts: f64, id: rawptr) -> Key_Input {
-	return Key_Input{key_code = KEY_RETURN, timestamp = ts, identity = id}
+	return Key_Input{key_code = window.KEY_RETURN, timestamp = ts, identity = id}
 }
 
 @(test)

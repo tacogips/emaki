@@ -6,6 +6,7 @@ package emaki_workspace_decision
 // neither copies expected state into it.
 
 import "core:math"
+import ui "../../../vendor/gekko/ui"
 
 Pane :: struct {
 	key:     u64,
@@ -155,15 +156,10 @@ rect_empty :: proc(r: Rect) -> bool {
 	return !(r.w > 0) || !(r.h > 0)
 }
 
+// Half-open overlap; the zero rectangle when it is empty.
 rect_intersect :: proc(a, b: Rect) -> Rect {
-	l := max(a.x, b.x)
-	t := max(a.y, b.y)
-	r := min(a.x + a.w, b.x + b.w)
-	bt := min(a.y + a.h, b.y + b.h)
-	if !(l < r) || !(t < bt) {
-		return Rect{}
-	}
-	return Rect{l, t, r - l, bt - t}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 // pane_bands splits a placement into chrome, optional Vim status and body.

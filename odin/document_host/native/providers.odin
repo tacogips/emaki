@@ -11,6 +11,7 @@ import host ".."
 import gpu "../../../vendor/gekko/gpu"
 import rich "../../rich"
 import rp "../../rich_paint"
+import ui "../../../vendor/gekko/ui"
 
 Provider_Result :: enum u8 {
 	Unsupported, // no draws were encoded; the placeholder is drawn instead
@@ -105,17 +106,9 @@ emit_selected_outline :: proc(request: ^Block_Request) -> bool {
 	if !request.selected {
 		return true
 	}
-	clip := request.media.clip
-	if clip.width < 2 * OUTLINE_WIDTH || clip.height < 2 * OUTLINE_WIDTH {
-		return emit_block_quad(request, clip, OUTLINE_COLOR)
-	}
-	edges := []gpu.Rect {
-		{clip.x, clip.y, clip.width, OUTLINE_WIDTH},
-		{clip.x, clip.y + clip.height - OUTLINE_WIDTH, clip.width, OUTLINE_WIDTH},
-		{clip.x, clip.y, OUTLINE_WIDTH, clip.height},
-		{clip.x + clip.width - OUTLINE_WIDTH, clip.y, OUTLINE_WIDTH, clip.height},
-	}
-	for e in edges {
+	inner, _ := ui.area_inset(request.media.clip, OUTLINE_WIDTH)
+	strips, n := ui.area_outside(request.media.clip, inner)
+	for e in strips[:n] {
 		if !emit_block_quad(request, e, OUTLINE_COLOR) {
 			return false
 		}

@@ -8,6 +8,7 @@ package rich_paint
 import "core:math"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
 
 finite64 :: proc "contextless" (v: f64) -> bool {
 	return !math.is_nan(v) && !math.is_inf(v)
@@ -26,16 +27,10 @@ rect_empty :: proc(r: gpu.Rect) -> bool {
 	return !(r.width > 0) || !(r.height > 0)
 }
 
-// rect_intersect is the half-open intersection; an empty result has zero size.
+// Half-open overlap; the zero rectangle when it is empty.
 rect_intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
-	x0 := max(a.x, b.x)
-	y0 := max(a.y, b.y)
-	x1 := min(a.x + a.width, b.x + b.width)
-	y1 := min(a.y + a.height, b.y + b.height)
-	if !(x1 > x0) || !(y1 > y0) {
-		return gpu.Rect{x0, y0, 0, 0}
-	}
-	return gpu.Rect{x0, y0, x1 - x0, y1 - y0}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 irect_to_rect :: proc(r: rl.IRect, origin: [2]f64) -> gpu.Rect {

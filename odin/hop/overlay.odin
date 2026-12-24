@@ -250,7 +250,7 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 		if !ui.finite(top) || !ui.finite(h) || !(h > 0) {
 			continue
 		}
-		row_clip, rok := rect_intersect(clip, ui.Rect{clip.left, top, clip.width, h})
+		row_clip, rok := ui.area_intersect(clip, ui.Rect{clip.left, top, clip.width, h})
 		if !rok {
 			continue
 		}

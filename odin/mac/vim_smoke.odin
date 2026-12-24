@@ -34,13 +34,6 @@ import msync "sync"
 FLAG_SHIFT :: u64(1 << 17)
 FLAG_CONTROL :: u64(1 << 18)
 
-KC_RETURN :: u16(36)
-KC_ESCAPE :: u16(53)
-KC_R :: u16(15)
-KC_2 :: u16(19)
-KC_G :: u16(5)
-KC_Z :: u16(6)
-KC_SLASH :: u16(44)
 
 // Each name labels the state entered after the action of the previous case: the tick in
 // `.Native_Type`, for example, delivers Escape and then waits in `.Escape_Insert` for the
@@ -365,7 +358,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Native_Type)
 
 	case .Native_Type:
-		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+		if !vim_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0) {
 			vim_smoke_fail(h, "cannot create the Escape event")
 			return
 		}
@@ -406,7 +399,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Operator)
 
 	case .Operator:
-		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+		if !vim_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0) {
 			vim_smoke_fail(h, "cannot create the Escape event")
 			return
 		}
@@ -444,7 +437,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Undo)
 
 	case .Undo:
-		if !vim_smoke_key(h, "r", KC_R, FLAG_CONTROL) || !strings.has_prefix(editor.engine_text(&h.eng), "a😀b\n") {
+		if !vim_smoke_key(h, "r", window.KEY_R, FLAG_CONTROL) || !strings.has_prefix(editor.engine_text(&h.eng), "a😀b\n") {
 			vim_smoke_fail(h, "Ctrl-r did not redo the deletion")
 			return
 		}
@@ -468,7 +461,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Prompt_Open_W)
 
 	case .Prompt_Open_W:
-		if !vim_smoke_key(h, "\r", KC_RETURN, 0) {
+		if !vim_smoke_key(h, "\r", window.KEY_RETURN, 0) {
 			vim_smoke_fail(h, "cannot create the Return event")
 			return
 		}
@@ -483,7 +476,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 	case .Prompt_Save:
 		ok := vim_smoke_key(h, ":", 41, FLAG_SHIFT)
 		ok = vim_smoke_key(h, "q", 12, 0) && ok
-		ok = vim_smoke_key(h, "\r", KC_RETURN, 0) && ok
+		ok = vim_smoke_key(h, "\r", window.KEY_RETURN, 0) && ok
 		if !ok || string(h.status[:h.status_len]) != "unsupported command: :q" || h.io_calls != 0 {
 			vim_smoke_fail(h, ":q did not report an explicit unsupported diagnostic")
 			return
@@ -524,7 +517,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 	case .Goto_End:
 		// 2g: the live count prefix must reach the bar at an equal revision.
 		rev := editor.engine_revision(&h.eng)
-		if !vim_smoke_key(h, "2", KC_2, 0) {
+		if !vim_smoke_key(h, "2", window.KEY_2, 0) {
 			vim_smoke_fail(h, "cannot create the 2 event")
 			return
 		}
@@ -540,7 +533,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 
 	case .Pending_Count:
 		rev := editor.engine_revision(&h.eng)
-		if !vim_smoke_key(h, "g", KC_G, 0) {
+		if !vim_smoke_key(h, "g", window.KEY_G, 0) {
 			vim_smoke_fail(h, "cannot create the g event")
 			return
 		}
@@ -556,7 +549,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 
 	case .Pending_Goto:
 		rev := editor.engine_revision(&h.eng)
-		if !vim_smoke_key(h, "g", KC_G, 0) {
+		if !vim_smoke_key(h, "g", window.KEY_G, 0) {
 			vim_smoke_fail(h, "cannot create the second g event")
 			return
 		}
@@ -571,8 +564,8 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Count_Goto)
 
 	case .Count_Goto:
-		ok := vim_smoke_key(h, "/", KC_SLASH, 0)
-		for _ in 0..<4 { ok = vim_smoke_key(h, "z", KC_Z, 0) && ok }
+		ok := vim_smoke_key(h, "/", window.KEY_SLASH, 0)
+		for _ in 0..<4 { ok = vim_smoke_key(h, "z", window.KEY_Z, 0) && ok }
 		if _, prompt, pt := vim_snapshot_mode(h); !ok || !prompt || pt != "zzzz" {
 			vim_smoke_fail(h, "the search prompt did not collect zzzz")
 			return
@@ -583,7 +576,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 
 	case .Search_Prompt:
 		rev := editor.engine_revision(&h.eng)
-		if !vim_smoke_key(h, "\r", KC_RETURN, 0) {
+		if !vim_smoke_key(h, "\r", window.KEY_RETURN, 0) {
 			vim_smoke_fail(h, "cannot create the Return event")
 			return
 		}
@@ -633,7 +626,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 
 	case .Insert_Japanese:
 		// A marked Escape is the input method's: Vim must stay in Insert.
-		vim_smoke_key(h, "\x1b", KC_ESCAPE, 0)
+		vim_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0)
 		if m, _, _ := vim_snapshot_mode(h); m != .Insert {
 			vim_smoke_fail(h, "a marked Escape changed the Vim mode")
 			return
@@ -664,7 +657,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_smoke_next(h, .Commit)
 
 	case .Commit:
-		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+		if !vim_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0) {
 			vim_smoke_fail(h, "cannot create the Escape event")
 			return
 		}

@@ -19,6 +19,7 @@ import "emaki:code_editor"
 import sw "emaki:strip_window"
 import gtext "../../../vendor/gekko/text"
 import ime "../../../vendor/gekko/ime"
+import window "../../../vendor/gekko/window"
 
 INK_PANE :: 0
 // Rules are 1.5 points high. Allow the rows a partly covered pixel can touch.
@@ -143,7 +144,7 @@ hop_code_badges :: proc(t: ^testing.T, scale: int) {
 	// Escape.
 	hop_again(t, s, b)
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	testing.expect(t, !host.code_hop_active(b))
 	expect_no_badges(t, s)
 

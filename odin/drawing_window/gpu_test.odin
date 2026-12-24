@@ -497,11 +497,11 @@ clip_at :: proc(t: ^testing.T, scale: f64) {
 	// Match the Modified indicator on both frames. A one-point horizontal
 	// pan leaves the vertical clipping test and the demo line height intact.
 	px, py := canvas.x + 600, canvas.y + 300
-	_ = key(h, KC_SPACE)
+	_ = key(h, window.KEY_SPACE)
 	pointer(h, .Down, px, py)
 	pointer(h, .Drag, px + 1, py)
 	pointer(h, .Up, px + 1, py)
-	_ = key(h, KC_SPACE, {}, .Up)
+	_ = key(h, window.KEY_SPACE, {}, .Up)
 	testing.expect(t, !h.lc.clean)
 	base, _, okb := render_offscreen(t, h, &fx, m, true)
 	if !okb {return}
@@ -510,11 +510,11 @@ clip_at :: proc(t: ^testing.T, scale: f64) {
 	testing.expect_value(t, count_blue(base, above, scale), 0)
 	// Space + drag pans the canvas up by 17 points: the 2.5 point line now straddles the top
 	// edge of the canvas, mostly outside it.
-	_ = key(h, KC_SPACE)
+	_ = key(h, window.KEY_SPACE)
 	pointer(h, .Down, px, py)
 	pointer(h, .Drag, px, py - 17)
 	pointer(h, .Up, px, py - 17)
-	_ = key(h, KC_SPACE, {}, .Up)
+	_ = key(h, window.KEY_SPACE, {}, .Up)
 	cam := host_canvas(h).camera
 	testing.expect(t, cam.pan_y > 16.5 && cam.pan_y < 17.5, "the canvas was panned")
 	img, _, okp := render_offscreen(t, h, &fx, m, true)
@@ -696,7 +696,7 @@ test_gpu_saved_file_reopens_to_the_same_canvas_pixels :: proc(t: ^testing.T) {
 	orig_img, _, ok2 := render_offscreen(t, hc, &fx, m, true)
 	if !ok2 {return}
 	testing.expect(t, diff_in(orig_img, final_img, zone, 1) > 40, "the edit is visible")
-	testing.expect(t, key(ha, KC_S, {.Command}))
+	testing.expect(t, key(ha, window.KEY_S, {.Command}))
 	testing.expect(t, ha.lc.baseline == 2 && ha.lc.clean, "the edit was saved")
 	hb, bok := gpu_open_file(t, &fx, path, m)
 	if !bok {return}

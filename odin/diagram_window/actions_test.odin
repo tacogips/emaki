@@ -11,6 +11,7 @@ import "core:testing"
 import edit "../diagram_edit"
 import input "../diagram_input"
 import watch "../diagram_watch"
+import window "../../vendor/gekko/window"
 
 menu_has :: proc(h: ^Host, key: string) -> bool {
 	for e in h.menu.entries {
@@ -92,7 +93,7 @@ menu_flip_undo_redo_and_zoom_share_the_key_paths :: proc(t: ^testing.T) {
 	_ = host_action_invoke(h, id, "flip_h")
 	testing.expect_value(t, gen_of(h), gen0)
 	// Select all, flip each axis separately, undo and redo.
-	testing.expect(t, press(h, KC_A, {.Command}))
+	testing.expect(t, press(h, window.KEY_A, {.Command}))
 	red := func_flip(h, "red")
 	testing.expect_value(t, host_action_invoke(h, id, "flip_h"), Action_Result.Done)
 	after_h := func_flip(h, "red")

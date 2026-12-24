@@ -15,6 +15,7 @@ import "../editor"
 import "../heightmap"
 import "../vim"
 import gpu "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
 
 VIM_BAR_WIDTH :: f64(2)
 VIM_BLOCK_FACTOR :: f64(0.6)
@@ -74,7 +75,7 @@ apply_caret_shape :: proc(v: ^View, quads: []gpu.Quad) {
 	}
 	// The bridge tightens each clip to the projected ink. Reusing that clip
 	// would truncate every shape to the original one-point scene bar.
-	content, visible := rect_intersect(v.content, v.root)
+	content, visible := ui.area_intersect(v.content, v.root)
 	if !visible {
 		return
 	}

@@ -39,7 +39,6 @@ DEADLINE :: 20 * time.Second
 PROCESS_DEADLINE :: 35 * time.Second
 TOLERANCE :: 0.01
 BODY :: "こんにちは\nHello wide text to wrap around the pane, continuing with enough extra words that the paragraph needs several wrapped rows even after the window grows wider"
-KEY_ESCAPE :: 53
 
 Stage :: enum {
 	First_Frame,
@@ -266,7 +265,7 @@ h_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 }
 
 h_key :: proc(w: ^window.Window, user: rawptr, e: window.Key) -> bool {
-	if e.kind == .Down && e.key_code == KEY_ESCAPE {
+	if e.kind == .Down && e.key_code == window.KEY_ESCAPE {
 		window.request_close(w)
 		return true
 	}

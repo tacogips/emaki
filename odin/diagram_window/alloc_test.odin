@@ -48,48 +48,48 @@ fail_nth_proc :: proc(
 // ownership of whatever the events allocate matters.
 workout :: proc(h: ^Host) {
 	drag_box(h, 90, 210) // move, undo, redo
-	_ = press(h, KC_Z, {.Command})
-	_ = press(h, KC_Z, {.Command, .Shift})
+	_ = press(h, window.KEY_Z, {.Command})
+	_ = press(h, window.KEY_Z, {.Command, .Shift})
 	ptr(h, .Down, 10, 10) // marquee over both boxes
 	ptr(h, .Drag, 150, 100)
 	ptr(h, .Drag, 330, 160)
 	ptr(h, .Up, 330, 160)
-	_ = press(h, KC_A, {.Command})
-	_ = press(h, KC_H) // flips
-	_ = press(h, KC_V)
-	_ = press(h, KC_Z, {.Command})
-	_ = press(h, KC_Z, {.Command})
+	_ = press(h, window.KEY_A, {.Command})
+	_ = press(h, window.KEY_H) // flips
+	_ = press(h, window.KEY_V)
+	_ = press(h, window.KEY_Z, {.Command})
+	_ = press(h, window.KEY_Z, {.Command})
 	ptr(h, .Down, 90, 90, 2) // label draft: multibyte text, backspace, commit
 	ptr(h, .Up, 90, 90, 2)
 	_ = press(h, 0, {}, "é日")
 	_ = press(h, 0, {}, "x")
-	_ = press(h, KC_BACKSPACE)
-	_ = press(h, KC_RETURN)
+	_ = press(h, window.KEY_DELETE)
+	_ = press(h, window.KEY_RETURN)
 	ptr(h, .Down, 90, 90, 2) // and a cancelled one
 	ptr(h, .Up, 90, 90, 2)
 	_ = press(h, 0, {}, "gone")
-	_ = press(h, KC_ESCAPE)
-	_ = press(h, KC_2) // insert
-	_ = press(h, KC_RBRACKET)
+	_ = press(h, window.KEY_ESCAPE)
+	_ = press(h, window.KEY_2) // insert
+	_ = press(h, window.KEY_RIGHT_BRACKET)
 	ptr(h, .Down, 20, 200)
 	ptr(h, .Drag, 100, 260)
 	ptr(h, .Up, 100, 260)
-	_ = press(h, KC_3) // connectors between the boxes
+	_ = press(h, window.KEY_3) // connectors between the boxes
 	ptr(h, .Down, 100, 90)
 	ptr(h, .Drag, 150, 90)
 	ptr(h, .Up, 250, 90)
-	_ = press(h, KC_4)
+	_ = press(h, window.KEY_4)
 	ptr(h, .Down, 100, 60)
 	ptr(h, .Drag, 150, 60)
 	ptr(h, .Up, 250, 60)
-	_ = press(h, KC_1)
-	_ = press(h, KC_BACKSPACE) // delete the selection
-	_ = press(h, KC_Z, {.Command})
+	_ = press(h, window.KEY_1)
+	_ = press(h, window.KEY_DELETE) // delete the selection
+	_ = press(h, window.KEY_Z, {.Command})
 	host_scroll(nil, h, window.Scroll{x = 100, y = 100, dx = 5, dy = -9, precise = true})
 	host_scroll(nil, h, window.Scroll{x = 100, y = 100, dy = 2, modifiers = {.Command}})
-	_ = press(h, KC_MINUS)
-	_ = press(h, KC_EQUAL, {.Shift})
-	_ = press(h, KC_0)
+	_ = press(h, window.KEY_MINUS)
+	_ = press(h, window.KEY_EQUAL, {.Shift})
+	_ = press(h, window.KEY_0)
 	m := h.metrics
 	m.scale, m.pixel_w, m.pixel_h, m.revision = 2, int(m.width * 2), int(m.height * 2), m.revision + 1
 	host_resize(nil, h, m)
@@ -195,9 +195,9 @@ repeated_edit_undo_redo_does_not_grow_memory :: proc(t: ^testing.T) {
 	defer host_free(h)
 	cycle :: proc(host: ^Host) {
 		drag_box(host, 90, 210)
-		_ = press(host, KC_Z, {.Command})
-		_ = press(host, KC_Z, {.Command, .Shift})
-		_ = press(host, KC_Z, {.Command})
+		_ = press(host, window.KEY_Z, {.Command})
+		_ = press(host, window.KEY_Z, {.Command, .Shift})
+		_ = press(host, window.KEY_Z, {.Command})
 	}
 	for _ in 0 ..< 30 { // warm up capacities
 		cycle(h)
@@ -229,11 +229,11 @@ rejected_and_ignored_events_retain_nothing :: proc(t: ^testing.T) {
 		ptr(host, .Down, bad, 5)
 		ptr(host, .Down, 1.0e12, 5)
 		drag_box(host, 90, 210) // refused edit
-		_ = press(host, KC_BACKSPACE)
-		_ = press(host, KC_Z, {.Command})
-		_ = press(host, KC_H)
-		_ = press(host, KC_2)
-		_ = press(host, KC_S, {.Command})
+		_ = press(host, window.KEY_DELETE)
+		_ = press(host, window.KEY_Z, {.Command})
+		_ = press(host, window.KEY_H)
+		_ = press(host, window.KEY_2)
+		_ = press(host, window.KEY_S, {.Command})
 		_ = press(host, 200) // unknown key
 		_ = press(host, 0, {}, "", .Flags_Changed)
 		host_scroll(nil, host, window.Scroll{x = bad, dy = 1})
@@ -326,21 +326,21 @@ save_paths_leave_no_allocation_behind :: proc(t: ^testing.T) {
 		drag_box(h, 90, 210)
 		switch scenario {
 		case 0: // verified save, then an undo and a second save
-			_ = press(h, KC_S, {.Command})
-			_ = press(h, KC_Z, {.Command})
-			_ = press(h, KC_S, {.Command})
+			_ = press(h, window.KEY_S, {.Command})
+			_ = press(h, window.KEY_Z, {.Command})
+			_ = press(h, window.KEY_S, {.Command})
 		case 1: // conflict: an external writer changed the file
 			testing.expect(t, write_file(path, JSONL_WITH_EXTRA + "\n"))
-			_ = press(h, KC_S, {.Command})
+			_ = press(h, window.KEY_S, {.Command})
 			testing.expect(t, write_file(path, JSONL_WITH_EXTRA))
 		case 2: // uncertain replacement
 			h.fs.hooks.fail_verify = true
-			_ = press(h, KC_S, {.Command})
+			_ = press(h, window.KEY_S, {.Command})
 			h.fs.hooks.fail_verify = false
-			_ = press(h, KC_S, {.Command}) // disabled
+			_ = press(h, window.KEY_S, {.Command}) // disabled
 		case 3: // closing with unsaved edits
 			lc_close(&h.lc)
-			_ = press(h, KC_S, {.Command}) // refused
+			_ = press(h, window.KEY_S, {.Command}) // refused
 		}
 		host_free(h)
 		if len(track.allocation_map) != 0 {

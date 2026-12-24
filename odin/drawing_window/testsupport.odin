@@ -80,7 +80,7 @@ drag_rect_events :: proc(h: ^Host, cancelled: bool) {
 	pointer(h, .Down, ax, ay)
 	pointer(h, .Drag, bx, by)
 	if cancelled {
-		_ = key(h, KC_ESCAPE)
+		_ = key(h, window.KEY_ESCAPE)
 	} else {
 		pointer(h, .Up, bx, by)
 	}

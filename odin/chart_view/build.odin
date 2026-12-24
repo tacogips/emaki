@@ -16,6 +16,7 @@ import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 import ci "interaction"
+import ui "../../vendor/gekko/ui"
 
 MAX_PATHS :: 256
 QUAD_ALIGN :: qs.RUN_ALIGNMENT
@@ -170,15 +171,10 @@ rgba_of :: proc(h: ci.Hsla, opacity: f32 = 1) -> [4]f32 {
 	return c
 }
 
+// Half-open overlap; the zero rectangle when it is empty.
 clip_isect :: proc(a, c: gm.Rect) -> gm.Rect {
-	x0 := max(a.x, c.x)
-	y0 := max(a.y, c.y)
-	x1 := min(a.x + a.width, c.x + c.width)
-	y1 := min(a.y + a.height, c.y + c.height)
-	if !(x1 > x0) || !(y1 > y0) {
-		return gm.Rect{}
-	}
-	return gm.Rect{x0, y0, x1 - x0, y1 - y0}
+	r, _ := ui.area_intersect(a, c)
+	return r
 }
 
 clip_empty :: proc(c: gm.Rect) -> bool {

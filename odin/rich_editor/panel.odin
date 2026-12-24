@@ -23,6 +23,7 @@ import typography "../typography"
 import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import document "../document"
+import ui "../../vendor/gekko/ui"
 
 Error :: enum u8 {
 	None,
@@ -624,8 +625,7 @@ clip_to_text :: proc(p: ^Panel, r: rl.Rect) -> (rl.Rect, bool) {
 
 @(private)
 inside_text_clip :: proc(p: ^Panel, x, y: f64) -> bool {
-	c := p.text_clip
-	return x >= c.x && x < c.x + c.width && y >= c.y && y < c.y + c.height
+	return ui.area_contains(p.text_clip, x, y)
 }
 
 // character_index maps a window point to a UTF-16 offset: media first, then the plan.

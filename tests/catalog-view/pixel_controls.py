@@ -9,7 +9,8 @@ import pixels
 PACKAGES = {Path("odin") / name for name in
             "catalog_view heightmap page page_catalog pdf_cache pdf_reader pdf_viewport".split()}
 PACKAGES |= {Path("vendor/gekko") / name for name in
-             "gpu gputest gputest/lifecycle images metal paths text".split()}
+             "gpu gputest gputest/lifecycle images metal paths text ui".split()}
+PACKAGES.add(Path("tests/render_frame"))
 TARGET = Path("odin/pdf_reader/pages.odin")
 VIEW = Path("odin/catalog_view/view.odin")
 EDITS = {

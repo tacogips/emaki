@@ -26,19 +26,6 @@ Geometry :: struct {
 	scale:   [2]f64,
 }
 
-// f32 intersection with the endpoint sums the ui layer uses.
-@(private)
-rect_intersect :: proc(a, b: ui.Rect) -> (r: ui.Rect, ok: bool) {
-	x0 := max(a.left, b.left)
-	y0 := max(a.top, b.top)
-	x1 := min(a.left + a.width, b.left + b.width)
-	y1 := min(a.top + a.height, b.top + b.height)
-	if !(x1 > x0) || !(y1 > y0) {
-		return {}, false
-	}
-	return ui.Rect{x0, y0, x1 - x0, y1 - y0}, true
-}
-
 @(private)
 rect_sums_finite :: proc(r: ui.Rect) -> bool {
 	return ui.rect_valid(r) && ui.finite(r.left + r.width) && ui.finite(r.top + r.height)
@@ -64,7 +51,7 @@ validate_params :: proc(v: ^View, p: Prepare_Params) -> (g: Geometry, err: Error
 		return {}, .Bad_Input
 	}
 	// Intersect the viewport with the full target for the root clip.
-	root, vis := rect_intersect(p.viewport, ui.Rect{0, 0, lw, lh})
+	root, vis := ui.area_intersect(p.viewport, ui.Rect{0, 0, lw, lh})
 	if !vis {
 		return {}, .Suspended
 	}
@@ -373,8 +360,8 @@ prepare :: proc(v: ^View, p: Prepare_Params) -> (err: Error) {
 @(private)
 build_draws :: proc(v: ^View, scroll: f32) {
 	hm := &v.eng.hm
-	clip_c, c_ok := rect_intersect(v.content, v.root)
-	clip_g, g_ok := rect_intersect(v.gutter, v.root)
+	clip_c, c_ok := ui.area_intersect(v.content, v.root)
+	clip_g, g_ok := ui.area_intersect(v.gutter, v.root)
 	for e, i in v.rows {
 		r := v.win.first + uint(i)
 		top, h := row_band(hm, v.content.top, scroll, r)
@@ -383,7 +370,7 @@ build_draws :: proc(v: ^View, scroll: f32) {
 		}
 		band := ui.Rect{v.root.left, top, v.root.width, h}
 		if c_ok {
-			if clip, ok := rect_intersect(clip_c, band); ok {
+			if clip, ok := ui.area_intersect(clip_c, band); ok {
 				append(
 					&v.draws,
 					text.Draw {
@@ -395,7 +382,7 @@ build_draws :: proc(v: ^View, scroll: f32) {
 			}
 		}
 		if g_ok && e.label.ready {
-			if clip, ok := rect_intersect(clip_g, band); ok {
+			if clip, ok := ui.area_intersect(clip_g, band); ok {
 				adv := e.label.line.metrics.advance
 				x := max(f64(v.gutter.left), f64(v.gutter.left) + f64(v.gutter.width) - f64(GUTTER_INSET) - adv)
 				append(

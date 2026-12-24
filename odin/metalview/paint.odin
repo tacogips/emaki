@@ -161,7 +161,7 @@ emit_rect :: proc(dst: ^[dynamic]gm.Quad, r, clip: ui.Rect, rgba: [4]f32) -> Err
 	if !(rgba[3] > 0) || !rgba_valid(rgba) || !ui.rect_valid(r) {
 		return .None
 	}
-	ir, ok := rect_intersect(r, clip)
+	ir, ok := ui.area_intersect(r, clip)
 	if !ok {
 		return .None
 	}
@@ -330,8 +330,8 @@ overlay_stage :: proc(v: ^View, p: ^Syntax_Pass, win: Window, count: uint, scrol
 	doc := editor.engine_doc(eng)
 	hm := &eng.hm
 	c := g.content
-	cclip, c_ok := rect_intersect(c, g.root)
-	gclip, g_ok := rect_intersect(g.gutter, g.root)
+	cclip, c_ok := ui.area_intersect(c, g.root)
+	gclip, g_ok := ui.area_intersect(g.gutter, g.root)
 	comp, comp_on := editor.engine_composition(eng)
 	comp_on = comp_on && comp.to > comp.from
 	comp_color: [4]f32
@@ -353,7 +353,7 @@ overlay_stage :: proc(v: ^View, p: ^Syntax_Pass, win: Window, count: uint, scrol
 			continue
 		}
 		rng := document.document_line_range(doc, r)
-		rclip, r_ok := rect_intersect(cclip, ui.Rect{c.left, top, c.width, h})
+		rclip, r_ok := ui.area_intersect(cclip, ui.Rect{c.left, top, c.width, h})
 		r_ok = r_ok && c_ok
 		rs, re := rng.from, rng.to
 		base_y := text.baseline_y(e.line.metrics, f64(top), f64(h))
@@ -538,7 +538,7 @@ markers_stage :: proc(v: ^View, p: ^Syntax_Pass, win: Window, count: uint, g: Ge
 // reserved before the commit.
 @(private)
 build_marker_draws :: proc(v: ^View, scroll: f32) {
-	clip_g, g_ok := rect_intersect(v.gutter, v.root)
+	clip_g, g_ok := ui.area_intersect(v.gutter, v.root)
 	if !g_ok {
 		return
 	}
@@ -552,7 +552,7 @@ build_marker_draws :: proc(v: ^View, scroll: f32) {
 			continue
 		}
 		band := ui.Rect{v.root.left, top, v.root.width, h}
-		clip, ok := rect_intersect(clip_g, band)
+		clip, ok := ui.area_intersect(clip_g, band)
 		if !ok {
 			continue
 		}

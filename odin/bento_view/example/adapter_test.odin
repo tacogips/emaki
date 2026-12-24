@@ -83,17 +83,17 @@ chip_add_key :: proc(panel: u64) -> bi.Key {
 
 @(test)
 test_key_codes_map_exactly :: proc(t: ^testing.T) {
-	testing.expect_value(t, key_code(KC_TAB), bi.Key_Code.Tab)
-	testing.expect_value(t, key_code(KC_SPACE), bi.Key_Code.Space)
-	testing.expect_value(t, key_code(KC_RETURN), bi.Key_Code.Return)
-	testing.expect_value(t, key_code(KC_KEYPAD_ENTER), bi.Key_Code.Return)
-	testing.expect_value(t, key_code(KC_ESCAPE), bi.Key_Code.Escape)
-	testing.expect_value(t, key_code(KC_UP), bi.Key_Code.Up)
-	testing.expect_value(t, key_code(KC_DOWN), bi.Key_Code.Down)
-	testing.expect_value(t, key_code(KC_LEFT), bi.Key_Code.Left)
-	testing.expect_value(t, key_code(KC_RIGHT), bi.Key_Code.Right)
+	testing.expect_value(t, key_code(window.KEY_TAB), bi.Key_Code.Tab)
+	testing.expect_value(t, key_code(window.KEY_SPACE), bi.Key_Code.Space)
+	testing.expect_value(t, key_code(window.KEY_RETURN), bi.Key_Code.Return)
+	testing.expect_value(t, key_code(window.KEY_KEYPAD_ENTER), bi.Key_Code.Return)
+	testing.expect_value(t, key_code(window.KEY_ESCAPE), bi.Key_Code.Escape)
+	testing.expect_value(t, key_code(window.KEY_UP), bi.Key_Code.Up)
+	testing.expect_value(t, key_code(window.KEY_DOWN), bi.Key_Code.Down)
+	testing.expect_value(t, key_code(window.KEY_LEFT), bi.Key_Code.Left)
+	testing.expect_value(t, key_code(window.KEY_RIGHT), bi.Key_Code.Right)
 	testing.expect_value(t, key_code(0), bi.Key_Code.Other)
-	testing.expect_value(t, key_code(KC_UP + 1), bi.Key_Code.Other)
+	testing.expect_value(t, key_code(window.KEY_UP + 1), bi.Key_Code.Other)
 }
 
 @(test)
@@ -101,13 +101,13 @@ test_adapter_ignores_flag_changes_and_unmapped_keys :: proc(t: ^testing.T) {
 	a := test_app_make(t)
 	defer test_app_free(a)
 	before := a.ad.events
-	out := adapter_key(&a.ad, window.Key{kind = .Flags_Changed, key_code = KC_TAB})
+	out := adapter_key(&a.ad, window.Key{kind = .Flags_Changed, key_code = window.KEY_TAB})
 	testing.expect(t, !out.consumed && !out.redraw)
 	out = adapter_key(&a.ad, window.Key{kind = .Down, key_code = 0})
 	testing.expect(t, !out.consumed && !out.redraw)
 	testing.expect_value(t, a.ad.events, before)
 	// A mapped key reaches the view: Tab focuses the first control.
-	out = adapter_key(&a.ad, window.Key{kind = .Down, key_code = KC_TAB})
+	out = adapter_key(&a.ad, window.Key{kind = .Down, key_code = window.KEY_TAB})
 	testing.expect(t, out.consumed)
 	testing.expect_value(t, a.ad.events, before + 1)
 	_, has := bi.view_focus(&a.view)

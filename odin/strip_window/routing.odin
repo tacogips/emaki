@@ -11,6 +11,7 @@ import "core:unicode/utf8"
 import strip "../strip"
 import ctl "../strip_controller"
 import gest "../strip_gesture"
+import ui "../../vendor/gekko/ui"
 
 // First clipped hit in controller order. Never a stale or invalidated sample.
 host_hit_at :: proc(h: ^Host, p: [2]f64) -> (hit: Hit, ok: bool) {
@@ -18,7 +19,7 @@ host_hit_at :: proc(h: ^Host, p: [2]f64) -> (hit: Hit, ok: bool) {
 		return {}, false
 	}
 	for k in 0 ..< h.nhits {
-		if rect_contains_point(h.hits[k].clip, p) {
+		if ui.area_contains(h.hits[k].clip, p.x, p.y) {
 			return h.hits[k], true
 		}
 	}
@@ -99,7 +100,7 @@ route_down :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	// Geometry staleness is the controller's call (it answers .Stale for an in-strip press
 	// against an old generation): only occlusion and the clip decide `over_strip` here.
 	// Child dispatch below still needs a fresh hit.
-	over := !p.occluded && rect_contains_point(host_effective_clip(h), p.pos)
+	over := !p.occluded && ui.area_contains(host_effective_clip(h), p.pos.x, p.pos.y)
 	// Copy the target placement before any mutation.
 	hit, has_hit := host_hit_at(h, p.pos)
 	res := ctl.pointer_down(&h.ctl, to_ctl_pointer(h, p, now, over))

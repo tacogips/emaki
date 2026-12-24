@@ -15,14 +15,14 @@ import graph "./diagram_pane"
 import di "../diagram_input"
 import dec "./decision"
 import vsrc "../viewer_source"
+import window "../../vendor/gekko/window"
 
 pointer_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
 	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point)
 }
 
 body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
-	r := b.body_clip
-	return point.x >= r.x && point.x < r.x+r.w && point.y >= r.y && point.y < r.y+r.h
+	return ui.area_contains(b.body_clip, point.x, point.y)
 }
 
 pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
@@ -301,7 +301,7 @@ code_named_key :: proc(code: u16) -> string {
 	case 51: return "backspace"
 	case 117: return "delete"
 	case 48: return ci.KEY_TAB_NAME
-	case KEY_RETURN, KEY_KEYPAD_ENTER: return ci.KEY_ENTER_NAME
+	case window.KEY_RETURN, window.KEY_KEYPAD_ENTER: return ci.KEY_ENTER_NAME
 	}
 	return ""
 }

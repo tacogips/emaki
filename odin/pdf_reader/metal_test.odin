@@ -14,6 +14,7 @@ import pc "../pdf_cache"
 import gfx "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
+import rf "../../tests/render_frame"
 
 Rig :: struct {
 	fixture:  gt.Fixture,
@@ -121,12 +122,9 @@ pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image_Rb, ok: bool) {
 	   !testing.expect_value(t, staged, gt.Status.Ok) {
 		return
 	}
-	bytes, read := gt.take_bgra(&p.work, context.temp_allocator)
+	bytes, read := rf.take_rgba(&p.work, context.temp_allocator)
 	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), w*h*4) {
 		return
-	}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
 	}
 	return Image_Rb{w, h, bytes}, true
 }

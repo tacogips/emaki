@@ -228,9 +228,8 @@ wait_terminal :: proc(k: ^gt.Command) -> gt.Status {
 	return st
 }
 
-// Ends the fixture encoder, stages the final copy, submits, waits to a terminal status,
-// takes tightly packed BGRA (4 * w * h bytes) and decodes it to RGBA. Every path settles the
-// slot: unsubmitted work is discarded, submitted work is waited and closed.
+// Ends the fixture encoder and reads the finished target back as RGBA. finish_image leaves the
+// command empty on every path, so the slot always settles.
 pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image, ok: bool) {
 	r, s := p.r, p.slot
 	w, h := p.target.pixels.x, p.target.pixels.y
@@ -241,46 +240,13 @@ pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image, ok: bool) {
 		slot_abandon(r, s)
 		return
 	}
-	if st := gt.stage_bgra(k, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {
-		slot_abandon(r, s)
-		return
+	shot, st := gt.finish_image(k, size, context.temp_allocator)
+	testing.expectf(t, st == .Ok, "gputest.finish_image: %v", st)
+	if rst := gt.release_color(&s.color); testing.expectf(t, rst == .Ok, "gputest.release_color: %v", rst) {
+		s.used = false
 	}
-	if st := gt.commit(k); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
-		slot_abandon(r, s)
-		return
-	}
-	st := wait_terminal(k)
-	waited := testing.expectf(t, st == .Ok, "command did not complete: %v", st)
-	bgra: []u8
-	if waited {
-		got, tst := gt.take_bgra(k)
-		if testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) &&
-		   testing.expectf(t, len(got) == 4 * w * h, "readback length %d want %d", len(got), 4 * w * h) {
-			bgra = got
-		} else if got != nil {
-			delete(got)
-		}
-	}
-	cst := gt.close(k)
-	closed := testing.expectf(t, cst == .Ok, "gputest.close: %v", cst)
-	if closed {
-		if rst := gt.release_color(&s.color); testing.expectf(t, rst == .Ok, "gputest.release_color: %v", rst) {
-			s.used = false
-		}
-	}
-	defer if bgra != nil {delete(bgra)}
-	if !waited || bgra == nil || !closed {return}
-	img = Image {
-		w  = w,
-		h  = h,
-		px = make([]u8, w * h * 4, context.temp_allocator),
-	}
-	for i in 0 ..< w * h {
-		img.px[4 * i + 0] = bgra[4 * i + 2]
-		img.px[4 * i + 1] = bgra[4 * i + 1]
-		img.px[4 * i + 2] = bgra[4 * i + 0]
-		img.px[4 * i + 3] = bgra[4 * i + 3]
-	}
+	if st != .Ok || !testing.expect_value(t, len(shot.bytes), 4 * w * h) {return}
+	img = {w = w, h = h, px = shot.bytes}
 	return img, true
 }
 

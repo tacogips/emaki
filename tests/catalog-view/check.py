@@ -68,7 +68,7 @@ TEST_SOURCES = [
 ]
 PRODUCTION_IMPORT_ALLOW = {
     "base:runtime", "core:math", "../page_catalog", "../page", "../pdf_cache", "../pdf_reader",
-    "../../vendor/gekko/gpu",
+    "../../vendor/gekko/gpu", "../../vendor/gekko/ui",
 }
 
 
@@ -1001,7 +1001,7 @@ def validate_closure(out):
     dirs = [line.strip() for line in out.splitlines() if line.strip()]
     allowed = {"odin/catalog_view", "odin/page_catalog", "odin/page", "odin/pdf_reader", "odin/pdf_cache",
                "odin/pdf_viewport", "odin/heightmap", "vendor/gekko/gpu", "vendor/gekko/images",
-               "vendor/gekko/paths", "vendor/gekko/text", "vendor/gekko/metal"}
+               "vendor/gekko/paths", "vendor/gekko/text", "vendor/gekko/metal", "vendor/gekko/ui"}
     required = {"odin/catalog_view", "odin/page_catalog", "odin/page", "odin/pdf_reader", "odin/pdf_cache",
                 "vendor/gekko/gpu", "vendor/gekko/images", "vendor/gekko/paths", "vendor/gekko/text"}
     if len(dirs) != len(set(dirs)):
@@ -1834,7 +1834,7 @@ def validate_replay_manifest(evidence, report):
 
 REPLAY_PROD_PACKAGES = ["catalog_view", "page_catalog", "page", "pdf_reader",
                         "pdf_cache", "pdf_viewport", "heightmap"]
-REPLAY_VENDOR_PACKAGES = ["gpu", "images", "paths", "text", "metal"]
+REPLAY_VENDOR_PACKAGES = ["gpu", "images", "paths", "text", "metal", "ui"]
 
 
 def _stage_replay_driver(g, tag, root):

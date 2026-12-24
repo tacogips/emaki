@@ -18,6 +18,7 @@ import ed "../editor"
 import "../readline"
 import sw "../strip_window"
 import dec "./decision"
+import window "../../vendor/gekko/window"
 
 Stream_Box :: struct {
 	controller: composer.Controller,
@@ -190,10 +191,10 @@ stream_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	a := &s.adapter
 	// Native keys never get here while composing: client_key hands them to AppKit.
 	if composer.controller_marked(&s.controller) {
-		if ev.code == KEY_ESCAPE {_ = cn.embedded_cancel(a)}
-		return {handled = true, damage = ev.code == KEY_ESCAPE}
+		if ev.code == window.KEY_ESCAPE {_ = cn.embedded_cancel(a)}
+		return {handled = true, damage = ev.code == window.KEY_ESCAPE}
 	}
-	enter := ev.code == KEY_RETURN || ev.code == KEY_KEYPAD_ENTER
+	enter := ev.code == window.KEY_RETURN || ev.code == window.KEY_KEYPAD_ENTER
 	if .Command in ev.mods && enter {
 		stream_submit(b)
 		return {handled = true, damage = true}

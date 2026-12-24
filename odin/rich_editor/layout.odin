@@ -8,6 +8,7 @@ import rc "../rich_commands"
 import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import rp "../rich_paint"
+import ui "../../vendor/gekko/ui"
 
 // Bounds and ancestor clip are top-left window points. Everything must be finite, the target
 // metrics valid and the converted integer extents representable.
@@ -24,16 +25,11 @@ rect_ok :: proc(r: gpu.Rect) -> bool {
 @(private)
 COORD_LIMIT :: 1.0e7
 
+// Half-open overlap; the zero rectangle when it is empty.
 @(private)
 intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
-	left := max(a.x, b.x)
-	top := max(a.y, b.y)
-	right := min(a.x + a.width, b.x + b.width)
-	bottom := min(a.y + a.height, b.y + b.height)
-	if !(right > left) || !(bottom > top) {
-		return {}
-	}
-	return gpu.Rect{left, top, right - left, bottom - top}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 // configure installs a validated snapshot atomically. Invalid input changes nothing.

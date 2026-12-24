@@ -503,11 +503,11 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if a.c < 0 || a.c > 6 {return false}
 		ok = apply_poll(s, a.c, a.b, a.a == 2)
 	case "edit":
-		ok = apply_doc_key(s, win.KC_H)
+		ok = apply_doc_key(s, window.KEY_H)
 	case "undo":
-		ok = apply_doc_key(s, win.KC_Z, {.Command})
+		ok = apply_doc_key(s, window.KEY_Z, {.Command})
 	case "redo":
-		ok = apply_doc_key(s, win.KC_Z, {.Command, .Shift})
+		ok = apply_doc_key(s, window.KEY_Z, {.Command, .Shift})
 	case "destroy":
 		drop_host(s) // the timer owner stops before any owner is freed (host_free)
 		s.destroyed = true

@@ -179,13 +179,7 @@ b_shape :: proc(b: ^B, kind: Shape, bbox: [4]f32, clip: bi.Rect, color: [4]f32, 
 	if !(x1 > x0) || !(y1 > y0) {
 		return
 	}
-	f := b.f
-	if len(f.inst) >= b.p.cfg.max_instances {
-		b_fail(b, .Limit)
-		return
-	}
-	pos := len(f.inst)
-	b_push(b, &f.inst, Inst {
+	b_inst(b, Inst {
 		box   = {x0, y0, x1, y1},
 		clip  = {f32(cb[0]), f32(cb[1]), f32(cb[2]), f32(cb[3])},
 		color = color,
@@ -193,7 +187,48 @@ b_shape :: proc(b: ^B, kind: Shape, bbox: [4]f32, clip: bi.Rect, color: [4]f32, 
 		b     = bb,
 		meta  = {u32(kind), 0, 0, 0},
 	})
+}
+
+b_inst :: proc(b: ^B, rec: Inst) {
+	if b.err != .Ok {
+		return
+	}
+	pos := len(b.f.inst)
+	if pos >= b.p.cfg.max_instances {
+		b_fail(b, .Limit)
+		return
+	}
+	b_push(b, &b.f.inst, rec)
 	b_note(b, .Inst, pos)
+}
+
+// b_panel paints a filled rounded rectangle with its border drawn inside the edge. Gekko
+// snaps the outer edges to device pixels. It takes one scale and edges up to 2^20 pixels;
+// anything else keeps the two unsnapped records.
+b_panel :: proc(b: ^B, r: bi.Rect, radius, border: f32, fill, border_color: [4]f32, clip: bi.Rect) {
+	if bi.rect_empty(bi.rect_intersect(r, clip)) {
+		return
+	}
+	recs: [3]Inst
+	n, ok := 0, b.scale.x == b.scale.y
+	if ok {
+		n, ok = shapes.panel_records(
+			{rect = rect_f64(r), radius = f64(radius), border = f64(border), fill = fill, border_color = border_color},
+			rect_f64(clip), b.scale.x, {b.w, b.h}, &recs,
+		)
+	}
+	if !ok {
+		b_rrect(b, r, radius, fill, clip)
+		b_border(b, r, radius, border, border_color, clip)
+		return
+	}
+	for rec in recs[:n] {
+		b_inst(b, rec)
+	}
+}
+
+rect_f64 :: proc(r: bi.Rect) -> gm.Rect {
+	return {f64(r.x), f64(r.y), f64(r.w), f64(r.h)}
 }
 
 // b_rrect fills a rounded rectangle (radius 0 is a plain fill). Edges are antialiased at
@@ -326,7 +361,7 @@ b_text :: proc(b: ^B, text: string, shown: int, ellipsis: bool, font: bi.Font, r
 		pen = f64(box.x) + f64(box.w) - adv
 	}
 	base := f64(box.y) + (f64(box.h) - e.ascent - e.descent) * 0.5 + e.ascent
-	c := gm.Rect{f64(clip.x), f64(clip.y), f64(clip.w), f64(clip.h)}
+	c := rect_f64(clip)
 	pos := len(b.f.tdraws)
 	b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = {pen, base}, clip = c})
 	b_note(b, .Text, pos)

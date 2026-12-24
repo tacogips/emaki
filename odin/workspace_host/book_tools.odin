@@ -5,6 +5,7 @@ import dec "./decision"
 import rd "../pdf_reader"
 import pg "../page"
 import sw "../strip_window"
+import ui "../../vendor/gekko/ui"
 
 // Drawing and hit testing use the same logical bounds. Clipped buttons cannot
 // acquire a pointer outside the published pane.
@@ -18,7 +19,7 @@ book_tool_at :: proc(b: ^Pane_Box, point: [2]f64) -> int {
 	clip := b.placement.clip
 	for i in 0..<3 {
 		r := dec.rect_intersect(book_button(b,i),{clip.x,clip.y,clip.width,clip.height})
-		if point.x >= r.x && point.x < r.x+r.w && point.y >= r.y && point.y < r.y+r.h {return i}
+		if ui.area_contains(r, point.x, point.y) {return i}
 	}
 	return -1
 }

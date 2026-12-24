@@ -353,7 +353,7 @@ smoke_step :: proc(h: ^Host) {
 		// Native keys are disabled in smoke mode. Feed the real shortcut plan
 		// to the host and check the on-disk identity through a fresh descriptor.
 		saved := h.fs.ident
-		cmd_s := plan_key(window.Key{kind = .Down, key_code = KC_S, modifiers = {.Command}})
+		cmd_s := plan_key(window.Key{kind = .Down, key_code = window.KEY_S, modifiers = {.Command}})
 		if !host_run_intent(h, cmd_s) || status_text(h) != "nothing to save" ||
 		   h.lc.baseline != 2 || !h.lc.clean || h.fs.ident != saved {
 			smoke_fail(h, "a clean Command-S changed the saved file or baseline")

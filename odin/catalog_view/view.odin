@@ -26,6 +26,7 @@ import pg "../page"
 import pc "../pdf_cache"
 import rd "../pdf_reader"
 import gfx "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
 
 Error :: enum u8 {
 	None,
@@ -549,6 +550,8 @@ geometry :: proc(v: ^View) -> (m: grid.Grid_Metrics, d, height, max_scroll: f64,
 	return met, d, height, max_scroll, true
 }
 
+// Not ui.area_intersect: an empty overlap keeps its origin and its non-empty extent, which
+// the snapshot's effective_clip reports.
 @(private)
 rect_intersect :: proc(a, b: gfx.Rect) -> gfx.Rect {
 	x0 := max(a.x, b.x)
@@ -585,8 +588,7 @@ local_point :: proc(v: ^View, pos: grid.Point) -> (p: grid.Point, ok: bool) {
 	if !pg.finite_f64(pos.x) || !pg.finite_f64(pos.y) || !v.has_pane {
 		return {}, false
 	}
-	o := outer_clip(v)
-	if rect_empty(o) || !(pos.x >= o.x && pos.x < o.x + o.width && pos.y >= o.y && pos.y < o.y + o.height) {
+	if !ui.area_contains(outer_clip(v), pos.x, pos.y) {
 		return {}, false
 	}
 	return grid.Point{pos.x - v.pane.x, pos.y - v.pane.y}, true

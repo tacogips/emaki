@@ -10,6 +10,7 @@ import "../readline"
 import document "../document"
 import rl "../rich_layout"
 import rc "../rich_commands"
+import ui "../../vendor/gekko/ui"
 
 @(private)
 Observed :: struct {
@@ -583,8 +584,7 @@ pointer_drag :: proc(p: ^Panel, ev: Event, r: ^Result) {
 
 @(private)
 scroll_event :: proc(p: ^Panel, ev: Event, r: ^Result) {
-	b := p.vp.bounds
-	if !p.vp_valid || !(ev.x >= b.x && ev.x < b.x + b.width && ev.y >= b.y && ev.y < b.y + b.height) {
+	if !p.vp_valid || !ui.area_contains(p.vp.bounds, ev.x, ev.y) {
 		return
 	}
 	r.handled = true

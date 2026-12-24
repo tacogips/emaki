@@ -168,7 +168,7 @@ smoke_step :: proc(h: ^Host) {
 		if !fresh_settled(h, sm.frames_mark) {
 			return
 		}
-		if !check(h, press(h, KEY_ESCAPE, "") == .Consumed && term.session_mode(s) == .Normal, "Escape did not enter Normal") {return}
+		if !check(h, press(h, window.KEY_ESCAPE, "") == .Consumed && term.session_mode(s) == .Normal, "Escape did not enter Normal") {return}
 		press(h, 0, "g")
 		press(h, 0, "g")
 		if !check(h, term.session_selection(s).head == 0, "gg did not reach the top") {return}
@@ -186,7 +186,7 @@ smoke_step :: proc(h: ^Host) {
 		if !fresh_settled(h, sm.frames_mark) {
 			return
 		}
-		press(h, KEY_ESCAPE, "")
+		press(h, window.KEY_ESCAPE, "")
 		press(h, 0, "f")
 		if !check(h, h.view.hop_active && term.session_owner(s) == .Hop, "f did not start a Hop capture") {return}
 		n := tv.view_hop_count(&h.view)
@@ -262,7 +262,7 @@ smoke_step :: proc(h: ^Host) {
 		native, ok := window.send_synthetic_scroll(h.win, -37, 23)
 		if !check(h, ok && h.scrolls == before + 1, "the scroll callback was not delivered once") {return}
 		if !check(h, h.last_scroll.dy == native.dy && h.last_scroll.dx == native.dx, "scroll deltas differ from the native event") {return}
-		press(h, KEY_ESCAPE, "")
+		press(h, window.KEY_ESCAPE, "")
 		press(h, 0, "i")
 		sm.frames_mark = h.frames
 		window.request_display(h.win)
@@ -275,7 +275,7 @@ smoke_step :: proc(h: ^Host) {
 		}
 		if !check(h, term.session_mode(s) == .Insert && term.session_input(s) == "echo 日本", "the draft was not preserved") {return}
 		ev := Key_Input {
-			key_code  = KEY_RETURN,
+			key_code  = window.KEY_RETURN,
 			timestamp = 5000,
 			identity  = &sm.event_a,
 		}

@@ -313,7 +313,7 @@ hop_smoke_tick :: proc(h: ^Host) {
 
 	case .Line_Open:
 		v.sel0 = editor.engine_selection(&h.eng).head
-		if !hop_smoke_key(h, "\x1b", KC_ESCAPE, 0) || !hop_phase_is(h, .Idle) {
+		if !hop_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0) || !hop_phase_is(h, .Idle) {
 			hop_smoke_fail(h, "Escape did not cancel Hop")
 			return
 		}
@@ -346,7 +346,7 @@ hop_smoke_tick :: proc(h: ^Host) {
 		hop_smoke_next(h, .Char_Query)
 
 	case .Char_Query:
-		if !hop_smoke_key(h, "\x1b", KC_ESCAPE, 0) || !hop_phase_is(h, .Idle) {
+		if !hop_smoke_key(h, "\x1b", window.KEY_ESCAPE, 0) || !hop_phase_is(h, .Idle) {
 			hop_smoke_fail(h, "Escape did not cancel the labels")
 			return
 		}

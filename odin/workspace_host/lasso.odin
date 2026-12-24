@@ -19,6 +19,7 @@ import sw "../strip_window"
 import editor "../editor"
 import "../heightmap"
 import "../typography"
+import window "../../vendor/gekko/window"
 
 LASSO_HIT :: [4]f32{0.25, 0.55, 1.0, 0.25}
 LASSO_STROKE :: [4]f32{0.25, 0.55, 1.0, 0.90}
@@ -234,7 +235,7 @@ lasso_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> (reply: sw.Reply, r
 // ordinary key route runs unchanged.
 lasso_escape :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> bool {
 	lasso_yield(b)
-	if !b.lasso.up || !b.lasso.on || ev.code != KEY_ESCAPE || el.phase(&b.lasso.att) == .Idle {
+	if !b.lasso.up || !b.lasso.on || ev.code != window.KEY_ESCAPE || el.phase(&b.lasso.att) == .Idle {
 		return false
 	}
 	_ = el.escape(&b.lasso.att)

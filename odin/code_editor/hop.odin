@@ -10,6 +10,7 @@ import ci "../code_input"
 import "../document"
 import ed "../editor"
 import hp "../hop"
+import ui "../../vendor/gekko/ui"
 
 HOP_CHORD_KEY :: "j"
 
@@ -192,8 +193,9 @@ finite :: proc(v: f64) -> bool {
 	return !math.is_nan(v) && !math.is_inf(v)
 }
 
+// Half-open overlap; the zero rectangle when it is empty.
 @(private)
 intersect :: proc(a, b: Rect) -> Rect {
-	x, y := max(a.x, b.x), max(a.y, b.y)
-	return {x, y, max(min(a.x + a.w, b.x + b.w) - x, 0), max(min(a.y + a.h, b.y + b.h) - y, 0)}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }

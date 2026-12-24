@@ -137,11 +137,8 @@ readback_encode :: proc(tt: ^testing.T, tr: ^rf.Frame) -> (Readback, bool) {
 }
 
 readback_decode :: proc(rb: Readback) -> Image {
-	bytes, st := gt.take_bgra(&rb.work, context.temp_allocator)
+	bytes, st := rf.take_rgba(&rb.work, context.temp_allocator)
 	if st != .Ok {panic("pixel readback failed")}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
-	}
 	return Image{w = rb.size.x, h = rb.size.y, px = bytes}
 }
 

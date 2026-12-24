@@ -13,6 +13,7 @@ package emaki_strip_window
 import ctl "../strip_controller"
 import layout "../strip_layout"
 import paths "../../vendor/gekko/paths"
+import ui "../../vendor/gekko/ui"
 
 BG_COLOR :: [4]f32{0.07, 0.08, 0.10, 1}
 HEADER_COLOR :: [4]f32{0.15, 0.17, 0.22, 1}
@@ -456,8 +457,9 @@ compose_border :: proc(cv: ^Canvas, b: Rect, focused, active, overview: bool) {
 		color = BORDER_FOCUS_COLOR if active else BORDER_BLUR_COLOR
 		w = 2 if overview else 1.5
 	}
-	_ = canvas_fill(cv, Rect{b.x, b.y, b.width, w}, color)
-	_ = canvas_fill(cv, Rect{b.x, b.y + b.height - w, b.width, w}, color)
-	_ = canvas_fill(cv, Rect{b.x, b.y, w, b.height}, color)
-	_ = canvas_fill(cv, Rect{b.x + b.width - w, b.y, w, b.height}, color)
+	inner, _ := ui.area_inset(b, w)
+	strips, n := ui.area_outside(b, inner)
+	for s in strips[:n] {
+		_ = canvas_fill(cv, s, color)
+	}
 }

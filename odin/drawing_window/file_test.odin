@@ -11,6 +11,7 @@ import "core:strings"
 import "core:testing"
 import d "../drawing"
 import c "../rich_codec"
+import window "../../vendor/gekko/window"
 
 EXPECTED_AFTER_SAVE_PREFIX :: `{"format":"emaki-doc-v1","docFormat":"rich","language":null,"text":"drawing-window-smoke-v1","spans":[],"blocks":[],"elements":[],"canvases":[{"camera":{"panX":0,"panY":0,"zoom":1},"id":1,"shapes":[{"fill":{"a":0.18,`
 EXPECTED_AFTER_SAVE_SUFFIX :: `"kind":{"a":{"x":40,"y":48},"b":{"x":160,"y":112},"kind":"rect"},"stroke":{"a":1,"b":0.8156863,"g":0.7529412,"r":0.53333336},"strokeWidth":2.5}],"title":"Edit"},{"camera":{"panX":2,"panY":-4,"zoom":1.5},"id":2,"shapes":[],"title":"Keep"}]}`
@@ -56,7 +57,7 @@ test_file_edit_save_and_reopen :: proc(t: ^testing.T) {
 	testing.expect(t, !h.lc.clean && host_can_save(h))
 	got, _ = read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, status_text(h), "saved")
 	testing.expect(t, h.lc.baseline == 2 && h.lc.clean)
 	got, _ = read_back(path)
@@ -75,7 +76,7 @@ test_file_edit_save_and_reopen :: proc(t: ^testing.T) {
 	// A second edit and save advances again; the dirty state follows undo.
 	press_ctl(h, .Undo)
 	testing.expect(t, !h.lc.clean)
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect(t, h.lc.baseline == 3 && h.lc.clean)
 	reread, _ := read_back(path)
 	testing.expect(t, reread == SMOKE_FIXTURE, "saving the undone document restores the original bytes")
@@ -97,7 +98,7 @@ test_file_save_conflict_keeps_edits_and_disk :: proc(t: ^testing.T) {
 	// A concurrent writer changes the file in place with identical size: same-size bytes.
 	changed, _ := strings.replace(SMOKE_FIXTURE, "Edit", "Edix", 1, context.temp_allocator)
 	testing.expect(t, overwrite(path, changed))
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ := read_back(path)
 	testing.expect_value(t, got, changed)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1 && !h.lc.save_off)
@@ -118,23 +119,23 @@ test_file_save_faults_never_publish_a_baseline :: proc(t: ^testing.T) {
 	defer host_free(h)
 	draw_one_rect(h)
 	h.fs.hooks.fail_fsync = true
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ := read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1 && !h.lc.save_off)
 	h.fs.hooks.fail_fsync = false
 	h.fs.hooks.fail_rename = true
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ = read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1)
 	h.fs.hooks.fail_rename = false
 	// A fault after the rename marks the disk uncertain, stays dirty and disables Save.
 	h.fs.hooks.fail_verify = true
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect(t, h.lc.save_off && !h.lc.clean && h.lc.baseline == 1)
 	h.fs.hooks.fail_verify = false
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, lc_save_begin(&h.lc), Save_Auth.Disabled)
 	ok2, why := lc_invariants(&h.lc)
 	testing.expectf(t, ok2, "%s", why)
@@ -178,7 +179,7 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	if ok {
 		testing.expect(t, !hr.lc.editable)
-		_ = key(hr, KC_S, {.Command})
+		_ = key(hr, window.KEY_S, {.Command})
 		testing.expect_value(t, hr.io_calls, 1)
 		testing.expect(t, host_close_intent(hr))
 		host_free(hr)
@@ -283,7 +284,7 @@ test_file_save_through_a_replaced_parent_is_refused :: proc(t: ^testing.T) {
 	draw_one_rect(h)
 	// Corrupt the retained parent identity: the guard must fail closed before any write.
 	h.fs.dir_ident.ino += 1
-	testing.expect(t, key(h, KC_S, {.Command}))
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ := read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1)

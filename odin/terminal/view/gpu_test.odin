@@ -17,6 +17,7 @@ import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import NS "core:sys/darwin/Foundation"
 import term ".."
+import rf "../../../tests/render_frame"
 
 LW :: 400.0
 LH :: 300.0
@@ -136,12 +137,9 @@ render :: proc(t: ^testing.T, g: ^Rig, lw, lh, scale: f64) -> (img: Shot, ok: bo
 	if !testing.expect_value(t, gt.wait(&cmd), gt.Status.Ok) {return}
 	// Collect only after the submitted frame has finished using pinned images.
 	view_collect(&g.v, window.Gpu_Snapshot{settled = true})
-	bytes, read := gt.take_bgra(&cmd, context.temp_allocator)
+	bytes, read := rf.take_rgba(&cmd, context.temp_allocator)
 	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), pw*ph*4) {
 		return
-	}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
 	}
 	img = Shot{pw, ph, bytes}
 	return img, true

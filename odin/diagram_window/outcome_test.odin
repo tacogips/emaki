@@ -10,6 +10,7 @@ import "core:testing"
 import dg "../diagram"
 import input "../diagram_input"
 import watch "../diagram_watch"
+import window "../../vendor/gekko/window"
 
 @(test)
 zoom_keys_apply_the_toolbar_factors_about_the_viewport_center :: proc(t: ^testing.T) {
@@ -22,14 +23,14 @@ zoom_keys_apply_the_toolbar_factors_about_the_viewport_center :: proc(t: ^testin
 	cx, cy := f64(HEADLESS_METRICS.width) / 2, f64(HEADLESS_METRICS.height) / 2
 	wx0, wy0 := dg.camera_screen_to_world_f64(cam0, cx, cy)
 
-	testing.expect(t, press(h, KC_EQUAL, {.Shift}))
+	testing.expect(t, press(h, window.KEY_EQUAL, {.Shift}))
 	zin := input.controller_camera(&h.ctrl)
 	testing.expect_value(t, zin.zoom, u32(12500)) // 1.25 times the previous scale
 	wx1, wy1 := dg.camera_screen_to_world_f64(zin, cx, cy)
 	testing.expect(t, abs(wx1 - wx0) < 0.05 && abs(wy1 - wy0) < 0.05, "zoom in keeps the viewport center")
 
-	testing.expect(t, press(h, KC_MINUS))
-	testing.expect(t, press(h, KC_MINUS))
+	testing.expect(t, press(h, window.KEY_MINUS))
+	testing.expect(t, press(h, window.KEY_MINUS))
 	zout := input.controller_camera(&h.ctrl)
 	testing.expect_value(t, zout.zoom, u32(8000)) // 1.25 * 0.8 * 0.8
 	wx2, wy2 := dg.camera_screen_to_world_f64(zout, cx, cy)
@@ -43,7 +44,7 @@ fit_key_frames_all_content_with_the_24_point_margin :: proc(t: ^testing.T) {
 	if h == nil {return}
 	defer host_free(h)
 	host_resize(nil, h, HEADLESS_METRICS)
-	testing.expect(t, press(h, KC_0))
+	testing.expect(t, press(h, window.KEY_0))
 	cam := input.controller_camera(&h.ctrl)
 	// Content spans x 210..710 and y 170..455 in a 400 by 300 viewport. The usable width is
 	// 400 - 2*24 = 352 and 352 / 500 = 0.704 is the smaller factor.

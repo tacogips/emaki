@@ -5,6 +5,7 @@ package bento_interaction
 
 import "core:math"
 import "core:unicode/utf8"
+import ui "../../../vendor/gekko/ui"
 
 // rect_empty: a rectangle with no area.
 rect_empty :: proc "contextless" (r: Rect) -> bool {
@@ -12,20 +13,12 @@ rect_empty :: proc "contextless" (r: Rect) -> bool {
 }
 
 // rect_contains is half-open: x0 <= x < x0+w, y0 <= y < y0+h.
-rect_contains :: proc "contextless" (r: Rect, x, y: f32) -> bool {
-	return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-}
+rect_contains :: ui.area_contains
 
 // rect_intersect returns the overlap, or the zero rectangle when it is empty.
 rect_intersect :: proc "contextless" (a, b: Rect) -> Rect {
-	x0 := max(a.x, b.x)
-	y0 := max(a.y, b.y)
-	x1 := min(a.x + a.w, b.x + b.w)
-	y1 := min(a.y + a.h, b.y + b.h)
-	if !(x1 > x0) || !(y1 > y0) {
-		return Rect{}
-	}
-	return Rect{x0, y0, x1 - x0, y1 - y0}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 rect_offset :: proc "contextless" (r: Rect, dx, dy: f32) -> Rect {

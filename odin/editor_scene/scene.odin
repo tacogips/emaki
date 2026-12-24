@@ -267,15 +267,8 @@ clip_rect :: proc(r, bounds: ui.Rect) -> (ui.Rect, bool) {
 	if !ui.rect_valid(r) || !ui.rect_valid(bounds) {
 		return {}, false
 	}
-	x0 := max(r.left, bounds.left)
-	y0 := max(r.top, bounds.top)
-	x1 := min(r.left + r.width, bounds.left + bounds.width)
-	y1 := min(r.top + r.height, bounds.top + bounds.height)
-	if !(x1 > x0) || !(y1 > y0) {
-		return {}, false
-	}
-	out := ui.Rect{x0, y0, x1 - x0, y1 - y0}
-	if !ui.rect_valid(out) {return {}, false}
+	out, ok := ui.area_intersect(r, bounds)
+	if !ok || !ui.rect_valid(out) {return {}, false}
 	return out, true
 }
 

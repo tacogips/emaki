@@ -13,6 +13,7 @@ import "core:sync"
 import "core:testing"
 import catalog "../diagram_catalog"
 import watch "../diagram_watch"
+import window "../../vendor/gekko/window"
 
 foreign import capture_libc "system:System"
 
@@ -83,7 +84,7 @@ missing_and_malformed_libraries_open_on_the_builtin_baseline_and_repair_in_place
 		testing.expect_value(t, h.consumer.events[0], Consumer_Event{kind = .Changed})
 		testing.expect_value(t, h.consumer.events[1], Consumer_Event{kind = .Libraries_Reloaded, count = 12, epoch = h.binding.catalog_epoch})
 		testing.expect(t, !h.lc.clean)
-		testing.expect(t, press(h, KC_Z, {.Command}))
+		testing.expect(t, press(h, window.KEY_Z, {.Command}))
 		testing.expect(t, h.lc.clean, "history survived the repair")
 		testing.expect(t, host_single_authority(h))
 		host_free(h)

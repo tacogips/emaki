@@ -122,9 +122,8 @@ shot :: proc(t: ^testing.T, rig: ^Rig, f: ^Fixture) -> (img: Shot, ok: bool) {
 	testing.expect_value(t, rp.complete(&rig.painter, token), rp.Error.None)
 	retire_block_frame(&f.p, frame)
 	if !testing.expect_value(t, status, gt.Status.Ok) {return}
-	bytes, read := gt.take_bgra(&capture.work, context.temp_allocator)
+	bytes, read := rf.take_rgba(&capture.work, context.temp_allocator)
 	if !testing.expect_value(t, read, gt.Status.Ok) {return}
-	for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}
 	return {w = capture.size.x, h = capture.size.y, px = bytes}, true
 }
 

@@ -944,7 +944,7 @@ host_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
 		// Not consumed and never partially applied. A missed Space release is remembered so
 		// that pan mode cannot stay latched.
 		h.nested_dropped += 1
-		if k.kind == .Up && k.key_code == KC_SPACE && h.space {
+		if k.kind == .Up && k.key_code == window.KEY_SPACE && h.space {
 			h.space_up_pending = true
 		}
 		return false
@@ -1129,4 +1129,4 @@ sleep_short :: proc() {
 }
 
 // macOS virtual key for the zero key used by Fit.
-@(private) FIT_KEY_CODE :: KC_0
+@(private) FIT_KEY_CODE :: window.KEY_0

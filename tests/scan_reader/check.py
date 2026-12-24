@@ -447,7 +447,7 @@ class Gate:
 
     # -- mutation controls on isolated copies ---------------------------------------------------
 
-    COPY_TREES = ("odin/scan_reader", "odin/page_images", "odin/page", "odin/mac/imageio", "odin/workspace_host/decision", "vendor/raven/quint-odin")
+    COPY_TREES = ("odin/scan_reader", "odin/page_images", "odin/page", "odin/mac/imageio", "odin/workspace_host/decision", "vendor/gekko/ui", "vendor/raven/quint-odin")
 
     def make_copy(self, label):
         root = self.run / f"copy-{label}"

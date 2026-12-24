@@ -10,6 +10,7 @@ package emaki_strip_window
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
+import ui "../../vendor/gekko/ui"
 
 Item_Kind :: enum u8 {
 	Quad,
@@ -90,19 +91,10 @@ rect_empty :: proc(r: Rect) -> bool {
 	return !(r.width > 0) || !(r.height > 0)
 }
 
+// Half-open overlap; the zero rectangle when it is empty.
 rect_intersect :: proc(a, b: Rect) -> Rect {
-	l := max(a.x, b.x)
-	t := max(a.y, b.y)
-	r := min(a.x + a.width, b.x + b.width)
-	bt := min(a.y + a.height, b.y + b.height)
-	if !(l < r) || !(t < bt) {
-		return Rect{}
-	}
-	return Rect{l, t, r - l, bt - t}
-}
-
-rect_contains_point :: proc(r: Rect, p: [2]f64) -> bool {
-	return p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 // Fills a rectangle (straight alpha RGBA in [0, 1]) clipped to the pane.

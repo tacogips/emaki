@@ -30,6 +30,7 @@ import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
 import gi "../../vendor/gekko/images"
+import ui "../../vendor/gekko/ui"
 
 LABEL_SIZE :: f64(16)
 LABEL_LINE_HEIGHT :: f64(20)
@@ -340,13 +341,11 @@ registry_retire_done :: proc(reg: ^Registry) -> int {
 // ---------------------------------------------------------------------------
 // Preparation
 
+// Half-open overlap; the zero rectangle when it is empty.
 @(private)
 rect_intersect :: proc "contextless" (a, b: gfx.Rect) -> gfx.Rect {
-	x0 := max(a.x, b.x)
-	y0 := max(a.y, b.y)
-	x1 := min(a.x + a.width, b.x + b.width)
-	y1 := min(a.y + a.height, b.y + b.height)
-	return gfx.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
+	r, _ := ui.area_intersect(a, b)
+	return r
 }
 
 @(private)

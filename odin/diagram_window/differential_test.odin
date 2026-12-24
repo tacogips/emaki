@@ -16,6 +16,7 @@ package emaki_diagram_window
 
 import "core:testing"
 import edit "../diagram_edit"
+import window "../../vendor/gekko/window"
 
 Ref_Slot :: struct {
 	used:   bool,
@@ -783,7 +784,7 @@ hooks_match_a_linear_history_model :: proc(t: ^testing.T) {
 			cur += 1
 			edits += 1
 		case 5, 6:
-			testing.expect(t, press(h, KC_Z, {.Command}))
+			testing.expect(t, press(h, window.KEY_Z, {.Command}))
 			if cur > 0 {
 				cur -= 1
 				undos += 1
@@ -791,7 +792,7 @@ hooks_match_a_linear_history_model :: proc(t: ^testing.T) {
 				noops += 1
 			}
 		case:
-			testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
+			testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
 			if cur < len(hist) - 1 {
 				cur += 1
 				redos += 1

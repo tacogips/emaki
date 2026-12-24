@@ -115,16 +115,13 @@ render :: proc(t: ^testing.T, fixture: ^gt.Fixture, painter: ^rp.Painter, view: 
 	if !status_ok {
 		return
 	}
-	bytes, tst := gt.take_bgra(&tr.work, context.temp_allocator)
+	bytes, tst := rf.take_rgba(&tr.work, context.temp_allocator)
 	if !testing.expect_value(t, tst, gt.Status.Ok) {
 		return
 	}
 	// Validate dimensions and byte length before trusting any pixel, then swap BGRA to RGBA.
 	if !testing.expect_value(t, len(bytes), pixels.x * pixels.y * 4) {
 		return
-	}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
 	}
 	return Image{w = pixels.x, h = pixels.y, px = bytes}, true
 }

@@ -13,27 +13,6 @@ import "core:unicode/utf8"
 import input "../diagram_input"
 import window "../../vendor/gekko/window"
 
-KC_A :: u16(0)
-KC_S :: u16(1)
-KC_H :: u16(4)
-KC_Z :: u16(6)
-KC_V :: u16(9)
-KC_1 :: u16(18)
-KC_2 :: u16(19)
-KC_3 :: u16(20)
-KC_4 :: u16(21)
-KC_EQUAL :: u16(24)
-KC_MINUS :: u16(27)
-KC_0 :: u16(29)
-KC_RBRACKET :: u16(30)
-KC_LBRACKET :: u16(33)
-KC_RETURN :: u16(36)
-KC_KEYPAD_ENTER :: u16(76)
-KC_SPACE :: u16(49)
-KC_BACKSPACE :: u16(51)
-KC_ESCAPE :: u16(53)
-KC_FORWARD_DELETE :: u16(117)
-
 LINE_SCROLL_POINTS :: 40.0
 MAX_COORD :: 1.0e7
 MAX_SCROLL :: 1.0e6
@@ -84,7 +63,7 @@ plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool)
 	case .Flags_Changed:
 		return none
 	case .Up:
-		if k.key_code == KC_SPACE && space_held {
+		if k.key_code == window.KEY_SPACE && space_held {
 			return command_plan(.Space_Up, false)
 		}
 		return none
@@ -94,13 +73,13 @@ plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool)
 	cmdish := .Command in mods || .Control in mods
 	if drafting {
 		switch k.key_code {
-		case KC_RETURN, KC_KEYPAD_ENTER:
+		case window.KEY_RETURN, window.KEY_KEYPAD_ENTER:
 			if !cmdish {
 				return command_plan(.Enter, true)
 			}
-		case KC_ESCAPE:
+		case window.KEY_ESCAPE:
 			return command_plan(.Escape, false)
-		case KC_BACKSPACE:
+		case window.KEY_DELETE:
 			if !cmdish {
 				return command_plan(.Backspace, true)
 			}
@@ -110,7 +89,7 @@ plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool)
 		}
 		return Key_Plan{consume = true} // swallowed: no shortcut reaches the document while drafting
 	}
-	if k.key_code == KC_SPACE {
+	if k.key_code == window.KEY_SPACE {
 		if cmdish {
 			return none
 		}
@@ -119,24 +98,24 @@ plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool)
 		}
 		return command_plan(.Space_Down, false)
 	}
-	if k.key_code == KC_ESCAPE {
+	if k.key_code == window.KEY_ESCAPE {
 		return command_plan(.Escape, false)
 	}
 	if cmdish {
 		switch k.key_code {
-		case KC_A:
+		case window.KEY_A:
 			return command_plan(.Select_All, false)
-		case KC_Z:
+		case window.KEY_Z:
 			if .Shift in mods {
 				return command_plan(.Redo, true)
 			}
 			return command_plan(.Undo, true)
-		case KC_S:
+		case window.KEY_S:
 			if k.is_repeat {
 				return Key_Plan{consume = true} // once per press
 			}
 			return Key_Plan{kind = .Save, consume = true}
-		case KC_BACKSPACE, KC_FORWARD_DELETE:
+		case window.KEY_DELETE, window.KEY_FORWARD_DELETE:
 			return command_plan(.Delete, true)
 		}
 		return none
@@ -145,29 +124,29 @@ plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool)
 		return none
 	}
 	switch k.key_code {
-	case KC_BACKSPACE, KC_FORWARD_DELETE:
+	case window.KEY_DELETE, window.KEY_FORWARD_DELETE:
 		return command_plan(.Delete, true)
-	case KC_1:
+	case window.KEY_1:
 		return Key_Plan{kind = .Tool, tool = .Select, consume = true}
-	case KC_2:
+	case window.KEY_2:
 		return Key_Plan{kind = .Tool, tool = .Insert, mutating = true, consume = true}
-	case KC_3:
+	case window.KEY_3:
 		return Key_Plan{kind = .Tool, tool = .Connect_Straight, mutating = true, consume = true}
-	case KC_4:
+	case window.KEY_4:
 		return Key_Plan{kind = .Tool, tool = .Connect_Orthogonal, mutating = true, consume = true}
-	case KC_LBRACKET:
+	case window.KEY_LEFT_BRACKET:
 		return Key_Plan{kind = .Cycle, delta = -1, mutating = true, consume = true}
-	case KC_RBRACKET:
+	case window.KEY_RIGHT_BRACKET:
 		return Key_Plan{kind = .Cycle, delta = 1, mutating = true, consume = true}
-	case KC_H:
+	case window.KEY_H:
 		return command_plan(.Flip_H, true)
-	case KC_V:
+	case window.KEY_V:
 		return command_plan(.Flip_V, true)
-	case KC_MINUS:
+	case window.KEY_MINUS:
 		return command_plan(.Zoom_Out, false)
-	case KC_EQUAL:
+	case window.KEY_EQUAL:
 		return command_plan(.Zoom_In, false)
-	case KC_0:
+	case window.KEY_0:
 		return command_plan(.Fit, false)
 	}
 	return none

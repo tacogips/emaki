@@ -345,11 +345,8 @@ run_finish :: proc(t: ^testing.T, r: ^Rig, run: Run, hook: proc(user: rawptr) = 
 	waited := testing.expect_value(t, gt.wait(&run.tr.work), gt.Status.Ok)
 	display, serr := settle(&r.panel, run.tok, .Completed if waited else .Failed)
 	testing.expect_value(t, serr, Error.None)
-	bytes, tst := gt.take_bgra(&run.tr.work, context.temp_allocator)
+	bytes, tst := rf.take_rgba(&run.tr.work, context.temp_allocator)
 	if waited && testing.expect_value(t, tst, gt.Status.Ok) && testing.expect_value(t, len(bytes), run.pixels.x * run.pixels.y * 4) {
-		for i := 0; i < len(bytes); i += 4 {
-			bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
-		}
 		img = Image{w = run.pixels.x, h = run.pixels.y, px = bytes}
 		ok = true
 	}

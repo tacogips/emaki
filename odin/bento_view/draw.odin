@@ -72,8 +72,7 @@ op_of :: proc(c: ^Ctl) -> f32 {
 @(private = "file")
 shell :: proc(b: ^B, c: ^Ctl, bg, border: bi.Hsla, radius: f32) {
 	op := op_of(c)
-	b_rrect(b, c.rect, radius, rgba_of(bg, op), c.clip)
-	b_border(b, c.rect, radius, 1, rgba_of(border, op), c.clip)
+	b_panel(b, c.rect, radius, 1, rgba_of(bg, op), rgba_of(border, op), c.clip)
 }
 
 @(private = "file")
@@ -155,8 +154,7 @@ draw_ctl :: proc(b: ^B, th: ^bi.Bento_Theme, ic: ^bi.Icon_Theme, c: ^Ctl) {
 		d: f32 = 13 if c.compact else 18
 		kx := r.x + r.w - 2 - d if c.selected else r.x + 2
 		knob := bi.Rect{kx, r.y + (h - d) * 0.5, d, d}
-		b_rrect(b, knob, d * 0.5, rgba_of(bi.hsla(0, 0, 1, 0.96), op), c.clip)
-		b_border(b, knob, d * 0.5, 1, rgba_of(bi.hsla(0, 0, 0, 0.12), op), c.clip)
+		b_panel(b, knob, d * 0.5, 1, rgba_of(bi.hsla(0, 0, 1, 0.96), op), rgba_of(bi.hsla(0, 0, 0, 0.12), op), c.clip)
 		press_overlay(b, th, c, h * 0.5)
 		ring(b, th, c, h * 0.5)
 	case .Pill:
@@ -207,8 +205,7 @@ draw_ctl :: proc(b: ^B, th: ^bi.Bento_Theme, ic: ^bi.Icon_Theme, c: ^Ctl) {
 		ring(b, th, c, 5)
 	case .Badge:
 		col := tone_color(th, c, th.text_secondary)
-		b_rrect(b, r, r.h * 0.5, rgba_of(bi.with_opacity(col, 0.16), op), c.clip)
-		b_border(b, r, r.h * 0.5, 1, rgba_of(bi.with_opacity(col, 0.38), op), c.clip)
+		b_panel(b, r, r.h * 0.5, 1, rgba_of(bi.with_opacity(col, 0.16), op), rgba_of(bi.with_opacity(col, 0.38), op), c.clip)
 		if c.icon != .None {
 			ctl_icon(b, c, c.icon, c.icon_rect, col)
 		}
@@ -259,8 +256,7 @@ draw_ctl :: proc(b: ^B, th: ^bi.Bento_Theme, ic: ^bi.Icon_Theme, c: ^Ctl) {
 
 // draw_card paints the card surface: translucent fill and a unit border at the card radius.
 draw_card :: proc(b: ^B, th: ^bi.Bento_Theme, r, clip: bi.Rect) {
-	b_rrect(b, r, th.card_radius, rgba_of(th.surface), clip)
-	b_border(b, r, th.card_radius, 1, rgba_of(th.border), clip)
+	b_panel(b, r, th.card_radius, 1, rgba_of(th.surface), rgba_of(th.border), clip)
 }
 
 // draw_placeholder paints the marked drop target of bento_ghost_placeholder: muted accent
@@ -269,8 +265,7 @@ draw_card :: proc(b: ^B, th: ^bi.Bento_Theme, r, clip: bi.Rect) {
 // even when the cell is shorter than the design height.
 draw_placeholder :: proc(b: ^B, th: ^bi.Bento_Theme, r, clip: bi.Rect, title: string) {
 	c := bi.rect_intersect(r, clip)
-	b_rrect(b, r, th.card_radius, rgba_of(bi.with_opacity(th.accent_muted, 0.32)), c)
-	b_border(b, r, th.card_radius, 2, rgba_of(bi.with_opacity(th.accent, 0.75)), c)
+	b_panel(b, r, th.card_radius, 2, rgba_of(bi.with_opacity(th.accent_muted, 0.32)), rgba_of(bi.with_opacity(th.accent, 0.75)), c)
 	inset: f32 = 2 + 14
 	ix, iy := r.x + inset, r.y + inset
 	iw := r.w - 2 * inset
@@ -299,8 +294,7 @@ draw_placeholder :: proc(b: ^B, th: ^bi.Bento_Theme, r, clip: bi.Rect, title: st
 draw_chip :: proc(b: ^B, th: ^bi.Bento_Theme, at: [2]f32, title: string, window: bi.Rect) {
 	tw := b_measure(b, title, .Xs_Semibold)
 	r := bi.Rect{at.x, at.y, tw + 24 + 2, 16 + 14 + 2}
-	b_rrect(b, r, 8, rgba_of(th.surface_elevated), window)
-	b_border(b, r, 8, 1, rgba_of(th.accent), window)
+	b_panel(b, r, 8, 1, rgba_of(th.surface_elevated), rgba_of(th.accent), window)
 	box := bi.Rect{r.x + 13, r.y + 8, tw, 16}
 	b_text(b, title, len(title), false, .Xs_Semibold, rgba_of(th.text_primary), box, .Left, window)
 }
@@ -308,8 +302,7 @@ draw_chip :: proc(b: ^B, th: ^bi.Bento_Theme, at: [2]f32, title: string, window:
 // draw_tooltip paints the standalone tooltip: padding 8 x 4, radius 5, opaque elevated
 // surface, border and primary text.
 draw_tooltip :: proc(b: ^B, ic: ^bi.Icon_Theme, r: bi.Rect, text: string, window: bi.Rect) {
-	b_rrect(b, r, 5, rgba_of(ic.tooltip_bg), window)
-	b_border(b, r, 5, 1, rgba_of(ic.tooltip_border), window)
+	b_panel(b, r, 5, 1, rgba_of(ic.tooltip_bg), rgba_of(ic.tooltip_border), window)
 	avail := r.w - 18
 	shown, ell := b_fit(b, text, .Xs, avail)
 	b_text(b, text, shown, ell, .Xs, rgba_of(ic.tooltip_text), bi.Rect{r.x + 9, r.y + 5, max(avail, 0), 16}, .Left, window)

@@ -12,6 +12,7 @@ import tp "../process"
 import tv "../view"
 import term ".."
 import "../../../vendor/gekko/ime"
+import window "../../../vendor/gekko/window"
 
 @(private = "file")
 setup :: proc(t: ^testing.T, h: ^Host, respond: tp.Fake_Respond) {
@@ -45,12 +46,12 @@ vim_prompt_owns_return_and_never_submits :: proc(t: ^testing.T) {
 	setup(t, &h, hold)
 	defer host_teardown(&h)
 	a, b, c, d := 0, 0, 0, 0
-	host_key_input(&h, press(KEY_ESCAPE, "\x1b", 1, &a)) // Normal
+	host_key_input(&h, press(window.KEY_ESCAPE, "\x1b", 1, &a)) // Normal
 	testing.expect(t, term.session_mode(&h.sess) != .Insert)
 	host_key_input(&h, press(0, "/", 2, &b))
 	testing.expect(t, term.session_vim_snapshot(&h.sess).has_prompt)
 	host_key_input(&h, press(0, "e", 3, &c))
-	disp := host_key_input(&h, press(KEY_RETURN, "\r", 4, &d))
+	disp := host_key_input(&h, press(window.KEY_RETURN, "\r", 4, &d))
 	testing.expect_value(t, disp, Disposition.Consumed)
 	testing.expect(t, !term.session_vim_snapshot(&h.sess).has_prompt) // the prompt executed
 	testing.expect_value(t, h.stats.dispatched, 0)
@@ -65,8 +66,8 @@ normal_mode_return_never_submits :: proc(t: ^testing.T) {
 	setup(t, &h, hold)
 	defer host_teardown(&h)
 	a, b := 0, 0
-	host_key_input(&h, press(KEY_ESCAPE, "\x1b", 1, &a))
-	host_key_input(&h, press(KEY_RETURN, "\r", 2, &b))
+	host_key_input(&h, press(window.KEY_ESCAPE, "\x1b", 1, &a))
+	host_key_input(&h, press(window.KEY_RETURN, "\r", 2, &b))
 	testing.expect_value(t, h.stats.dispatched, 0)
 	testing.expect_value(t, h.fake.starts, 0)
 	testing.expect_value(t, h.stats.deliveries, 0)
@@ -126,7 +127,7 @@ cancelled_refused_start_retires_from_the_rejection :: proc(t: ^testing.T) {
 	setup(t, &h, hold)
 	defer host_teardown(&h)
 	id := 0
-	st, _ := host_return(&h, press(KEY_RETURN, "\r", 10, &id))
+	st, _ := host_return(&h, press(window.KEY_RETURN, "\r", 10, &id))
 	testing.expect_value(t, st, term.Submit_Status.Dispatched)
 	kind, serial := term.session_live(&h.sess)
 	// The start was refused and its diagnostic completion is still pending when the user

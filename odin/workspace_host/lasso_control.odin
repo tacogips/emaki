@@ -18,6 +18,7 @@ import "../lasso"
 import sw "../strip_window"
 import ime "../../vendor/gekko/ime"
 import dec "./decision"
+import ui "../../vendor/gekko/ui"
 
 LASSO_LABEL :: "Lasso"
 LASSO_PREVIEW_BYTES :: 48
@@ -69,8 +70,7 @@ lasso_button :: proc(b: ^Pane_Box) -> dec.Rect {
 }
 
 lasso_button_at :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
-	r := lasso_button(b)
-	return point.x >= r.x && point.x < r.x + r.w && point.y >= r.y && point.y < r.y + r.h
+	return ui.area_contains(lasso_button(b), point.x, point.y)
 }
 
 // A press on the button owns the pointer until release or cancellation. It never

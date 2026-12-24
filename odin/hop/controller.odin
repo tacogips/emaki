@@ -223,27 +223,15 @@ controller_stale :: proc(c: ^Controller, params: mv.Prepare_Params) -> bool {
 	return !mv.geometry_fresh(c.view, params) || snapshot_now(c, params) != c.snap
 }
 
-@(private)
-rect_intersect :: proc(a, b: ui.Rect) -> (r: ui.Rect, ok: bool) {
-	x0 := max(a.left, b.left)
-	y0 := max(a.top, b.top)
-	x1 := min(a.left + a.width, b.left + b.width)
-	y1 := min(a.top + a.height, b.top + b.height)
-	if !(x1 > x0) || !(y1 > y0) {
-		return {}, false
-	}
-	return ui.Rect{x0, y0, x1 - x0, y1 - y0}, true
-}
-
 // Visible clip: committed content (gutter excluded) within the viewport and the
 // logical target.
 @(private)
 visible_clip :: proc(view: ^mv.View, params: mv.Prepare_Params) -> (clip: ui.Rect, ok: bool) {
-	r, ok1 := rect_intersect(mv.committed_content(view), params.viewport)
+	r, ok1 := ui.area_intersect(mv.committed_content(view), params.viewport)
 	if !ok1 {
 		return {}, false
 	}
-	return rect_intersect(r, ui.Rect{0, 0, f32(params.logical.x), f32(params.logical.y)})
+	return ui.area_intersect(r, ui.Rect{0, 0, f32(params.logical.x), f32(params.logical.y)})
 }
 
 @(private)
@@ -281,7 +269,7 @@ ctx_begin :: proc(user: rawptr, row: uint, line_from: uint, line: string, has_lf
 	if !ui.finite(top) || !ui.finite(h) || !(h > 0) {
 		return false
 	}
-	if _, ok := rect_intersect(ctx.clip, ui.Rect{ctx.clip.left, top, ctx.clip.width, h}); !ok {
+	if _, ok := ui.area_intersect(ctx.clip, ui.Rect{ctx.clip.left, top, ctx.clip.width, h}); !ok {
 		return false
 	}
 	ln := mv.row_line(ctx.view, row)

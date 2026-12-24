@@ -207,9 +207,9 @@ readback_at :: proc(t: ^testing.T, scale: f64) {
 	drag_box(h, 90, 210)
 	testing.expect_value(t, x_of(h, "box"), 160.0)
 	expect_scene(t, h, &fx, m, true, "after move")
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	expect_scene(t, h, &fx, m, false, "after undo")
-	testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
 	expect_scene(t, h, &fx, m, true, "after redo")
 }
 

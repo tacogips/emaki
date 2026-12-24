@@ -36,7 +36,7 @@ rotate_handle_drag_rotates_and_undo_restores :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.lc.gen, gen_of(h))
 	hi := edit.history_info(&h.sess, false)
 	testing.expect(t, hi.can_undo && !hi.can_redo)
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect(t, abs(edit.snapshot(&h.sess).doc.elements[0].rot) < 0.5)
 	expect_lc(t, h, "rotate")
 }
@@ -63,7 +63,7 @@ adjust_handle_drag_changes_the_shape_adjustment :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, adj > 35000 && adj <= 45000, "adjustment %d", adj)
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, len(edit.snapshot(&h.sess).doc.elements[0].adj), 0)
 	expect_lc(t, h, "adjust")
 }
@@ -74,7 +74,7 @@ both_connector_tools_create_connectors_with_an_overlay_draft :: proc(t: ^testing
 	if h == nil {return}
 	defer host_free(h)
 	// Straight: from the east port of "box" to the west port of "other".
-	testing.expect(t, press(h, KC_3))
+	testing.expect(t, press(h, window.KEY_3))
 	gen0 := gen_of(h)
 	reqs := h.display_requests
 	ptr(h, .Down, 140, 90)
@@ -100,7 +100,7 @@ both_connector_tools_create_connectors_with_an_overlay_draft :: proc(t: ^testing
 	expect_lc(t, h, "straight connector")
 
 	// Orthogonal: between the south ports.
-	testing.expect(t, press(h, KC_4))
+	testing.expect(t, press(h, window.KEY_4))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Connect_Orthogonal)
 	gen1 := gen_of(h)
 	ptr(h, .Down, 90, 140)
@@ -117,7 +117,7 @@ both_connector_tools_create_connectors_with_an_overlay_draft :: proc(t: ^testing
 	testing.expect_value(t, ortho, 1)
 	testing.expect(t, gen_of(h) > gen1)
 	// History: undo removes the newest connector only.
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, len(edit.snapshot(&h.sess).doc.connectors), 1)
 	expect_lc(t, h, "orthogonal connector")
 }
@@ -127,12 +127,12 @@ connector_double_click_labels_the_connector :: proc(t: ^testing.T) {
 	h := open_or_fail(t, TWO_BOXES)
 	if h == nil {return}
 	defer host_free(h)
-	testing.expect(t, press(h, KC_3))
+	testing.expect(t, press(h, window.KEY_3))
 	ptr(h, .Down, 140, 90)
 	ptr(h, .Drag, 170, 90)
 	ptr(h, .Up, 200, 90)
 	testing.expect_value(t, len(edit.snapshot(&h.sess).doc.connectors), 1)
-	testing.expect(t, press(h, KC_1))
+	testing.expect(t, press(h, window.KEY_1))
 	gen0 := gen_of(h)
 	ptr(h, .Down, 170, 90, 2) // the middle of the straight connector
 	ptr(h, .Up, 170, 90, 2)
@@ -145,7 +145,7 @@ connector_double_click_labels_the_connector :: proc(t: ^testing.T) {
 	id := edit.snapshot(&h.sess).doc.connectors[0].id
 	testing.expect(t, has && label.text == "é日" && label.id == id, "the draft is in the overlay")
 	input.frame_destroy(&fr)
-	testing.expect(t, press(h, KC_RETURN))
+	testing.expect(t, press(h, window.KEY_RETURN))
 	testing.expect(t, !h.ctrl.draft.active)
 	testing.expect(t, gen_of(h) > gen0)
 	text, set := edit.snapshot(&h.sess).doc.connectors[0].label.?
@@ -161,7 +161,7 @@ space_drag_pans_and_release_restores_editing :: proc(t: ^testing.T) {
 	cam0 := input.controller_camera(&h.ctrl)
 	gen0 := gen_of(h)
 	reqs := h.display_requests
-	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	testing.expect(t, press(h, window.KEY_SPACE, {}, " "))
 	testing.expect(t, h.space && h.ctrl.space_held)
 	ptr(h, .Down, 100, 100)
 	testing.expect(t, h.capture)
@@ -171,7 +171,7 @@ space_drag_pans_and_release_restores_editing :: proc(t: ^testing.T) {
 	testing.expect(t, cam1 != cam0, "the camera moved")
 	testing.expect_value(t, gen_of(h), gen0) // pan never edits the document
 	testing.expect(t, h.display_requests > reqs)
-	testing.expect(t, press(h, KC_SPACE, {}, "", .Up), "the release is consumed while Space is held")
+	testing.expect(t, press(h, window.KEY_SPACE, {}, "", .Up), "the release is consumed while Space is held")
 	testing.expect(t, !h.space && !h.ctrl.space_held)
 	// Without Space a press no longer pans: the camera stays where the pan left it.
 	ptr(h, .Down, 300, 250) // empty canvas: a marquee, never a pan

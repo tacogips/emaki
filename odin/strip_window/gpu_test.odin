@@ -15,6 +15,7 @@ import strip "../strip"
 import gpu "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import gtext "../../vendor/gekko/text"
+import rf "../../tests/render_frame"
 
 Image :: struct {
 	w, h: int,
@@ -176,15 +177,12 @@ render_frame :: proc(t: ^testing.T, h: ^Host, f: ^gt.Fixture, r: ^gpu.Renderer, 
 	if !testing.expect_value(t, plan.decision, gt.Readback_Decision.Ok) {
 		return
 	}
-	bytes, tst := gt.take_bgra(&k, context.temp_allocator)
+	bytes, tst := rf.take_rgba(&k, context.temp_allocator)
 	if !testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) {
 		return
 	}
 	if !testing.expectf(t, len(bytes) == plan.packed, "readback length %d want %d", len(bytes), plan.packed) {
 		return
-	}
-	for i in 0 ..< size.x * size.y {
-		bytes[4 * i + 0], bytes[4 * i + 2] = bytes[4 * i + 2], bytes[4 * i + 0]
 	}
 	return Image{w = size.x, h = size.y, px = bytes}, true
 }

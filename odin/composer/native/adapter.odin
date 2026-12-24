@@ -400,10 +400,6 @@ native_character_index :: proc "c" (view: rawptr, sel: NS.SEL, point: NS.Point) 
 @(private) COMMAND_MASK :: u64(1 << 20)
 @(private) CONTROL_MASK :: u64(1 << 18)
 @(private) SHIFT_MASK :: u64(1 << 17)
-@(private) KEY_RETURN :: 36
-@(private) KEY_ENTER :: 76
-@(private) KEY_Z :: 6
-@(private) KEY_ESCAPE :: 53
 
 @(private)
 native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
@@ -412,8 +408,8 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  flags := transmute(u64)ev->modifierFlags()
  code := u16(ev->keyCode())
  if flags & COMMAND_MASK == 0 {return false}
- if code == KEY_RETURN || code == KEY_ENTER {_, _, _ = submit(a); return true}
- if code == KEY_Z {
+ if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {_, _, _ = submit(a); return true}
+ if code == win.KEY_Z {
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
   return true
@@ -436,10 +432,10 @@ native_key_down :: proc "c" (view: rawptr, sel: NS.SEL, event: rawptr) {
  if native_shortcut(a, event) {return}
  if !native_focused(a) {return}
  ev := (^AK.Event)(event)
- if u16(ev->keyCode()) == KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return}
+ if u16(ev->keyCode()) == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
- if !composer.controller_marked(a.controller) && (u16(ev->keyCode()) == KEY_RETURN || u16(ev->keyCode()) == KEY_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
+ if !composer.controller_marked(a.controller) && (u16(ev->keyCode()) == win.KEY_RETURN || u16(ev->keyCode()) == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
   newline := NS.String.alloc()->initWithBytes(raw_data(string("\n")), 1, NS.UTF8StringEncoding)
   if newline != nil {
    native_insert(view, sel, rawptr(newline), NS._NSRange{auto_cast ime.NOT_FOUND, 0})

@@ -29,17 +29,6 @@ Mode :: enum u8 {
 	Smoke,
 }
 
-KEY_RETURN :: u16(36)
-KEY_ENTER :: u16(76) // keypad
-KEY_ESCAPE :: u16(53)
-KEY_UP :: u16(126)
-KEY_DOWN :: u16(125)
-KEY_LEFT :: u16(123)
-KEY_RIGHT :: u16(124)
-KEY_BACKSPACE :: u16(51)
-KEY_DELETE :: u16(117)
-KEY_TAB :: u16(48)
-
 // Key_Input is the data of one physical key-down. Strings are borrowed for the call.
 Key_Input :: struct {
 	key_code:   u16,
@@ -278,7 +267,7 @@ host_fresh_event :: proc(h: ^Host, ev: Key_Input) -> bool {
 }
 
 is_plain_return :: proc(ev: Key_Input) -> bool {
-	if ev.key_code != KEY_RETURN && ev.key_code != KEY_ENTER {
+	if ev.key_code != window.KEY_RETURN && ev.key_code != window.KEY_KEYPAD_ENTER {
 		return false
 	}
 	return !ev.is_repeat && ev.modifiers - {.Caps_Lock, .Numeric_Pad, .Function} == {}
@@ -497,23 +486,23 @@ host_focus :: proc(h: ^Host, active: bool) {
 
 key_name :: proc(ev: Key_Input) -> string {
 	switch ev.key_code {
-	case KEY_ESCAPE:
+	case window.KEY_ESCAPE:
 		return "escape"
-	case KEY_UP:
+	case window.KEY_UP:
 		return "up"
-	case KEY_DOWN:
+	case window.KEY_DOWN:
 		return "down"
-	case KEY_LEFT:
+	case window.KEY_LEFT:
 		return "left"
-	case KEY_RIGHT:
+	case window.KEY_RIGHT:
 		return "right"
-	case KEY_BACKSPACE:
+	case window.KEY_DELETE:
 		return "backspace"
-	case KEY_DELETE:
+	case window.KEY_FORWARD_DELETE:
 		return "delete"
-	case KEY_TAB:
+	case window.KEY_TAB:
 		return "tab"
-	case KEY_RETURN, KEY_ENTER:
+	case window.KEY_RETURN, window.KEY_KEYPAD_ENTER:
 		return "enter"
 	}
 	return ""
@@ -552,9 +541,9 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		if !ev.is_repeat {
 			r, printable := single_printable(ev.typed)
 			switch {
-			case ev.key_code == KEY_ESCAPE:
+			case ev.key_code == window.KEY_ESCAPE:
 				tv.view_hop_cancel(&h.view)
-			case ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER:
+			case ev.key_code == window.KEY_RETURN || ev.key_code == window.KEY_KEYPAD_ENTER:
 				// consumed: Return never submits and never cancels a Hop capture
 			case printable && .Command not_in mods && .Control not_in mods:
 				if tv.view_hop_feed(&h.view, r) == .Jumped {
@@ -571,7 +560,7 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		return .Forward // the IME owns the key, Return and Escape included
 	}
 	snap := term.session_vim_snapshot(s)
-	if (ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER) && .Command not_in mods {
+	if (ev.key_code == window.KEY_RETURN || ev.key_code == window.KEY_KEYPAD_ENTER) && .Command not_in mods {
 		if snap.mode == .Insert && !snap.has_prompt {
 			host_return(h, ev) // the only path that can submit
 			return .Consumed

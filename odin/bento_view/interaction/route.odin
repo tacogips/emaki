@@ -9,6 +9,7 @@ package bento_interaction
 // the view saved at begin.
 
 import bg "../../bento_grid"
+import popup "../../../vendor/gekko/popup"
 
 MAX_COORD :: f64(1.0e7)
 
@@ -1256,20 +1257,21 @@ view_tooltip :: proc(v: ^View) -> Tooltip {
 	}
 	desc := view_str(v, it.description)
 	m := v.metrics
-	w := min(text_width(v, desc, .Xs) + 16 + 2, m.width)
-	h: f32 = 26
 	sr := s.rect
 	if s.panel >= 0 {
 		sr = to_screen(v, s.rect)
 	}
-	x := sr.x
-	y := sr.y + sr.h + 4
-	if y + h > m.height {
-		y = sr.y - h - 4
+	at, placed := popup.place(
+		{f64(sr.x), f64(sr.y), f64(sr.w), f64(sr.h)},
+		{f64(text_width(v, desc, .Xs)) + 16 + 2, 26},
+		{0, 0, f64(m.width), f64(m.height)},
+		{side = .Below, flip = .Always, gap = 4},
+	)
+	if !placed {
+		return Tooltip{}
 	}
-	x = clamp(x, 0, max(m.width - w, 0))
-	y = clamp(y, 0, max(m.height - h, 0))
-	return Tooltip{active = true, rect = Rect{x, y, w, h}, text = it.description, key = v.hover}
+	r := at.rect
+	return Tooltip{active = true, rect = {f32(r.x), f32(r.y), f32(r.w), f32(r.h)}, text = it.description, key = v.hover}
 }
 
 // view_snapshot revalidates layout and returns the read-only picture the painter draws.

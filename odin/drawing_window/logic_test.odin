@@ -133,12 +133,12 @@ test_layout_zero_canvas_and_invalid :: proc(t: ^testing.T) {
 
 @(test)
 test_plan_shortcuts :: proc(t: ^testing.T) {
-	k := window.Key{kind = .Down, key_code = KC_S, modifiers = {.Command}}
+	k := window.Key{kind = .Down, key_code = window.KEY_S, modifiers = {.Command}}
 	testing.expect_value(t, plan_key(k).intent, Intent.Save)
 	k.modifiers = {.Command, .Shift}
 	testing.expect_value(t, plan_key(k).intent, Intent.None)
 	testing.expect(t, !plan_key(k).consume, "Cmd-Shift-S is not ours")
-	z := window.Key{kind = .Down, key_code = KC_Z, modifiers = {.Command}}
+	z := window.Key{kind = .Down, key_code = window.KEY_Z, modifiers = {.Command}}
 	testing.expect_value(t, plan_key(z).intent, Intent.Undo)
 	z.modifiers = {.Command, .Shift}
 	testing.expect_value(t, plan_key(z).intent, Intent.Redo)
@@ -146,7 +146,7 @@ test_plan_shortcuts :: proc(t: ^testing.T) {
 	testing.expect_value(t, plan_key(z).intent, Intent.None)
 	z.modifiers = {.Command, .Caps_Lock}
 	testing.expect_value(t, plan_key(z).intent, Intent.Undo)
-	sp := window.Key{kind = .Down, key_code = KC_SPACE}
+	sp := window.Key{kind = .Down, key_code = window.KEY_SPACE}
 	testing.expect_value(t, plan_key(sp).intent, Intent.Space_Down)
 	sp.is_repeat = true
 	p := plan_key(sp)
@@ -154,11 +154,11 @@ test_plan_shortcuts :: proc(t: ^testing.T) {
 	sp.kind = .Up
 	sp.is_repeat = false
 	testing.expect_value(t, plan_key(sp).intent, Intent.Space_Up)
-	esc := window.Key{kind = .Down, key_code = KC_ESCAPE}
+	esc := window.Key{kind = .Down, key_code = window.KEY_ESCAPE}
 	testing.expect_value(t, plan_key(esc).intent, Intent.Cancel)
-	w := window.Key{kind = .Down, key_code = KC_W, modifiers = {.Command}}
+	w := window.Key{kind = .Down, key_code = window.KEY_W, modifiers = {.Command}}
 	testing.expect_value(t, plan_key(w).intent, Intent.Close)
-	q := window.Key{kind = .Down, key_code = KC_Q, modifiers = {.Command}}
+	q := window.Key{kind = .Down, key_code = window.KEY_Q, modifiers = {.Command}}
 	testing.expect_value(t, plan_key(q).intent, Intent.Close)
 	w.modifiers = {}
 	testing.expect_value(t, plan_key(w).intent, Intent.None)

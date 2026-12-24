@@ -122,10 +122,10 @@ move_undo_redo_through_the_hooks :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.lc.gen, gen_of(h))
 	testing.expect(t, !h.lc.clean)
 	expect_lc(t, h, "after move")
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, x_of(h, "box"), 40.0)
 	testing.expect(t, h.lc.clean, "undo back to the original content is clean though the generation advanced")
-	testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
 	testing.expect_value(t, x_of(h, "box"), 160.0)
 	testing.expect(t, !h.lc.clean)
 	// One stable session, identical epochs, through edit, history and presentation.
@@ -183,18 +183,18 @@ read_only_preserves_document_history_and_disk :: proc(t: ^testing.T) {
 	gen0 := gen_of(h)
 	drag_box(h, 90, 210)
 	testing.expect_value(t, x_of(h, "box"), 40.0)
-	testing.expect(t, press(h, KC_A, {.Command}))
-	testing.expect(t, press(h, KC_BACKSPACE)) // delete is consumed and refused
-	testing.expect(t, press(h, KC_Z, {.Command}))
-	testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
-	testing.expect(t, press(h, KC_H))
-	testing.expect(t, press(h, KC_V))
-	testing.expect(t, press(h, KC_2))
-	testing.expect(t, press(h, KC_3))
-	testing.expect(t, press(h, KC_4))
-	testing.expect(t, press(h, KC_RBRACKET))
+	testing.expect(t, press(h, window.KEY_A, {.Command}))
+	testing.expect(t, press(h, window.KEY_DELETE)) // delete is consumed and refused
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
+	testing.expect(t, press(h, window.KEY_H))
+	testing.expect(t, press(h, window.KEY_V))
+	testing.expect(t, press(h, window.KEY_2))
+	testing.expect(t, press(h, window.KEY_3))
+	testing.expect(t, press(h, window.KEY_4))
+	testing.expect(t, press(h, window.KEY_RIGHT_BRACKET))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Select)
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, gen_of(h), gen0)
 	testing.expect_value(t, count_of(h), 1)
 	testing.expect_value(t, h.io_calls, 0)
@@ -202,8 +202,8 @@ read_only_preserves_document_history_and_disk :: proc(t: ^testing.T) {
 	hi := edit.history_info(&h.sess, false)
 	testing.expect(t, !hi.can_undo && !hi.can_redo)
 	// Navigation stays available.
-	testing.expect(t, press(h, KC_EQUAL, {.Shift}))
-	testing.expect(t, press(h, KC_1))
+	testing.expect(t, press(h, window.KEY_EQUAL, {.Shift}))
+	testing.expect(t, press(h, window.KEY_1))
 	expect_lc(t, h, "read-only")
 }
 
@@ -218,13 +218,13 @@ label_draft_edits_commits_and_cancels :: proc(t: ^testing.T) {
 	testing.expect(t, h.ctrl.draft.active)
 	testing.expect_value(t, gen_of(h), gen0)
 	testing.expect(t, press(h, 0, {}, "a"))
-	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	testing.expect(t, press(h, window.KEY_SPACE, {}, " "))
 	testing.expect(t, press(h, 0, {}, "é日"))
-	testing.expect(t, press(h, KC_H, {}, "h")) // a tool shortcut is text while drafting
-	testing.expect(t, press(h, KC_Z, {.Command}, "z")) // undo is swallowed
+	testing.expect(t, press(h, window.KEY_H, {}, "h")) // a tool shortcut is text while drafting
+	testing.expect(t, press(h, window.KEY_Z, {.Command}, "z")) // undo is swallowed
 	testing.expect(t, press(h, 0)) // nil event: no characters, swallowed
 	testing.expect_value(t, string(h.ctrl.draft.text[:]), "a é日h")
-	testing.expect(t, press(h, KC_BACKSPACE)) // removes one scalar
+	testing.expect(t, press(h, window.KEY_DELETE)) // removes one scalar
 	testing.expect_value(t, string(h.ctrl.draft.text[:]), "a é日")
 	// The overlay carries the draft.
 	fr: input.Frame
@@ -232,7 +232,7 @@ label_draft_edits_commits_and_cancels :: proc(t: ^testing.T) {
 	label, has := fr.overlay.editing_label.?
 	testing.expect(t, has && label.text == "a é日")
 	input.frame_destroy(&fr)
-	testing.expect(t, press(h, KC_RETURN))
+	testing.expect(t, press(h, window.KEY_RETURN))
 	testing.expect(t, !h.ctrl.draft.active)
 	testing.expect(t, gen_of(h) > gen0)
 	found := false
@@ -248,7 +248,7 @@ label_draft_edits_commits_and_cancels :: proc(t: ^testing.T) {
 	ptr(h, .Up, 90, 90, 2)
 	testing.expect(t, h.ctrl.draft.active)
 	testing.expect(t, press(h, 0, {}, "zzz"))
-	testing.expect(t, press(h, KC_ESCAPE))
+	testing.expect(t, press(h, window.KEY_ESCAPE))
 	testing.expect(t, !h.ctrl.draft.active)
 	testing.expect_value(t, gen_of(h), gen1)
 	expect_lc(t, h, "labels")
@@ -268,9 +268,9 @@ scroll_pans_zooms_and_requests_display :: proc(t: ^testing.T) {
 	host_scroll(nil, h, window.Scroll{x = 100, y = 100, dy = 3, precise = false, modifiers = {.Command}})
 	cam2 := input.controller_camera(&h.ctrl)
 	testing.expect(t, cam2.zoom != cam1.zoom, "Command + wheel zooms")
-	testing.expect(t, press(h, KC_0)) // fit
-	testing.expect(t, press(h, KC_MINUS))
-	testing.expect(t, press(h, KC_EQUAL, {.Shift}))
+	testing.expect(t, press(h, window.KEY_0)) // fit
+	testing.expect(t, press(h, window.KEY_MINUS))
+	testing.expect(t, press(h, window.KEY_EQUAL, {.Shift}))
 	expect_lc(t, h, "scroll")
 }
 
@@ -329,7 +329,7 @@ focus_loss_clears_capture_and_space :: proc(t: ^testing.T) {
 	h := open_or_fail(t, SMOKE_FIXTURE)
 	if h == nil {return}
 	defer host_free(h)
-	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	testing.expect(t, press(h, window.KEY_SPACE, {}, " "))
 	testing.expect(t, h.space)
 	ptr(h, .Down, 90, 90)
 	testing.expect(t, h.capture)
@@ -338,7 +338,7 @@ focus_loss_clears_capture_and_space :: proc(t: ^testing.T) {
 	gen0 := gen_of(h)
 	ptr(h, .Up, 90, 90) // the release after blur is an orphan
 	testing.expect_value(t, gen_of(h), gen0)
-	testing.expect(t, press(h, KC_SPACE, {}, "", .Up) == false, "an unmatched Space up is not consumed")
+	testing.expect(t, press(h, window.KEY_SPACE, {}, "", .Up) == false, "an unmatched Space up is not consumed")
 	expect_lc(t, h, "focus")
 }
 
@@ -354,7 +354,7 @@ multi_select_marquee_delete_insert_and_undo :: proc(t: ^testing.T) {
 	ptr(h, .Up, 330, 160)
 	testing.expect_value(t, len(input.controller_selection(&h.ctrl)), 2)
 	// Select all keeps both, a drag moves both together.
-	testing.expect(t, press(h, KC_A, {.Command}))
+	testing.expect(t, press(h, window.KEY_A, {.Command}))
 	testing.expect_value(t, len(input.controller_selection(&h.ctrl)), 2)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 100, 90)
@@ -362,32 +362,32 @@ multi_select_marquee_delete_insert_and_undo :: proc(t: ^testing.T) {
 	testing.expect_value(t, x_of(h, "box"), 50.0)
 	testing.expect_value(t, x_of(h, "other"), 210.0)
 	// Delete both, then undo restores them.
-	testing.expect(t, press(h, KC_BACKSPACE))
+	testing.expect(t, press(h, window.KEY_DELETE))
 	testing.expect_value(t, count_of(h), 0)
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, count_of(h), 2)
 	// Insert with the shape tool.
-	testing.expect(t, press(h, KC_2))
+	testing.expect(t, press(h, window.KEY_2))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Insert)
 	ptr(h, .Down, 20, 200)
 	ptr(h, .Drag, 100, 260)
 	ptr(h, .Up, 100, 260)
 	testing.expect_value(t, count_of(h), 3)
 	// Both connector tools can be selected and cycled.
-	testing.expect(t, press(h, KC_3))
+	testing.expect(t, press(h, window.KEY_3))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Connect_Straight)
-	testing.expect(t, press(h, KC_4))
+	testing.expect(t, press(h, window.KEY_4))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Connect_Orthogonal)
-	testing.expect(t, press(h, KC_1))
+	testing.expect(t, press(h, window.KEY_1))
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Select)
-	testing.expect(t, press(h, KC_2))
+	testing.expect(t, press(h, window.KEY_2))
 	first, cerr := strings.clone(h.ctrl.tool_shape) // the controller frees its copy on the next switch
 	testing.expect(t, cerr == nil)
 	defer delete(first)
 	testing.expect(t, len(first) > 0)
-	testing.expect(t, press(h, KC_RBRACKET))
+	testing.expect(t, press(h, window.KEY_RIGHT_BRACKET))
 	testing.expect(t, h.ctrl.tool_shape != first, "brackets cycle the catalog shapes")
-	testing.expect(t, press(h, KC_LBRACKET))
+	testing.expect(t, press(h, window.KEY_LEFT_BRACKET))
 	testing.expect_value(t, h.ctrl.tool_shape, first)
 	expect_lc(t, h, "multi")
 }
@@ -409,10 +409,10 @@ resize_handle_and_flip :: proc(t: ^testing.T) {
 	testing.expect(t, gen_of(h) > gen0 && el.w > 100 && el.h > 100, "the corner handle resizes")
 	// Flip the selection and undo it.
 	gen1 := gen_of(h)
-	testing.expect(t, press(h, KC_H))
+	testing.expect(t, press(h, window.KEY_H))
 	testing.expect(t, gen_of(h) > gen1)
 	testing.expect(t, edit.snapshot(&h.sess).doc.elements[0].flip_x)
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect(t, !edit.snapshot(&h.sess).doc.elements[0].flip_x)
 	expect_lc(t, h, "flip")
 }
@@ -440,7 +440,7 @@ close_stops_all_admission :: proc(t: ^testing.T) {
 	lc_close(&h.lc)
 	gen0 := gen_of(h)
 	drag_box(h, 90, 210)
-	testing.expect(t, !press(h, KC_Z, {.Command}))
+	testing.expect(t, !press(h, window.KEY_Z, {.Command}))
 	testing.expect_value(t, gen_of(h), gen0)
 	host_save(h)
 	testing.expect_value(t, h.io_calls, 0)

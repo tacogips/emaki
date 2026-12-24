@@ -172,39 +172,39 @@ key_plans_at_their_boundaries :: proc(t: ^testing.T) {
 	}
 	// Flag changes and orphan releases are never consumed.
 	testing.expect_value(t, plan_key(k(0, kind = .Flags_Changed), "", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_SPACE, kind = .Up), "", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_A, kind = .Up), "", false, true), Key_Plan{})
-	up := plan_key(k(KC_SPACE, kind = .Up), "", false, true)
+	testing.expect_value(t, plan_key(k(window.KEY_SPACE, kind = .Up), "", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_A, kind = .Up), "", false, true), Key_Plan{})
+	up := plan_key(k(window.KEY_SPACE, kind = .Up), "", false, true)
 	testing.expect(t, up.kind == .Command && up.cmd == .Space_Up && up.consume)
 	// Space: Shift keeps it a pan key, Command or Control do not, a repeat is swallowed.
-	testing.expect_value(t, plan_key(k(KC_SPACE, {.Shift}), " ", false, false).cmd, input.Command.Space_Down)
-	testing.expect_value(t, plan_key(k(KC_SPACE, {.Command}), " ", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_SPACE, {.Control}), " ", false, false), Key_Plan{})
-	rep := plan_key(k(KC_SPACE, rep = true), " ", false, true)
+	testing.expect_value(t, plan_key(k(window.KEY_SPACE, {.Shift}), " ", false, false).cmd, input.Command.Space_Down)
+	testing.expect_value(t, plan_key(k(window.KEY_SPACE, {.Command}), " ", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_SPACE, {.Control}), " ", false, false), Key_Plan{})
+	rep := plan_key(k(window.KEY_SPACE, rep = true), " ", false, true)
 	testing.expect(t, rep.kind == .None && rep.consume)
 	// Save once per press.
-	testing.expect_value(t, plan_key(k(KC_S, {.Command}), "s", false, false).kind, Plan_Kind.Save)
-	testing.expect_value(t, plan_key(k(KC_S, {.Control}), "s", false, false).kind, Plan_Kind.Save)
-	srep := plan_key(k(KC_S, {.Command}, rep = true), "s", false, false)
+	testing.expect_value(t, plan_key(k(window.KEY_S, {.Command}), "s", false, false).kind, Plan_Kind.Save)
+	testing.expect_value(t, plan_key(k(window.KEY_S, {.Control}), "s", false, false).kind, Plan_Kind.Save)
+	srep := plan_key(k(window.KEY_S, {.Command}, rep = true), "s", false, false)
 	testing.expect(t, srep.kind == .None && srep.consume)
 	// Plain S is nothing: characters are never typed into the document outside a draft.
-	testing.expect_value(t, plan_key(k(KC_S), "s", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_A), "a", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_S), "s", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_A), "a", false, false), Key_Plan{})
 	// Command shortcuts do not leak the unmodified tool keys.
-	testing.expect_value(t, plan_key(k(KC_H, {.Command}), "h", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_1, {.Command}), "1", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_H, {.Command}), "h", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_1, {.Command}), "1", false, false), Key_Plan{})
 	// Option disables the bare tool keys but not the editing shortcuts.
-	testing.expect_value(t, plan_key(k(KC_1, {.Option}), "¡", false, false), Key_Plan{})
-	testing.expect_value(t, plan_key(k(KC_Z, {.Command, .Option}), "", false, false).cmd, input.Command.Undo)
+	testing.expect_value(t, plan_key(k(window.KEY_1, {.Option}), "¡", false, false), Key_Plan{})
+	testing.expect_value(t, plan_key(k(window.KEY_Z, {.Command, .Option}), "", false, false).cmd, input.Command.Undo)
 	// Undo and redo differ only by Shift; Control behaves like Command.
-	testing.expect_value(t, plan_key(k(KC_Z, {.Control}), "", false, false).cmd, input.Command.Undo)
-	testing.expect_value(t, plan_key(k(KC_Z, {.Control, .Shift}), "", false, false).cmd, input.Command.Redo)
-	testing.expect_value(t, plan_key(k(KC_Z, {.Shift}), "Z", false, false), Key_Plan{}) // Shift alone is not an undo
+	testing.expect_value(t, plan_key(k(window.KEY_Z, {.Control}), "", false, false).cmd, input.Command.Undo)
+	testing.expect_value(t, plan_key(k(window.KEY_Z, {.Control, .Shift}), "", false, false).cmd, input.Command.Redo)
+	testing.expect_value(t, plan_key(k(window.KEY_Z, {.Shift}), "Z", false, false), Key_Plan{}) // Shift alone is not an undo
 	// Every mutating plan says so (read-only blocks exactly these).
-	for code in ([?]u16{KC_2, KC_3, KC_4, KC_LBRACKET, KC_RBRACKET, KC_H, KC_V, KC_BACKSPACE, KC_FORWARD_DELETE}) {
+	for code in ([?]u16{window.KEY_2, window.KEY_3, window.KEY_4, window.KEY_LEFT_BRACKET, window.KEY_RIGHT_BRACKET, window.KEY_H, window.KEY_V, window.KEY_DELETE, window.KEY_FORWARD_DELETE}) {
 		testing.expectf(t, plan_key(k(code), "", false, false).mutating, "key %d", code)
 	}
-	for code in ([?]u16{KC_1, KC_0, KC_MINUS, KC_EQUAL, KC_ESCAPE, KC_SPACE}) {
+	for code in ([?]u16{window.KEY_1, window.KEY_0, window.KEY_MINUS, window.KEY_EQUAL, window.KEY_ESCAPE, window.KEY_SPACE}) {
 		p := plan_key(k(code), "", false, false)
 		testing.expectf(t, p.consume && !p.mutating, "key %d", code)
 	}
@@ -217,18 +217,18 @@ draft_keys_at_their_boundaries :: proc(t: ^testing.T) {
 	k :: proc(code: u16, mods: window.Modifiers = {}) -> window.Key {
 		return window.Key{kind = .Down, key_code = code, modifiers = mods}
 	}
-	enter := plan_key(k(KC_RETURN), "\r", true, false)
+	enter := plan_key(k(window.KEY_RETURN), "\r", true, false)
 	testing.expect(t, enter.kind == .Command && enter.cmd == .Enter && enter.mutating)
-	pad := plan_key(k(KC_KEYPAD_ENTER), "\r", true, false)
+	pad := plan_key(k(window.KEY_KEYPAD_ENTER), "\r", true, false)
 	testing.expect(t, pad.cmd == .Enter)
 	// Command+Return is not a commit and not text: swallowed.
-	cr := plan_key(k(KC_RETURN, {.Command}), "\r", true, false)
+	cr := plan_key(k(window.KEY_RETURN, {.Command}), "\r", true, false)
 	testing.expect(t, cr.kind == .None && cr.consume)
-	bs := plan_key(k(KC_BACKSPACE), "\x7f", true, false)
+	bs := plan_key(k(window.KEY_DELETE), "\x7f", true, false)
 	testing.expect(t, bs.cmd == .Backspace && bs.mutating)
-	cbs := plan_key(k(KC_BACKSPACE, {.Command}), "\x7f", true, false)
+	cbs := plan_key(k(window.KEY_DELETE, {.Command}), "\x7f", true, false)
 	testing.expect(t, cbs.kind == .None && cbs.consume, "Command+Backspace is swallowed, not a delete of the element")
-	esc := plan_key(k(KC_ESCAPE), "\x1b", true, false)
+	esc := plan_key(k(window.KEY_ESCAPE), "\x1b", true, false)
 	testing.expect(t, esc.cmd == .Escape && !esc.mutating)
 	// Printable text is committed text, including spaces and multibyte scalars.
 	for s in ([]string{"a", " ", "é", "日本", "😀"}) {
@@ -245,12 +245,12 @@ draft_keys_at_their_boundaries :: proc(t: ^testing.T) {
 	cmdtext := plan_key(k(0, {.Command}), "a", true, false)
 	testing.expect(t, cmdtext.kind == .None && cmdtext.consume)
 	// While drafting, shortcuts that would edit the document are text or nothing.
-	h := plan_key(k(KC_H), "h", true, false)
+	h := plan_key(k(window.KEY_H), "h", true, false)
 	testing.expect(t, h.kind == .Text && h.text == "h")
-	z := plan_key(k(KC_Z, {.Command}), "z", true, false)
+	z := plan_key(k(window.KEY_Z, {.Command}), "z", true, false)
 	testing.expect(t, z.kind == .None && z.consume)
 	// A Space release still reaches the pan state while drafting.
-	up := plan_key(window.Key{kind = .Up, key_code = KC_SPACE}, "", true, true)
+	up := plan_key(window.Key{kind = .Up, key_code = window.KEY_SPACE}, "", true, true)
 	testing.expect(t, up.cmd == .Space_Up)
 }
 
@@ -654,7 +654,7 @@ hooks_before_the_first_resize_are_inert :: proc(t: ^testing.T) {
 	ptr(h, .Up, 90, 90)
 	testing.expect_value(t, gen_of(h), gen0)
 	// Keyboard commands need no metrics and still work.
-	testing.expect(t, press(h, KC_A, {.Command}))
+	testing.expect(t, press(h, window.KEY_A, {.Command}))
 	expect_lc(t, h, "before resize")
 }
 
@@ -666,17 +666,17 @@ history_info_is_empty_on_open_and_after_exhausting_undo :: proc(t: ^testing.T) {
 	hi := edit.history_info(&h.sess, false)
 	testing.expect(t, !hi.can_undo && !hi.can_redo)
 	gen0 := gen_of(h)
-	testing.expect(t, press(h, KC_Z, {.Command})) // undo with nothing to undo
-	testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command})) // undo with nothing to undo
+	testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
 	testing.expect_value(t, gen_of(h), gen0)
 	testing.expect(t, h.lc.clean)
 	drag_box(h, 90, 210)
 	for _ in 0 ..< 3 { // extra undos stop at the first state
-		testing.expect(t, press(h, KC_Z, {.Command}))
+		testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	}
 	testing.expect_value(t, x_of(h, "box"), 40.0)
 	for _ in 0 ..< 3 {
-		testing.expect(t, press(h, KC_Z, {.Command, .Shift}))
+		testing.expect(t, press(h, window.KEY_Z, {.Command, .Shift}))
 	}
 	testing.expect_value(t, x_of(h, "box"), 160.0)
 	expect_lc(t, h, "history ends")

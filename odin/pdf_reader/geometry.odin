@@ -12,6 +12,7 @@ import "base:runtime"
 import hm "../heightmap"
 import page "../page"
 import vp "../pdf_viewport"
+import ui "../../vendor/gekko/ui"
 
 // Logical page width at 100 percent, the gap that belongs to every slot, and the fixed
 // thumbnail edge, all as in the Rust reader.
@@ -205,7 +206,7 @@ page_rect :: proc(m: ^hm.Heightmap, zoom: u32, scroll_y: f32, p: u32, view: Rect
 }
 
 rect_contains :: #force_inline proc "contextless" (r: Rect, p: [2]f32) -> bool {
-	return p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+	return ui.area_contains(r, p.x, p.y)
 }
 
 // Full-page width in device pixels: min(page_lod_width(w, scale), trunc(max(cap, 1))) where

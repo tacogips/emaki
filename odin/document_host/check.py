@@ -466,7 +466,7 @@ def deps():
                     # Gekko window imports these for AppKit transparency and frame lifetime.
                     "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
                     "vendor/gekko/text", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
-                    "vendor/gekko/metal", "vendor/gekko/paths"}
+                    "vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/ui"}
     exact_dirs = {"package": headless,
                   "replay": headless | {str(PKG / "replay")},
                   "native": headless | native_extra | {str(PKG / "native")},

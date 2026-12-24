@@ -20,6 +20,7 @@ import host "emaki:workspace_host"
 import "emaki:workspace_host/code_ime"
 import sw "emaki:strip_window"
 import ime "../../../vendor/gekko/ime"
+import window "../../../vendor/gekko/window"
 
 LASSO_CODE :: 0
 LASSO_DOCUMENT :: 1
@@ -110,7 +111,7 @@ open_stroke_painted :: proc(t: ^testing.T, s: ^Stage, c: [4][2]f64, token: u64) 
 		testing.expectf(t, string(idle[i:i+4]) != string(open[i:i+4]), "no stroke ink at %v", at)
 	}
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	lasso_pointer_at(s, .Up, c[3], token)
 }
 
@@ -183,7 +184,7 @@ lasso_button_case :: proc(t: ^testing.T, scale: int) {
 		lasso_pointer_at(s, .Move, corners[1], at)
 		testing.expect(t, el.phase(&b.lasso.att) != .Idle)
 		s.now += 100
-		testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+		testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 		testing.expect(t, el.phase(&b.lasso.att) == .Idle)
 		lasso_pointer_at(s, .Up, corners[3], at)
 		stage_refresh(t, s)
@@ -313,13 +314,13 @@ lasso_escape_keeps_modal_editing :: proc(t: ^testing.T) {
 	lasso_pointer_at(s, .Move, to, 2)
 	testing.expect(t, el.phase(&b.lasso.att) != .Idle)
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	stroke, _ := ed.engine_vim_snapshot(&b.eng)
 	testing.expect(t, el.phase(&b.lasso.att) == .Idle && stroke.mode == .Insert)
 	lasso_pointer_at(s, .Up, to, 2)
 
 	s.now += 100
-	testing.expect(t, sw.host_key(&s.app.host, {code = host.KEY_ESCAPE}, s.now))
+	testing.expect(t, sw.host_key(&s.app.host, {code = window.KEY_ESCAPE}, s.now))
 	idle, _ := ed.engine_vim_snapshot(&b.eng)
 	testing.expect(t, idle.mode == .Normal && b.lasso.on)
 }

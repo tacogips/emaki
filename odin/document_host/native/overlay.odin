@@ -19,6 +19,7 @@ import host ".."
 import "../../lasso"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
+import ui "../../../vendor/gekko/ui"
 
 OVERLAY_MAX_SPRITES :: 4097
 OVERLAY_MAX_BYTES :: 16 * 1024 * 1024
@@ -151,30 +152,12 @@ overlay_release_pins :: proc(s: ^Surface) {
 	}
 }
 
-// Clip a segment to the pane [0,0,w,h] (Liang-Barsky). False when outside.
+// The part of a segment inside the closed pane [0,0,w,h]. False when outside.
 clip_segment :: proc(
 	x0, y0, x1, y1, w, h: f64,
 ) -> (cx0, cy0, cx1, cy1: f64, ok: bool) {
+	t0, t1 := ui.area_clip_segment({x0, y0}, {x1, y1}, gpu.Rect{0, 0, w, h}) or_return
 	dx, dy := x1 - x0, y1 - y0
-	t0, t1 := 0.0, 1.0
-	clip_t :: proc(p, q: f64, t0: ^f64, t1: ^f64) -> bool {
-		if p == 0 {
-			return q >= 0
-		}
-		r := q / p
-		if p < 0 {
-			if r > t1^ { return false }
-			if r > t0^ { t0^ = r }
-		} else {
-			if r < t0^ { return false }
-			if r < t1^ { t1^ = r }
-		}
-		return true
-	}
-	if !clip_t(-dx, x0, &t0, &t1) || !clip_t(dx, w - x0, &t0, &t1) ||
-	   !clip_t(-dy, y0, &t0, &t1) || !clip_t(dy, h - y0, &t0, &t1) {
-		return 0, 0, 0, 0, false
-	}
 	return x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy, true
 }
 

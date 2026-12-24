@@ -8,6 +8,7 @@ import "core:c"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import window "../../vendor/gekko/window"
 
 foreign import libc_t "system:System"
 
@@ -367,7 +368,7 @@ host_save_round_trips_and_undo_returns_to_clean :: proc(t: ^testing.T) {
 	// Nothing is written without an explicit save.
 	got, _ := read_file(path)
 	testing.expect_value(t, got, JSONL_WITH_EXTRA)
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	got, _ = read_file(path)
 	testing.expect(t, got != JSONL_WITH_EXTRA)
 	testing.expect(t, strings.contains(got, "検索"), "unknown supported fields survive the round trip")
@@ -375,9 +376,9 @@ host_save_round_trips_and_undo_returns_to_clean :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.lc.baseline, u64(2))
 	testing.expect(t, h.lc.clean)
 	// Undo makes the document differ from the new baseline; saving again restores the content.
-	testing.expect(t, press(h, KC_Z, {.Command}))
+	testing.expect(t, press(h, window.KEY_Z, {.Command}))
 	testing.expect(t, !h.lc.clean)
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	got, _ = read_file(path)
 	testing.expect_value(t, got, original_canon)
 	testing.expect_value(t, h.lc.baseline, u64(3))
@@ -397,7 +398,7 @@ host_save_conflict_keeps_edits_and_baseline :: proc(t: ^testing.T) {
 	defer host_free(h)
 	drag_box(h, 90, 210)
 	testing.expect(t, write_file(path, JSONL_WITH_EXTRA + "\n")) // another writer
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	got, _ := read_file(path)
 	testing.expect_value(t, got, JSONL_WITH_EXTRA + "\n")
 	testing.expect_value(t, h.lc.baseline, u64(1))
@@ -419,12 +420,12 @@ host_uncertain_replacement_disables_saving_until_reopen :: proc(t: ^testing.T) {
 	defer host_free(h)
 	drag_box(h, 90, 210)
 	h.fs.hooks.fail_verify = true
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	testing.expect(t, h.lc.save_off)
 	testing.expect_value(t, h.lc.baseline, u64(1))
 	h.fs.hooks.fail_verify = false
 	io0 := h.io_calls
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	testing.expect_value(t, h.io_calls, io0) // the second attempt never reaches the file
 	testing.expect_value(t, x_of(h, "box"), 160.0)
 }
@@ -438,7 +439,7 @@ host_read_only_and_close_never_write :: proc(t: ^testing.T) {
 	h := host_over_file(t, path, true)
 	if h == nil {return}
 	drag_box(h, 90, 210)
-	testing.expect(t, press(h, KC_S, {.Command}))
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
 	got, _ := read_file(path)
 	testing.expect_value(t, got, JSONL_WITH_EXTRA)
 	testing.expect_value(t, h.io_calls, 1) // only the open

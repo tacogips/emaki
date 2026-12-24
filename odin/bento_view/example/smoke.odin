@@ -279,8 +279,8 @@ smoke_tick :: proc(a: ^App) {
 		_ = bi.view_scroll_to(v, 0)
 		s.step = .Focus
 	case .Focus:
-		key(a, KC_TAB, true)
-		key(a, KC_TAB, false)
+		key(a, window.KEY_TAB, true)
+		key(a, window.KEY_TAB, false)
 		_, has := bi.view_focus(v)
 		if !expect(a, has, "Tab must focus a control") {
 			return
@@ -379,19 +379,19 @@ smoke_tick :: proc(a: ^App) {
 				found = true
 				break
 			}
-			key(a, KC_TAB, true)
-			key(a, KC_TAB, false)
+			key(a, window.KEY_TAB, true)
+			key(a, window.KEY_TAB, false)
 		}
 		if !require(a, found, "Tab never reached the grip of panel 3") {
 			return
 		}
 		committed := a.ad.committed
-		key(a, KC_SPACE, true)
-		key(a, KC_SPACE, false)
+		key(a, window.KEY_SPACE, true)
+		key(a, window.KEY_SPACE, false)
 		if !expect(a, bi.view_capture(v).kind == .Keyboard_Drag, "Space on a grip must begin a keyboard drag") {
 			return
 		}
-		codes := [4]u16{KC_LEFT, KC_UP, KC_RIGHT, KC_DOWN}
+		codes := [4]u16{window.KEY_LEFT, window.KEY_UP, window.KEY_RIGHT, window.KEY_DOWN}
 		for code in codes {
 			snap, sok := bi.view_snapshot(v)
 			if sok && snap.has_target {
@@ -400,8 +400,8 @@ smoke_tick :: proc(a: ^App) {
 			key(a, code, true)
 			key(a, code, false)
 		}
-		key(a, KC_SPACE, true)
-		key(a, KC_SPACE, false)
+		key(a, window.KEY_SPACE, true)
+		key(a, window.KEY_SPACE, false)
 		n1 := order_of(a, after[:])
 		if !expect(a, a.ad.committed > committed && bi.view_capture(v).kind == .Idle && n0 == n1 && before != after, "a keyboard drag must reorder the panels") {
 			return

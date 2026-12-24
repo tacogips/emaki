@@ -192,7 +192,7 @@ deferred_resize_and_blur_do_not_consume_the_timer_wake :: proc(t: ^testing.T) {
 	if h == nil {return}
 	defer host_free(h)
 	// Blur dispatches both Space_Up and Focus_Lost, each reentering host_leave.
-	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	testing.expect(t, press(h, window.KEY_SPACE, {}, " "))
 	h.busy = true
 	h.draw_deferred = true
 	m := HEADLESS_METRICS
@@ -227,8 +227,8 @@ smoke_mode_ignores_native_pointer_scroll_and_keys :: proc(t: ^testing.T) {
 	ptr(h, .Up, 210, 90)
 	testing.expect(t, !h.capture)
 	host_scroll(nil, h, window.Scroll{x = 100, y = 100, dx = -20, dy = -30, precise = true})
-	testing.expect(t, !press(h, KC_A, {.Command}))
-	testing.expect(t, !press(h, KC_H))
+	testing.expect(t, !press(h, window.KEY_A, {.Command}))
+	testing.expect(t, !press(h, window.KEY_H))
 	testing.expect_value(t, gen_of(h), gen0)
 	testing.expect_value(t, h.ctrl.overlay_rev, rev0)
 	testing.expect(t, input.controller_camera(&h.ctrl) == cam0)
@@ -294,9 +294,9 @@ nested_keys_neither_latch_space_nor_change_tools :: proc(t: ^testing.T) {
 	defer host_free(h)
 	idx0 := h.shape_idx
 	h.busy = true
-	testing.expect(t, !press(h, KC_SPACE, {}, " "), "a nested key is not consumed")
+	testing.expect(t, !press(h, window.KEY_SPACE, {}, " "), "a nested key is not consumed")
 	testing.expect(t, !h.space && !h.ctrl.space_held)
-	testing.expect(t, !press(h, KC_3))
+	testing.expect(t, !press(h, window.KEY_3))
 	host_set_tool(h, .Insert)
 	host_cycle_shape(h, 1)
 	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Select)
@@ -306,10 +306,10 @@ nested_keys_neither_latch_space_nor_change_tools :: proc(t: ^testing.T) {
 	h.busy = false
 
 	// A Space release missed while busy cannot leave pan mode latched.
-	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	testing.expect(t, press(h, window.KEY_SPACE, {}, " "))
 	testing.expect(t, h.space && h.ctrl.space_held)
 	h.busy = true
-	testing.expect(t, !press(h, KC_SPACE, {}, "", .Up))
+	testing.expect(t, !press(h, window.KEY_SPACE, {}, "", .Up))
 	testing.expect(t, h.space_up_pending)
 	host_leave(h)
 	testing.expect(t, !h.space && !h.ctrl.space_held && !h.space_up_pending)

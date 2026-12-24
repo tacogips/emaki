@@ -81,7 +81,7 @@ hooks_deliver_input_under_the_fake_backend :: proc(t: ^testing.T) {
 	d3 := window.window_deliver_pointer(&rig.win, window.Pointer{kind = .Up, x = 210, y = 90, click_count = 1})
 	testing.expect(t, d1 && d2 && d3)
 	testing.expect_value(t, x_of(h, "box"), 160.0)
-	consumed, delivered := window.window_deliver_key(&rig.win, window.Key{kind = .Down, key_code = KC_Z, modifiers = {.Command}})
+	consumed, delivered := window.window_deliver_key(&rig.win, window.Key{kind = .Down, key_code = window.KEY_Z, modifiers = {.Command}})
 	testing.expect(t, consumed && delivered)
 	testing.expect_value(t, x_of(h, "box"), 40.0)
 	// A nil-event key without characters while a label draft is open is swallowed.

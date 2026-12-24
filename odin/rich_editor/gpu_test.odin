@@ -164,11 +164,8 @@ render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provi
 		return
 	}
 	testing.expect_value(tt, frame_finished(&f.p, gen, true), Error.None)
-	bytes, read := gt.take_bgra(&capture.work, context.temp_allocator)
+	bytes, read := rf.take_rgba(&capture.work, context.temp_allocator)
 	if !testing.expect_value(tt, read, gt.Status.Ok) {return}
-	for i := 0; i < len(bytes); i += 4 {
-		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
-	}
 	img = Shot{w = capture.size.x, h = capture.size.y, px = bytes}
 	return img, true
 }

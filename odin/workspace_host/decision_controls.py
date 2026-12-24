@@ -33,7 +33,7 @@ def matches_failure(line, expected):
 def run(root, expected=None):
     label = expected or root.name
     exe = root / "runner"
-    build = ["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
+    build = ["odin", "build", str(root / "odin/workspace_host/decision"), "-vet", "-build-mode:test",
              f"-out:{exe}"]
     commands = [build, [str(exe)]]
     log_path = root / "result.log"
@@ -72,8 +72,9 @@ def check(directory):
     pristine = (source / "protocol.odin").read_text()
     for label in ["baseline", *CASES, "restored"]:
         root = base / label
-        package = root / "decision"
+        package = root / "odin/workspace_host/decision"
         package.mkdir(parents=True)
+        (root / "vendor").symlink_to(Path(__file__).resolve().parents[2] / "vendor")
         for path in source.glob("*.odin"):
             if not path.name.endswith("_test.odin") or path.name == "controls_test.odin":
                 shutil.copyfile(path, package / path.name)
