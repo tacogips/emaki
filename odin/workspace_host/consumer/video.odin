@@ -154,7 +154,9 @@ video_turn :: proc(d: ^Drive, out: ^[]u8 = nil) -> bool {
 		out^ = pixels
 	}
 	host.video_service(d.ws)
-	host.book_service(d.ws)
+	// A poll after the readback would report pages the pixels do not show as
+	// finished. A sampled turn leaves them outstanding for the caller to see.
+	if !sample {host.book_service(d.ws)}
 	return !d.ws.failed && !h.failed
 }
 

@@ -175,6 +175,12 @@ generation_invalidation_and_cancellation_force_new_work :: proc(t: ^testing.T) {
 	defer m.destroy(&cancel_doc)
 	flag := i32(0)
 	cancelling := cfg
+	stall, sok := stall_compiler(t, cfg, "cache-cancel")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
+	cancelling.compiler = stall
 	cancelling.cancel = &flag
 	raise :: proc(data: rawptr, child: ^Child) {
 		sync.atomic_store((^i32)(data), 1)
@@ -187,6 +193,7 @@ generation_invalidation_and_cancellation_force_new_work :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(m.view(&r).pages), 0)
 	m.result_destroy(&r)
 	sync.atomic_store(&flag, 0)
+	cancelling.compiler = cfg.compiler
 	r, f, info = cached(&cancelling, &cache, &cancel_doc, 0)
 	testing.expect_value(t, f, mc.Failure.None)
 	testing.expect_value(t, info.launched, true)

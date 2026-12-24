@@ -601,7 +601,13 @@ deadline_kills_and_reaps_the_child_then_a_retry_succeeds :: proc(t: ^testing.T) 
 		return
 	}
 	defer m.destroy(&doc)
+	stall, sok := stall_compiler(t, cfg, "deadline")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
 	slow := cfg
+	slow.compiler = stall
 	slow.deadline_ms = 1
 	r := direct(&slow, &doc, 0)
 	testing.expect_value(t, m.view(&r.res).status, m.Status.Unsupported)
@@ -635,8 +641,15 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 		return
 	}
 	defer m.destroy(&doc)
+	stall, sok := stall_compiler(t, cfg, "signal")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
+	stalled := cfg
+	stalled.compiler = stall
 	// a real signal death, not an injected event
-	r := direct(&cfg, &doc, 0, Hooks{after_launch = kill_after_launch})
+	r := direct(&stalled, &doc, 0, Hooks{after_launch = kill_after_launch})
 	testing.expect_value(t, m.view(&r.res).status, m.Status.Unsupported)
 	testing.expect_value(t, r.info.flight.verdict, Verdict.Temporary)
 	testing.expect_value(t, r.info.flight.reaps, 1)
@@ -646,7 +659,7 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 	testing.expect_value(t, d1.killed, u64(0))
 	// injected faults
 	for hooks in ([]Hooks{{fail_wait = true}, {fail_prepare = true}, {fail_cleanup = true}}) {
-		r = direct(&cfg, &doc, 0, hooks)
+		r = direct(&stalled if hooks.fail_wait else &cfg, &doc, 0, hooks)
 		testing.expect_value(t, m.view(&r.res).status, m.Status.Unsupported)
 		testing.expect_value(t, len(m.view(&r.res).pages), 0)
 		testing.expect_value(t, r.info.live_after, 0)
@@ -821,7 +834,13 @@ cancellation_flag_kills_the_child_and_cancels :: proc(t: ^testing.T) {
 	}
 	defer m.destroy(&doc)
 	flag := i32(0)
+	stall, sok := stall_compiler(t, cfg, "cancel")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
 	cancel_cfg := cfg
+	cancel_cfg.compiler = stall
 	cancel_cfg.cancel = &flag
 	raise :: proc(data: rawptr, child: ^Child) {
 		sync.atomic_store((^i32)(data), 1)

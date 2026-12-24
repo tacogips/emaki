@@ -362,8 +362,15 @@ joined_follower_is_released_after_a_temporary_leader_failure :: proc(t: ^testing
 	defer m.destroy(&doc)
 	before := stats_snapshot()
 	// a signal death of the real child is temporary and must not be cached
+	stall, sok := stall_compiler(t, cfg, "flight")
+	if !sok {
+		return
+	}
+	defer remove_stall(stall)
+	stalled := cfg
+	stalled.compiler = stall
 	leader, follower: Pair
-	run_pair(&leader, &follower, &cfg, &cache, &doc, Hooks{}, true)
+	run_pair(&leader, &follower, &stalled, &cache, &doc, Hooks{}, true)
 	defer m.result_destroy(&leader.res)
 	defer m.result_destroy(&follower.res)
 	testing.expect(t, follower.attached, "the follower joined the flight")
