@@ -9,13 +9,14 @@ package page_images
 
 import "core:fmt"
 import "core:testing"
+import "../../vendor/gekko/image_codec/container"
 import "../page"
 import fx "fixtures"
 
 Thumb_Case :: struct {
 	sw, sh: int, // stored (and displayed) source size
 	tw, th: u32, // render target
-	edge:   u64, // required kCGImageSourceThumbnailMaxPixelSize
+	edge:   u32, // required kCGImageSourceThumbnailMaxPixelSize
 }
 
 // Proportional minor axis for a major-axis edge, as the floor and ceiling ImageIO may use.
@@ -52,28 +53,28 @@ render_and_observe :: proc(t: ^testing.T, path: string, c: Thumb_Case, label: st
 	meta, _ := page.page_source_page_meta(deck_source(deck), 0)
 	testing.expectf(t, int(meta.width) == c.sw && int(meta.height) == c.sh, "%s: displayed %vx%v", label, meta.width, meta.height)
 	// the independently computed expectation, not the production function
-	thumb_obs = {}
+	native_reset()
 	bm, rerr, res := page.page_source_render(deck_source(deck), 0, c.tw, c.th, nil)
 	defer page.bitmap_destroy(&bm)
 	testing.expectf(t, rerr.kind == .None && res == .None, "%s: render failed %v/%v", label, rerr.kind, res)
-	testing.expectf(t, thumb_obs.requests == 1, "%s: %d thumbnail requests, want exactly 1", label, thumb_obs.requests)
-	testing.expectf(t, thumb_obs.max_pixel == c.edge, "%s: requested MaxPixelSize %d, want %d", label, thumb_obs.max_pixel, c.edge)
-	testing.expectf(t, thumbnail_edge(u32(c.sw), u32(c.sh), c.tw, c.th) == c.edge, "%s: pure edge disagrees with the table", label)
+	testing.expectf(t, native_obs().reached[.Frame] == 1, "%s: %d thumbnail requests, want exactly 1", label, native_obs().reached[.Frame])
+	testing.expectf(t, native_obs().edge == c.edge, "%s: requested MaxPixelSize %d, want %d", label, native_obs().edge, c.edge)
+	testing.expectf(t, container.thumbnail_edge(u32(c.sw), u32(c.sh), c.tw, c.th) == c.edge, "%s: pure edge disagrees with the table", label)
 	major := max(c.sw, c.sh)
-	if c.edge == u64(major) {
-		testing.expectf(t, thumb_obs.tw == u64(c.sw) && thumb_obs.th == u64(c.sh), "%s: full-size request returned %dx%d", label, thumb_obs.tw, thumb_obs.th)
+	if c.edge == u32(major) {
+		testing.expectf(t, u64(native_obs().frame.x) == u64(c.sw) && u64(native_obs().frame.y) == u64(c.sh), "%s: full-size request returned %dx%d", label, u64(native_obs().frame.x), u64(native_obs().frame.y))
 	} else if c.sw >= c.sh {
-		lo, hi := minor_bounds(c.sw, c.sh, c.edge)
-		testing.expectf(t, thumb_obs.tw == c.edge && thumb_obs.th >= lo && thumb_obs.th <= hi, "%s: returned %dx%d, want %dx[%d..%d]", label, thumb_obs.tw, thumb_obs.th, c.edge, lo, hi)
+		lo, hi := minor_bounds(c.sw, c.sh, u64(c.edge))
+		testing.expectf(t, u64(native_obs().frame.x) == u64(c.edge) && u64(native_obs().frame.y) >= lo && u64(native_obs().frame.y) <= hi, "%s: returned %dx%d, want %dx[%d..%d]", label, u64(native_obs().frame.x), u64(native_obs().frame.y), c.edge, lo, hi)
 	} else {
-		lo, hi := minor_bounds(c.sh, c.sw, c.edge)
-		testing.expectf(t, thumb_obs.th == c.edge && thumb_obs.tw >= lo && thumb_obs.tw <= hi, "%s: returned %dx%d, want [%d..%d]x%d", label, thumb_obs.tw, thumb_obs.th, lo, hi, c.edge)
+		lo, hi := minor_bounds(c.sh, c.sw, u64(c.edge))
+		testing.expectf(t, u64(native_obs().frame.y) == u64(c.edge) && u64(native_obs().frame.x) >= lo && u64(native_obs().frame.x) <= hi, "%s: returned %dx%d, want [%d..%d]x%d", label, u64(native_obs().frame.x), u64(native_obs().frame.y), lo, hi, c.edge)
 	}
 	// the thumbnail never exceeds the source in either axis, and never the whole image when
 	// a smaller edge was sufficient
-	testing.expectf(t, thumb_obs.tw <= u64(c.sw) && thumb_obs.th <= u64(c.sh), "%s: thumbnail %dx%d larger than source", label, thumb_obs.tw, thumb_obs.th)
-	if c.edge < u64(major) {
-		testing.expectf(t, thumb_obs.tw * thumb_obs.th < u64(c.sw) * u64(c.sh), "%s: decoded the full image", label)
+	testing.expectf(t, u64(native_obs().frame.x) <= u64(c.sw) && u64(native_obs().frame.y) <= u64(c.sh), "%s: thumbnail %dx%d larger than source", label, u64(native_obs().frame.x), u64(native_obs().frame.y))
+	if c.edge < u32(major) {
+		testing.expectf(t, u64(native_obs().frame.x) * u64(native_obs().frame.y) < u64(c.sw) * u64(c.sh), "%s: decoded the full image", label)
 	}
 	// the output is exactly the target size, every pixel the source color, fully opaque
 	testing.expectf(t, int(bm.width) == int(c.tw) && int(bm.height) == int(c.th) && len(bm.pixels) == int(c.tw * c.th * 4), "%s: bitmap %dx%d with %d bytes", label, bm.width, bm.height, len(bm.pixels))
@@ -131,23 +132,23 @@ test_thumbnail_request_per_format :: proc(t: ^testing.T) {
 	for p, i in paths {
 		deck, err := deck_open([]string{p})
 		testing.expect(t, error_is_ok(err))
-		thumb_obs = {}
+		native_reset()
 		bm, rerr, res := page.page_source_render(deck_source(deck), 0, 8, 6, nil)
 		testing.expectf(t, rerr.kind == .None && res == .None, "format %d render failed", i)
-		testing.expectf(t, thumb_obs.requests == 1 && thumb_obs.max_pixel == 8, "format %d: %d requests, MaxPixelSize %d, want 1 and 8", i, thumb_obs.requests, thumb_obs.max_pixel)
-		testing.expectf(t, thumb_obs.tw == 8 && thumb_obs.th == 6, "format %d returned %dx%d, want 8x6", i, thumb_obs.tw, thumb_obs.th)
+		testing.expectf(t, native_obs().reached[.Frame] == 1 && native_obs().edge == 8, "format %d: %d requests, MaxPixelSize %d, want 1 and 8", i, native_obs().reached[.Frame], native_obs().edge)
+		testing.expectf(t, u64(native_obs().frame.x) == 8 && u64(native_obs().frame.y) == 6, "format %d returned %dx%d, want 8x6", i, u64(native_obs().frame.x), u64(native_obs().frame.y))
 		page.bitmap_destroy(&bm)
 		deck_destroy(&deck)
 	}
 	// a rejected render never reaches ImageIO at all
 	deck, _ := deck_open([]string{paths[0]})
-	thumb_obs = {}
+	native_reset()
 	_, rerr, _ := page.page_source_render(deck_source(deck), 5, 8, 6, nil)
 	testing.expect_value(t, rerr.kind, page.Render_Error_Kind.Page_Out_Of_Range)
-	testing.expect_value(t, thumb_obs.requests, 0)
+	testing.expect_value(t, native_obs().reached[.Frame], 0)
 	_, rerr2, res2 := page.page_source_render(deck_source(deck), 0, 16385, 1, nil)
 	testing.expect(t, rerr2.kind == .None && res2 == .Overflow)
-	testing.expect_value(t, thumb_obs.requests, 0)
+	testing.expect_value(t, native_obs().reached[.Frame], 0)
 	deck_destroy(&deck)
 	testing.expect_value(t, native_balance(), 0)
 }
@@ -156,7 +157,6 @@ test_thumbnail_request_per_format :: proc(t: ^testing.T) {
 // through the same CoreGraphics calls the renderer uses and require an exact replacement.
 @(test)
 test_copy_blend_replaces_nonzero_destination :: proc(t: ^testing.T) {
-	testing.expect_value(t, BLEND_COPY, i32(17)) // kCGBlendModeCopy in CGContext.h
 	s: Scratch
 	scratch_init(&s, "blend")
 	defer scratch_destroy(&s)
@@ -167,8 +167,8 @@ test_copy_blend_replaces_nonzero_destination :: proc(t: ^testing.T) {
 	deck, err := deck_open([]string{p})
 	testing.expect(t, error_is_ok(err))
 	defer deck_destroy(&deck)
-	dest_prefill = 0xAA
-	defer dest_prefill = 0
+	native_prefill(0xAA)
+	defer native_reset()
 	bm, rerr, res := page.page_source_render(deck_source(deck), 0, 2, 1, nil)
 	testing.expect(t, rerr.kind == .None && res == .None)
 	defer page.bitmap_destroy(&bm)

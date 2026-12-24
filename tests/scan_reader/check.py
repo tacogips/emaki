@@ -208,7 +208,7 @@ class Gate:
         """Compiler dependency lists: scan_reader needs only itself, page_images and page."""
         name = "dependency-audit"
         want = {
-            "scan_reader": (PKG, ["-build-mode:obj", "-no-entry-point"], {PKG, "odin/page_images", "odin/page", "odin/mac/imageio"}),
+            "scan_reader": (PKG, ["-build-mode:obj", "-no-entry-point"], {PKG, "odin/page_images", "odin/page", "vendor/gekko/image_codec", "vendor/gekko/image_codec/container"}),
         }
         for mode in MODES:
             for label, (entry, extra, allowed) in want.items():
@@ -447,7 +447,7 @@ class Gate:
 
     # -- mutation controls on isolated copies ---------------------------------------------------
 
-    COPY_TREES = ("odin/scan_reader", "odin/page_images", "odin/page", "odin/mac/imageio", "odin/workspace_host/decision", "vendor/raven/quint-odin")
+    COPY_TREES = ("odin/scan_reader", "odin/page_images", "odin/page", "vendor/gekko/image_codec", "vendor/gekko/tests/image_codec/fixtures", "odin/workspace_host/decision", "vendor/raven/quint-odin")
 
     def make_copy(self, label):
         root = self.run / f"copy-{label}"

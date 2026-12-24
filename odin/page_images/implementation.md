@@ -8,11 +8,11 @@ See [verification](tests.md) and the [independent review](review.md).
 
 | Path | Role |
 | --- | --- |
-| `arith.odin` | Pure private decisions: target admission, render precedence, offsets, source admission, capacity, thumbnail edge, unpremultiply, word step, reference-count decisions, path key, thumbnail size checks. Mirrors `proofs/Verified.lean` name for name. |
+| `arith.odin` | Pure private decisions: target admission, render precedence, offsets, capacity, unpremultiply, word step, reference-count decisions, path key. Mirrors `proofs/Verified.lean` name for name. |
 | `ocr.odin` | OCR types (`Ocr_View` borrowed, `Ocr_Doc` owned), `Status`/`Error`, the one allocation-free validator `ocr_validate`, `Snapshot` (reference counted, immutable), `ocr_to_text_layer`. |
 | `ocr_json.odin` | Bounded RFC 8259 reader (`parse_ocr_sidecar`) and two-pass deterministic writer (`serialize_ocr_sidecar`). |
-| `native_darwin.odin` | libc file reading, CoreFoundation/ImageIO/CoreGraphics bindings (private), probing, fault-injection and balance counters. |
-| `render_darwin.odin` | `render_page`: cancellable ImageIO thumbnail render with explicit sRGB RGBA8 unpremultiplication. |
+| `native_darwin.odin` | libc file reading and `probe_image`, which maps Gekko's `image_codec` errors to deck statuses. |
+| `render_darwin.odin` | `render_page` and `thumbnail` over `codec.decode`, with per-row unpremultiplication in this package. |
 | `deck_darwin.odin` | `deck_open`, `deck_source`, `deck_attach_ocr`, `deck_destroy`, the static `Page_Source_Table`. |
 | `fixtures/` | Test-only byte builders (PNG, TIFF with orientation, flat-color JPEG and lossless WebP) plus libc file helpers; `fixtures/gen` writes the three deck pages for the consumer. |
 | `consumer/` | Separate executable and tests using the public API only. |
@@ -23,8 +23,10 @@ See [verification](tests.md) and the [independent review](review.md).
 | `tests/` | Home for minimized regression traces (empty: no genuine divergence has been observed). |
 
 `odin/page` is untouched and independent of this package. Production imports are `base`,
-`core` and `../page`, plus the `System`, `CoreFoundation`, `ImageIO` and `CoreGraphics`
-foreign libraries; `check.py` audits both the imports and the compiler dependency lists.
+`core`, `../page` and Gekko's `image_codec` with its `container` package. The only foreign
+library this package declares is `System`; ImageIO and CoreGraphics are reached through Gekko.
+`check.py` audits both the imports and the compiler dependency lists, and
+`tests/gekko_image_codec/check.py` fails if private decoder code returns.
 
 ## Decisions
 
@@ -35,19 +37,17 @@ foreign libraries; `check.py` audits both the imports and the compiler dependenc
    regular file, size is checked before allocation, reads handle short and interrupted
    calls, EOF is probed, and device, inode, size and nanosecond mtime are compared before and
    after. A hook (`fs_after_read_hook`) lets tests mutate the file inside that window.
-2. **Metadata only at open.** `probe_image` creates a no-copy CFData and an ImageIO source with
-   `ShouldCache = false`, requires an allowlisted UTI, complete source and frame status,
-   integer (non-float, lossless SInt64) width, height and optional orientation in 1…8, and
-   applies the source admission limits. Displayed dimensions swap for orientations 5…8.
-3. **Thumbnail-bounded render.** `thumbnail_edge` (proved) chooses the smallest proportional
-   `kCGImageSourceThumbnailMaxPixelSize` sufficient for both capped target axes; the returned
-   size is checked by `thumbnail_dims_ok`. There is no full-decode fallback. ImageIO applies
-   the orientation transform exactly once. The result is drawn into a `bitmap_init` buffer
-   with an sRGB colour space, premultiplied-last big-endian 32-bit layout, copy blend and high
-   interpolation, then unpremultiplied per pixel with the proved formula.
-4. **Cancellation.** `poll` runs at entry, after source creation, after the thumbnail,
-   before allocation, after drawing, once per row and before transfer. Every native failure
-   goes through `backend_result`, which checks cancellation first so cancellation wins.
+2. **Metadata only at open.** `probe_image` calls Gekko `codec.probe` for PNG, JPEG, WebP and
+   TIFF. Gekko checks the container framing (so a truncated file is `Invalid_Image`), the source
+   limits and the first frame's properties. Displayed dimensions swap for orientations 5…8.
+3. **Bounded render.** `codec.decode` with an exact size requests the smallest sufficient
+   thumbnail, or a full decode when the target needs every source pixel, and applies the
+   orientation once, with its drawing transform. Pixels come back premultiplied sRGB and are
+   unpremultiplied here, row by row, with the proved formula.
+4. **Cancellation.** This package polls at entry, once per row and before transfer. Gekko polls
+   the same token at entry, after source creation, after the decode (directly before the
+   allocation), after drawing and before returning. Every native failure goes through
+   `backend_result`, which checks cancellation first so cancellation wins.
 5. **Snapshots.** One `Snapshot` per publication holds copies of block text and word boxes
    and an atomic `u64` reference count. The slot owns one reference; each lease owns one; the
    writer owns the displaced slot reference until after unlock. `refs_retain` is a CAS loop
@@ -64,16 +64,17 @@ foreign libraries; `check.py` audits both the imports and the compiler dependenc
    Each publication attempt runs under a fresh serial; addresses map to serials so frees are
    attributed to the allocating attempt. The model's `reclaimed` set is compared with the
    serials whose live allocation count returned to zero.
-9. **Test seams are package-private.** `native_inject_at`, `native_float_props`,
-   `fs_after_read_hook`, `render_barrier`, `native_live`, `fd_opened`, `fd_closed` are only
-   touched by `_test.odin` files in the same package and are zero/nil in production.
+9. **Test seams.** `fs_after_read_hook`, `render_barrier`, `poll_hook`, `fd_opened` and
+   `fd_closed` are package-private and touched only by `_test.odin` files. Native fault
+   injection, object balance, decode observation and prefill are Gekko's hooks, compiled in by
+   `-define:IMAGE_CODEC_TEST_HOOKS=true`.
 
 ## Differences from the Rust reference (6937479)
 
 | Rust | Odin | Why |
 | --- | --- | --- |
-| `image::image_dimensions` and `image::open` on every render, stored axes | Bytes read once; ImageIO probe; **displayed** (EXIF-oriented) axes everywhere | Consistent metadata/pixels/OCR coordinates; fixes misregistered boxes on rotated scans. |
-| `resize(..., Triangle)` after a full decode | ImageIO thumbnail at a proved edge, CoreGraphics high-quality draw | Avoids full-resolution decode when a thumbnail suffices; pixel values can differ from Triangle. |
+| `image::image_dimensions` and `image::open` on every render, stored axes | Bytes read once; Gekko probe; **displayed** (EXIF-oriented) axes everywhere | Consistent metadata/pixels/OCR coordinates; fixes misregistered boxes on rotated scans. |
+| `resize(..., Triangle)` after a full decode | Gekko decode: ImageIO thumbnail at a sufficient edge, CoreGraphics high-quality draw | Avoids full-resolution decode when a thumbnail suffices; pixel values can differ from Triangle. |
 | Any format `image` supports | PNG, JPEG, WebP, TIFF by exact UTI | Bounded, explicit surface. |
 | `attach_ocr` overwrites a `Vec<Option<Arc<TextLayer>>>` slot (needs `&mut self`) | Concurrent, reference-counted publication under a mutex; replacement keeps prior leases alive | Matches the concurrent `Page_Source` contract. |
 | No dimension check at attach | `Dimension_Mismatch` unless the sidecar size equals the displayed size | Prevents misregistered boxes. |
@@ -102,13 +103,14 @@ The two JSON fixtures are embedded verbatim as `REPEATED_JSON` and `TWO_COLUMN_J
 ## Verification map (what proves, what samples)
 
 * **Proved** (`proofs/Verified.lean`): cell product fits `u64`; admission and
-  tag equivalences; entry precedence; last-byte offset bound; source admission fits; capacity
-  check equals the sum test; thumbnail edge bounds, sufficiency and leastness; unpremultiply
-  range, zero alpha, `u32` fit and opaque identity; word placement ordering and bounds by
-  induction; retain/drop decisions; reference-count conservation, "leased is never freed" and
-  non-resurrection for the abstract ownership machine.
+  tag equivalences; entry precedence; last-byte offset bound; capacity check equals the sum
+  test; unpremultiply range, zero alpha, `u32` fit and opaque identity; word placement ordering
+  and bounds by induction; retain/drop decisions; reference-count conservation, "leased is
+  never freed" and non-resurrection for the abstract ownership machine. Source limits and the
+  thumbnail edge are proved in Gekko's `image_codec/Plan.lean`, except the `u64` bound of the
+  edge arithmetic, which has no counterpart there.
 * **Sampled**: package and consumer tests in both modes, the Lean oracle rows (every
-  `unpremul` pair, ~2,000 thumbnail cases, admission, offsets, word steps, retain/drop), the
-  Quint random and directed traces, the replay, and targeted negative controls.
+  `unpremul` pair, admission, offsets, word steps, retain/drop), the Quint random and directed
+  traces, the replay, and targeted negative controls.
 * **Not covered by either**: compiler correctness, atomics and memory ordering, CoreFoundation
   and ImageIO behaviour, decoder output, UTF-8 decoding and `find_bytes`, scheduler fairness.

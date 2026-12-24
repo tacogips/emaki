@@ -50,18 +50,6 @@ def entryRows : List String :=
       (cross2 smallSizes smallSizes).map fun (w, h) =>
         s!"entry {b2n c} {b2n p} {w} {h} = {tagName (renderEntry c p w h)}")
 
-def axes : List Nat := [1, 2, 3, 7, 40, 100, 400, 2000, 32768]
-def targets : List Nat := [1, 2, 7, 100, 16384]
-
-def edgeRows : List String :=
-  let fixed : List (Nat × Nat × Nat × Nat) :=
-    [(4000, 3000, 32, 24), (400, 100, 100, 100), (2000, 40, 40, 40), (12, 16, 120, 160),
-     (7, 3, 2, 2), (3000, 4000, 24, 32), (16, 12, 160, 120), (3, 7, 2, 2)]
-  let grid := (cross2 axes axes).flatMap fun (d, e) =>
-    (cross2 targets targets).map fun (w, h) => (d, e, w, h)
-  (fixed ++ grid).map fun (d, e, w, h) =>
-    s!"edge {d} {e} {w} {h} = {thumbEdge d e w h}"
-
 def bytes : List Nat := (List.range 256)
 
 def unpremulRows : List String :=
@@ -116,17 +104,11 @@ def capacityRows : List String :=
       capVals.map fun limit =>
         s!"capacity {used} {add} {limit} = {b2n (decide (used ≤ limit ∧ add ≤ limit - used))}"
 
-def srcVals : List Nat := [0, 1, 2, 2048, 2049, 8192, 8193, 32767, 32768, 32769]
-
-def srcRows : List String :=
-  (cross2 srcVals srcVals).map fun (w, h) =>
-    s!"srcadmit {w} {h} = {b2n (decide (0 < w ∧ 0 < h ∧ w ≤ 32768 ∧ h ≤ 32768 ∧ w * h ≤ 67108864))}"
-
 def main : IO Unit := do
   let groups : List (String × List String) :=
-    [("admit", admitRows), ("entry", entryRows), ("edge", edgeRows), ("unpremul", unpremulRows),
+    [("admit", admitRows), ("entry", entryRows), ("unpremul", unpremulRows),
      ("wstep", wstepRows), ("retain", retainRows), ("drop", dropRows), ("offset", offsetRows),
-     ("capacity", capacityRows), ("srcadmit", srcRows)]
+     ("capacity", capacityRows)]
   let header := groups.foldl (fun acc (op, rows) => acc ++ s!" {op}={rows.length}") "# counts"
   IO.println header
   for (op, rows) in groups do

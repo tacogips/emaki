@@ -11,6 +11,7 @@ import "core:c"
 import "core:fmt"
 import "core:mem"
 import "core:testing"
+import codec "../../vendor/gekko/image_codec"
 import "../page"
 import fx "fixtures"
 
@@ -503,24 +504,29 @@ test_native_acquisition_faults_at_open :: proc(t: ^testing.T) {
 	png := fx.png_solid(3, 3, 1, 2, 3, 255)
 	defer delete(png)
 	path := scratch_write(&s, "p.png", png)
-	defer native_inject_at = 0
-	native_calls = 0
-	native_inject_at = 0
+	defer native_reset()
+	native_reset()
 	base, berr := deck_open([]string{path})
 	testing.expect(t, error_is_ok(berr))
 	deck_destroy(&base)
-	n := native_calls
+	clean := native_obs()
 	// Options dictionary, CFData, image source and frame properties.
-	testing.expect_value(t, n, 4)
-	for k in 1 ..= n {
-		native_calls = 0
-		native_inject_at = k
+	testing.expect_value(t, clean.acquired, 4)
+	sites := 0
+	for site in codec.Site {
+		if clean.reached[site] == 0 {
+			continue
+		}
+		sites += 1
+		native_reset()
+		native_arm(site)
 		d, err := deck_open([]string{path})
-		testing.expectf(t, err.status == .Invalid_Image && d.state == nil, "injection %d of %d gave %v", k, n, err)
+		testing.expectf(t, native_obs().fired, "%v never failed", site)
+		testing.expectf(t, err.status == .Invalid_Image && d.state == nil, "%v gave %v", site, err)
 		deck_destroy(&d)
-		testing.expectf(t, native_balance() == 0, "injection %d leaked %d native objects", k, native_balance())
+		testing.expectf(t, native_balance() == 0, "%v leaked %d native objects", site, native_balance())
 	}
-	native_inject_at = 0
+	testing.expect_value(t, sites, 5) // the four objects and the key lookup
 	again, aerr := deck_open([]string{path})
 	testing.expect(t, error_is_ok(aerr))
 	deck_destroy(&again)
@@ -537,23 +543,35 @@ test_native_acquisition_faults_at_render :: proc(t: ^testing.T) {
 	testing.expect(t, error_is_ok(err))
 	defer deck_destroy(&deck)
 	src := deck_source(deck)
-	defer native_inject_at = 0
-	native_calls = 0
-	native_inject_at = 0
-	bm0, e0, r0 := page.page_source_render(src, 0, 3, 3, nil)
-	testing.expect(t, e0.kind == .None && r0 == .None)
-	page.bitmap_destroy(&bm0)
-	n := native_calls
-	testing.expect(t, n >= 6)
-	for k in 1 ..= n {
-		native_calls = 0
-		native_inject_at = k
-		bm, rerr, res := page.page_source_render(src, 0, 3, 3, nil)
-		testing.expectf(t, rerr.kind == .Backend && res == .None && bm.pixels == nil, "injection %d of %d gave %v/%v", k, n, rerr.kind, res)
-		page.render_error_destroy(&rerr)
-		testing.expectf(t, native_balance() == 0, "injection %d leaked %d native objects", k, native_balance())
+	defer native_reset()
+	// Full size, then a reduced size that also needs the thumbnail edge number.
+	for size in ([]u32{3, 1}) {
+		native_reset()
+		bm0, e0, r0 := page.page_source_render(src, 0, size, size, nil)
+		testing.expect(t, e0.kind == .None && r0 == .None)
+		page.bitmap_destroy(&bm0)
+		clean := native_obs()
+		sites := 0
+		for site in codec.Site {
+			if clean.reached[site] == 0 {
+				continue
+			}
+			sites += 1
+			native_reset()
+			native_arm(site)
+			bm, rerr, res := page.page_source_render(src, 0, size, size, nil)
+			testing.expectf(t, native_obs().fired, "%v never failed", site)
+			testing.expectf(t, rerr.kind == .Backend && res == .None && bm.pixels == nil, "%v gave %v/%v", site, rerr.kind, res)
+			page.render_error_destroy(&rerr)
+			testing.expectf(t, native_balance() == 0, "%v leaked %d native objects", site, native_balance())
+		}
+		testing.expect_value(t, sites, 9 if size == 3 else 10)
 	}
 }
+
+// check.py runs this test a second time against a copy of Gekko whose float test always
+// answers true, so every property then looks like a floating point number.
+FLOAT_PROPS :: #config(PAGE_IMAGES_FLOAT_PROPS, false)
 
 @(test)
 test_floating_metadata_is_rejected :: proc(t: ^testing.T) {
@@ -563,10 +581,8 @@ test_floating_metadata_is_rejected :: proc(t: ^testing.T) {
 	png := fx.png_solid(3, 3, 1, 2, 3, 255)
 	defer delete(png)
 	path := scratch_write(&s, "p.png", png)
-	native_float_props = true
-	defer native_float_props = false
 	d, err := deck_open([]string{path})
-	testing.expect_value(t, err.status, Status.Invalid_Image)
+	testing.expect_value(t, err.status, Status.Invalid_Image if FLOAT_PROPS else Status.None)
 	deck_destroy(&d)
 	testing.expect_value(t, native_balance(), 0)
 }

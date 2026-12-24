@@ -234,11 +234,8 @@ cb_render :: proc(state: rawptr, p, w, h: u32, cancel: ^page.Cancel_Token, alloc
 	st := (^Deck_State)(state)
 	valid := int(p) < len(st.pages)
 	bytes: []u8
-	dw, dh: u32
 	if valid {
 		bytes = st.pages[p].bytes
-		dw = st.pages[p].width
-		dh = st.pages[p].height
 	}
-	return render_page(bytes, dw, dh, valid, w, h, cancel, allocator)
+	return render_page(bytes, valid, w, h, cancel, allocator)
 }
