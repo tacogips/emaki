@@ -338,16 +338,24 @@ Shape_Key :: struct {
 	spans: [dynamic]rich.Rich_Span,
 	blocks: [dynamic]rich.Block_Entry,
 	marks: [dynamic]dec.Mark,
+	shifts: [dynamic]rl.Baseline_Shift,
+	// Table rows only: the pads of the current plan and the natural cell widths.
+	lead: f32,
+	pads: [dynamic]rl.Row_Pad,
+	widths: [dynamic]f32,
+	gap: f32,
+	indent: f32, // text before the first cell, such as quote markers
+	plain: bool, // the row can take pads: one visual row without right-to-left runs
 }
 
 @(private)
-shape_matches :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark) -> bool {
-	return k.valid && slice.equal(k.display[:], display) && slice.equal(k.spans[:], spans) &&
+shape_matches :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark, shifts: []rl.Baseline_Shift = nil) -> bool {
+	return k.valid && slice.equal(k.shifts[:], shifts) && slice.equal(k.display[:], display) && slice.equal(k.spans[:], spans) &&
 	       slice.equal(k.blocks[:], blocks) && slice.equal(k.marks[:], marks)
 }
 
 @(private)
-shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark) {
+shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark, shifts: []rl.Baseline_Shift = nil) {
 	clear(&k.display)
 	clear(&k.spans)
 	clear(&k.blocks)
@@ -356,7 +364,12 @@ shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, block
 	append(&k.spans, ..spans)
 	append(&k.blocks, ..blocks)
 	append(&k.marks, ..marks)
-	k.valid = len(k.display) == len(display) && len(k.spans) == len(spans) &&
+	clear(&k.shifts)
+	append(&k.shifts, ..shifts)
+	k.lead = 0
+	clear(&k.pads)
+	clear(&k.widths)
+	k.valid = len(k.shifts) == len(shifts) && len(k.display) == len(display) && len(k.spans) == len(spans) &&
 	          len(k.blocks) == len(blocks) && len(k.marks) == len(marks)
 }
 
@@ -688,6 +701,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		s.layout.cache_width = s.width
 	}
 	rebuilt_lines: u64
+	markup := surface_markup(s)
 	scratch := context.temp_allocator
 	elements, _ := host.rich_elements(s.host)
 	spans_all, _ := host.rich_spans(s.host)
@@ -761,18 +775,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 				}
 			}
 		}
-		options := rl.Options {
-			palette = &palette,
-			inputs = rl.Inputs {
-				viewport = {0, 0, s.width, 1 << 20},
-				scroll_y = 0,
-				wrap_width = s.width,
-				wrap = true,
-			},
-			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = font},
-			foreground = rl.Color{0, 0, 0, 1},
-			marks = local_marks[:],
-		}
+		options := line_options(s, &palette, font, local_marks[:])
 		if s.line_foreground != nil {
 			options.foreground = s.line_foreground(string(display))
 		}
@@ -781,9 +784,12 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			spans = local_spans[:],
 			blocks = local_blocks[:],
 		}
+		content.shifts = line_shifts(markup, ln.range.from, ln.range.to)
 		key := &s.layout.cache_keys[li]
 		s.lines_compared += 1
-		if key.foreground == options.foreground && shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:]) {
+		// Pads outlive the shape inputs only while their view is still lent.
+		padded := key.lead != 0 || len(key.pads) > 0
+		if key.foreground == options.foreground && (markup != nil || !padded) && shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:], content.shifts) {
 			s.lines_reused += 1
 		} else {
 			key.valid = false
@@ -791,7 +797,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 				return {}, fail_published(s)
 			}
 			key.foreground = options.foreground
-			shape_store(key, display, local_spans[:], local_blocks[:], local_marks[:])
+			shape_store(key, display, local_spans[:], local_blocks[:], local_marks[:], content.shifts)
 			if !key.valid {return {}, fail_published(s)}
 			rebuilt_lines += 1
 			if s.layout.sel_bgs[li] != nil {
@@ -804,6 +810,9 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			return {}, fail_published(s)
 		}
 		total_rows += len(line_views[li].rows)
+	}
+	if !align_tables(s, markup, line_views, line_froms, &rebuilt_lines) {
+		return {}, fail_published(s)
 	}
 	// Per-line backgrounds incl. the current selection (rebuilt every
 	// non-warm prepare; plans above are reused on exact shape match).

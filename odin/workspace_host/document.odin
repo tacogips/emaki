@@ -10,6 +10,7 @@ import sw "../strip_window"
 import doc_host "../document_host"
 import doc_view "../document_view"
 import hl "../highlight"
+import mv "../markup_view"
 import dec "./decision"
 import native_doc "../document_host/native"
 import gm "../../vendor/gekko/gpu"
@@ -27,6 +28,11 @@ document_foreground :: proc(display: string) -> [4]f32 {
 	return DOC_TEXT
 }
 
+// Djot headings carry DOC_HEADING in their spans. A visible "# " is ordinary text there.
+djot_foreground :: proc(display: string) -> [4]f32 {return DOC_TEXT}
+
+DOC_STYLE :: mv.Style{text = DOC_TEXT, heading = DOC_HEADING}
+
 document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	b.doc_source_text = strings.clone(spec.doc_text, b.allocator)
 	if len(spec.doc_text) > 0 && len(b.doc_source_text) == 0 {
@@ -43,12 +49,17 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	}
 	b.doc_ready = true
 	src := doc_view.Source(doc_view.Text_Source{text = b.doc_source_text, language = hl.Language_Id.Markdown})
-	if b.ws.cfg.embeds.acquire != nil {
+	if spec.doc_format == .Markdown && b.ws.cfg.embeds.acquire != nil {
 		if eh.markdown_init(&b.doc_markdown,b.doc_source_text,b.allocator) != .None {return .Component}
 		src = eh.markdown_source(&b.doc_markdown)
 	}
-	r := doc_host.bind(&b.doc_host, src)
-	if r.err != .None {
+	bound: doc_host.Error
+	if spec.doc_format == .Djot {
+		bound = native_doc.bind_djot(&b.doc_host, &b.doc_djot, {b.doc_source_text, DOC_STYLE}, b.allocator)
+	} else {
+		bound = doc_host.bind(&b.doc_host, src).err
+	}
+	if bound != .None {
 		doc_host.host_destroy(&b.doc_host)
 		b.doc_ready = false
 		return .Component
@@ -58,6 +69,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 		return .Component
 	}
 	document_surface_setup(b, &b.doc_surface)
+	if b.doc_djot.ready && native_doc.surface_set_markup(&b.doc_surface, &b.doc_djot) != .None {return .Component}
 	pages, ok := document_pages(b, &b.doc_host)
 	if !ok {return .Allocation}
 	b.doc_pages = pages
@@ -70,7 +82,7 @@ document_config :: proc(b: ^Pane_Box) -> doc_host.Config {
 
 document_surface_setup :: proc(b: ^Pane_Box, s: ^native_doc.Surface) {
 	native_doc.surface_set_fit(s, true)
-	s.line_foreground = document_foreground
+	s.line_foreground = djot_foreground if b.ws.specs[b.spec_index].doc_format == .Djot else document_foreground
 	s.lasso_copy = {user = b, write = document_clip_write}
 }
 
@@ -87,6 +99,7 @@ doc_pair_destroy :: proc(b: ^Pane_Box, pair: ^Doc_Pair) {
 	if native_doc.surface_destroy(&pair.doc_surface) != .None {return} // still borrowed, never freed
 	doc_host.host_destroy(&pair.doc_host)
 	if pair.doc_markdown.ready {eh.markdown_destroy(&pair.doc_markdown)}
+	mv.destroy(&pair.doc_djot)
 	free(pair, b.allocator)
 }
 

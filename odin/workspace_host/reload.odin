@@ -66,6 +66,9 @@ document_replace :: proc(b: ^Pane_Box, update: native_doc.Viewer_Update) -> nati
 		return .Out_Of_Memory if e == .Out_Of_Memory else .Staging_Failed
 	}
 	staged := update
+	if staged.typed == nil && b.ws.specs[b.spec_index].doc_format == .Djot {
+		staged.typed, staged.source = native_doc.Djot_Source{staged.source.text, DOC_STYLE}, {}
+	}
 	if staged.typed == nil && b.ws.cfg.embeds.acquire != nil {
 		if e := eh.markdown_init(&pair.doc_markdown, staged.source.text, b.allocator); e != .None {
 			return .Out_Of_Memory if e == .Out_Of_Memory else .Invalid_Source
@@ -74,9 +77,10 @@ document_replace :: proc(b: ^Pane_Box, update: native_doc.Viewer_Update) -> nati
 			staged.typed, staged.source = source, {}
 		}
 	}
-	if outcome := native_doc.stage_host(&pair.doc_host, &old.doc_host, staged); outcome != .Committed {return outcome}
+	if outcome := native_doc.stage_host(&pair.doc_host, &old.doc_host, staged, &pair.doc_djot); outcome != .Committed {return outcome}
 	if native_doc.surface_init(&pair.doc_surface, &pair.doc_host) != .None {return .Staging_Failed}
 	document_surface_setup(b, &pair.doc_surface)
+	if pair.doc_djot.ready && native_doc.surface_set_markup(&pair.doc_surface, &pair.doc_djot) != .None {return .Staging_Failed}
 	live := &old.doc_surface
 	if native_doc.surface_resize(&pair.doc_surface, live.width, live.height, live.scale) != .None {return .Staging_Failed}
 	anchor := b.doc_reload.anchor

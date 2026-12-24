@@ -51,6 +51,7 @@ Piece :: struct {
 	style:   Style,
 	glyphs:  []Glyph,
 	rtl:     bool,
+	rise:    f32,
 }
 
 Position :: struct {

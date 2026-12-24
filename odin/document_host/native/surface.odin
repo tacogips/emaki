@@ -16,6 +16,7 @@ import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
 import rl "../../rich_layout"
 import rp "../../rich_paint"
+import mv "../../markup_view"
 
 Surface :: struct {
 	preview: rp.Media_Provider,
@@ -28,6 +29,9 @@ Surface :: struct {
 	providers:      Providers,
 	// Immutable styling policy for a logical line, evaluated on cold layout only.
 	line_foreground: proc(display: string) -> rl.Color,
+	// Borrowed presentation of a bound Djot projection. See surface_set_markup.
+	markup:         ^mv.View,
+	markup_epoch:   u64,
 	layout:         Layout,
 	painter:        rp.Painter,
 	draw:           Draw,

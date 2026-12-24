@@ -71,6 +71,9 @@ Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
 	return .Custom
 }
 
+// How a Document pane reads doc_text and later plain replacements.
+Doc_Format :: enum u8 {Markdown, Djot}
+
 // Pane_Spec is one ordered pane definition. Only the seed fields for its
 // kind are read. Strings are copied by init.
 Pane_Spec :: struct {
@@ -81,6 +84,7 @@ Pane_Spec :: struct {
 	language:    hl.Language_Id,
 	vim:         bool, // Code
 	doc_text:    string, // Document
+	doc_format:  Doc_Format, // Document
 	rich_text:   string, // Rich
 	diagram_ops: string, // Diagram: literal apply_ops batch JSON
 }
@@ -327,6 +331,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		dst.width = src.width
 		dst.language = src.language
 		dst.vim = src.vim
+		dst.doc_format = src.doc_format
 		ok: bool
 		dst.title, ok = clone_str(src.title, allocator)
 		if !ok {

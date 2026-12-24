@@ -46,6 +46,7 @@ Strip :: struct {
 	x0, x1: f64,
 	deco:   rl.Decoration,
 	ascent: f64,
+	rise:   f64, // baseline shift of struck glyphs
 }
 
 @(private = "file")
@@ -382,7 +383,7 @@ flush_strip :: proc(b: ^Build, row: ^rl.Row, s: ^Strip, strike: bool) -> Error {
 	baseline := f64(row.baseline)
 	y: f64
 	if strike {
-		y = baseline - 0.35 * s.ascent - thickness / 2
+		y = baseline - s.rise - 0.35 * s.ascent - thickness / 2
 	} else {
 		y = min(baseline + 1, f64(row.y) + f64(row.height) - thickness)
 	}
@@ -417,8 +418,12 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
 			if !finite64(a) || !finite64(z) {
 				return .Bad_Input
 			}
-			ascent := 0.0
+			ascent, rise := 0.0, 0.0
 			if strike {
+				rise = f64(piece.rise)
+				if !finite64(rise) {
+					return .Bad_Input
+				}
 				fid, ferr := ensure_font(b, g)
 				if ferr != .None {
 					return ferr
@@ -429,7 +434,7 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
 				// one ends may be a few f32 ULPs apart after the f64 sum. DECO_JOIN (relative,
 				// 4 f32 ULPs) closes that and nothing visible: real gaps are a whitespace wide.
 				join := DECO_JOIN * max(1.0, abs(a), abs(s.x1))
-				if s.on && s.deco == deco.value && s.ascent == ascent && a <= s.x1 + join && z >= s.x0 - join {
+				if s.on && s.deco == deco.value && s.ascent == ascent && s.rise == rise && a <= s.x1 + join && z >= s.x0 - join {
 				s.x0 = min(s.x0, a)
 				s.x1 = max(s.x1, z)
 				continue
@@ -437,7 +442,7 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
 			if err := flush_strip(b, row, &s, strike); err != .None {
 				return err
 			}
-			s = Strip{true, a, z, deco.value, ascent}
+			s = Strip{true, a, z, deco.value, ascent, rise}
 		}
 	}
 	return flush_strip(b, row, &s, strike)

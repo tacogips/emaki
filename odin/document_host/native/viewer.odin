@@ -6,6 +6,7 @@ import NS "core:sys/darwin/Foundation"
 import dh ".."
 import sp "../../silent_policy"
 import vsrc "../../viewer_source"
+import mv "../../markup_view"
 import "../../lasso"
 import rp "../../rich_paint"
 import dv "../../document_view"
@@ -24,6 +25,7 @@ Viewer_Result :: struct {
 Bundle :: struct {
 	h: dh.Host,
 	s: Surface,
+	m: mv.View, // projection of a Djot source, borrowed by s
 	heap: bool,
 }
 
@@ -108,7 +110,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 	if dh.host_init(&a.act.h,{allocator=alloc,map_allocator=map_alloc,sink=sink}) != .None {return}
 	if _, ok := update_admissible(initial); !ok {return}
 	a.preview = initial.provider
-	if bind_update(&a.act.h,initial) != .None {return}
+	if bind_update(&a.act.h,initial,&a.act.m) != .None {return}
 	cfg := config
 	cfg.key_mode,cfg.installer = .Text_Client,client_installer
 	a.ctx = context
@@ -138,6 +140,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 viewer_release :: proc(a: ^Viewer) {
 	if a.act != nil {
 		dh.host_destroy(&a.act.h)
+		mv.destroy(&a.act.m)
 		if a.act.heap {
 			act := a.act
 			a.act = &a.b0
@@ -145,6 +148,7 @@ viewer_release :: proc(a: ^Viewer) {
 		}
 	}
 	dh.host_destroy(&a.b0.h)
+	mv.destroy(&a.b0.m)
 }
 
 @(private)
@@ -156,6 +160,7 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	a.paint = true
 	if surface_init(&a.act.s,&a.act.h) != .None {return false}
 	a.attached = true
+	if a.act.m.ready && surface_set_markup(&a.act.s,&a.act.m) != .None {return false}
 	a.act.s.preview = a.preview
 	if a.preview.draw != nil {a.act.s.fit = true}
 	a.act.s.lasso_sink = a.strokes

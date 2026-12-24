@@ -220,6 +220,23 @@ Content :: struct {
 	spans:     []r.Rich_Span,
 	blocks:    []r.Block_Entry,
 	elements:  []r.Rich_Element,
+	shifts:    []Baseline_Shift,
+	pads:      []Row_Pad,
+	lead:      f32,
+}
+
+// Glyphs of `bytes` are painted `rise` points above the row baseline (below it when
+// negative). `strut` is the size of the surrounding text: it, not the smaller shaped
+// size, sets the row height and the baseline. Ranges ascend and are disjoint.
+Baseline_Shift :: struct {
+	bytes:       R,
+	strut, rise: f32,
+}
+
+// Row_Pad widens the ASCII space at `at` by `width` points without changing the text.
+Row_Pad :: struct {
+	at:    uint,
+	width: f32,
 }
 
 Cursor :: enum u8 {

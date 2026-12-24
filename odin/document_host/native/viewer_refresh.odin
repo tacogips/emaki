@@ -8,6 +8,7 @@ import rp "../../rich_paint"
 import dv "../../document_view"
 import "../../stream"
 import vsrc "../../viewer_source"
+import mv "../../markup_view"
 import win "../../../vendor/gekko/window"
 
 // A source that is not plain text. The rich store or stream is only borrowed for
@@ -15,6 +16,7 @@ import win "../../../vendor/gekko/window"
 Typed_Source :: union {
 	dv.Rich_Source,
 	^stream.Stream,
+	Djot_Source,
 }
 
 // One consistent source version: text, preview geometry and the provider that
@@ -43,10 +45,11 @@ update_admissible :: proc(u: Viewer_Update) -> (refusal: Replace_Outcome, ok: bo
 
 // The one binding step of startup and staging. The Host validates and copies.
 @(private)
-bind_update :: proc(h: ^dh.Host, u: Viewer_Update) -> dh.Error {
+bind_update :: proc(h: ^dh.Host, u: Viewer_Update, view: ^mv.View) -> dh.Error {
 	switch v in u.typed {
 	case dv.Rich_Source: return dh.bind(h, v).err
 	case ^stream.Stream: return dh.bind(h, v).err
+	case Djot_Source: return bind_djot(h, view, v, context.allocator)
 	}
 	return dh.bind_previews(h, u.source, u.previews).err
 }
@@ -54,8 +57,8 @@ bind_update :: proc(h: ^dh.Host, u: Viewer_Update) -> dh.Error {
 // Binds one update into a fresh Host and continues what the live Host keeps:
 // focus always, selection and search across Stream snapshots. replace_source and
 // the workspace reload share it. The live Host is only read.
-stage_host :: proc(staged, live: ^dh.Host, u: Viewer_Update) -> Replace_Outcome {
-	if e := bind_update(staged, u); e != .None {
+stage_host :: proc(staged, live: ^dh.Host, u: Viewer_Update, view: ^mv.View = nil) -> Replace_Outcome {
+	if e := bind_update(staged, u, view); e != .None {
 		return .Out_Of_Memory if e == .Out_Of_Memory else .Invalid_Source
 	}
 	if e := dh.carry_stream(staged, live); e != .None {
@@ -254,6 +257,7 @@ replace_discard :: proc(a: ^Viewer, b: ^Bundle) {
 		return
 	}
 	dh.host_destroy(&b.h)
+	mv.destroy(&b.m)
 	free(b, a.ctx.allocator)
 }
 
@@ -287,8 +291,9 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if e := dh.host_init(&cb.h, {allocator = a.ctx.allocator, map_allocator = a.map_alloc, sink = a.sink}); e != .None {
 		return .Out_Of_Memory if e == .Out_Of_Memory else .Staging_Failed
 	}
-	if outcome := stage_host(&cb.h, &old.h, u); outcome != .Committed {return outcome}
+	if outcome := stage_host(&cb.h, &old.h, u, &cb.m); outcome != .Committed {return outcome}
 	if surface_init(&cb.s, &cb.h) != .None {return .Staging_Failed}
+	if cb.m.ready && surface_set_markup(&cb.s, &cb.m) != .None {return .Staging_Failed}
 	cb.s.preview = u.provider
 	cb.s.fit = u.provider.draw != nil
 	cb.s.lasso_sink = a.strokes
@@ -327,6 +332,7 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 		return .Committed
 	}
 	dh.host_destroy(&old.h)
+	mv.destroy(&old.m)
 	if old.heap {free(old, a.ctx.allocator)}
 	win.request_display(a.w)
 	return .Committed

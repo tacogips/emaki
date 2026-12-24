@@ -18,6 +18,7 @@ import el "../editable_lasso"
 import editor "../editor"
 import hp "../hop"
 import editor_scene "../editor_scene"
+import mv "../markup_view"
 import native_doc "../document_host/native"
 import doc_host "../document_host"
 import rich_editor "../rich_editor"
@@ -94,6 +95,7 @@ Doc_Pair :: struct {
 	doc_host:     doc_host.Host,
 	doc_markdown: eh.Markdown,
 	doc_surface:  native_doc.Surface,
+	doc_djot:     mv.View, // Djot panes only, borrowed by doc_surface
 }
 
 Pane_Box :: struct {

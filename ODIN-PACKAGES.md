@@ -122,6 +122,16 @@ the pair retires. The [example](odin/document_view/example/main.odin)
 exercises search, selection and a feed change with a tracking allocator.
 Run `mise run verify:document-view` for the model and layout checks.
 
+For Djot documents in the document view, `odin/markup_view` projects parsed
+`odin/markup` blocks into text, a rich store, baseline shifts and table cells.
+The dependency direction is `document_host/native` to `markup_view` to
+`markup`, `rich` and `document_view`. `markup`, `document_view`,
+`document_host` and `rich_layout` never import `markup_view`, and it never
+imports them back through shaping or Gekko. A Surface borrows the view, so
+release the Surface, then the Host, then the view. Run
+`mise run verify:markup-styles`. See the
+[design](docs/migration/emaki-markup-styles.md).
+
 For rendered text, share admission, exact key matching, byte accounting and
 GPU pin lifetimes in `odin/sprite_cache`. The strip host submits several
 frames concurrently. The library window defers a frame while another is in

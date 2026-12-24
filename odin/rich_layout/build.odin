@@ -83,6 +83,9 @@ validate :: proc(data: Content, options: Options) -> Error {
 			return .Invalid_Data
 		}
 	}
+	if !shifts_valid(data.text, data.shifts) || !pads_valid(data.text, data.pads, data.lead) {
+		return .Invalid_Data
+	}
 	for index in 1 ..< len(data.blocks) {
 		if data.blocks[index].line <= data.blocks[index - 1].line {
 			return .Invalid_Data
@@ -774,6 +777,10 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		if sized {
 			height = fragment_row_height(fragments, from, to, b.size, b.line_height)
 		}
+		if len(b.data.shifts) > 0 {
+			strut := max_strut(b.data.shifts, row_source(range, expanded, from, to))
+			height = max(height, strut * b.line_height / b.size)
+		}
 		visible_end := to - uint(trailing_space(expanded.text[from:to]))
 		shown := nonneg32(x_for_stops(w.stops[:], visible_end) - x_for_stops(w.stops[:], from))
 		plan := Row_Plan{from, to, height, shown, 0, false}
@@ -957,6 +964,17 @@ layout_row :: proc(
 	}
 	origin_x := f32(b.viewport.x) + row_offset
 
+	padded := row_count == 1 && !is_justify && !native.has_rtl && (len(b.data.pads) > 0 || b.data.lead > 0)
+	if padded {
+		origin_x += b.data.lead
+		clear(&w.gaps)
+		for pad in b.data.pads {
+			if pad.at < range.from || pad.at >= range.to {continue}
+			at, exact := display_exact(expanded, pad.at - range.from)
+			if exact && !push(&w.gaps, at) {return .Out_Of_Memory}
+		}
+	}
+
 	enabled := is_justify && !last_row && !native.has_rtl
 	xmap: Row_X_Map
 	xmap_err: Error
@@ -969,6 +987,20 @@ layout_row :: proc(
 		return xmap_err
 	}
 	defer row_map_destroy(&xmap, a)
+	if padded {
+		extra: f32
+		next := 0
+		for &stop in xmap.stops {
+			for next < len(b.data.pads) {
+				pad := b.data.pads[next]
+				if pad.at >= range.to {break}
+				if pad.at >= range.from && display(expanded, pad.at - range.from) >= stop.offset {break}
+				if pad.at >= range.from {extra += pad.width}
+				next += 1
+			}
+			stop.x += extra
+		}
+	}
 
 	caret := r.Opt(uint){}
 	if b.collapsed && b.owner.kind == .Text {
@@ -1026,7 +1058,13 @@ layout_row :: proc(
 		}
 	}
 
-	baseline := row_y + (plan.height - native.ascent - native.descent) / 2 + native.ascent
+	ascent, descent := native.ascent, native.descent
+	if len(b.data.shifts) > 0 {
+		bytes := row_source(range, expanded, from, to)
+		ratio := strut_ratio(max_fragment(fragments, from, to, b.size), max_strut(b.data.shifts, bytes))
+		ascent, descent = ascent * ratio, descent * ratio
+	}
+	baseline := row_y + (plan.height - ascent - descent) / 2 + ascent
 	if err := emit_pieces(b, range, expanded, runs, xmap.stops, origin_x, baseline, from, to, last_row, &offsets); err != .None {
 		return err
 	}
@@ -1101,7 +1139,12 @@ emit_pieces :: proc(
 		cell := count_le(w.starts[:], lead.from)
 		end := index + 1
 		low, high := lead.from, lead.to
+		rise := rise_at(b.data.shifts, range.from + source(expanded, lead.from))
 		for end < count && glyphs[end].run == lead.run {
+			// A shift may start where no style or face changes.
+			if len(b.data.shifts) > 0 && rise_at(b.data.shifts, range.from + source(expanded, glyphs[end].from)) != rise {
+				break
+			}
 			if count_le(w.run_ends[:], glyphs[end].from) != style_index || count_le(w.starts[:], glyphs[end].from) != cell {
 				break
 			}
@@ -1120,7 +1163,7 @@ emit_pieces :: proc(
 				face    = uint(item.face),
 				bytes   = covering,
 				display = R{item.from, item.to},
-				origin  = Point{origin_x + item.x + shift, baseline - item.y},
+				origin  = Point{origin_x + item.x + shift, baseline - item.y - rise},
 				advance = Point{item.adv_x, item.adv_y},
 			}
 			if !push(&stage.glyphs, glyph) {
@@ -1133,9 +1176,10 @@ emit_pieces :: proc(
 		}
 		piece := Piece {
 			display = R{low, high},
-			origin  = Point{origin_x + lead.x + shift, baseline - lead.y},
+			origin  = Point{origin_x + lead.x + shift, baseline - lead.y - rise},
 			style   = style,
 			rtl     = lead.rtl,
+			rise    = rise,
 		}
 		if !push(&stage.pieces, piece) || !push(&stage.piece_glyphs, [2]int{first_glyph, len(stage.glyphs)}) {
 			return .Out_Of_Memory

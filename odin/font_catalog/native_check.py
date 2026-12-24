@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 # The single reviewed test inventory. Expected counts are reviewed values: update
 # them when adding or removing a test. test_native_check.py compares them with the
 # source declarations, and check_output compares them with each real run.
-PACKAGES = (('rich_layout', 'odin/rich_layout', 130),
+PACKAGES = (('rich_layout', 'odin/rich_layout', 135),
             ('rich_layout_integration', 'tests/rich_layout_integration', 40))
 MODES = (('debug', '-debug'), ('speed', '-o:speed'))
 
