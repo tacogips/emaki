@@ -511,6 +511,9 @@ def stage_mirror(run, mirror_root):
     run.say(f"mirror fixture sha256={sha256(staged)} original={FIXTURE_SHA}")
     os.symlink(ROOT / "odin" / "drawing", mirror_root / "drawing")
     os.symlink(ROOT / "odin" / "drawing_input", mirror_root / "drawing_input")
+    # drawing imports ../history_cursor. The compiler resolves that from whichever of the two
+    # drawing paths it parses first, so the mirror needs the sibling too.
+    os.symlink(ROOT / "odin" / "history_cursor", mirror_root / "history_cursor")
     (mirror_root / "driver").mkdir()
     shutil.copyfile(HERE / "compare" / "main.odin", mirror_root / "driver" / "main.odin")
 
