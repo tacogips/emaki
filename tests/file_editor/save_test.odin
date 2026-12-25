@@ -347,11 +347,267 @@ injected_write_faults_leave_disk_unchanged_or_block_further_saves :: proc(t: ^te
 	published := disk(&w, "a.txt")
 	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
 	testing.expect_value(t, disk(&w, "a.txt"), published)
+	expect_save_as_blocked(t, &w, published)
 	// Reopening requires a discard decision and fresh authority.
 	w.f.open_pick = fx.pick(path_of(&w, "a.txt"))
 	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open{}), .Done)
 	testing.expect(t, !fe.session_save_blocked(&w.s))
 	testing.expect(t, !fe.session_dirty(&w.s))
+
+	// A different destination is still usable while the binding is blocked.
+	append_text(t, &w, "#")
+	f.fail_verify = true
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	f.fail_verify = false
+	w.f.save_pick = fx.pick(path_of(&w, "other.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Done)
+	testing.expect(t, !fe.session_save_blocked(&w.s))
+	testing.expect_value(t, disk(&w, "other.txt"), text_of(&w))
+
+	expect_recovery_elsewhere(t)
+	expect_missing_equivalents_blocked(t)
+	expect_alias_publication_blocked(t)
+}
+
+// Saves a new edit of `name` with a verification fault, leaving the binding blocked.
+@(private = "file")
+block_binding :: proc(t: ^testing.T, w: ^World, name: string) -> bool {
+	fx.put(w.root, name, "a\n")
+	if !restart(t, w, {"bin", name}) {return false}
+	append_text(t, w, "mine\n")
+	f := fe.session_faults(&w.s)
+	f.fail_verify = true
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	f.fail_verify = false
+	return testing.expect(t, fe.session_save_blocked(&w.s))
+}
+
+// With the bound file moved aside and the destination absent, a different name still recovers.
+@(private = "file")
+expect_recovery_elsewhere :: proc(t: ^testing.T) {
+	for dest in ([]string{"rescue.txt", "\u6551\u51fa.txt"}) {
+		w: World
+		if !world_begin(t, &w) {return}
+		defer world_end(&w)
+		if !block_binding(t, &w, "\u539f\u7a3f.txt") {return}
+		testing.expect(t, fx.rename(w.root, "\u539f\u7a3f.txt", "moved.bin"))
+		moved := disk(&w, "moved.bin")
+		w.f.save_pick = fx.pick(path_of(&w, dest))
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Done)
+		testing.expect_value(t, disk(&w, dest), text_of(&w))
+		testing.expect_value(t, disk(&w, "moved.bin"), moved)
+		testing.expect(t, !fe.session_dirty(&w.s))
+		testing.expect(t, !fe.session_save_blocked(&w.s))
+		rel, bound := fe.session_path(&w.s)
+		testing.expect(t, bound && rel == dest)
+	}
+}
+
+// Spellings the volume would join stay refused even when neither entry exists.
+@(private = "file")
+expect_missing_equivalents_blocked :: proc(t: ^testing.T) {
+	Pair :: struct {
+		bound, other: string,
+	}
+	pairs := []Pair{
+		{"\u00e9.txt", "e\u0301.txt"}, // composed and decomposed
+		{"e\u0301.txt", "\u00c9.TXT"},
+		{"stra\u00dfe.txt", "STRASSE.TXT"}, // full case folding
+		{"\ud55c.txt", "\u1112\u1161\u11ab.txt"}, // Hangul syllable and jamo
+		{"q\u0307\u0323.txt", "q\u0323\u0307.txt"}, // combining mark order
+		{"\u212a.txt", "k.txt"}, // Kelvin sign
+	}
+	for pair in pairs {
+		w: World
+		if !world_begin(t, &w) {return}
+		defer world_end(&w)
+		// Only pairs the volume itself joins can be asserted.
+		fx.put(w.root, pair.bound, "x")
+		joined := fx.exists(w.root, pair.other)
+		testing.expect(t, fx.remove(w.root, pair.bound))
+		if !joined {continue}
+		if !block_binding(t, &w, pair.bound) {return}
+		testing.expect(t, fx.remove(w.root, pair.bound))
+		w.f.save_pick = fx.pick(path_of(&w, pair.other))
+		fx.clear_log(&w.f)
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+		testing.expectf(t, len(fx.names(w.root, "")) == 0, "%q wrote %q", pair.bound, pair.other)
+	}
+}
+
+// A failed verification of a Save As that names the bound file by another spelling blocks the
+// binding, because the destination may have changed.
+@(private = "file")
+expect_alias_publication_blocked :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "a\n")
+	if !fx.exists(w.root, "A.TXT") {return} // a case-sensitive volume
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "mine\n")
+	f := fe.session_faults(&w.s)
+	f.fail_verify = true
+	w.f.save_pick = fx.pick(path_of(&w, "A.TXT"))
+	before := snap(&w)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+	f.fail_verify = false
+	testing.expect(t, fe.session_save_blocked(&w.s))
+	expect_snap(t, &w, before)
+	testing.expect(t, before.dirty && before.rel == "a.txt")
+	append_text(t, &w, "again\n")
+	published := disk(&w, "a.txt")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	for name in ([]string{"a.txt", "A.TXT"}) {
+		w.f.save_pick = fx.pick(path_of(&w, name))
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+		testing.expect_value(t, disk(&w, "a.txt"), published)
+	}
+	w.f.open_pick = fx.pick(path_of(&w, "a.txt"))
+	w.f.discard = .Accept
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open{}), .Done)
+	testing.expect(t, !fe.session_save_blocked(&w.s))
+}
+
+// Save As is not a way around the block: the bound destination is refused in every spelling, even
+// after another inode took its place or it disappeared.
+@(private = "file")
+expect_save_as_blocked :: proc(t: ^testing.T, w: ^World, published: string) {
+	w.f.save_pick = fx.pick(path_of(w, "a.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+	testing.expect_value(t, disk(w, "a.txt"), published)
+	upper := fx.exists(w.root, "A.TXT") // a case-insensitive volume
+	if upper {
+		w.f.save_pick = fx.pick(path_of(w, "A.TXT"))
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+		testing.expect_value(t, disk(w, "a.txt"), published)
+	}
+	// Another inode at the same name, then no entry at all.
+	testing.expect(t, fx.put(w.root, "swap", "external\n") && fx.rename(w.root, "swap", "a.txt"))
+	w.f.save_pick = fx.pick(path_of(w, "a.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+	testing.expect_value(t, disk(w, "a.txt"), "external\n")
+	testing.expect(t, fx.remove(w.root, "a.txt"))
+	for name in ([]string{"a.txt", "A.TXT"}) {
+		if name != "a.txt" && !upper {
+			continue
+		}
+		w.f.save_pick = fx.pick(path_of(w, name))
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Post_Publish)
+		testing.expect(t, !fx.exists(w.root, "a.txt"))
+	}
+	testing.expect(t, fx.put(w.root, "a.txt", published))
+}
+
+// A replacement must not change the group or drop file flags, before or after the rename.
+@(test)
+replacement_keeps_group_and_flags_or_reports_it :: proc(t: ^testing.T) {
+	Drift :: struct {
+		phase: fe.Meta_Phase,
+		gid:   bool,
+	}
+	for phase in ([]fe.Meta_Phase{.Existing, .Staged, .Published}) {
+		for gid in ([]bool{true, false}) {
+			// The group of the destination itself is the one to keep, so it cannot mismatch.
+			if phase == .Existing && gid {
+				continue
+			}
+			w: World
+			if !world_begin(t, &w) {return}
+			defer world_end(&w)
+			fx.put(w.root, "a.txt", "a\n")
+			if !restart(t, &w, {"bin", "a.txt"}) {return}
+			drift := Drift{phase, gid}
+			f := fe.session_faults(&w.s)
+			f.user = &drift
+			f.meta = proc(user: rawptr, phase: fe.Meta_Phase, gid, flags: ^u32) {
+				d := (^Drift)(user)
+				if phase != d.phase {
+					return
+				}
+				if d.gid {
+					gid^ += 1
+				} else {
+					flags^ |= 0x8000 // UF_HIDDEN
+				}
+			}
+			append_text(t, &w, "more")
+			if phase == .Published {
+				expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+				testing.expect(t, fe.session_save_blocked(&w.s))
+			} else {
+				expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Unsupported_Metadata)
+				testing.expect_value(t, disk(&w, "a.txt"), "a\n")
+			}
+			testing.expect_value(t, len(fx.names(w.root, "")), 1) // owned staging is removed
+		}
+	}
+	// A normal replacement still works.
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "a\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "more")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Done)
+	testing.expect_value(t, disk(&w, "a.txt"), "a\nmore")
+}
+
+// Confirmation accepts unrelated activity in the parent, but not another parent or leaf.
+@(test)
+confirmation_ignores_siblings_and_refuses_replaced_entries :: proc(t: ^testing.T) {
+	Change :: enum {
+		Sibling,
+		Parent,
+		Leaf,
+	}
+	State :: struct {
+		w:      ^World,
+		change: Change,
+	}
+	apply :: proc(f: ^fx.Fixture) {
+		s := (^State)(f.user)
+		root := s.w.root
+		switch s.change {
+		case .Sibling:
+			fx.put(root, "d/sibling", "x")
+		case .Parent:
+			fx.rename(root, "d", "d-old")
+			fx.mkdir(root, "d")
+			fx.put(root, "d/a.txt", "same\n")
+		case .Leaf:
+			fx.put(root, "d/swap", "same\n")
+			fx.rename(root, "d/swap", "d/a.txt")
+		}
+	}
+	for save_as in ([]bool{false, true}) {
+		for change in Change {
+			w: World
+			if !world_begin(t, &w) {return}
+			defer world_end(&w)
+			fx.mkdir(w.root, "d")
+			fx.put(w.root, "d/a.txt", "same\n")
+			if !start(t, &w) {return}
+			state := State{&w, change}
+			w.f.user = &state
+			out: fe.Outcome
+			if save_as {
+				append_text(t, &w, "mine\n")
+				w.f.save_pick = fx.pick(path_of(&w, "d/a.txt"))
+				w.f.on_save_ok = apply
+				out = fe.dispatch(&w.s, fe.Cmd_Save_As{})
+			} else {
+				w.f.on_open_ok = apply
+				out = fe.dispatch(&w.s, fe.Cmd_Open_Named{path = "d/a.txt"})
+			}
+			if change == .Sibling {
+				expect_outcome(t, out, .Done)
+			} else {
+				expect_outcome(t, out, .Failed, .Changed)
+				testing.expect_value(t, disk(&w, "d/a.txt"), "same\n")
+			}
+		}
+	}
 }
 
 @(test)

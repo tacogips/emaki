@@ -120,6 +120,14 @@ EINTR :: i32(4)
 @(private = "file")
 EEXIST :: i32(17)
 @(private = "file")
+EIO :: i32(5)
+@(private = "file")
+ENOENT :: i32(2)
+@(private = "file")
+ELOOP :: i32(62)
+@(private = "file")
+EOPNOTSUPP :: i32(102)
+@(private = "file")
 SIGKILL :: i32(9)
 @(private = "file")
 WNOHANG :: i32(1)
@@ -221,29 +229,48 @@ Read_Error :: enum {
 	Short,
 	Long, // data beyond the recorded size
 	Oom,
+	Transient, // the file could not be read, or was unlinked under the descriptor
 }
 
 // Reads one private regular file whose size is checked before any read and
 // whose EOF is verified exactly. limit is the largest admissible size.
-fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data: []u8, err: Read_Error) {
+fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults := Io_Faults{}) -> (data: []u8, err: Read_Error) {
 	buf: [PATH_CAP]u8
 	c, ok := cpath(&buf, path)
 	if !ok {
 		return nil, .Missing
 	}
-	fd := c_open(c, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+	fd: i32 = -1
+	if faults.step == .Open {
+		c_errno()^ = EIO
+	} else {
+		fd = c_open(c, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+	}
 	if fd < 0 {
-		return nil, .Missing if c_errno()^ == 2 else .Not_Regular
+		// A link or a socket is what the output really is; anything else may pass.
+		switch c_errno()^ {
+		case ENOENT:
+			return nil, .Missing
+		case ELOOP, EOPNOTSUPP:
+			return nil, .Not_Regular
+		}
+		return nil, .Transient
 	}
 	bump(&g_stats.fds_opened)
 	defer close_fd(fd)
 	raw: [256]u8
-	if c_fstat(fd, &raw) != 0 {
-		return nil, .Missing
+	if faults.step == .Stat || c_fstat(fd, &raw) != 0 {
+		return nil, .Transient
 	}
 	st := decode_stat(&raw)
+	if faults.links_set {
+		st.nlink = faults.links
+	}
 	if st.mode & S_IFMT != S_IFREG {
 		return nil, .Not_Regular
+	}
+	if st.nlink == 0 {
+		return nil, .Transient
 	}
 	if st.nlink != 1 {
 		return nil, .Linked
@@ -258,13 +285,18 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data
 	off := 0
 	for off < len(out) {
 		remaining := len(out) - off
-		n := c_read(fd, raw_data(out[off:]), uint(remaining))
+		n := -1
+		if faults.step == .Read {
+			c_errno()^ = EIO
+		} else {
+			n = c_read(fd, raw_data(out[off:]), uint(remaining))
+		}
 		if n < 0 {
 			if c_errno()^ == EINTR {
 				continue
 			}
 			delete(out, a)
-			return nil, .Short
+			return nil, .Transient
 		}
 		if n == 0 {
 			delete(out, a)
@@ -274,13 +306,18 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data
 	}
 	extra: [1]u8
 	for {
-		n := c_read(fd, &extra[0], 1)
+		n := -1
+		if faults.step == .Probe {
+			c_errno()^ = EIO
+		} else {
+			n = c_read(fd, &extra[0], 1)
+		}
 		if n < 0 && c_errno()^ == EINTR {
 			continue
 		}
 		if n != 0 {
 			delete(out, a)
-			return nil, .Long
+			return nil, .Transient if n < 0 else .Long
 		}
 		break
 	}
@@ -303,7 +340,7 @@ list_name :: proc(l: ^Dir_List, i: int) -> string {
 	return string(l.names[i][:l.lens[i]])
 }
 
-fs_list :: proc(path: string, l: ^Dir_List) {
+fs_list :: proc(path: string, l: ^Dir_List, faults := Io_Faults{}) {
 	l^ = {}
 	buf: [PATH_CAP]u8
 	c, ok := cpath(&buf, path)
@@ -317,13 +354,22 @@ fs_list :: proc(path: string, l: ^Dir_List) {
 		return
 	}
 	for {
+		// A nil entry is the end of the directory only when errno stays zero.
+		c_errno()^ = 0
 		ent := c_readdir(d)
 		if ent == nil {
+			if faults.list_after != "" {
+				c_errno()^ = EIO
+			}
+			l.failed = c_errno()^ != 0
 			break
 		}
 		namlen := int(ent[18]) | int(ent[19]) << 8
 		name := ent[21:21 + namlen]
 		if (namlen == 1 && name[0] == '.') || (namlen == 2 && name[0] == '.' && name[1] == '.') {
+			continue
+		}
+		if faults.list_after != "" && string(name) != faults.list_after {
 			continue
 		}
 		if l.count >= LIST_CAP || namlen > NAME_CAP {
@@ -448,6 +494,9 @@ join_into :: proc(buf: ^[PATH_CAP]u8, dir, name: string) -> string {
 Child :: struct {
 	pid:   i32,
 	owned: bool, // true from spawn until the single successful reap
+	reaped: bool, // the wait for this pid confirmed it, not merely that ownership ended
+	wait:      Wait_Proc, // nil for waitpid
+	wait_data: rawptr,
 }
 
 Poll :: enum {
@@ -543,7 +592,20 @@ proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.All
 		return {}, false
 	}
 	bump(&g_stats.launches)
-	return Child{pid, true}, true
+	return Child{pid = pid, owned = true}, true
+}
+
+// waitpid and its errno, or the child's test double.
+@(private = "file")
+wait_child :: proc(c: ^Child, status: ^i32, options: i32) -> (rc: i32, err: i32) {
+	if c.wait != nil {
+		return c.wait(c.wait_data, c.pid, status, options)
+	}
+	rc = c_waitpid(c.pid, status, options)
+	if rc < 0 {
+		err = c_errno()^
+	}
+	return
 }
 
 // Non blocking status. The first terminal answer reaps and clears ownership,
@@ -554,12 +616,12 @@ proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
 	}
 	status: i32
 	for {
-		rc := c_waitpid(c.pid, &status, WNOHANG)
+		rc, err := wait_child(c, &status, WNOHANG)
 		if rc == 0 {
 			return .Running, 0
 		}
 		if rc == c.pid {
-			c.owned = false
+			c.owned, c.reaped = false, true
 			bump(&g_stats.reaped)
 			sig := int(status & 0x7f)
 			if sig == 0 {
@@ -567,7 +629,7 @@ proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
 			}
 			return .Signaled, sig
 		}
-		if c_errno()^ == EINTR {
+		if rc < 0 && err == EINTR {
 			continue
 		}
 		c.owned = false // not ours to wait for any more
@@ -576,22 +638,23 @@ proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
 }
 
 // Kills a still owned child's group and reaps it exactly once. A child that
-// is no longer owned is never signaled.
+// is no longer owned is never signaled. True only when the wait for this pid
+// confirmed it, now or earlier: lost ownership is not a reap.
 proc_kill_reap :: proc(c: ^Child) -> bool {
 	if !c.owned || c.pid <= 1 {
-		return !c.owned
+		return c.reaped
 	}
 	c_killpg(c.pid, SIGKILL)
 	bump(&g_stats.killed)
 	status: i32
 	for {
-		rc := c_waitpid(c.pid, &status, 0)
+		rc, err := wait_child(c, &status, 0)
 		if rc == c.pid {
-			c.owned = false
+			c.owned, c.reaped = false, true
 			bump(&g_stats.reaped)
 			return true
 		}
-		if rc < 0 && c_errno()^ == EINTR {
+		if rc < 0 && err == EINTR {
 			continue
 		}
 		c.owned = false

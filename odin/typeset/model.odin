@@ -7,7 +7,7 @@ package typeset
 //
 // Phase order of a flight
 //   Idle -Prepare-> Prepared -Launch-> Running -Exit-> Exited -Page*-> -Validate-> Validated
-//   Running -Abort-> Aborting -Reap-> Reaped
+//   Running -Abort-> Aborting -Reap-> Reaped (counted only when the wait confirmed it)
 //   Validated or Reaped -Cleanup-> Cleaned -Publish-> Published
 //   Cleaned or Published -Retry-> Idle
 //
@@ -73,6 +73,10 @@ ABORT_TIMEOUT :: 0
 ABORT_WAIT_FAILED :: 1
 ABORT_CANCEL :: 2
 
+// Reap outcomes. A lost wait does not prove that the child is alive or gone.
+REAP_CONFIRMED :: 0
+REAP_LOST :: 1
+
 Action :: struct {
 	op:      Op,
 	ok:      bool,
@@ -89,6 +93,7 @@ Flight :: struct {
 	published: bool,
 	launches:  int,
 	reaps:     int,
+	lost:      int, // children whose wait could not be confirmed
 	attempts:  int,
 	totals:    Totals,
 }
@@ -135,11 +140,15 @@ flight_step :: proc "contextless" (s: Flight, a: Action) -> (n: Flight, enabled:
 		n.phase = .Aborting
 		n.verdict = Verdict.Cancelled if a.kind == ABORT_CANCEL else Verdict.Temporary
 	case .Reap:
-		if s.phase != .Aborting || !s.owned {
+		if s.phase != .Aborting || !s.owned || a.kind > REAP_LOST {
 			return s, false
 		}
 		n.phase, n.owned = .Reaped, false
-		n.reaps += 1
+		if a.kind == REAP_CONFIRMED {
+			n.reaps += 1
+		} else {
+			n.lost += 1
+		}
 	case .Page:
 		if s.phase != .Exited || s.bad {
 			return s, false
@@ -188,6 +197,7 @@ flight_step :: proc "contextless" (s: Flight, a: Action) -> (n: Flight, enabled:
 		n = Flight {
 			launches = s.launches,
 			reaps    = s.reaps,
+			lost     = s.lost,
 			attempts = s.attempts + 1,
 		}
 	}

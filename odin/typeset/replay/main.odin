@@ -34,13 +34,13 @@ Action :: struct {
 Expected :: struct {
 	phase, verdict:                int,
 	owned, scratch, bad, published: bool,
-	launches, reaps, attempts:      int,
+	launches, reaps, lost, attempts: int,
 	pages, pixels, bytes:           u64,
 }
 
 VARS := []string{"f", "op", "aok", "akind", "aw", "ah", "an"}
 F_FIELDS := []string {
-	"phase", "verdict", "owned", "scratch", "bad", "published", "launches", "reaps", "attempts", "pages", "pixels", "bytes",
+	"phase", "verdict", "owned", "scratch", "bad", "published", "launches", "reaps", "lost", "attempts", "pages", "pixels", "bytes",
 }
 
 bad_value :: proc(what: string) -> q.Decode_Error {
@@ -104,7 +104,7 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Dec
 		return r, bad_value("unknown operation")
 	}
 	uses_ok := op == .Prepare || op == .Launch || op == .Exit || op == .Page || op == .Validate || op == .Cleanup
-	uses_kind := op == .Exit || op == .Abort || op == .Page
+	uses_kind := op == .Exit || op == .Abort || op == .Reap || op == .Page
 	if !uses_ok && !r.ok {
 		return r, bad_value("ok is unused and must be true")
 	}
@@ -132,6 +132,7 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.published = bool_of(f, "published") or_return
 	r.launches = int_of(f, "launches") or_return
 	r.reaps = int_of(f, "reaps") or_return
+	r.lost = int_of(f, "lost") or_return
 	r.attempts = int_of(f, "attempts") or_return
 	r.pages = u64_of(f, "pages") or_return
 	r.pixels = u64_of(f, "pixels") or_return
@@ -218,6 +219,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "published", e.published, f.published) && ok
 	ok = q.check_field(diffs, "launches", e.launches, f.launches) && ok
 	ok = q.check_field(diffs, "reaps", e.reaps, f.reaps) && ok
+	ok = q.check_field(diffs, "lost", e.lost, f.lost) && ok
 	ok = q.check_field(diffs, "attempts", e.attempts, f.attempts) && ok
 	ok = q.check_field(diffs, "pages", e.pages, f.totals.pages) && ok
 	ok = q.check_field(diffs, "pixels", e.pixels, f.totals.pixels) && ok

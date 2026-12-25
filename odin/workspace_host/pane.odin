@@ -132,6 +132,7 @@ Pane_Box :: struct {
 	has_pp:      bool,
 
 	// Code
+	shape_fault: Code_Shape_Fault, // zero in production
 	eng:        editor.Engine,
 	format_note: [128]u8,
 	format_note_len: int,

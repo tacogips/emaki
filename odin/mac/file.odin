@@ -171,7 +171,7 @@ file_error_text :: proc(e: File_Error) -> string {
 	case .Unstable:
 		return "file changed while reading"
 	case .Unsupported_Metadata:
-		return "file has metadata that replacement would lose (hard link, ACL or extended attributes)"
+		return "file has metadata that replacement would lose (hard link, ACL, extended attributes, file flags or group)"
 	case .External_Change:
 		return "file changed on disk; reopen before saving"
 	case .Io:
@@ -196,15 +196,24 @@ Ident :: struct {
 	ctim:  Timespec,
 	mode:  u16,
 	uid:   u32,
+	gid:   u32,
+	flags: u32, // BSD file flags (UF_*, SF_*)
 	nlink: u16,
 }
 
 ident_of :: proc(st: Stat) -> Ident {
-	return Ident{st.dev, st.ino, st.size, st.mtim, st.ctim, st.mode, st.uid, st.nlink}
+	return Ident{st.dev, st.ino, st.size, st.mtim, st.ctim, st.mode, st.uid, st.gid, st.flags, st.nlink}
 }
 
 is_regular :: proc(st: Stat) -> bool {
 	return st.mode & S_IFMT == S_IFREG
+}
+
+// Which observed metadata the meta hook may change.
+Meta_Phase :: enum u8 {
+	Existing, // the destination, in the guard before a replacement
+	Staged, // the staged sibling before the rename
+	Published, // the destination after the rename
 }
 
 // Test injection points. All default to nil (the real system call).
@@ -215,6 +224,7 @@ File_Hooks :: struct {
 	fail_rename:      bool,
 	fail_verify:      bool, // fail the post-rename verification
 	fail_fsync:       bool,
+	meta:             proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32), // synthetic drift
 }
 
 File_State :: struct {
@@ -424,7 +434,8 @@ xattr_allowed :: proc(name: string) -> bool {
 
 metadata_supported :: proc(fd: c.int, st: Stat) -> bool {
 	// Setuid, setgid and sticky bits are protected metadata the replacement cannot carry.
-	if st.nlink != 1 || st.uid != sys_geteuid() || (st.mode & 0o7000) != 0 {
+	// File flags belong to the inode, so a replacement would drop them.
+	if st.nlink != 1 || st.uid != sys_geteuid() || (st.mode & 0o7000) != 0 || st.flags != 0 {
 		return false
 	}
 	buf: [4096]u8
@@ -479,6 +490,9 @@ guard :: proc(fs: ^File_State, baseline: string) -> File_Error {
 	st1: Stat
 	if sys_fstat(fd, &st1) != 0 || !is_regular(st1) || ident_of(st1) != fs.ident {
 		return .External_Change
+	}
+	if fs.hooks.meta != nil {
+		fs.hooks.meta(fs.hooks.user, .Existing, &st1.gid, &st1.flags)
 	}
 	if !metadata_supported(fd, st1) {
 		return .Unsupported_Metadata
@@ -616,6 +630,15 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 		cleanup(fs, tmp)
 		return {.Io, "cannot inspect the staged file"}
 	}
+	if fs.hooks.meta != nil {
+		fs.hooks.meta(fs.hooks.user, .Staged, &tst.gid, &tst.flags)
+	}
+	// The sibling takes its group from the directory. Installing it must not change the group or flags.
+	if tst.gid != fs.ident.gid || tst.flags != 0 {
+		sys_close(tfd)
+		cleanup(fs, tmp)
+		return {.Unsupported_Metadata, "the staged file would change the group or flags; the destination is unchanged"}
+	}
 	if sys_close(tfd) != 0 {
 		cleanup(fs, tmp)
 		return {.Io, "close failed; the destination is unchanged"}
@@ -645,6 +668,13 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 		return fail(fs)
 	}
 	defer delete(d, fs.allocator)
+	seen := ident
+	if fs.hooks.meta != nil {
+		fs.hooks.meta(fs.hooks.user, .Published, &seen.gid, &seen.flags)
+	}
+	if seen.gid != tst.gid || seen.flags != tst.flags || seen.uid != tst.uid || seen.mode != tst.mode || seen.nlink != 1 {
+		return fail(fs)
+	}
 	if ident.dev != tst.dev || ident.ino != tst.ino || string(d) != current {
 		return fail(fs)
 	}

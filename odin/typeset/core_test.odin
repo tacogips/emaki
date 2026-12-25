@@ -422,6 +422,9 @@ no_path_publishes_early_or_with_a_live_child :: proc(t: ^testing.T) {
 	testing.expect(t, aok && !s.owned && !s.scratch && s.launches == 1 && s.reaps == 1)
 	_, ok = flight_step(s, Action{op = .Reap})
 	testing.expect(t, !ok, "no double reap")
+	// a wait that confirmed nothing ends ownership without counting a reap
+	lost, lok := apply({}, {pre[0], pre[1], {op = .Abort, kind = ABORT_WAIT_FAILED}, {op = .Reap, kind = REAP_LOST}, {op = .Cleanup, ok = true}})
+	testing.expect(t, lok && !lost.owned && !lost.scratch && lost.reaps == 0 && lost.lost == 1 && lost.verdict == .Temporary)
 	_, ok = flight_step(s, Action{op = .Publish})
 	testing.expect(t, !ok)
 	// publication is refused before cleanup and after a cleanup failure
@@ -495,6 +498,8 @@ every_reachable_state_keeps_the_publication_invariants :: proc(t: ^testing.T) {
 		{op = .Abort, kind = ABORT_CANCEL},
 		{op = .Abort, kind = 3},
 		{op = .Reap},
+		{op = .Reap, kind = REAP_LOST},
+		{op = .Reap, kind = 2},
 		{op = .Page, ok = true, w = 100, h = 100, n = 50},
 		{op = .Page, ok = false, w = 1, h = 1, n = 1},
 		{op = .Page, ok = true, w = 4000, h = 4000, n = 1},
@@ -537,7 +542,7 @@ check_state :: proc(w: ^Walk, s: Flight) {
 	{
 		w.states += 1
 		bad := false
-		bad ||= s.launches - s.reaps != (1 if s.owned else 0)
+		bad ||= s.launches - s.reaps - s.lost != (1 if s.owned else 0)
 		bad ||= s.published && !(s.phase == .Published && s.verdict == .Pages && !s.owned && !s.scratch && s.totals.pages >= 1)
 		bad ||= (s.phase == .Idle || s.phase == .Prepared || s.phase == .Running || s.phase == .Aborting) && (s.totals.pages != 0 || s.published)
 		bad ||= s.verdict != .Pages && s.published

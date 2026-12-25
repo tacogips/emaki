@@ -8,6 +8,7 @@ package rich_layout
 // a maximal non-whitespace stretch, cut before an absolute boundary that lands
 // on a scalar start), not read back from the Odin code.
 
+import "base:runtime"
 import "core:testing"
 
 @(private = "file")
@@ -17,6 +18,100 @@ expect_runs :: proc(t: ^testing.T, got: []R, want: []R, loc := #caller_location)
 	}
 	for expected, index in want {
 		testing.expect_value(t, got[index], expected, loc = loc)
+	}
+}
+
+// Records every live block with its size, so a second release of one address or a release with
+// another size is counted. Fails the allocation whose ordinal is fail_at.
+@(private = "file")
+Clip_Track :: struct {
+	backing: runtime.Allocator,
+	fail_at: int,
+	allocs:  int,
+	bad:     int,
+	live:    [8]struct {
+		ptr:  rawptr,
+		size: int,
+	},
+}
+
+@(private = "file")
+clip_track_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	state := (^Clip_Track)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		state.allocs += 1
+		if state.allocs == state.fail_at {
+			return nil, .Out_Of_Memory
+		}
+		out, err := state.backing.procedure(state.backing.data, mode, size, alignment, old_memory, old_size, loc)
+		if err == nil {
+			for &block in state.live {
+				if block.ptr == nil {
+					block.ptr, block.size = raw_data(out), size
+					break
+				}
+			}
+		}
+		return out, err
+	case .Free:
+		if old_memory == nil {
+			return nil, nil
+		}
+		for &block in state.live {
+			if block.ptr == old_memory {
+				if block.size != old_size {
+					state.bad += 1
+				}
+				block.ptr = nil
+				return state.backing.procedure(state.backing.data, mode, size, alignment, old_memory, block.size, loc)
+			}
+		}
+		// Unknown or already released: report it and keep the heap intact.
+		state.bad += 1
+		return nil, nil
+	case:
+		return state.backing.procedure(state.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+}
+
+// Two visible rows with one visible run each: three allocations, each of which may fail.
+@(private = "file")
+expect_clip_failures_release_once :: proc(t: ^testing.T) {
+	rows := []Visual_Row {
+		{0, 0, R{0, 1}, IRect{0, 0, 10, 10}, []Geom_Run{{R{0, 1}, IRect{0, 0, 10, 10}, false}}},
+		{0, 1, R{1, 2}, IRect{0, 10, 10, 10}, []Geom_Run{{R{1, 2}, IRect{0, 10, 10, 10}, false}}},
+	}
+	for fail_at in 1 ..= 3 {
+		track := Clip_Track{backing = context.allocator, fail_at = fail_at}
+		a := runtime.Allocator{clip_track_proc, &track}
+		out, err := clip_rows(rows, IRect{0, 0, 100, 100}, a)
+		testing.expect_value(t, err, Error.Out_Of_Memory)
+		testing.expect(t, out == nil)
+		testing.expect_value(t, track.bad, 0)
+		for block in track.live {
+			testing.expect(t, block.ptr == nil, "nothing stays allocated after a failure")
+		}
+		// The same allocator succeeds once nothing is denied.
+		track.fail_at = 0
+		out, err = clip_rows(rows, IRect{0, 0, 100, 100}, a)
+		testing.expect_value(t, err, Error.None)
+		testing.expect_value(t, len(out), 2)
+		visual_rows_destroy(out, a)
+		testing.expect_value(t, track.bad, 0)
+		for block in track.live {
+			testing.expect(t, block.ptr == nil, "the retry releases everything")
+		}
 	}
 }
 
@@ -142,6 +237,7 @@ clip_rows_keeps_visible_rows_without_runs_and_drops_touching_rows :: proc(t: ^te
 	// The input rows and runs were not changed.
 	testing.expect_value(t, rows[0].rect, IRect{40, -5, 100, 10})
 	testing.expect_value(t, runs[2].rect, IRect{40, -5, 20, 10})
+	expect_clip_failures_release_once(t)
 }
 
 @(test)

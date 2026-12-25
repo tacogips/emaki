@@ -149,6 +149,13 @@ Host :: struct {
 
 // Faults only make operations fail or interleave an external change. They cannot grant
 // anything or report success. Intended for tests.
+// Which observed metadata the meta fault may change.
+Meta_Phase :: enum u8 {
+	Existing, // the destination, in the guard of a replacement
+	Staged, // the staged sibling before the rename
+	Published, // the destination after the rename
+}
+
 Faults :: struct {
 	user:          rawptr,
 	write:         proc(user: rawptr, fd: i32, buf: rawptr, n: int) -> int, // may return fewer bytes
@@ -158,6 +165,7 @@ Faults :: struct {
 	fail_rename:   bool,
 	fail_verify:   bool,
 	fail_fsync:    bool,
+	meta:          proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32), // synthetic drift
 }
 
 Config :: struct {
@@ -293,6 +301,7 @@ Pending :: struct {
 	gen:          u64,
 	op:           Op,
 	save_as:      bool,
+	bound_dest:   bool, // may write the bound file, decided before publication
 	rel:          string, // owned
 	dir:          Ident,
 	expect:       Ident,
@@ -680,7 +689,7 @@ open_abs :: proc(s: ^Session, abs: string, mode: Open_Mode) -> Outcome {
 		if aerr != .None {
 			return failed(aerr)
 		}
-		if again != cand {
+		if !probe_same(again, cand) {
 			return failed(.Changed)
 		}
 	}
@@ -794,10 +803,11 @@ begin_save_inner :: proc(s: ^Session, kind: Save_Kind, suggested: string) -> (t:
 			return {}, failed(.Allocation)
 		}
 		p = Pending {
-			op     = .Save,
-			rel    = rel,
-			dir    = s.dir,
-			expect = s.ident,
+			op         = .Save,
+			bound_dest = true,
+			rel        = rel,
+			dir        = s.dir,
+			expect     = s.ident,
 		}
 	} else {
 		name := suggested
@@ -828,6 +838,12 @@ begin_save_inner :: proc(s: ^Session, kind: Save_Kind, suggested: string) -> (t:
 		if perr != .None {
 			return {}, failed(perr)
 		}
+		// Decided now: after a publication the old names and inodes no longer tell.
+		bound_dest := s.bound && same_destination(s.root_fd, rel, cand, s.rel, s.dir)
+		// An unverified binding is only usable again after a reopen, also as a chosen destination.
+		if s.save_blocked && bound_dest {
+			return {}, failed(.Post_Publish)
+		}
 		if c := ask(s, s.host.confirm_save_path, abs); c != .Accept {
 			return {}, decline_outcome(c, s.host.confirm_save_path == nil)
 		}
@@ -840,7 +856,7 @@ begin_save_inner :: proc(s: ^Session, kind: Save_Kind, suggested: string) -> (t:
 		if gerr != .None {
 			return {}, failed(gerr)
 		}
-		if again != cand {
+		if !probe_same(again, cand) {
 			return {}, failed(.Changed)
 		}
 		owned, oerr := strings.clone(rel, s.allocator)
@@ -848,11 +864,12 @@ begin_save_inner :: proc(s: ^Session, kind: Save_Kind, suggested: string) -> (t:
 			return {}, failed(.Allocation)
 		}
 		p = Pending {
-			op      = .Save_As_Existing if cand.exists else .Save_As_Create,
-			save_as = true,
-			rel     = owned,
-			dir     = cand.dir,
-			expect  = cand.ident,
+			op         = .Save_As_Existing if cand.exists else .Save_As_Create,
+			save_as    = true,
+			bound_dest = bound_dest,
+			rel        = owned,
+			dir        = cand.dir,
+			expect     = cand.ident,
 		}
 		if cand.exists {
 			// Authorization is complete. Only now are the target contents read, and these
@@ -963,7 +980,7 @@ finish_inner :: proc(s: ^Session, t: Ticket) -> Outcome {
 	if werr != .None {
 		drop_engine(s, staged)
 		delete(fresh, s.engine.allocator)
-		if werr == .Post_Publish && s.bound && s.rel == p.rel {
+		if werr == .Post_Publish && p.bound_dest {
 			s.save_blocked = true
 		}
 		return failed(werr)

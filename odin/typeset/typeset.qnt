@@ -13,7 +13,8 @@
 //   exit                             ok, kind (kind 1 is a signal death, else a definitive exit)
 //   abort                            kind (0 timeout, 1 wait failure, 2 cancellation)
 //   page                             ok, kind (1 provider allocation failure), w, h, n (encoded bytes)
-//   reap publish retry               nothing
+//   reap                             kind (0 confirmed by wait, 1 ownership lost, not counted)
+//   publish retry                    nothing
 // Unused inputs are recorded as true for ok and 0 otherwise. The replay rejects anything else.
 //
 // Page admission is the budget of limits.odin. A page needs 1 <= w, h <= 8192, n >= 1, fewer than 32
@@ -30,6 +31,7 @@ module typeset {
     published: bool,
     launches: int,
     reaps: int,
+    lost: int,
     attempts: int,
     pages: int,
     pixels: int,
@@ -43,7 +45,7 @@ module typeset {
 
   pure val EMPTY: F = {
     phase: 0, verdict: 0, owned: false, scratch: false, bad: false, published: false,
-    launches: 0, reaps: 0, attempts: 0, pages: 0, pixels: 0, bytes: 0
+    launches: 0, reaps: 0, lost: 0, attempts: 0, pages: 0, pixels: 0, bytes: 0
   }
 
   var f: F
@@ -68,7 +70,7 @@ module typeset {
     else if (o == "launch") s.phase == 1
     else if (o == "exit") and { s.phase == 2, s.owned }
     else if (o == "abort") and { s.phase == 2, k >= 0, k <= 2 }
-    else if (o == "reap") and { s.phase == 3, s.owned }
+    else if (o == "reap") and { s.phase == 3, s.owned, k >= 0, k <= 1 }
     else if (o == "page") and { s.phase == 4, not(s.bad) }
     else if (o == "validate") s.phase == 4
     else if (o == "cleanup") and { or { s.phase == 5, s.phase == 6 }, not(s.owned), s.scratch }
@@ -87,7 +89,9 @@ module typeset {
       else { ...b, phase: 5, verdict: if (k == 1) 3 else 2 }
     }
     else if (o == "abort") { ...s, phase: 3, verdict: if (k == 2) 5 else 3 }
-    else if (o == "reap") { ...s, phase: 5, owned: false, reaps: s.reaps + 1 }
+    else if (o == "reap")
+      (if (k == 0) { ...s, phase: 5, owned: false, reaps: s.reaps + 1 }
+      else { ...s, phase: 5, owned: false, lost: s.lost + 1 })
     else if (o == "page")
       (if (ok and admit(s, w, h, e))
         { ...s, pages: s.pages + 1, pixels: s.pixels + w * h, bytes: s.bytes + e }
@@ -101,7 +105,7 @@ module typeset {
       else { ...s, phase: 7, verdict: 3, pages: 0, pixels: 0, bytes: 0 })
     else if (o == "publish") { ...s, phase: 8, published: true }
     else if (o == "retry") {
-      { ...EMPTY, launches: s.launches, reaps: s.reaps, attempts: s.attempts + 1 }
+      { ...EMPTY, launches: s.launches, reaps: s.reaps, lost: s.lost, attempts: s.attempts + 1 }
     }
     else s
 
@@ -131,6 +135,11 @@ module typeset {
     take("abort", true, k, 0, 0, 0)
   }
 
+  action reapOp: bool = {
+    nondet k = Set(0, 1).oneOf()
+    take("reap", true, k, 0, 0, 0)
+  }
+
   action pageOp: bool = {
     nondet ok = Set(true, false).oneOf()
     nondet k = Set(0, 1).oneOf()
@@ -143,7 +152,7 @@ module typeset {
   action plainOp(name: str): bool = take(name, true, 0, 0, 0, 0)
 
   action step: bool = any {
-    okOp("prepare"), okOp("launch"), exitOp, abortOp, plainOp("reap"), pageOp, okOp("validate"),
+    okOp("prepare"), okOp("launch"), exitOp, abortOp, reapOp, pageOp, okOp("validate"),
     okOp("cleanup"), plainOp("publish"), plainOp("retry")
   }
 
@@ -151,8 +160,9 @@ module typeset {
 
   val ownership: bool = and {
     f.owned == or { f.phase == 2, f.phase == 3 },
-    f.launches - f.reaps == (if (f.owned) 1 else 0),
-    f.reaps <= f.launches
+    f.launches - f.reaps - f.lost == (if (f.owned) 1 else 0),
+    f.reaps + f.lost <= f.launches,
+    f.lost >= 0
   }
 
   val budgets: bool = and {
@@ -184,6 +194,7 @@ module typeset {
   val no_cancelled: bool = f.verdict != 5
   val no_invalid: bool = f.verdict != 4
   val no_retry: bool = f.attempts == 0
+  val no_lost: bool = f.lost == 0
   val no_second_page: bool = f.pages < 2
 
   // ---- directed runs ------------------------------------------------------------------------------
@@ -235,6 +246,16 @@ module typeset {
     .expect(and { f.phase == 5, not(f.owned), f.reaps == 1, safe })
     .then(take("cleanup", true, 0, 0, 0, 0))
     .expect(and { f.phase == 7, f.verdict == 3, not(permitted(f, "publish", 0)), safe })
+
+  run unresolvedAbortTest = init
+    .then(take("prepare", true, 0, 0, 0, 0))
+    .then(take("launch", true, 0, 0, 0, 0))
+    .then(take("abort", true, 1, 0, 0, 0))
+    .then(take("reap", true, 1, 0, 0, 0))
+    .expect(and { f.phase == 5, not(f.owned), f.reaps == 0, f.lost == 1, safe })
+    .then(take("cleanup", true, 0, 0, 0, 0))
+    .then(take("retry", true, 0, 0, 0, 0))
+    .expect(and { f.launches == 1, f.reaps == 0, f.lost == 1, f.attempts == 1, safe })
 
   run cancelTest = init
     .then(take("prepare", true, 0, 0, 0, 0))

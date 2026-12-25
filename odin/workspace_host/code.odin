@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import "core:math"
 import "core:unicode/utf8"
 import "./code_ime"
 import "../../vendor/gekko/ui"
@@ -41,6 +42,13 @@ tag_color :: proc(tag: string) -> [4]f32 {
 		return {0.95, 0.75, 0.45, 1}
 	}
 	return CODE_TEXT
+}
+
+// Test fault of the pointer shaping: each makes one Core Text step refuse.
+Code_Shape_Fault :: enum u8 {
+	None,
+	Line,
+	Hit,
 }
 
 code_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
@@ -93,8 +101,16 @@ code_shape_measure :: proc(user: rawptr, row: uint, text: string, offset: uint) 
 code_shape_hit :: proc(user: rawptr, row: uint, text: string, x: f32) -> (offset: uint, ok: bool) {
 	b := (^Pane_Box)(user)
 	size := f64(editor.engine_font_size(&b.eng))
-	off := hit_byte(text, size, f64(x))
-	return uint(off), true
+	at := f64(x)
+	switch b.shape_fault {
+	case .Line:
+		size = -1
+	case .Hit:
+		at = math.nan_f64()
+	case .None:
+	}
+	off, hok := hit_byte(text, size, at)
+	return uint(off), hok
 }
 
 measure_text :: proc(text: string, size: f64) -> f64 {
@@ -109,20 +125,104 @@ measure_text :: proc(text: string, size: f64) -> f64 {
 	return gtext.line_metrics(&line).advance
 }
 
-hit_byte :: proc(text: string, size, x: f64) -> int {
+// An empty row answers column zero without shaping. False reports a shaping failure.
+hit_byte :: proc(text: string, size, x: f64) -> (offset: int, ok: bool) {
 	if len(text) == 0 {
-		return 0
+		return 0, true
 	}
 	line: gtext.Line
 	if gtext.line_init(&line, text, "", size) != .None {
-		return 0
+		return 0, false
 	}
 	defer gtext.line_destroy(&line)
 	caret, err := gtext.hit_test(&line, x)
 	if err != .None {
-		return 0
+		return 0, false
 	}
-	return caret.byte_offset
+	return caret.byte_offset, true
+}
+
+// The direction a cluster's first scalar imposes on its edges. Neutral scalars impose none.
+Code_Direction :: enum u8 {
+	Any,
+	Left_To_Right,
+	Right_To_Left,
+}
+
+code_cluster_direction :: proc(cluster: string) -> Code_Direction {
+	r, _ := utf8.decode_rune_in_string(cluster)
+	switch r {
+	case 0x0660 ..= 0x0669, 0x06F0 ..= 0x06F9: // Arabic digits run left to right
+		return .Left_To_Right
+	case 0x0590 ..= 0x08FF, 0xFB1D ..= 0xFDFF, 0xFE70 ..= 0xFEFF, 0x10800 ..= 0x10FFF, 0x1E800 ..= 0x1EFFF:
+		return .Right_To_Left
+	case '0' ..= '9', 'A' ..= 'Z', 'a' ..= 'z':
+		return .Left_To_Right
+	case 0 ..< 0x80, 0x2000 ..= 0x206F, 0x2600 ..= 0x27BF, 0x1F000 ..= 0x1FAFF:
+		return .Any
+	}
+	return .Left_To_Right
+}
+
+// The visual edges of the shaped cluster that holds `off`, so a block cursor never measures part
+// of a scalar. A boundary between directions has two positions: the edges are the pair that runs
+// the cluster's way and crosses no other cluster edge. False when `off` is past the last cluster.
+code_cursor_span :: proc(stops: []gtext.Stop, off: int, direction := Code_Direction.Any) -> (left, width: f64, ok: bool) {
+	for i in 0 ..< len(stops) - 1 {
+		from, to := stops[i], stops[i + 1]
+		if off < from.byte_offset || off >= to.byte_offset {continue}
+		from_x := [2]f64{from.primary, from.secondary if from.has_secondary else from.primary}
+		to_x := [2]f64{to.primary, to.secondary if to.has_secondary else to.primary}
+		found := false
+		for x in from_x {
+			for y in to_x {
+				if (direction == .Left_To_Right && y < x) || (direction == .Right_To_Left && y > x) {continue}
+				span := abs(y - x)
+				if span <= CODE_EDGE_EPSILON || (found && span >= width) {continue}
+				if code_edge_inside(stops, min(x, y), max(x, y)) {continue}
+				left, width, found = min(x, y), span, true
+			}
+		}
+		if !found {
+			return min(from.primary, to.primary), abs(to.primary - from.primary), true
+		}
+		return left, width, true
+	}
+	return 0, 0, false
+}
+
+@(private = "file")
+CODE_EDGE_EPSILON :: 1e-6
+
+@(private = "file")
+code_edge_inside :: proc(stops: []gtext.Stop, lo, hi: f64) -> bool {
+	inside :: proc(x, lo, hi: f64) -> bool {
+		return x > lo + CODE_EDGE_EPSILON && x < hi - CODE_EDGE_EPSILON
+	}
+	for s in stops {
+		if inside(s.primary, lo, hi) || (s.has_secondary && inside(s.secondary, lo, hi)) {
+			return true
+		}
+	}
+	return false
+}
+
+code_block_cursor :: proc(text: string, off: int, size: f64) -> (left, width: f64, ok: bool) {
+	if off >= len(text) {
+		return 0, 0, false
+	}
+	line: gtext.Line
+	if gtext.line_init(&line, text, "", size) != .None {
+		return 0, 0, false
+	}
+	defer gtext.line_destroy(&line)
+	// The direction is that of the whole cluster, found at its first byte.
+	start := 0
+	for stop in line.stops {
+		if stop.byte_offset > off {break}
+		start = stop.byte_offset
+	}
+	return code_cursor_span(line.stops, off, code_cluster_direction(text[start:]))
 }
 
 // Commit the input geometry with its publication. Pointer callbacks only
@@ -238,8 +338,10 @@ code_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 				x := b.body.x + CODE_GUTTER + measure_text(row.text[:off], size)
 				shape := editor.engine_cursor_shape(eng)
 				if shape == .Block {
-					ch := string(row.text[off:min(off + 1, len(row.text))])
-					w := measure_text(ch, size)
+					left, w, shaped := code_block_cursor(row.text, off, size)
+					if shaped {
+						x = b.body.x + CODE_GUTTER + left
+					}
 					if w <= 0 {
 						w = size * 0.6
 					}

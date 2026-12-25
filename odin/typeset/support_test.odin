@@ -11,6 +11,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import m "../markup"
+import mc "../markup_cache"
 
 TYPESET_CONFIG :: #config(TYPESET_CONFIG, "")
 TYPESET_FIXTURES :: #config(TYPESET_FIXTURES, "tests/typeset/fixtures")
@@ -201,4 +202,124 @@ remove_stall :: proc(path: string) {
 page_png :: proc(res: ^m.Result, i: int) -> []u8 {
 	v := m.view(res)
 	return v.pages[i].png
+}
+
+// The wait double really collects the child, then reports what the flight is meant to see.
+Wait_Script :: struct {
+	fail_poll:  bool, // the nonblocking wait fails with ECHILD
+	fail_block: bool, // the blocking wait fails with ECHILD
+	eintr:      int, // blocking waits interrupted before the real one
+	collected:  int, // children the double collected although it reported failure
+}
+
+wait_double :: proc(data: rawptr, pid: i32, status: ^i32, options: i32) -> (rc: i32, errno: i32) {
+	s := (^Wait_Script)(data)
+	if options != 0 {
+		if s.fail_poll {
+			c_killpg(pid, 9)
+			if c_waitpid(pid, status, 0) == pid {
+				s.collected += 1
+			}
+			return -1, 10 // ECHILD
+		}
+		return 0, 0 // still running: the deadline aborts
+	}
+	if s.eintr > 0 {
+		s.eintr -= 1
+		return -1, 4 // EINTR
+	}
+	rc = c_waitpid(pid, status, 0)
+	if s.fail_block {
+		if rc == pid {
+			s.collected += 1
+		}
+		return -1, 10
+	}
+	if rc < 0 {
+		errno = c_errno()^
+	}
+	return
+}
+
+// Only a wait that confirmed the child is counted, natively and by the flight.
+expect_wait_outcomes_are_recorded :: proc(t: ^testing.T, cfg: Config, stall: string, doc: ^m.Document) {
+	cfg := cfg
+	stalled := cfg
+	stalled.compiler = stall
+	stalled.deadline_ms = 1
+	for script, i in ([]Wait_Script{{}, {eintr = 2}, {fail_poll = true}, {fail_block = true}}) {
+		s := script
+		unresolved := s.fail_poll || s.fail_block
+		before := stats_snapshot()
+		r := direct(&stalled, doc, 0, Hooks{data = &s, wait = wait_double})
+		testing.expectf(t, r.info.disposition == .Temporary, "case %d", i)
+		testing.expectf(t, r.info.flight.reaps == (0 if unresolved else 1), "case %d: reaps %d", i, r.info.flight.reaps)
+		testing.expectf(t, r.info.flight.lost == (1 if unresolved else 0), "case %d: lost %d", i, r.info.flight.lost)
+		testing.expectf(t, !r.info.flight.owned && !r.info.flight.scratch && !r.info.flight.published, "case %d", i)
+		m.result_destroy(&r.res)
+		delta := stats_delta(before, stats_snapshot())
+		testing.expectf(t, delta.reaped == u64(r.info.flight.reaps), "case %d: native %d", i, delta.reaped)
+		testing.expectf(t, s.collected == (1 if unresolved else 0), "case %d: collected %d", i, s.collected)
+		// The double collected these children itself, so the process totals balance again.
+		for _ in 0 ..< s.collected {
+			bump(&g_stats.reaped)
+		}
+		expect_clean(t, &cfg, before)
+	}
+}
+
+// A transient scratch failure publishes nothing and is not cached: the same key launches again.
+// A real extra link stays a cached refusal.
+expect_transient_io_is_retried :: proc(t: ^testing.T, cfg: Config) {
+	cfg := cfg
+	// automatic pagination, so no explicit break demands a second page
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	for i in 0 ..< 31 {
+		strings.write_string(&sb, "\n\nParagraph text" if i > 0 else "Paragraph text")
+	}
+	doc, dok := parse_text(t, strings.to_string(sb), .Typst)
+	if !dok {
+		return
+	}
+	defer m.destroy(&doc)
+	transient := []Io_Faults {
+		{step = .Open},
+		{step = .Stat},
+		{step = .Read},
+		{step = .Probe},
+		{links_set = true, links = 0},
+		{list_after = "page-1.png"},
+	}
+	for faults, i in transient {
+		cache, cok := new_cache(t)
+		if !cok {
+			return
+		}
+		defer mc.destroy(&cache)
+		before := stats_snapshot()
+		first, _, info := cached(&cfg, &cache, &doc, 0, Hooks{io = faults})
+		defer m.result_destroy(&first)
+		testing.expectf(t, info.disposition == .Temporary, "fault %d: %v", i, info.disposition)
+		testing.expectf(t, m.view(&first).status == .Unsupported && len(m.view(&first).pages) == 0, "fault %d published", i)
+		again, _, retried := cached(&cfg, &cache, &doc, 0)
+		defer m.result_destroy(&again)
+		testing.expectf(t, retried.launched && m.view(&again).status == .Pages && len(m.view(&again).pages) >= 2, "fault %d: no retry", i)
+		testing.expectf(t, stats_delta(before, stats_snapshot()).launches == 2, "fault %d launches", i)
+	}
+	// Two links is a real property of the output, refused and remembered.
+	cache, cok := new_cache(t)
+	if !cok {
+		return
+	}
+	defer mc.destroy(&cache)
+	linked, _, info := cached(&cfg, &cache, &doc, 0, Hooks{io = {links_set = true, links = 2}})
+	defer m.result_destroy(&linked)
+	testing.expect_value(t, info.disposition, Disposition.Invalid)
+	again, _, retried := cached(&cfg, &cache, &doc, 0)
+	defer m.result_destroy(&again)
+	testing.expect_value(t, retried.launched, false)
+	testing.expect_value(t, m.view(&again).status, m.Status.Invalid_Result)
+	expect_clean(t, &cfg, stats_snapshot())
 }

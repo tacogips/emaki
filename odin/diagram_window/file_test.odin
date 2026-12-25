@@ -453,3 +453,59 @@ host_read_only_and_close_never_write :: proc(t: ^testing.T) {
 	got, _ = read_file(path)
 	testing.expect_value(t, got, JSONL_WITH_EXTRA)
 }
+
+@(test)
+replacement_keeps_group_and_flags :: proc(t: ^testing.T) {
+	Drift :: struct {
+		phase: Meta_Phase,
+		gid:   bool,
+	}
+	Case :: struct {
+		phase: Meta_Phase,
+		gid:   bool,
+		want:  File_Error,
+	}
+	for c in ([]Case {
+		{.Existing, false, .Unsupported_Metadata},
+		{.Staged, true, .Unsupported_Metadata},
+		{.Staged, false, .Unsupported_Metadata},
+		{.Published, true, .Post_Rename},
+		{.Published, false, .Post_Rename},
+	}) {
+		fx := fixture_make("meta")
+		defer fixture_destroy(fx)
+		path := fixture_path(fx, "a.jsonl")
+		testing.expect(t, write_file(path, "one\n"))
+		fs: File_State
+		defer file_state_destroy(&fs)
+		disk := open_fs(t, &fs, path)
+		drift := Drift{c.phase, c.gid}
+		fs.hooks.user = &drift
+		fs.hooks.meta = proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32) {
+			d := (^Drift)(user)
+			if phase != d.phase {
+				return
+			}
+			if d.gid {
+				gid^ += 1
+			} else {
+				flags^ |= 0x8000 // UF_HIDDEN
+			}
+		}
+		out := file_save(&fs, "mine\n", disk)
+		testing.expect_value(t, out.err, c.want)
+		testing.expect_value(t, fs.save_disabled, c.want == .Post_Rename)
+		got, _ := read_file(path)
+		testing.expect_value(t, got, "mine\n" if c.want == .Post_Rename else "one\n")
+		testing.expect_value(t, entry_count(fx), 1)
+	}
+	// A normal replacement still works.
+	fx := fixture_make("meta-ok")
+	defer fixture_destroy(fx)
+	path := fixture_path(fx, "a.jsonl")
+	testing.expect(t, write_file(path, "one\n"))
+	fs: File_State
+	defer file_state_destroy(&fs)
+	disk := open_fs(t, &fs, path)
+	testing.expect_value(t, file_save(&fs, "mine\n", disk).err, File_Error.None)
+}

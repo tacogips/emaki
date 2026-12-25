@@ -10,6 +10,26 @@ import "core:sync"
 import "core:time"
 import m "../markup"
 
+// One step of reading a page from the scratch tree.
+Io_Step :: enum u8 {
+	None,
+	Open,
+	Stat,
+	Read,
+	Probe, // the end of file probe
+}
+
+// Controlled scratch IO faults. The zero value changes nothing.
+Io_Faults :: struct {
+	step:       Io_Step, // that step of a page read fails with EIO
+	links_set:  bool,
+	links:      u16, // observed link count of an open page
+	list_after: string, // the listing returns only this name and then fails with EIO
+}
+
+// A test double of waitpid. It returns the call's result and its errno.
+Wait_Proc :: proc(data: rawptr, pid: i32, status: ^i32, options: i32) -> (rc: i32, errno: i32)
+
 // Controlled test faults and observation points. The public entry points pass
 // the zero value, so production behaviour is never altered.
 Hooks :: struct {
@@ -19,6 +39,8 @@ Hooks :: struct {
 	fail_wait:       bool, // injected wait failure after a real launch
 	fail_cleanup:    bool, // injected cleanup failure (the tree is still removed)
 	source_override: string, // replaces the generated input, for real compiler exits
+	io:              Io_Faults,
+	wait:            Wait_Proc, // replaces waitpid for the launched child, with data
 	after_launch:    proc(data: rawptr, child: ^Child),
 	before_collect:  proc(data: rawptr, dir: string),
 }
@@ -375,6 +397,7 @@ run_flight :: proc(f: ^Frame, source: []u8, layout: Layout) -> Disposition {
 		bump(&g_stats.launch_fails)
 		step(&fl, Action{op = .Launch, ok = false})
 	} else {
+		child.wait, child.wait_data = f.hooks.wait, f.hooks.data
 		f.info.launched = true
 		step(&fl, Action{op = .Launch, ok = true})
 		wait_for_child(f, &fl, &child, deadline_ms)
@@ -420,7 +443,8 @@ discard_pages :: proc(f: ^Frame) {
 
 // Polls the child with a monotonic deadline until it exits, the deadline
 // passes, the host cancels or a wait fails. Every path ends with the model
-// recording either Exit or Abort followed by Reap, and no live child.
+// recording either Exit or Abort followed by Reap. A Reap that the wait did
+// not confirm is recorded as lost and never counted.
 @(private = "file")
 wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int) {
 	start := time.tick_now()
@@ -463,8 +487,8 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int) 
 @(private = "file")
 abort_child :: proc(fl: ^Flight, child: ^Child, kind: u8) {
 	step(fl, Action{op = .Abort, kind = kind})
-	proc_kill_reap(child)
-	step(fl, Action{op = .Reap})
+	confirmed := proc_kill_reap(child)
+	step(fl, Action{op = .Reap, kind = REAP_CONFIRMED if confirmed else REAP_LOST})
 }
 
 // The page name for n: page-<n>.png.
@@ -491,7 +515,11 @@ page_index :: proc "contextless" (name: string) -> int {
 @(private = "file")
 collect_pages :: proc(f: ^Frame, fl: ^Flight, outdir: string, layout: Layout) {
 	l: Dir_List
-	fs_list(outdir, &l)
+	fs_list(outdir, &l, f.hooks.io)
+	if l.failed {
+		// The set is unknown, so the request is retried instead of refused.
+		step(fl, Action{op = .Page, kind = 1})
+	}
 	complete := !l.failed && !l.overflow && l.count >= 1
 	highest := 0
 	seen: [MAX_PAGES + 1]bool
@@ -528,10 +556,10 @@ collect_pages :: proc(f: ^Frame, fl: ^Flight, outdir: string, layout: Layout) {
 			_ = file
 			path := join_into(&name_buf, outdir, string(name_tmp[:nc.n]))
 			remaining := u64(MAX_PNG_TOTAL) - fl.totals.bytes
-			data, rerr := fs_read_regular(path, remaining, f.a)
+			data, rerr := fs_read_regular(path, remaining, f.a, f.hooks.io)
 			kind: u8
 			ok := rerr == .None
-			if rerr == .Oom {
+			if rerr == .Oom || rerr == .Transient {
 				kind = 1
 			}
 			info: Png_Info

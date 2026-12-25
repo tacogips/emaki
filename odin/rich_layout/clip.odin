@@ -67,8 +67,9 @@ clip_rows :: proc(rows: []Visual_Row, viewport: IRect, a: A) -> ([]Visual_Row, E
 		}
 		runs, runs_ok := alloc_slice(Geom_Run, visible, a)
 		if !runs_ok {
-			visual_rows_destroy(out[:filled], a)
-			free_slice(out, a)
+			// Rows from filled on are zero, so this releases the initialized runs and the
+			// whole outer array exactly once, with its original size.
+			visual_rows_destroy(out, a)
 			return nil, .Out_Of_Memory
 		}
 		cursor := 0

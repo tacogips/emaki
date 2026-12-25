@@ -670,7 +670,9 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 	d2 := stats_delta(before, stats_snapshot())
 	testing.expect_value(t, d2.injected, u64(3))
 	expect_clean(t, &cfg, before)
+	expect_wait_outcomes_are_recorded(t, cfg, stall, &doc)
 }
+
 
 foreign import test_libc "system:System"
 @(default_calling_convention = "c")
@@ -824,7 +826,9 @@ corrupt_incomplete_or_linked_output_is_refused_atomically :: proc(t: ^testing.T)
 		m.result_destroy(&r.res)
 	}
 	expect_clean(t, &cfg, before)
+	expect_transient_io_is_retried(t, cfg)
 }
+
 
 @(test)
 fixed_size_checks_refuse_a_page_with_the_wrong_dimensions :: proc(t: ^testing.T) {

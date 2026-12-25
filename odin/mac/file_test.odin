@@ -505,3 +505,65 @@ test_scratch_has_no_destination :: proc(t: ^testing.T) {
 	out := file_save(&fs, "x", "")
 	testing.expect_value(t, out.err, File_Error.No_Destination)
 }
+
+@(test)
+test_replacement_keeps_group_and_flags :: proc(t: ^testing.T) {
+	Drift :: struct {
+		phase: Meta_Phase,
+		gid:   bool,
+	}
+	Case :: struct {
+		phase: Meta_Phase,
+		gid:   bool,
+		want:  File_Error,
+	}
+	for c in ([]Case {
+		{.Existing, false, .Unsupported_Metadata},
+		{.Staged, true, .Unsupported_Metadata},
+		{.Staged, false, .Unsupported_Metadata},
+		{.Published, true, .Post_Rename},
+		{.Published, false, .Post_Rename},
+	}) {
+		dir := fixture_dir()
+		p := fx_path(dir, "doc.txt")
+		testing.expect(t, fx_write(p, "one"))
+		fs: File_State
+		data, ok := opened(t, &fs, p)
+		if !ok {
+			return
+		}
+		defer file_state_destroy(&fs)
+		defer delete(data)
+		drift := Drift{c.phase, c.gid}
+		fs.hooks.user = &drift
+		fs.hooks.meta = proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32) {
+			d := (^Drift)(user)
+			if phase != d.phase {
+				return
+			}
+			if d.gid {
+				gid^ += 1
+			} else {
+				flags^ |= 0x8000 // UF_HIDDEN
+			}
+		}
+		out := file_save(&fs, "mine", "one")
+		testing.expect_value(t, out.err, c.want)
+		testing.expect_value(t, fs.save_disabled, c.want == .Post_Rename)
+		got, _ := fx_read(p)
+		testing.expect_value(t, got, "mine" if c.want == .Post_Rename else "one")
+		testing.expect_value(t, len(fx_names(dir)), 1) // only the destination remains
+	}
+	// A normal replacement still works.
+	dir := fixture_dir()
+	p := fx_path(dir, "doc.txt")
+	testing.expect(t, fx_write(p, "one"))
+	fs: File_State
+	data, ok := opened(t, &fs, p)
+	if !ok {
+		return
+	}
+	defer file_state_destroy(&fs)
+	defer delete(data)
+	testing.expect_value(t, file_save(&fs, "mine", "one").err, File_Error.None)
+}

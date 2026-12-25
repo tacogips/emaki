@@ -20,6 +20,7 @@ Read_Error :: enum {
 	Short,
 	Long,
 	Oom,
+	Transient,
 }
 
 Dir_List :: struct {
@@ -39,7 +40,10 @@ Entry_Kind :: enum {
 
 Child :: struct {
 	pid:   i32,
-	owned: bool,
+	owned:     bool,
+	reaped:    bool,
+	wait:      Wait_Proc,
+	wait_data: rawptr,
 }
 
 Poll :: enum {
@@ -61,7 +65,7 @@ fs_write_new :: proc(path: string, data: []u8) -> bool {
 	return false
 }
 
-fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data: []u8, err: Read_Error) {
+fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults := Io_Faults{}) -> (data: []u8, err: Read_Error) {
 	return nil, .Missing
 }
 
@@ -69,7 +73,7 @@ list_name :: proc(l: ^Dir_List, i: int) -> string {
 	return string(l.names[i][:l.lens[i]])
 }
 
-fs_list :: proc(path: string, l: ^Dir_List) {
+fs_list :: proc(path: string, l: ^Dir_List, faults := Io_Faults{}) {
 	l^ = {}
 	l.failed = true
 }
@@ -95,5 +99,5 @@ proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
 }
 
 proc_kill_reap :: proc(c: ^Child) -> bool {
-	return !c.owned
+	return c.reaped
 }

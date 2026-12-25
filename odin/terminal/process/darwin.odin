@@ -259,10 +259,18 @@ darwin_ops :: proc(st: ^Darwin_State) -> Ops {
 @(private = "file")
 SANITIZED_ENV := [?]cstring{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=/var/empty", nil}
 
+// The launch call, replaced by a test double.
+@(private)
+Launch_Proc :: proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32
+
 @(private = "file")
 darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
+	return darwin_spawn_with(ctx, spec, runtime.heap_allocator(), c_spawn)
+}
+
+@(private)
+darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, launch: Launch_Proc) -> (c: Child, e: Op_Error) {
 	st := (^Darwin_State)(ctx)
-	heap := runtime.heap_allocator()
 	if len(spec.path) == 0 || len(spec.argv) == 0 || len(spec.cwd) == 0 || spec.cwd[0] != '/' {
 		return {}, .Setup
 	}
@@ -288,7 +296,7 @@ darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
 	fa: rawptr
 	attr: rawptr
 	fa_up, attr_up := false, false
-	argv: [dynamic]cstring
+	argv: []cstring // one owned clone per argument, then the nil terminator
 	path_c, cwd_c: cstring
 	defer {
 		if fa_up {
@@ -297,14 +305,10 @@ darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
 		if attr_up {
 			c_attr_destroy(&attr)
 		}
-		if argv != nil {
-			for a in argv {
-				if a != nil {
-					delete(a, heap)
-				}
-			}
-			delete(argv)
+		for a in argv {
+			delete(a, heap) // nil for the terminator and the slots not yet cloned
 		}
+		delete(argv, heap)
 		delete(path_c, heap)
 		delete(cwd_c, heap)
 		if e != .None {
@@ -330,20 +334,28 @@ darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
 		return {}, .Setup
 	}
 
-	path_c = strings.clone_to_cstring(spec.path, heap)
-	cwd_c = strings.clone_to_cstring(spec.cwd, heap)
-	if path_c == nil || cwd_c == nil {
+	perr, cerr: runtime.Allocator_Error
+	path_c, perr = strings.clone_to_cstring(spec.path, heap)
+	cwd_c, cerr = strings.clone_to_cstring(spec.cwd, heap)
+	if perr != nil || cerr != nil || path_c == nil || cwd_c == nil {
 		return {}, .Setup
 	}
-	argv = make([dynamic]cstring, 0, len(spec.argv) + 1, heap)
-	for a in spec.argv {
-		cs := strings.clone_to_cstring(a, heap)
-		if cs == nil {
+	// Every slot, the terminator included, exists before the first clone.
+	if len(spec.argv) >= max(int) / size_of(cstring) {
+		return {}, .Setup
+	}
+	aerr: runtime.Allocator_Error
+	argv, aerr = make([]cstring, len(spec.argv) + 1, heap)
+	if aerr != nil {
+		return {}, .Setup
+	}
+	for a, i in spec.argv {
+		cs, err := strings.clone_to_cstring(a, heap)
+		if err != nil || cs == nil {
 			return {}, .Setup
 		}
-		append(&argv, cs)
+		argv[i] = cs
 	}
-	append(&argv, nil)
 
 	if c_fa_init(&fa) != 0 {
 		return {}, .Setup
@@ -378,7 +390,7 @@ darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
 		envp = raw_data(SANITIZED_ENV[:])
 	}
 	pid: i32
-	if rc := c_spawn(&pid, path_c, &fa, &attr, raw_data(argv[:]), envp); rc != 0 {
+	if rc := launch(&pid, path_c, &fa, &attr, raw_data(argv[:]), envp); rc != 0 {
 		return {}, .Spawn
 	}
 	stat_add(&st.stats.children)

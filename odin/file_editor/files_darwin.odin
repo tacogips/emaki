@@ -50,6 +50,7 @@ S_IFMT :: u16(0o170000)
 S_IFREG :: u16(0o100000)
 S_IFDIR :: u16(0o040000)
 ACL_TYPE_EXTENDED :: c.int(0x100)
+PC_CASE_SENSITIVE :: c.int(11)
 
 MAX_FILE_BYTES :: 1 << 28 // 256 MiB
 MAX_PATH_BYTES :: 1023
@@ -125,6 +126,8 @@ foreign libc {
 	sys_acl_get_fd :: proc(fd: c.int, kind: c.int) -> rawptr ---
 	@(link_name = "acl_free")
 	sys_acl_free :: proc(obj: rawptr) -> c.int ---
+	@(link_name = "fpathconf")
+	sys_fpathconf :: proc(fd: c.int, name: c.int) -> c.long ---
 	@(link_name = "geteuid")
 	sys_geteuid :: proc() -> u32 ---
 	@(link_name = "getpid")
@@ -152,6 +155,8 @@ Ident :: struct {
 	ctim:  [2]i64,
 	mode:  u16,
 	uid:   u32,
+	gid:   u32,
+	flags: u32, // BSD file flags (UF_*, SF_*)
 	nlink: u16,
 }
 
@@ -165,6 +170,8 @@ ident_of :: proc(st: Stat) -> Ident {
 		{i64(st.ctim.sec), i64(st.ctim.nsec)},
 		st.mode,
 		st.uid,
+		st.gid,
+		st.flags,
 		st.nlink,
 	}
 }
@@ -354,6 +361,49 @@ probe_target :: proc(root_fd: c.int, rel: string) -> (p: Probe, err: Error) {
 	return p, .None
 }
 
+// probe_same compares what a confirmation must not change: the parent directory itself, not its
+// times (an unrelated sibling moves them), whether the leaf exists and its full identity.
+@(private)
+probe_same :: proc(a, b: Probe) -> bool {
+	return a.exists == b.exists && dir_same(a.dir, b.dir) && a.ident == b.ident
+}
+
+// same_destination reports whether saving to `rel`, probed as `cand`, may write the bound leaf
+// `bound` below `bound_dir`. Spellings of one existing file share an inode. When neither entry
+// exists, the names are compared under the directory's normalization and case rules. A probe error
+// is not an absence, so then only the names can answer.
+@(private)
+same_destination :: proc(root_fd: c.int, rel: string, cand: Probe, bound: string, bound_dir: Ident) -> bool {
+	if rel == bound {
+		return true
+	}
+	cur, err := probe_target(root_fd, bound)
+	known := err == .None
+	if !dir_same(cand.dir, bound_dir) && !(known && dir_same(cand.dir, cur.dir)) {
+		return false
+	}
+	if known && cur.exists {
+		return cand.exists && cand.ident.dev == cur.ident.dev && cand.ident.ino == cur.ident.ino
+	}
+	if known && cand.exists {
+		return false
+	}
+	a, b := rel[strings.last_index_byte(rel, '/') + 1:], bound[strings.last_index_byte(bound, '/') + 1:]
+	return names_equivalent(a, b, folds_case(root_fd, rel))
+}
+
+// Whether the directory of `rel` ignores case. A volume that cannot say is taken to ignore it.
+@(private = "file")
+folds_case :: proc(root_fd: c.int, rel: string) -> bool {
+	leaf_buf: [MAX_NAME_BYTES + 1]u8
+	dirfd, _, err := open_parent(root_fd, rel, leaf_buf[:])
+	if err != .None {
+		return true
+	}
+	defer sys_close(dirfd)
+	return sys_fpathconf(dirfd, PC_CASE_SENSITIVE) != 1
+}
+
 @(private = "file")
 read_exact :: proc(fd: c.int, size: i64, allocator: runtime.Allocator) -> (data: []u8, err: Error) {
 	if size < 0 || size > MAX_FILE_BYTES {
@@ -461,7 +511,8 @@ xattr_allowed :: proc(name: string) -> bool {
 
 @(private = "file")
 metadata_supported :: proc(fd: c.int, st: Stat) -> bool {
-	if st.nlink != 1 || st.uid != sys_geteuid() || (st.mode & 0o7000) != 0 {
+	// File flags belong to the inode, so a replacement would drop them.
+	if st.nlink != 1 || st.uid != sys_geteuid() || (st.mode & 0o7000) != 0 || st.flags != 0 {
 		return false
 	}
 	buf: [4096]u8
@@ -500,7 +551,7 @@ Plan :: struct {
 }
 
 @(private = "file")
-guard :: proc(dirfd: c.int, leaf: cstring, p: Plan, allocator: runtime.Allocator) -> Error {
+guard :: proc(dirfd: c.int, leaf: cstring, p: Plan, f: ^Faults, allocator: runtime.Allocator) -> Error {
 	pst: Stat
 	if sys_fstat(dirfd, &pst) != 0 || !dir_same(ident_of(pst), p.dir) {
 		return .Replaced
@@ -513,6 +564,9 @@ guard :: proc(dirfd: c.int, leaf: cstring, p: Plan, allocator: runtime.Allocator
 	st1: Stat
 	if sys_fstat(fd, &st1) != 0 || !is_regular(st1) || ident_of(st1) != p.expect {
 		return .Changed
+	}
+	if f.meta != nil {
+		f.meta(f.user, .Existing, &st1.gid, &st1.flags)
 	}
 	if !metadata_supported(fd, st1) {
 		return .Unsupported_Metadata
@@ -636,7 +690,7 @@ publish_target :: proc(
 		return {}, .Replaced
 	}
 	if p.replace {
-		if g := guard(dirfd, leaf, p, allocator); g != .None {
+		if g := guard(dirfd, leaf, p, f, allocator); g != .None {
 			return {}, g
 		}
 	}
@@ -669,6 +723,15 @@ publish_target :: proc(
 		cleanup(dirfd, tmp)
 		return {}, .Write
 	}
+	if f.meta != nil {
+		f.meta(f.user, .Staged, &tst.gid, &tst.flags)
+	}
+	// The sibling takes its group from the directory. Installing it must not change the group or flags.
+	if p.replace && (tst.gid != p.expect.gid || tst.flags != 0) {
+		sys_close(tfd)
+		cleanup(dirfd, tmp)
+		return {}, .Unsupported_Metadata
+	}
 	if sys_close(tfd) != 0 {
 		cleanup(dirfd, tmp)
 		return {}, .Write
@@ -677,7 +740,7 @@ publish_target :: proc(
 		f.before_rename(f.user)
 	}
 	if p.replace {
-		if g := guard(dirfd, leaf, p, allocator); g != .None {
+		if g := guard(dirfd, leaf, p, f, allocator); g != .None {
 			cleanup(dirfd, tmp)
 			return {}, g
 		}
@@ -721,6 +784,13 @@ publish_target :: proc(
 	defer sys_close(vfd)
 	vst: Stat
 	if sys_fstat(vfd, &vst) != 0 || !is_regular(vst) || vst.dev != tst.dev || vst.ino != tst.ino {
+		return {}, .Post_Publish
+	}
+	seen := vst
+	if f.meta != nil {
+		f.meta(f.user, .Published, &seen.gid, &seen.flags)
+	}
+	if seen.gid != tst.gid || seen.flags != tst.flags || seen.uid != tst.uid || seen.mode != tst.mode || seen.nlink != 1 {
 		return {}, .Post_Publish
 	}
 	d, rerr := read_exact(vfd, vst.size, allocator)
