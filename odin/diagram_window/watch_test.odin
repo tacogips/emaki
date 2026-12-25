@@ -31,6 +31,7 @@ Lib_Fake :: struct {
 	stamp:   [2]i64,
 	n:       int,
 	reads:   int,
+	read_bytes: int,
 	// After the Nth read call replace file 0's bytes (a writer racing the two passes).
 	flip_at: int,
 	flip_to: string,
@@ -62,6 +63,7 @@ lib_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) -> (b
 		out, err := make([]byte, len(f.bytes[i]), a)
 		if err != nil {return nil, {}, .Allocation}
 		copy(out, f.bytes[i])
+		f.read_bytes += len(out)
 		return out, ident, .Ok
 	}
 	return nil, {}, .Missing
@@ -667,6 +669,125 @@ the_clock_gates_every_poll_and_never_catches_up :: proc(t: ^testing.T) {
 	testing.expect_value(t, tick(h, 1002 * INTERVAL - 1), Reload_Outcome.Skipped)
 	f.present[0] = true
 	testing.expect_value(t, tick(h, 1002 * INTERVAL), Reload_Outcome.Unchanged)
+}
+
+// Drives the service routine only at the deadlines it asks for, from `from` until `until`.
+serve_until :: proc(h: ^Host, from, until: u64) -> (wakes: int, last: u64) {
+	now := from
+	for {
+		next := now + service_delay_ns(h, now)
+		if next > until {return wakes, now}
+		now = next
+		h.clock_value = now
+		host_service(h)
+		wakes += 1
+	}
+}
+
+@(test)
+idle_watching_backs_off_and_still_sees_every_change :: proc(t: ^testing.T) {
+	second := u64(1_000_000_000)
+	f: Lib_Fake
+	base := lib_line("custom/rect")
+	fake_one(&f, base)
+	h, ok := lib_host(&f, LIB_DOC)
+	testing.expect(t, ok)
+	if !ok {return}
+	defer host_free(h)
+	h.lc.req = false
+	h.lc.ack = h.lc.demand
+	library := len(base)
+
+	// Eight idle seconds: few wakes, few bytes, and a full comparison at least once a second.
+	reads, bytes := f.reads, f.read_bytes
+	at := u64(0)
+	total := 0
+	for k in 1 ..= 8 {
+		polls := f.reads
+		wakes, last := serve_until(h, at, u64(k) * second)
+		at = last
+		total += wakes
+		testing.expectf(t, f.reads > polls, "no full check in second %d", k)
+	}
+	testing.expectf(t, total <= 10, "%d wakes in eight idle seconds", total)
+	testing.expectf(t, f.read_bytes - bytes <= 10 * library, "%d bytes of a %d byte library", f.read_bytes - bytes, library)
+	testing.expect_value(t, f.reads - reads, total) // every wake compares the whole set once
+
+	// The minimum between two polls stays.
+	testing.expect_value(t, tick(h, at + INTERVAL - 1), Reload_Outcome.Skipped)
+
+	// An edit of the same length under the same stamp is seen at the next deadline.
+	edited := lib_edit(base, `"name":"Rect"`, `"name":"Rec2"`)
+	testing.expect_value(t, len(edited), len(base))
+	f.bytes[0] = edited
+	commits := h.reload.commits
+	at += service_delay_ns(h, at)
+	h.clock_value = at
+	host_service(h)
+	testing.expect_value(t, h.reload.commits, commits + 1)
+	// A change returns the cadence to the minimum.
+	testing.expect_value(t, service_delay_ns(h, at), INTERVAL)
+	h.lc.req = false
+	h.lc.ack = h.lc.demand
+
+	// A replaced file, and a rejected one that is rolled back and retried.
+	_, at = serve_until(h, at, at + 4 * second)
+	f.bytes[0] = lib_edit(base, `"name":"Rect"`, `"name":"Replaced"`)
+	f.stamp[0] += 1
+	_, at = serve_until(h, at, at + second)
+	testing.expect_value(t, h.reload.commits, commits + 2)
+	h.lc.req = false
+	h.lc.ack = h.lc.demand
+	f.bytes[0] = "garbage"
+	_, at = serve_until(h, at, at + second)
+	testing.expect(t, h.reload.failed >= 1 && h.reload.commits == commits + 2)
+	f.bytes[0] = base
+	_, at = serve_until(h, at, at + second)
+	testing.expect_value(t, h.reload.commits, commits + 3)
+
+	// A set the open document cannot use is rolled back, stays cached, and the repair commits.
+	h.lc.req = false
+	h.lc.ack = h.lc.demand
+	rejected := h.reload.rejected
+	published := h.active_cat
+	f.bytes[0] = lib_line("custom/other")
+	_, at = serve_until(h, at, at + 2 * second)
+	testing.expect_value(t, h.reload.rejected, rejected + 1)
+	testing.expect(t, h.active_cat == published && h.reload.commits == commits + 3 && host_single_authority(h))
+	f.bytes[0] = lib_edit(base, `"name":"Rect"`, `"name":"After"`)
+	_, at = serve_until(h, at, at + second)
+	testing.expect_value(t, h.reload.commits, commits + 4)
+
+	// Busy: no file access, and the overdue poll is retried soon.
+	h.lc.req = false
+	h.lc.ack = h.lc.demand
+	polls := f.reads
+	h.busy = true
+	h.clock_value = at + 2 * second
+	testing.expect_value(t, host_watch_tick(h, h.clock_value), Reload_Outcome.Skipped)
+	testing.expect_value(t, service_delay_ns(h, h.clock_value), u64(TICK_INTERVAL * 1e9))
+	testing.expect_value(t, f.reads, polls)
+	h.busy = false
+
+	// Pending frame work keeps the fast cadence whatever the watcher waits for.
+	_, at = serve_until(h, h.clock_value, h.clock_value + 4 * second)
+	testing.expect(t, service_delay_ns(h, at) > u64(TICK_INTERVAL * 1e9))
+	h.lc.deferred = true
+	testing.expect_value(t, service_delay_ns(h, at), u64(TICK_INTERVAL * 1e9))
+	h.lc.deferred = false
+
+	// A manual reload does not wait and returns the cadence to the minimum.
+	h.clock_value = at + 1
+	testing.expect_value(t, host_reload_libraries(h), Reload_Outcome.Committed)
+	testing.expect_value(t, service_delay_ns(h, h.clock_value), INTERVAL)
+
+	// Close: nothing is read afterwards.
+	host_watch_stop(h)
+	polls = f.reads
+	h.clock_value += 2 * second
+	host_service(h)
+	testing.expect_value(t, f.reads, polls)
+	testing.expect(t, !timer_needed(h))
 }
 
 @(test)

@@ -22,7 +22,8 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RAVEN_DIR = REPO_ROOT / ".raven"
+# .raven may be a link. Odin reports resolved paths, so every stage root is anchored to the real directory.
+RAVEN_DIR = (REPO_ROOT / ".raven").resolve()
 BASE_SRC = RAVEN_DIR / "co-paint-base" / "atlas"
 GEKKO = REPO_ROOT / "vendor/gekko"
 CAND_SRC = GEKKO / "atlas"
@@ -117,6 +118,23 @@ def verify_stage_sources(stage_root: Path, expected_src: Path, label: str) -> di
     return got_hashes
 
 
+def check_private_sources(stage_root: Path, deps: dict, label: str) -> None:
+    """Check compiled packages and the actual shader chosen by Odin's #load."""
+    # Only the root is canonicalized: the private children below it must not lead elsewhere.
+    stage_root = stage_root.resolve()
+    sources = deps["source_files"] + deps["load_files"]
+    shaders = {Path(f).resolve() for f in deps["load_files"] if Path(f).name == "atlas.metal"}
+    if shaders != {stage_root / "vendor/gekko/atlas/atlas.metal"}:
+        raise RuntimeError(f"Build {label}: unexpected atlas shader paths {shaders}")
+    for directory in ("odin/rich_paint", "bench/rich_paint", "vendor/gekko/atlas"):
+        package = stage_root / directory
+        files = {Path(s).resolve() for s in sources if Path(s).parent.name == package.name}
+        if package.name == "rich_paint":
+            files = {f for f in files if f.parent.parent.name == package.parent.name}
+        if not files or any(f.parent != package for f in files):
+            raise RuntimeError(f"Build {label}: expected private sources for {directory}, got {files}")
+
+
 def build_staged(stage_root: Path, label: str,
                  mode: str = "speed") -> Path:  # check-modes: timing commands measure optimized code
     out_bin = stage_root / ".raven" / "paint-bench"
@@ -137,19 +155,9 @@ def build_staged(stage_root: Path, label: str,
     proc = run_cmd(cmd, cwd=stage_root, log_path=log_path)
     if proc.returncode != 0:
         raise RuntimeError(f"Build {label} failed (exit {proc.returncode}); see {log_path}\n{proc.stderr}")
-    # Check compiled packages and the actual shader chosen by Odin's #load.
     deps = json.loads(deps_file.read_text(encoding="utf-8"))
+    check_private_sources(stage_root, deps, label)
     sources = deps["source_files"] + deps["load_files"]
-    shaders = {Path(f).resolve() for f in deps["load_files"] if Path(f).name == "atlas.metal"}
-    if shaders != {stage_root / "vendor/gekko/atlas/atlas.metal"}:
-        raise RuntimeError(f"Build {label}: unexpected atlas shader paths {shaders}")
-    for directory in ("odin/rich_paint", "bench/rich_paint", "vendor/gekko/atlas"):
-        package = stage_root / directory
-        files = {Path(s).resolve() for s in sources if Path(s).parent.name == package.name}
-        if package.name == "rich_paint":
-            files = {f for f in files if f.parent.parent.name == package.parent.name}
-        if not files or any(f.parent != package for f in files):
-            raise RuntimeError(f"Build {label}: expected private sources for {directory}, got {files}")
     inputs = {str(f): sha256_file(Path(f)) for f in sources if Path(f).is_file()}
     inputs[str(out_bin)] = sha256_file(out_bin)
     (stage_root / ".raven/mode").write_text(mode)

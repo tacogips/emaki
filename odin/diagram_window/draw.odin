@@ -18,6 +18,7 @@ import edit "../diagram_edit"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
+import watch "../diagram_watch"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
@@ -234,11 +235,16 @@ drain_for_close :: proc(h: ^Host) {
 
 // ---- service timer ------------------------------------------------------------------------------
 
+// Work that must be served at the tick cadence, as opposed to watching libraries.
+timer_busy :: proc(h: ^Host) -> bool {
+	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done) || (h.mode == .Journey && h.journey.phase != .Done && h.journey.phase != .Failed)
+}
+
 timer_needed :: proc(h: ^Host) -> bool {
 	if h.lc.phase != .Live {
 		return false
 	}
-	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done) || (h.mode == .Journey && h.journey.phase != .Done && h.journey.phase != .Failed) || host_watch_live(h)
+	return timer_busy(h) || host_watch_live(h)
 }
 
 service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -255,6 +261,11 @@ host_tick :: proc(h: ^Host) {
 	if h.win == nil || h.busy || h.unwinding_draw {
 		return
 	}
+	host_service(h)
+}
+
+// One wake of the service timer. Callable with no native window.
+host_service :: proc(h: ^Host) {
 	h.redraw_pending = false
 	drain_slots(h)
 	reconcile_now(h)
@@ -273,6 +284,39 @@ host_tick :: proc(h: ^Host) {
 	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
 		h.timer->invalidate()
 		h.timer_dead = true
+	}
+	// The repeating timer would fire again after TICK_INTERVAL; park it until it is needed.
+	h.timer_parked = false
+	timer_schedule(h)
+}
+
+// Nanoseconds from `now` until the service routine is needed again.
+// Watching alone sleeps until the next poll is due: POLL_INTERVAL_NS after a change or a failure,
+// and twice as long after each unchanged poll up to WATCH_IDLE_MAX_NS.
+service_delay_ns :: proc(h: ^Host, now: u64) -> u64 {
+	tick := u64(TICK_INTERVAL * 1e9)
+	if timer_busy(h) || !host_watch_live(h) || !h.libs.have_last {
+		return tick
+	}
+	idle := max(h.watch_idle_ns, watch.POLL_INTERVAL_NS)
+	elapsed := now - min(now, h.libs.last_ns)
+	if elapsed >= idle {
+		return tick // overdue: a busy host refused the poll, so try again soon
+	}
+	return max(idle - elapsed, tick)
+}
+
+// Moves the next fire of the live timer to the deadline. A timer that runs at the tick cadence is
+// left alone, so repeated requests can never postpone it.
+timer_schedule :: proc(h: ^Host) {
+	delay := service_delay_ns(h, host_clock(h))
+	parked := delay > u64(TICK_INTERVAL * 1e9)
+	if !parked && !h.timer_parked {
+		return
+	}
+	h.timer_parked = parked
+	if h.timer != nil && !h.timer_dead {
+		h.timer->setFireDate(NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(f64(delay) / 1e9)))
 	}
 }
 
@@ -299,13 +343,19 @@ timer_start :: proc(h: ^Host) -> bool {
 	h.timer = t
 	h.timer_block = blk
 	h.timer_dead = false
+	h.timer_parked = false
 	return true
 }
 
 timer_ensure :: proc(h: ^Host) {
-	if timer_needed(h) && !timer_start(h) {
-		fail(h, "cannot start the service timer")
+	if !timer_needed(h) {
+		return
 	}
+	if !timer_start(h) {
+		fail(h, "cannot start the service timer")
+		return
+	}
+	timer_schedule(h) // new work must not wait for a parked poll
 }
 
 timer_invalidate :: proc(h: ^Host) {

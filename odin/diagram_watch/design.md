@@ -236,6 +236,13 @@ Skip backward samples and missed intervals without catch-up. No sleeps,
 new threads, per-frame reads, GPU callback polling or display requests to
 drive polling. Timer setup failure unwinds startup.
 
+While watching is the only reason for the timer, its next fire is moved to the
+next poll deadline (service_delay_ns). The wait is 250 ms after a change or a
+failure and doubles after each unchanged poll up to one second, so an idle
+window compares the whole set at least once per second. Pending frame work
+and a manual reload do not wait for that deadline. The 250 ms admission rule
+is unchanged.
+
 Close admission first, invalidate the timer before draining or freeing any
 reachable state, then release timer and block exactly once. Apply this order
 also to host_destroy after partial initialization. Preserve Gekko's close

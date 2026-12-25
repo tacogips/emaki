@@ -11,7 +11,6 @@ package main
 //
 // Exit status: 0 at EOF, 1 for startup, stream or fatal host failure, 2 for usage.
 
-import "core:bytes"
 import "core:c"
 import "core:fmt"
 import "core:os"
@@ -71,11 +70,14 @@ respond :: proc(h: ^win.Host, raw: []u8) -> bool {
 }
 
 serve :: proc(h: ^win.Host) -> int {
-	buf: [dynamic]u8
-	defer delete(buf)
+	lines: wc.Lines
+	defer wc.lines_destroy(&lines)
 	chunk := make([]u8, 1 << 16)
 	defer delete(chunk)
-	start := 0
+	if chunk == nil {
+		fmt.eprintln("window-commands: out of memory")
+		return 1
+	}
 	for {
 		n := sys_read(STDIN, raw_data(chunk), c.size_t(len(chunk)))
 		if n < 0 && posix.errno() == .EINTR {
@@ -88,39 +90,28 @@ serve :: proc(h: ^win.Host) -> int {
 		if n == 0 {
 			break
 		}
-		if _, err := append(&buf, ..chunk[:int(n)]); err != nil {
+		if !wc.lines_push(&lines, chunk[:int(n)]) {
 			fmt.eprintln("window-commands: out of memory")
 			return 1
 		}
 		for {
-			idx := bytes.index_byte(buf[start:], '\n')
-			if idx < 0 {
-				break
-			}
-			end := start + idx + 1
-			if !respond(h, buf[start:end]) {
+			line := wc.lines_next(&lines) or_break
+			if !respond(h, line) {
 				fmt.eprintln("window-commands: cannot write stdout")
 				return 1
 			}
-			start = end
 			if wc.host_fatal(h) {
 				fmt.eprintln("window-commands: the window host stopped")
 				return 1
 			}
 		}
-		if start > 0 {
-			remaining := len(buf) - start
-			copy(buf[:remaining], buf[start:])
-			resize(&buf, remaining)
-			start = 0
-		}
-		if len(buf) > MAX_LINE_BYTES {
+		if wc.lines_compact(&lines) > MAX_LINE_BYTES {
 			fmt.eprintln("window-commands: input line too long")
 			return 1
 		}
 	}
-	if len(buf) > start { // a final unterminated line
-		if !respond(h, buf[start:]) {
+	if rest := wc.lines_rest(&lines); len(rest) > 0 { // a final unterminated line
+		if !respond(h, rest) {
 			fmt.eprintln("window-commands: cannot write stdout")
 			return 1
 		}

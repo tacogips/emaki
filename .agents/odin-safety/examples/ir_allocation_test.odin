@@ -10,7 +10,6 @@ import "base:runtime"
 import "core:mem"
 import "core:odin/ast"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import ir "../../../ir"
 
@@ -409,12 +408,6 @@ ir_lost_diagnostics_still_reject_the_module :: proc(t: ^testing.T) {
 
 // ---------------------------------------------------------------- SAFE-19
 
-// Vector generation changes package globals (vec_small_bias, vec_small_only) during an Advanced
-// run, and Core generation reads them, so a concurrent run changes the other's bytes for the same
-// seed (SAFE-30, open). Every test that generates vectors holds this for all of its calls.
-@(private = "file")
-vector_generation: sync.Mutex
-
 @(private = "file")
 VECTOR_CORE :: "package t\nf :: proc(a: u32, b: u32) -> u32 {\n\treturn a + b\n}\n"
 
@@ -423,8 +416,6 @@ VECTOR_ADVANCED :: "package t\nf :: proc(xs: [4]u32, i: u32) -> u32 {\n\treturn 
 
 @(test)
 ir_refused_vector_text_is_not_a_success :: proc(t: ^testing.T) {
-	sync.mutex_lock(&vector_generation)
-	defer sync.mutex_unlock(&vector_generation)
 	for src, k in ([2]string{VECTOR_CORE, VECTOR_ADVANCED}) {
 		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
 		defer ir.destroy_module(m)
@@ -713,8 +704,6 @@ ARITY_ADVANCED :: "package t\ng :: proc(xs: [4]u32) -> u32 {\n\treturn xs[1]\n}\
 
 @(test)
 ir_refused_vector_arguments_are_not_a_success :: proc(t: ^testing.T) {
-	sync.mutex_lock(&vector_generation)
-	defer sync.mutex_unlock(&vector_generation)
 	for src, k in ([2]string{ARITY_CORE, ARITY_ADVANCED}) {
 		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
 		defer ir.destroy_module(m)

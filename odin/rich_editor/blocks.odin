@@ -439,36 +439,51 @@ blocks_to_json :: proc(p: ^Panel, dst: ^codec.Encoded, allocator: runtime.Alloca
 	rows, merr := make([dynamic]d.Canvas_Doc, 0, len(pool) + len(b.canvases), allocator)
 	if merr != nil {return oom}
 	defer delete(rows) // borrowed headers only
-	for item in pool {
+	// The first row of each id: the only one a changed drawing replaces.
+	first := make(map[u64]int, allocator)
+	defer delete(first)
+	for item, i in pool {
+		rc.note_save_work()
 		if _, aerr := append(&rows, item); aerr != nil {return oom}
+		rc.note_save_work()
+		_, at, added, err := runtime.map_entry(&first, item.id)
+		if err != nil {return oom}
+		if added {at^ = i}
 	}
-	for order in 1 ..= b.changes {
-		for c in b.canvases {
-			if c.changed != order {continue}
-			replaced := false
-			header := c.doc // borrowed, with the camera of the latest change
-			header.camera = c.saved
-			for &row in rows {
-				if row.id == c.id {
-					row = header
-					replaced = true
-					break
-				}
-			}
-			if !replaced {
-				if _, aerr := append(&rows, header); aerr != nil {return oom}
-			}
+	// Each changed drawing has its own order in 1 ..= changes, so one pass sorts them.
+	ordered, oerr := make([]^Canvas_Block, int(b.changes), allocator)
+	if oerr != nil {return oom}
+	defer delete(ordered, allocator)
+	for c in b.canvases {
+		rc.note_save_work()
+		if c.changed != 0 {ordered[c.changed - 1] = c}
+	}
+	for c in ordered {
+		rc.note_save_work()
+		if c == nil {continue}
+		header := c.doc // borrowed, with the camera of the latest change
+		header.camera = c.saved
+		rc.note_save_work()
+		_, at, added, err := runtime.map_entry(&first, c.id)
+		if err != nil {return oom}
+		if added {
+			at^ = len(rows)
+			if _, aerr := append(&rows, header); aerr != nil {return oom}
+		} else {
+			rows[at^] = header
 		}
 	}
 	elements := rc.elements(&p.cmds)
+	referenced, indexed := rc.referenced_canvases(elements, allocator)
+	if !indexed {return oom}
+	defer delete(referenced)
 	kept := 0
 	for row in rows {
-		for el in elements {
-			if anchor, ok := el.media.(rich.Canvas); ok && anchor.canvas_id == row.id {
-				rows[kept] = row
-				kept += 1
-				break
-			}
+		rc.note_save_work()
+		rc.note_save_work()
+		if row.id in referenced {
+			rows[kept] = row
+			kept += 1
 		}
 	}
 	view := codec.Doc_View {

@@ -18,7 +18,7 @@ def main():
         stage = Path(tmp)
         base = stage / 'odin/drawing_view_base'
         base.mkdir(parents=True)
-        for pkg in ('drawing', 'drawing_input', 'drawing_view'):
+        for pkg in ('drawing', 'drawing_input', 'drawing_view', 'history_cursor'):
             (stage / 'odin' / pkg).symlink_to(ROOT / 'odin' / pkg)
         (stage / 'vendor').symlink_to(ROOT / 'vendor')
         (base / 'lifecycle').symlink_to(VIEW / 'lifecycle')

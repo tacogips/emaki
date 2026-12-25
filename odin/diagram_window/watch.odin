@@ -221,7 +221,9 @@ host_reload_libraries :: proc(h: ^Host) -> Reload_Outcome {
 	w := h.libs
 	if w == nil || h.stopping || h.failed || !lc_live(&h.lc) || .Controller not_in h.up {return .Skipped}
 	if h.busy || h.unwinding_draw || w.stopped {return .Skipped}
-	return host_watch_run(h, host_clock(h), true)
+	out := host_watch_run(h, host_clock(h), true)
+	timer_schedule(h) // the shorter wait after a change applies to the parked timer as well
+	return out
 }
 
 @(private = "file")
@@ -235,6 +237,9 @@ host_watch_run :: proc(h: ^Host, now: u64, force: bool) -> Reload_Outcome {
 		smoke_on_reload(h) // before any display request is issued
 	}
 	watch.note_attempt(w, max(now, host_clock(h)))
+	// Only unchanged polls back off.
+	idle := max(h.watch_idle_ns, watch.POLL_INTERVAL_NS)
+	h.watch_idle_ns = min(idle * 2, WATCH_IDLE_MAX_NS) if out == .Unchanged else watch.POLL_INTERVAL_NS
 	if w.diag.seq != seq && w.diag.len > 0 {
 		// The text reaches the window title as well as stderr. update_title defers while the
 		// host is held, and host_leave repeats it.

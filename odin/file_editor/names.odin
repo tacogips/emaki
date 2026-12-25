@@ -7,11 +7,11 @@ package file_editor
 
 // A name is at most MAX_NAME_BYTES, so its folded and decomposed form fits with room to spare.
 @(private = "file")
-KEY_RUNES :: 4 * MAX_NAME_BYTES
+NAME_KEY_RUNES :: 4 * MAX_NAME_BYTES
 
 @(private = "file")
 Key :: struct {
-	runes:    [KEY_RUNES]rune,
+	runes:    [NAME_KEY_RUNES]rune,
 	count:    int,
 	overflow: bool,
 }

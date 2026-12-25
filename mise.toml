@@ -1460,6 +1460,7 @@ quint run odin/mac/hop_route.qnt --invariant=safe --max-samples=1000 --max-steps
 [tasks."verify:paint-pixels"]
 description = "Compare baseline and instanced Metal rendering with exact BGRA readback"
 run = [
+  "python -B tests/rich_paint/test_stage_paths.py",
   "python bench/rich_paint/prepare.py",
   "python bench/rich_paint/run_ab.py pixels",
 ]

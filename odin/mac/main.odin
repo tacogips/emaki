@@ -144,10 +144,20 @@ run_app :: proc(args: []string) -> int {
 }
 
 run_host :: proc(h: ^Host, cli: Cli) -> int {
+	if !host_load(h, cli) {
+		return 1
+	}
+	return run_window(h, cli)
+}
+
+// Builds the engine and the owned path before the window loop. The load buffer and the smoke
+// fixture are copied by the engine, so both are released here, never kept for the loop.
+host_load :: proc(h: ^Host, cli: Cli) -> bool {
 	cfg := editor.config_default()
 	cfg.vim_enabled = cli.vim // before either file or scratch initialization; default off
+	loaded: []u8 // the file's bytes, owned here
+	fixture := "" // owned here
 	text := ""
-	fixture := ""
 	switch cli.mode {
 	case .Smoke:
 		fixture = hop_smoke_fixture(h.allocator) if cli.smoke_hop else smoke_fixture(h.allocator)
@@ -157,25 +167,21 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 			data, ferr := file_open(&h.fs, cli.path, h.allocator)
 			if ferr != .None {
 				fmt.eprintfln("emaki: %s: %s", cli.path, file_error_text(ferr))
-				return 1
+				return false
 			}
-			// engine_init validates and copies; the load buffer is released right after.
-			text = string(data)
-			defer delete(data, h.allocator)
-			return start_with_text(h, cli, cfg, text)
+			loaded = data
+			text = string(loaded)
 		}
 	}
-	defer if fixture != "" {
+	eerr := editor.engine_init(&h.eng, text, cfg, h.allocator)
+	delete(loaded, h.allocator)
+	if fixture != "" {
 		delete(fixture, h.allocator)
 	}
-	return start_with_text(h, cli, cfg, text)
-}
-
-start_with_text :: proc(h: ^Host, cli: Cli, cfg: editor.Config, text: string) -> int {
-	if eerr := editor.engine_init(&h.eng, text, cfg, h.allocator); eerr != .None {
+	if eerr != .None {
 		fmt.eprintfln("emaki: cannot create the document: %v", eerr)
 		file_state_destroy(&h.fs)
-		return 1
+		return false
 	}
 	if cli.path != "" {
 		cloned, cerr := strings.clone(cli.path, h.allocator)
@@ -183,11 +189,15 @@ start_with_text :: proc(h: ^Host, cli: Cli, cfg: editor.Config, text: string) ->
 			fmt.eprintln("emaki: out of memory")
 			editor.engine_destroy(&h.eng)
 			file_state_destroy(&h.fs)
-			return 1
+			return false
 		}
 		h.path = cloned
 	}
+	return true
+}
 
+// Runs the blocking window loop over a loaded host and releases what host_load built.
+run_window :: proc(h: ^Host, cli: Cli) -> int {
 	config := window.Config {
 		title     = WINDOW_TITLE,
 		width     = WINDOW_WIDTH,

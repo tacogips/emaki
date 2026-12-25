@@ -717,3 +717,109 @@ editable_blocks_refuse_source_panels :: proc(t: ^testing.T) {
 	b: Blocks
 	testing.expect_value(t, attach_blocks(&p, &b, {}), Error.Invalid)
 }
+
+// The encoding as the unindexed save produced it: a search of every row, then of every element.
+@(private = "file")
+reference_save :: proc(t: ^testing.T, p: ^Panel) -> string {
+	b := p.blocks
+	rows := make([dynamic]d.Canvas_Doc, context.temp_allocator)
+	append(&rows, ..rc.canvases(&p.cmds))
+	for order in 1 ..= b.changes {
+		for c in b.canvases {
+			if c.changed != order {continue}
+			header := c.doc
+			header.camera = c.saved
+			replaced := false
+			for &row in rows {
+				if row.id == c.id {
+					row = header
+					replaced = true
+					break
+				}
+			}
+			if !replaced {append(&rows, header)}
+		}
+	}
+	kept := make([dynamic]d.Canvas_Doc, context.temp_allocator)
+	for row in rows {
+		for el in rc.elements(&p.cmds) {
+			if anchor, ok := el.media.(rich.Canvas); ok && anchor.canvas_id == row.id {
+				append(&kept, row)
+				break
+			}
+		}
+	}
+	view := codec.Doc_View {
+		doc_format = "rich",
+		text       = rc.text(&p.cmds),
+		spans      = rc.spans(&p.cmds),
+		blocks     = rc.blocks(&p.cmds),
+		elements   = rc.elements(&p.cmds),
+		canvases   = kept[:],
+	}
+	dst: codec.Encoded
+	testing.expect_value(t, codec.encode(&dst, view, context.allocator).code, codec.Error.None)
+	defer codec.encoded_destroy(&dst)
+	return strings.clone(string(dst.bytes), context.temp_allocator)
+}
+
+// n unreferenced pool rows, n elements without a drawing and `drawings` changed canvases, one of
+// them over a pool id that appears twice and the others missing from the pool.
+@(private = "file")
+measure_save :: proc(t: ^testing.T, n, drawings: int) {
+	f: Fixture
+	b: Blocks
+	media := make([dynamic]rich.Media_Kind, context.temp_allocator)
+	for _ in 0 ..< n {append(&media, rich.Custom{"k", "p"})}
+	for i in 0 ..< drawings {append(&media, rich.Canvas{canvas_id = u64(i + 1), title = "changed"})}
+	if !setup(t, &f, &b, {}, media[:]) {return}
+	defer teardown(t, &f)
+	for i in 0 ..< n + 2 {
+		cv: d.Canvas_Doc
+		id := u64(1000 + i) if i < n else 2
+		testing.expect(t, d.canvas_init(&cv, id, "unused" if i < n else "pooled") == .None)
+		testing.expect(t, rc.append_canvas(&f.p.cmds, &cv) == .None)
+		d.canvas_destroy(&cv)
+	}
+	if !testing.expect_value(t, len(b.canvases), drawings) {return}
+	// First changes in the reverse of the block order.
+	#reverse for c in b.canvases {
+		canvas_publish(&b, c)
+	}
+	expected := reference_save(t, &f.p)
+	total := len(rc.canvases(&f.p.cmds)) + len(rc.elements(&f.p.cmds)) + len(b.canvases)
+
+	rc.save_work = 0
+	got := saved_json(t, &f)
+	work := rc.save_work
+	testing.expectf(t, work <= 4 * total, "n %d, %d drawings: %d visits for %d rows, elements and canvases", n, drawings, work, total)
+	testing.expectf(t, got == expected, "n %d: the encoding changed", n)
+
+	// Every refused allocation leaves the destination and the pool alone.
+	pool := len(rc.canvases(&f.p.cmds))
+	state := Fail_State{backing = context.allocator}
+	refused := 0
+	for k in 1 ..< 2000 {
+		state.count, state.fail_at = 0, k
+		dst: codec.Encoded
+		e := save_document(&f.p, &dst, fail_allocator(&state))
+		state.fail_at = 0
+		if e == .None {
+			testing.expect_value(t, string(dst.bytes), expected)
+			codec.encoded_destroy(&dst)
+			break
+		}
+		refused += 1
+		testing.expect_value(t, len(dst.bytes), 0)
+		if !testing.expect_value(t, e, Error.Allocation) {break}
+	}
+	testing.expect(t, refused > 3)
+	testing.expect_value(t, len(rc.canvases(&f.p.cmds)), pool)
+	testing.expect_value(t, saved_json(t, &f), expected)
+}
+
+@(test)
+editable_save_work_is_linear_in_rows_elements_and_canvases :: proc(t: ^testing.T) {
+	measure_save(t, 24, 6)
+	measure_save(t, 48, 12)
+}

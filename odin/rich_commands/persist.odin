@@ -74,14 +74,32 @@ append_canvas :: proc(c: ^Rich_Commands, canvas: ^drawing.Canvas_Doc) -> Error {
 	return .None
 }
 
-@(private)
-references_canvas :: proc(c: ^Rich_Commands, id: u64) -> bool {
-	for item in rich.elements(&c.store) {
-		if media, ok := item.media.(rich.Canvas); ok && media.canvas_id == id {
-			return true
+// Work of the save paths, in element, pool and canvas visits and index operations. Tests bound it.
+@(thread_local)
+save_work: int
+
+note_save_work :: proc "contextless" () {
+	when ODIN_TEST {save_work += 1}
+}
+
+// The canvas ids that some element references, indexed once for a save. The caller deletes the
+// map, which is empty and unallocated on failure.
+referenced_canvases :: proc(elements: []rich.Rich_Element, allocator: runtime.Allocator) -> (ids: map[u64]bool, ok: bool) {
+	ids.allocator = allocator
+	for item in elements {
+		note_save_work()
+		if media, is_canvas := item.media.(rich.Canvas); is_canvas {
+			note_save_work()
+			// Reserving does not keep a map from growing, so every insertion is checked.
+			if _, value, _, err := runtime.map_entry(&ids, media.canvas_id); err != nil {
+				delete(ids)
+				return {}, false
+			} else {
+				value^ = true
+			}
 		}
 	}
-	return false
+	return ids, true
 }
 
 // load_json decodes into a temporary envelope, restores a fresh store and fresh
@@ -151,9 +169,16 @@ to_json :: proc(c: ^Rich_Commands, dst: ^codec.Encoded, allocator := context.all
 		return persist_error(.Out_Of_Memory)
 	}
 	defer delete(picked) // frees only the borrowed header array
+	referenced, ok := referenced_canvases(rich.elements(&c.store), allocator)
+	if !ok {
+		return persist_error(.Out_Of_Memory)
+	}
+	defer delete(referenced)
 	for &item in c.pool {
-		if references_canvas(c, item.id) {
-			append(&picked, item)
+		note_save_work()
+		note_save_work()
+		if item.id in referenced {
+			append(&picked, item) // within the capacity reserved above
 		}
 	}
 	view := codec.Doc_View {

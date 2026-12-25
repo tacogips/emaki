@@ -27,7 +27,8 @@ directory or git state was modified. Generated output belongs under `.raven`.
   IO.
 * The `Host` is heap allocated once (`new`) and is never copied. For a path, `file_open`
   validates and reads the file through a retained directory descriptor, `engine_init` copies the
-  bytes, and the load buffer is freed right after. Scratch and smoke start from empty bytes and
+  bytes, and `host_load` frees the load buffer and the smoke fixture there, before the window
+  loop. Scratch and smoke start from empty bytes and
   the in-memory fixture. Smoke never opens a file.
 * `window.run` receives `Text_Client` key mode, `install_class` as the installer and the hooks
   `init, resize, pointer, scroll, focus, draw, close`. There is no key hook: Gekko's text-client
@@ -36,7 +37,7 @@ directory or git state was modified. Generated output belongs under `.raven`.
   `smoke_verdict` requires phase `Done`, reason `Requested`, zero IO calls and complete frame
   accounting. If a GPU completion never arrived (`h.leaked`) the host memory is intentionally kept
   and the process exits with failure. Otherwise the engine, path, file state and smoke clone are
-  released in `start_with_text`, then the host.
+  released in `run_window`, then the host.
 * The smoke watchdog is the 10 s monotonic deadline in `smoke_tick`, driven by the service timer
   that `host_init` starts before the first display, so a missing first frame also fails.
 

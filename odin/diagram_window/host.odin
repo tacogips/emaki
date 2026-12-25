@@ -37,6 +37,7 @@ import window "../../vendor/gekko/window"
 WINDOW_WIDTH :: 960.0
 WINDOW_HEIGHT :: 640.0
 TICK_INTERVAL :: 0.02 // seconds, only while work is pending
+WATCH_IDLE_MAX_NS :: u64(1_000_000_000) // an idle watcher still compares the libraries this often
 CLOSE_WAIT_NS :: i64(3_000_000_000)
 BACKGROUND :: [4]f64{0.97, 0.97, 0.98, 1}
 BUILTIN_DEFAULT_SHAPE :: "flowchart/rect"
@@ -176,6 +177,8 @@ Host :: struct {
 	timer:          ^NS.Timer,
 	timer_block:    ^NS.Block,
 	timer_dead:     bool,
+	timer_parked:   bool, // the next fire was moved past the tick cadence
+	watch_idle_ns:  u64, // wait before the next idle library poll
 	timer_fault:    bool, // tests: the headless timer_start reports failure
 	// counters visible to tests
 	display_requests: int,
