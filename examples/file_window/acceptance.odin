@@ -534,6 +534,9 @@ run_acceptance :: proc(track: ^mem.Tracking_Allocator) -> bool {
 		signature_bytes(root)
 	}
 	if harness.failures == 0 {
+		bounded_sync(root)
+	}
+	if harness.failures == 0 {
 		lifetimes(root, track)
 	}
 	close_owned(&harness.window)

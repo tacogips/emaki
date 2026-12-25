@@ -213,6 +213,9 @@ load_files :: proc(inputs: []Source_File, opts: Options, backing: mem.Allocator)
     mem.dynamic_arena_init(&ast_arena, backing, backing)
     defer mem.dynamic_arena_destroy(&ast_arena)
     ast_alloc := mem.dynamic_arena_allocator(&ast_arena)
+    when ODIN_TEST {
+        ast_alloc.procedure = gated_arena_proc
+    }
 
     context.allocator = m.alloc
     c, cerr := new(Ctx)
@@ -312,10 +315,20 @@ parse_one :: proc(c: ^Ctx, in_file: Source_File, ast_alloc: mem.Allocator) -> ^a
     context.allocator = ast_alloc
     context.user_ptr = &sink
 
-    pkg := new(ast.Package)
+    pkg, pkg_err := new(ast.Package)
+    if pkg_err != nil {
+        context = saved
+        c.m.rejected = true
+        return nil
+    }
     pkg.kind = .Normal
     pkg.fullpath = in_file.name
-    f := new(ast.File)
+    f, file_err := new(ast.File)
+    if file_err != nil {
+        context = saved
+        c.m.rejected = true
+        return nil
+    }
     f.pkg = pkg
     f.fullpath = in_file.name
     f.src = in_file.src

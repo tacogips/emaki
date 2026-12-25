@@ -226,7 +226,7 @@ lower_call_stmt :: proc(c: ^Ctx, e: ^ast.Expr, out: ^[dynamic]^Stmt, sp: Source_
     args, ok := lower_args(c, call.args, pd, call)
     if ok {
         record_callee(c, pd.name, sp)
-        push_stmt(out, sp, Call_Stmt{pd.name, args})
+        push_stmt(c, out, sp, Call_Stmt{pd.name, args})
     }
     return true
 }
@@ -410,7 +410,7 @@ lower_for :: proc(c: ^Ctx, n: ^ast.For_Stmt, out: ^[dynamic]^Stmt, sp: Source_Sp
         return
     }
     if !is_invalid(cond) {
-        push_stmt(out, sp, For_Loop_Stmt{cond = cond, body = body[:], invariants = h.invariants[:], decreases = h.decreases, bound = h.bound})
+        push_stmt(c, out, sp, For_Loop_Stmt{cond = cond, body = body[:], invariants = h.invariants[:], decreases = h.decreases, bound = h.bound})
     }
 }
 
@@ -432,13 +432,13 @@ lower_branch :: proc(c: ^Ctx, n: ^ast.Branch_Stmt, out: ^[dynamic]^Stmt, sp: Sou
         } else if !c.fn.breakables[len(c.fn.breakables) - 1] {
             diag(c, .E_BRANCH, sp, "`break` inside a switch case leaves the switch, not the loop; restructure the loop exit")
         } else {
-            push_stmt(out, sp, Break_Stmt{})
+            push_stmt(c, out, sp, Break_Stmt{})
         }
     case "continue":
         if !in_loop {
             diag(c, .E_BRANCH, sp, "`continue` outside a loop")
         } else {
-            push_stmt(out, sp, Continue_Stmt{})
+            push_stmt(c, out, sp, Continue_Stmt{})
         }
     case:
         diag(c, .E_BRANCH, sp, "`%s` is not supported (switch cases do not fall through)", n.tok.text)
@@ -686,11 +686,18 @@ lower_range :: proc(c: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt, sp: Sourc
     push_scope(c)
     defer pop_scope(c)
     iname := intern(c, vid.name)
-    idx := declare_local(c, n.vals[0], iname, kt)
+    idx, declared := declare_local(c, n.vals[0], iname, kt)
+    if !declared {
+        return
+    }
     hi_tmp := len(pd.locals)
-    append(&pd.locals, Local{hi_tmp, "_hi", kt, false, false})
-    push_stmt(out, sp, Local_Decl{idx, lo})
-    push_stmt(out, sp, Local_Decl{hi_tmp, hi})
+    if _, err := append(&pd.locals, Local{hi_tmp, "_hi", kt, false, false}); err != nil {
+        c.m.rejected = true
+        return
+    }
+    if !push_stmt(c, out, sp, Local_Decl{idx, lo}) || !push_stmt(c, out, sp, Local_Decl{hi_tmp, hi}) {
+        return
+    }
     i_ref := new_expr(c, sp, kt, Local_Ref{idx, iname})
     hi_ref := new_expr(c, sp, kt, Local_Ref{hi_tmp, "_hi"})
     cond := new_expr(c, sp, type_bool(), Binary{op = .Lt, left = i_ref, right = hi_ref})
@@ -732,7 +739,9 @@ lower_range :: proc(c: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt, sp: Sourc
     one := new_expr(c, sp, kt, Int_Lit{1})
     step := new_expr(c, sp, kt, Binary{op = .Add, left = i_ref, right = one, mode = .Wrap})
     post: [dynamic]^Stmt
-    push_stmt(&post, sp, Assign{Place{root = .Local, local = idx, type = kt}, step})
+    if !push_stmt(c, &post, sp, Assign{Place{root = .Local, local = idx, type = kt}, step}) {
+        return
+    }
 
     // constant bounds: the trip count is exact and needs no spec.bound
     bound := h.bound
@@ -744,7 +753,7 @@ lower_range :: proc(c: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt, sp: Sourc
             bound = Loop_Bound{.Static_Range, u64(max(trips, 0))}
         }
     }
-    push_stmt(out, sp, For_Loop_Stmt{cond = cond, body = body[:], invariants = h.invariants[:], decreases = measure, bound = bound, post = post[:]})
+    push_stmt(c, out, sp, For_Loop_Stmt{cond = cond, body = body[:], invariants = h.invariants[:], decreases = measure, bound = bound, post = post[:]})
 }
 
 // ---------------------------------------------------------------- slice analysis

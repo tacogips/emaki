@@ -8,7 +8,9 @@ package odin_safety_examples
 
 import "base:runtime"
 import "core:mem"
+import "core:odin/ast"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import ir "../../../ir"
 
@@ -407,6 +409,12 @@ ir_lost_diagnostics_still_reject_the_module :: proc(t: ^testing.T) {
 
 // ---------------------------------------------------------------- SAFE-19
 
+// Vector generation changes package globals (vec_small_bias, vec_small_only) during an Advanced
+// run, and Core generation reads them, so a concurrent run changes the other's bytes for the same
+// seed (SAFE-30, open). Every test that generates vectors holds this for all of its calls.
+@(private = "file")
+vector_generation: sync.Mutex
+
 @(private = "file")
 VECTOR_CORE :: "package t\nf :: proc(a: u32, b: u32) -> u32 {\n\treturn a + b\n}\n"
 
@@ -415,6 +423,8 @@ VECTOR_ADVANCED :: "package t\nf :: proc(xs: [4]u32, i: u32) -> u32 {\n\treturn 
 
 @(test)
 ir_refused_vector_text_is_not_a_success :: proc(t: ^testing.T) {
+	sync.mutex_lock(&vector_generation)
+	defer sync.mutex_unlock(&vector_generation)
 	for src, k in ([2]string{VECTOR_CORE, VECTOR_ADVANCED}) {
 		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
 		defer ir.destroy_module(m)
@@ -446,6 +456,286 @@ ir_refused_vector_text_is_not_a_success :: proc(t: ^testing.T) {
 			testing.expectf(t, again == full, "case %d over %d: %d bytes, want %d", k, d.over, len(again), len(full))
 			testing.expect_value(t, strings.count(again, "#guard "), vectors)
 			testing.expect(t, strings.has_suffix(again, footer))
+			delete(again, backing)
+			guard_done(t, &g)
+		}
+		delete(full, control_backing)
+		guard_done(t, &control)
+	}
+}
+
+// ---------------------------------------------------------------- shared by SAFE-24..27
+
+@(private = "file")
+Index_Check :: struct {
+	locals: int,
+	bad:    bool,
+}
+
+// Every statement and expression of every procedure names a local that exists.
+@(private = "file")
+indices_exist :: proc(m: ^ir.Module) -> bool {
+	for &p in m.procs {
+		check := Index_Check{locals = len(p.locals)}
+		for b in p.borrows {
+			check.bad |= b.local >= check.locals
+		}
+		ir.visit_stmts(p.body, &check, proc(s: ^ir.Stmt, data: rawptr) {
+			check := (^Index_Check)(data)
+			#partial switch n in s.node {
+			case ir.Local_Decl:
+				check.bad |= n.local >= check.locals
+			case ir.Assign:
+				check.bad |= n.target.root == .Local && n.target.local >= check.locals
+			case ir.Update_Call:
+				check.bad |= n.dest >= check.locals
+			case ir.Borrow_Call:
+				check.bad |= n.dest >= check.locals
+			case ir.Borrow_Writeback:
+				check.bad |= n.local >= check.locals
+			}
+		})
+		ir.walk_stmts(p.body, &check, proc(e: ^ir.Expr, data: rawptr) {
+			check := (^Index_Check)(data)
+			if ref, is_local := e.node.(ir.Local_Ref); is_local {
+				check.bad |= ref.id < 0 || ref.id >= check.locals
+			}
+		})
+		if check.bad {
+			return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- SAFE-24
+
+@(private = "file")
+Local_Case :: struct {
+	name:    string,
+	grower:  string, // the procedure that grows the list of locals
+	head:    string, // declarations up to the body of f
+	body:    string,
+	state:   [2]u32, // the state after the call: xs[2] (or a[0]) and n
+	result:  i128,
+	arg:     i128, // the value of `i`, when f takes one
+}
+
+@(private = "file")
+LOCAL_CASES := [?]Local_Case {
+	{"read", "declare_local", "f :: proc() -> u32 {", "x: u32 = 7\n\ty: u32 = x + 1\n\treturn y", {}, 8, -1},
+	{"_call", "lower_if_stateful_cond", "bump :: proc(v: ^u32) -> bool {\n\tv^ += 1\n\treturn true\n}\nf :: proc(s: ^S) {",
+		"if bump(&s.n) {\n\t\ts.n += 10\n\t}", {0, 11}, 0, -1},
+	{"_rhs", "lower_assign", "g :: proc(v: u32) -> u32 {\n\treturn v + 1\n}\nf :: proc(s: ^S, i: u32) {",
+		"s.a[i % 4] += g(i)", {7, 0}, 0, 6},
+	{"_ret", "lower_return", "bump :: proc(v: ^u32) -> u32 {\n\tv^ += 1\n\treturn v^\n}\nf :: proc(s: ^S) -> u32 {",
+		"return bump(&s.n)", {0, 1}, 1, -1},
+	{"borrow _ret", "process_stmt", "w :: proc(xs: []u32) -> u32 {\n\txs[0] = 5\n\treturn xs[0]\n}\nf :: proc(s: ^S) -> u32 {",
+		"p := &s.n\n\tp^ = 3\n\tq := &s^\n\treturn w(q.a[:])", {5, 3}, 5, -1},
+	{"_hi", "lower_range", "f :: proc() -> u32 {", "n: u32 = 4\n\tt: u32 = 0\n\tfor i in 0 ..< n {\n\t\tt += i\n\t}\n\treturn t", {}, 6, -1},
+}
+
+@(private = "file")
+local_source :: proc(c: Local_Case, padding: int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package t\nS :: struct { a: [4]u32, n: u32 }\n")
+	strings.write_string(&b, c.head)
+	strings.write_string(&b, "\n")
+	for k in 0 ..< padding {
+		strings.write_string(&b, "\tv")
+		strings.write_int(&b, k)
+		strings.write_string(&b, ": u32 = 0\n")
+	}
+	strings.write_string(&b, "\t")
+	strings.write_string(&b, c.body)
+	strings.write_string(&b, "\n}\n")
+	return strings.to_string(b)
+}
+
+@(test)
+ir_refused_local_growth_rejects_the_module :: proc(t: ^testing.T) {
+	for c in LOCAL_CASES {
+		refusals := 0
+		for padding in 0 ..< 28 {
+			for nth in 1 ..= 3 {
+				m, fired := load_denied(local_source(c, padding), {procs = {c.grower}, multiple = size_of(ir.Local), nth = nth})
+				ok := fired == 0 ? ir.module_ok(m) : fired == 1 && !ir.module_ok(m) && indices_exist(m)
+				ir.destroy_module(m)
+				if !testing.expectf(t, ok, "%s padding %d growth %d was accepted or left a dangling local", c.name, padding, nth) {
+					return
+				}
+				refusals += fired
+				if fired == 0 {
+					break
+				}
+			}
+		}
+		testing.expectf(t, refusals > 0, "%s never grew the list", c.name)
+
+		m := ir.load_source("t.odin", local_source(c, 0), ir.Options{fragment = .Advanced})
+		defer ir.destroy_module(m)
+		if !testing.expectf(t, ir.module_ok(m), "%s: %v", c.name, m.diags[:]) {return}
+		testing.expect(t, indices_exist(m))
+		xs := [4]ir.Value{{kind = .Int}, {kind = .Int}, {kind = .Int}, {kind = .Int}}
+		fields := [2]ir.Value{{kind = .Array, elems = xs[:]}, {kind = .Int}}
+		state := ir.Value{kind = .Struct, fields = fields[:]}
+		args: [1]ir.Value
+		args[0] = {kind = .Int, i = c.arg}
+		pd := m.procs[len(m.procs) - 1]
+		sp := &state if pd.kind == .State_Update else nil
+		ret, _, fault, ok := ir.call_proc_borrows(m, "f", sp, args[:pd.param_count], {}, context.temp_allocator)
+		if !testing.expectf(t, ok && fault.kind == .None, "%s: %v", c.name, fault.kind) {return}
+		testing.expectf(t, ret.i == c.result, "%s returned %d, want %d", c.name, ret.i, c.result)
+		at := 2 if c.arg >= 0 else 0
+		testing.expectf(t, state.fields[0].elems[at].i == i128(c.state[0]) && state.fields[1].i == i128(c.state[1]),
+			"%s: state %d %d", c.name, state.fields[0].elems[at].i, state.fields[1].i)
+	}
+}
+
+// ---------------------------------------------------------------- SAFE-25
+
+@(test)
+ir_refused_parser_storage_rejects_the_module :: proc(t: ^testing.T) {
+	for size in ([2]int{size_of(ast.Package), size_of(ast.File)}) {
+		m, fired := load_denied(TRIVIAL, {procs = {"parse_one"}, size = size, nth = 1})
+		testing.expect_value(t, fired, 1)
+		testing.expect(t, !ir.module_ok(m))
+		testing.expect_value(t, len(m.diags), 0) // readable after the refusal
+		testing.expect_value(t, len(m.procs), 0) // nothing was parsed
+		_, _, ok := ir.call_proc(m, "f", nil, {}, context.temp_allocator)
+		testing.expect(t, !ok)
+		ir.destroy_module(m)
+
+		retry := ir.load_source("t.odin", TRIVIAL)
+		defer ir.destroy_module(retry)
+		if !testing.expect(t, ir.module_ok(retry)) {return}
+		ret, _, called := ir.call_proc(retry, "f", nil, {}, context.temp_allocator)
+		testing.expect(t, called && ret.i == 1)
+	}
+}
+
+// ---------------------------------------------------------------- SAFE-26
+
+@(private = "file")
+STATE_ASSIGN :: "package t\nS :: struct { n: u32 }\nf :: proc(s: ^S) {\n\ts.n = s.n + 1\n}\n"
+
+@(test)
+ir_refused_statements_reject_the_module :: proc(t: ^testing.T) {
+	// The statement itself, then the list that holds it.
+	for d in ([2]Deny{{procs = {"push_stmt"}, size = size_of(ir.Stmt), nth = 1}, {procs = {"push_stmt"}, size = 8 * size_of(rawptr), nth = 1}}) {
+		m, fired := load_denied(STATE_ASSIGN, d, .Core)
+		testing.expectf(t, fired == 1, "size %d fired %d times", d.size, fired)
+		testing.expectf(t, !ir.module_ok(m), "size %d was accepted", d.size)
+		testing.expect_value(t, len(m.diags), 0)
+		fields := [1]ir.Value{{kind = .Int}}
+		state := ir.Value{kind = .Struct, fields = fields[:]}
+		_, _, ok := ir.call_proc(m, "f", &state, {}, context.temp_allocator)
+		testing.expect(t, !ok)
+		testing.expect_value(t, state.fields[0].i, 0)
+		ir.destroy_module(m)
+
+		retry := ir.load_source("t.odin", STATE_ASSIGN)
+		defer ir.destroy_module(retry)
+		if !testing.expect(t, ir.module_ok(retry)) {return}
+		_, fault, called := ir.call_proc(retry, "f", &state, {}, context.temp_allocator)
+		testing.expect(t, called && fault.kind == .None)
+		testing.expect_value(t, state.fields[0].i, 1)
+	}
+	// Every statement of every shape that the lowering emits.
+	for c in LOCAL_CASES {
+		refusals := 0
+		for nth in 1 ..= 60 {
+			m, fired := load_denied(local_source(c, 0), {procs = {"push_stmt"}, nth = nth})
+			ok := fired == 0 ? ir.module_ok(m) : !ir.module_ok(m) && indices_exist(m)
+			ir.destroy_module(m)
+			if !testing.expectf(t, ok, "%s: push_stmt request %d was accepted", c.name, nth) {return}
+			if fired == 0 {break}
+			refusals += 1
+		}
+		testing.expectf(t, refusals > 1, "%s: %d refusals", c.name, refusals)
+	}
+}
+
+// ---------------------------------------------------------------- SAFE-27
+
+@(private = "file")
+NESTED :: `package t
+V :: struct { v: u32, w: u32 }
+A :: struct { xs: [4]V }
+S :: struct { a: A }
+f :: proc(s: ^S, i: u32) {
+	s.a.xs[i % 4].v = 5
+}
+`
+
+@(test)
+ir_refused_place_paths_reject_the_module :: proc(t: ^testing.T) {
+	for steps in 1 ..= 4 {
+		m, fired := load_denied(NESTED, {procs = {"lower_place"}, size = steps * size_of(ir.Place_Step), nth = 1})
+		testing.expectf(t, fired == 1, "step %d fired %d times", steps, fired)
+		testing.expectf(t, !ir.module_ok(m), "step %d was accepted", steps)
+		testing.expect_value(t, len(m.diags), 0)
+		_, _, ok := ir.call_proc(m, "f", nil, {}, context.temp_allocator)
+		testing.expect(t, !ok)
+		ir.destroy_module(m)
+	}
+	m := ir.load_source("t.odin", NESTED, ir.Options{fragment = .Advanced})
+	defer ir.destroy_module(m)
+	if !testing.expectf(t, ir.module_ok(m), "%v", m.diags[:]) {return}
+	if !testing.expect_value(t, len(m.procs[0].body), 1) {return}
+	assign, is_assign := m.procs[0].body[0].node.(ir.Assign)
+	if !testing.expect(t, is_assign && len(assign.target.path) == 4) {return}
+	testing.expect(t, assign.target.path[2].kind == .Index && .Index_Bounds in assign.target.path[2].guards)
+	vs: [4]ir.Value
+	pairs: [4][2]ir.Value
+	for &p, k in pairs {
+		p = {{kind = .Int, i = i128(10 + k)}, {kind = .Int, i = i128(20 + k)}}
+		vs[k] = {kind = .Struct, fields = p[:]}
+	}
+	xs := [1]ir.Value{{kind = .Array, elems = vs[:]}}
+	a := [1]ir.Value{{kind = .Struct, fields = xs[:]}}
+	state := ir.Value{kind = .Struct, fields = a[:]}
+	_, fault, called := ir.call_proc(m, "f", &state, {{kind = .Int, i = 6}}, context.temp_allocator)
+	if !testing.expect(t, called && fault.kind == .None) {return}
+	for v, k in state.fields[0].fields[0].elems {
+		testing.expect_value(t, v.fields[0].i, i128(5) if k == 2 else i128(10 + k))
+		testing.expect_value(t, v.fields[1].i, i128(20 + k))
+	}
+}
+
+// ---------------------------------------------------------------- SAFE-28
+
+@(private = "file")
+ARITY_CORE :: "package t\ng :: proc(a: u32) -> u32 {\n\treturn a\n}\nf :: proc(a: u32, b: u32) -> u32 {\n\treturn a + b\n}\n"
+
+@(private = "file")
+ARITY_ADVANCED :: "package t\ng :: proc(xs: [4]u32) -> u32 {\n\treturn xs[1]\n}\nf :: proc(xs: [4]u32, i: u32) -> u32 {\n\treturn xs[i % 4]\n}\n"
+
+@(test)
+ir_refused_vector_arguments_are_not_a_success :: proc(t: ^testing.T) {
+	sync.mutex_lock(&vector_generation)
+	defer sync.mutex_unlock(&vector_generation)
+	for src, k in ([2]string{ARITY_CORE, ARITY_ADVANCED}) {
+		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
+		defer ir.destroy_module(m)
+		if !testing.expectf(t, ir.module_ok(m), "%v", m.diags[:]) {return}
+		control: Guard
+		control_backing := guard_init(&control)
+		full, ok := ir.lean_vectors(m, "T", "T.Extract", 7, 20, control_backing)
+		testing.expect(t, ok && len(full) > 0)
+		for arity in 1 ..= 2 {
+			g: Guard
+			backing := guard_init(&g)
+			deny = {procs = {"lean_vectors_adv" if k == 1 else "lean_vectors"}, size = arity * size_of(ir.Value), nth = 1}
+			ir.test_deny_alloc = arena_deny
+			text, got := ir.lean_vectors(m, "T", "T.Extract", 7, 20, backing)
+			ir.test_deny_alloc = nil
+			testing.expectf(t, deny.fired == 1, "case %d arity %d fired %d times", k, arity, deny.fired)
+			deny = {}
+			testing.expectf(t, !got && text == "", "case %d arity %d: ok %v, %d bytes", k, arity, got, len(text))
+			delete(text, backing)
+			again, retried := ir.lean_vectors(m, "T", "T.Extract", 7, 20, backing)
+			testing.expect(t, retried && again == full)
 			delete(again, backing)
 			guard_done(t, &g)
 		}

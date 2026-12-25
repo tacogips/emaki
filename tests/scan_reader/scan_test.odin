@@ -854,6 +854,60 @@ test_sidecar_growth_refusal_unwinds :: proc(t: ^testing.T) {
 	balanced(t, counters)
 }
 
+// The allocator of the sidecar paths: it refuses every request while refuse is set.
+Path_Guard :: struct {
+	backing: runtime.Allocator,
+	refuse:  bool,
+	requests: int,
+}
+
+path_guard_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	g := (^Path_Guard)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed {
+		g.requests += 1
+		if g.refuse {
+			return nil, .Out_Of_Memory
+		}
+	}
+	return g.backing.procedure(g.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+test_sidecar_path_refusal_is_out_of_memory :: proc(t: ^testing.T) {
+	e := env_make("nopath")
+	defer env_free(e)
+	testing.expect(t, add_image(e, {"page.png", 12, 16, {7, 7, 7}, .PNG}))
+	testing.expect(t, add_text(e, "page.ocr.json", sidecar_json(12, 16, "alpha")))
+	for refuse in ([?]bool{true, false}) {
+		paths, track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&paths, runtime.heap_allocator())
+		defer mem.tracking_allocator_destroy(&paths)
+		mem.tracking_allocator_init(&track, runtime.heap_allocator())
+		defer mem.tracking_allocator_destroy(&track)
+		// lifetime: the guard outlives the override, which is cleared below.
+		g := Path_Guard{backing = mem.tracking_allocator(&paths), refuse = refuse}
+		scans.test_path_allocator({procedure = path_guard_proc, data = &g})
+		counters := scans.test_counters()
+		src, err := scans.open(e.dir, {}, mem.tracking_allocator(&track))
+		scans.test_path_allocator({})
+		testing.expect_value(t, g.requests, 1)
+		if refuse {
+			testing.expect_value(t, err.status, scans.Status.Out_Of_Memory)
+			testing.expect(t, scans.source(src).table == nil)
+		} else if testing.expect_value(t, err.status, scans.Status.None) {
+			text, present, _ := layer_text(scans.source(src), 0)
+			testing.expect(t, present && text == "alpha", "the sidecar is attached on retry")
+		}
+		scans.close(&src)
+		scans.error_destroy(&err)
+		balanced(t, counters)
+		testing.expect_value(t, len(paths.allocation_map), 0)
+		testing.expect_value(t, len(paths.bad_free_array), 0)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+	}
+}
+
 @(test)
 test_allocation_failure_sweep :: proc(t: ^testing.T) {
 	e := env_make("alloc")

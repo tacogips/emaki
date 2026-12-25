@@ -416,7 +416,7 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> S_V {
 	o.m = s.m
 	o.sel = int(editor.engine_selection(&s.eng).head)
 	o.rev = int(editor.engine_revision(&s.eng) - s.rev0)
-	o.hist = len(editor.engine_history(&s.eng).done)
+	o.hist = int(document.history_undo_depth(editor.engine_history(&s.eng)))
 	fr := make([dynamic]int, 0, MAX_FR, allocator)
 	for i in 0 ..< s.nfr {
 		append(&fr, s.ledger[i].gen)

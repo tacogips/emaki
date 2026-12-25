@@ -25,6 +25,7 @@ package main
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "../../document"
 import "../../editor"
 import "../../vim"
 import ime "../../../vendor/gekko/ime"
@@ -278,12 +279,17 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> S_V {
 	o.n = len(text)
 	o.cur = int(editor.engine_selection(&s.eng).head)
 	h := editor.engine_history(&s.eng)
-	us := make([dynamic]int, 0, len(h.done), allocator)
-	#reverse for e in h.done { // oldest first, back = next undo
+	// Only the live entries: eviction leaves dead slots in the raw arrays. Index 0 is the oldest.
+	undo_depth := int(document.history_undo_depth(h))
+	us := make([dynamic]int, 0, undo_depth, allocator)
+	for i := undo_depth - 1; i >= 0; i -= 1 { // newest first = next undo
+		e, _ := document.history_undo_at(h, uint(i))
 		append(&us, len(e.before_doc))
 	}
-	rs := make([dynamic]int, 0, len(h.undone), allocator)
-	#reverse for e in h.undone { // back = next redo
+	redo_depth := int(document.history_redo_depth(h))
+	rs := make([dynamic]int, 0, redo_depth, allocator)
+	for i := redo_depth - 1; i >= 0; i -= 1 { // newest first = next redo
+		e, _ := document.history_redo_at(h, uint(i))
 		append(&rs, len(e.after_doc))
 	}
 	o.us = us[:]

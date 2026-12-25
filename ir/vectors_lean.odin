@@ -82,7 +82,10 @@ lean_vectors_adv :: proc(m: ^Module, namespace, import_name: string, seed: u64, 
         for i := 0; i < count + count / 2; {
             vec_small_only = retry_small || i >= count
             budget := Vector_Budget{steps = 2048}
-            args := make([]Value, p.param_count, context.allocator)
+            args, aerr := make([]Value, p.param_count, context.allocator)
+            if aerr != nil {
+                return "", false
+            }
             for j in 0 ..< p.param_count {
                 args[j] = gen_value(m, p.locals[j].type, &r, i, j)
             }
@@ -162,6 +165,15 @@ Watched_Arena :: struct {
 watched_arena_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int,
     loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
     w := (^Watched_Arena)(data)
+    when ODIN_TEST {
+        #partial switch mode {
+        case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+            if test_deny_alloc != nil && test_deny_alloc(size, loc) {
+                w.refused = true
+                return nil, .Out_Of_Memory
+            }
+        }
+    }
     out, err := mem.dynamic_arena_allocator_proc(w.arena, mode, size, alignment, old_memory, old_size, loc)
     if err == .Out_Of_Memory {
         w.refused = true
@@ -210,7 +222,10 @@ lean_vectors :: proc(m: ^Module, namespace, import_name: string, seed: u64, coun
         }
         fmt.sbprintf(&sb, "-- %s\n", p.name)
         for i in 0 ..< count {
-            args := make([]Value, p.param_count, context.allocator)
+            args, aerr := make([]Value, p.param_count, context.allocator)
+            if aerr != nil {
+                return "", false
+            }
             for j in 0 ..< p.param_count {
                 args[j] = gen_value(m, p.locals[j].type, &r, i, j)
             }

@@ -111,16 +111,21 @@ history_same :: proc(x, y: ^History) -> bool {
 	if x.budget != y.budget || x.total != y.total || x.reduced != y.reduced {
 		return false
 	}
-	if len(x.done) != len(y.done) || len(x.undone) != len(y.undone) {
+	// Only the live entries: eviction leaves dead slots in front of them, a clone has none.
+	if history_undo_depth(x) != history_undo_depth(y) || history_redo_depth(x) != history_redo_depth(y) {
 		return false
 	}
-	for i in 0 ..< len(x.done) {
-		if !entry_equal(&x.done[i], &y.done[i]) {
+	for i in 0 ..< history_undo_depth(x) {
+		a, _ := history_undo_at(x, i)
+		b, _ := history_undo_at(y, i)
+		if a != b {
 			return false
 		}
 	}
-	for i in 0 ..< len(x.undone) {
-		if !entry_equal(&x.undone[i], &y.undone[i]) {
+	for i in 0 ..< history_redo_depth(x) {
+		a, _ := history_redo_at(x, i)
+		b, _ := history_redo_at(y, i)
+		if a != b {
 			return false
 		}
 	}

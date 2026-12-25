@@ -96,6 +96,18 @@ window_insert :: proc(w: ^File_Window, text: string) {
 	intrinsics.objc_send(nil, Id(w.view), "insertText:replacementRange:", str, NS._NSRange{NS.UInteger(NOT_FOUND), 0})
 }
 
+// window_insert_unpaired is committed input of one half of a surrogate pair, which has no
+// UTF-8 form.
+window_insert_unpaired :: proc(w: ^File_Window) {
+	if w.view == nil {
+		return
+	}
+	NS.scoped_autoreleasepool()
+	unit := u16(0xD800)
+	str := intrinsics.objc_send(Id, class_id("NSString"), "stringWithCharacters:length:", &unit, NS.UInteger(1))
+	intrinsics.objc_send(nil, Id(w.view), "insertText:replacementRange:", str, NS._NSRange{NS.UInteger(NOT_FOUND), 0})
+}
+
 // window_mark is provisional input method text.
 window_mark :: proc(w: ^File_Window, text: string) {
 	if w.view == nil {
@@ -120,6 +132,29 @@ window_select_all :: proc(w: ^File_Window) {
 		NS.scoped_autoreleasepool()
 		intrinsics.objc_send(nil, Id(w.view), "selectAll:", Id(nil))
 	}
+}
+
+// window_select puts the control's selection at UTF-16 positions.
+window_select :: proc(w: ^File_Window, location, length: int) {
+	if w.view != nil {
+		NS.scoped_autoreleasepool()
+		intrinsics.objc_send(nil, Id(w.view), "setSelectedRange:", NS._NSRange{NS.UInteger(location), NS.UInteger(length)})
+	}
+}
+
+// The control's selection in UTF-16 positions.
+window_selection :: proc(w: ^File_Window) -> (location, length: int) {
+	if w.view == nil {
+		return 0, 0
+	}
+	NS.scoped_autoreleasepool()
+	selected := intrinsics.objc_send(NS._NSRange, Id(w.view), "selectedRange")
+	return int(selected.location), int(selected.length)
+}
+
+// Make the next sync treat the edited range as unknown, so that it converts the whole control.
+window_forget_edit_range :: proc(w: ^File_Window) {
+	w.edit = {}
 }
 
 // window_open_dropped sends the application delegate the message for a dropped file.

@@ -287,7 +287,10 @@ lower_borrow_decl :: proc(c: ^Ctx, n: ^ast.Value_Decl, out: ^[dynamic]^Stmt, sp:
         c.m.rejected = true
         return true
     }
-    local := declare_local(c, n.names[0], name, place.type)
+    local, declared_local := declare_local(c, n.names[0], name, place.type)
+    if !declared_local {
+        return true
+    }
     c.fn.ptrs[local] = true
     if local not_in c.fn.ptrs {
         c.m.rejected = true
@@ -435,15 +438,14 @@ lower_update_args :: proc(c: ^Ctx, ce: ^ast.Call_Expr, entry: ^Entry) -> (prep: 
     return prep, true
 }
 
-emit_update_call :: proc(c: ^Ctx, ce: ^ast.Call_Expr, entry: ^Entry, prep: Call_Prep, dest: int, out: ^[dynamic]^Stmt) {
+emit_update_call :: proc(c: ^Ctx, ce: ^ast.Call_Expr, entry: ^Entry, prep: Call_Prep, dest: int, out: ^[dynamic]^Stmt) -> bool {
     sp := node_span(c, ce)
     pd := &c.m.procs[entry.proc_index]
     record_callee(c, pd.name, sp)
     if prep.use_borrow {
-        push_stmt(out, sp, Borrow_Call{pd.name, prep.bargs, prep.has_state, prep.state, prep.state_span, dest})
-        return
+        return push_stmt(c, out, sp, Borrow_Call{pd.name, prep.bargs, prep.has_state, prep.state, prep.state_span, dest})
     }
-    push_stmt(out, sp, Update_Call{pd.name, prep.args, dest})
+    return push_stmt(c, out, sp, Update_Call{pd.name, prep.args, dest})
 }
 
 // ---------------------------------------------------------------- parallel assignment
@@ -518,7 +520,9 @@ lower_tuple_assign :: proc(c: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt, s
     }
     for p, i in places {
         ref := new_expr(c, sp, p.type, Local_Ref{tmps[i], "_par"})
-        push_stmt(out, sp, Assign{p, ref})
+        if !push_stmt(c, out, sp, Assign{p, ref}) {
+            break
+        }
     }
 }
 
@@ -548,9 +552,12 @@ lower_if_stateful_cond :: proc(c: ^Ctx, n: ^ast.If_Stmt, out: ^[dynamic]^Stmt, s
     prep, ok := lower_update_args(c, ce, entry)
     pd := &c.m.procs[c.fn.pi]
     tmp := len(pd.locals)
-    append(&pd.locals, Local{tmp, "_call", type_bool(), false, false})
-    if ok {
-        emit_update_call(c, ce, entry, prep, tmp, out)
+    if _, err := append(&pd.locals, Local{tmp, "_call", type_bool(), false, false}); err != nil {
+        c.m.rejected = true
+        return true
+    }
+    if ok && !emit_update_call(c, ce, entry, prep, tmp, out) {
+        return true
     }
     cond := new_expr(c, node_span(c, n.cond), type_bool(), Local_Ref{tmp, "_call"})
     for _ in 0 ..< nots {
@@ -562,7 +569,7 @@ lower_if_stateful_cond :: proc(c: ^Ctx, n: ^ast.If_Stmt, out: ^[dynamic]^Stmt, s
         else_body = lower_scoped(c, n.else_stmt)
     }
     if ok {
-        push_stmt(out, sp, If_Stmt{cond, then_body, else_body})
+        push_stmt(c, out, sp, If_Stmt{cond, then_body, else_body})
     }
     return true
 }

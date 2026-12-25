@@ -428,8 +428,12 @@ attach_layers :: proc(deck: pi.Deck, paths: []string, sink: Sink, allocator: run
 			// Too long to name a sidecar: the page simply has none.
 			continue
 		}
-		side_buf := make([]u8, side_len, runtime.heap_allocator())
-		defer delete(side_buf, runtime.heap_allocator())
+		scratch := path_allocator()
+		side_buf, side_err := make([]u8, side_len, scratch)
+		if side_err != .None {
+			return fail(allocator, .Out_Of_Memory, p, i)
+		}
+		defer delete(side_buf, scratch)
 		copy(side_buf, p[:slash + 1 + stem])
 		copy(side_buf[slash + 1 + stem:], SIDECAR_SUFFIX)
 		side := string(side_buf)
@@ -487,6 +491,17 @@ attach_layers :: proc(deck: pi.Deck, paths: []string, sink: Sink, allocator: run
 	return error_ok()
 }
 
+// The allocator of the sidecar path that attach_layers builds for one page.
+@(private)
+path_allocator :: proc() -> runtime.Allocator {
+	when ODIN_TEST {
+		if path_allocator_override.procedure != nil {
+			return path_allocator_override
+		}
+	}
+	return runtime.heap_allocator()
+}
+
 @(private)
 remember :: proc(seen: ^map[string]Sidecar_State, side: string, state: Sidecar_State, allocator: runtime.Allocator) -> bool {
 	key, err := make([]u8, len(side), allocator)
@@ -499,12 +514,22 @@ remember :: proc(seen: ^map[string]Sidecar_State, side: string, state: Sidecar_S
 }
 
 when ODIN_TEST {
+	@(private)
+	path_allocator_override: runtime.Allocator
+}
+
+when ODIN_TEST {
 	Counters :: struct {
 		fd_opened, fd_closed, dir_opened, dir_closed: int,
 	}
 
 	test_counters :: proc() -> Counters {
 		return Counters{fd_opened, fd_closed, dir_opened, dir_closed}
+	}
+
+	// Allocate the sidecar paths with this allocator. The zero value restores the heap.
+	test_path_allocator :: proc(allocator: runtime.Allocator) {
+		path_allocator_override = allocator
 	}
 
 	// Run hook after each sidecar's size was taken and before it is read. Nil disables it.

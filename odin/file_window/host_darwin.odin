@@ -68,6 +68,14 @@ File_Window :: struct {
 	answer:              fe.Choice, // last discard answer
 	last:                fe.Outcome,
 	// Counters for observation.
+	work:                Sync_Work,
+	// The committed text path. The index covers the shown text of the engine revision it
+	// records and lives in allocator until teardown.
+	edit:                Pending_Edit,
+	index:               Utf16_Index,
+	index_generation:    u64,
+	index_revision:      u64,
+	allocator:           runtime.Allocator,
 	text_notifications:  int,
 	close_notifications: int,
 	vetoes:              int,
@@ -119,6 +127,7 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 		return .Native
 	}
 	w.ctx = context
+	w.allocator = allocator
 	w.hidden = opts.hidden
 	w.choices = opts.choices if opts.hidden else native_choices(w)
 	w.root_len = copy(w.root_buf[:], opts.root)
@@ -225,8 +234,12 @@ teardown :: proc(w: ^File_Window) {
 		intrinsics.objc_send(nil, Id(w.window), "setDelegate:", Id(nil))
 	}
 	if w.view != nil {
+		if storage := intrinsics.objc_send(Id, Id(w.view), "textStorage"); storage != nil {
+			intrinsics.objc_send(nil, storage, "setDelegate:", Id(nil))
+		}
 		intrinsics.objc_send(nil, Id(w.view), "setDelegate:", Id(nil))
 	}
+	index_destroy(&w.index)
 	if w.app != nil && w.delegate != nil {
 		app := Id(w.app)
 		if intrinsics.objc_send(rawptr, app, "delegate") == w.delegate {
@@ -321,6 +334,12 @@ build_native :: proc(w: ^File_Window) -> bool {
 	}
 	intrinsics.objc_send(nil, window, "setDelegate:", delegate)
 	intrinsics.objc_send(nil, view, "setDelegate:", delegate)
+	// The storage reports the range of every edit. It is borrowed from the view.
+	storage := intrinsics.objc_send(Id, view, "textStorage")
+	if storage == nil {
+		return false
+	}
+	intrinsics.objc_send(nil, storage, "setDelegate:", delegate)
 	intrinsics.objc_send(nil, Id(w.app), "setDelegate:", delegate)
 	intrinsics.objc_send(nil, Id(w.app), "setMainMenu:", Id(w.menu))
 	objc_destroyWeak(&g_weak_delegate)
@@ -401,6 +420,7 @@ delegate_class :: proc() -> Id {
 	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("windowShouldClose:"), auto_cast should_close_imp, "B@:@")) && ok
 	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("windowWillClose:"), auto_cast will_close_imp, "v@:@")) && ok
 	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("textDidChange:"), auto_cast text_changed_imp, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("textStorage:didProcessEditing:range:changeInLength:"), auto_cast storage_edited_imp, "v@:@Q{_NSRange=QQ}q")) && ok
 	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("applicationShouldTerminate:"), auto_cast should_terminate_imp, "Q@:@")) && ok
 	ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("application:openFile:"), auto_cast open_file_imp, "B@:@@")) && ok
 	if !ok {
@@ -484,6 +504,18 @@ text_changed_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
 		w.depth += 1
 		sync_text(w)
 		w.depth -= 1
+	}
+}
+
+// NSTextStorageEditedCharacters
+@(private)
+EDITED_CHARACTERS :: NS.UInteger(2)
+
+@(private)
+storage_edited_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr, mask: NS.UInteger, range: NS._NSRange, delta: NS.Integer) {
+	// The projection of the engine's text is not an edit of the control.
+	if w := owner_of(self); w != nil && !w.projecting && mask & EDITED_CHARACTERS != 0 {
+		pending_note(&w.edit, int(range.location), int(range.length), int(delta))
 	}
 }
 
@@ -595,7 +627,8 @@ should_close :: proc(w: ^File_Window) -> bool {
 }
 
 // sync_text applies a committed control edit and the selection to the session engine.
-// Marked text stays local. A rejected edit restores the engine's text.
+// Marked text stays local. A rejected edit restores the engine's text. Only the range that
+// the storage reported is converted and compared. Without one the whole control is.
 @(private)
 sync_text :: proc(w: ^File_Window) {
 	if w.projecting || w.busy || w.unfaithful || w.phase != .Live || w.view == nil || has_marked(w) {
@@ -606,45 +639,193 @@ sync_text :: proc(w: ^File_Window) {
 	if str == nil {
 		return
 	}
-	prefix := 3 if w.bom else 0
 	units := intrinsics.objc_send(NS.UInteger, str, "length")
-	text: string
-	ok := u64(units) <= u64(fe.MAX_FILE_BYTES)
-	if ok {
-		text, ok = ns_bytes(str)
+	result := Sync_Result.Unknown
+	if w.edit.known {
+		result = sync_range(w, str, units)
 	}
-	if !ok || len(text) > fe.MAX_FILE_BYTES - prefix {
+	if result == .Unknown {
+		result = sync_full(w, str, units)
+	}
+	if result == .Rejected {
 		project(w, false)
 		set_status(w, "Edit rejected")
 		return
-	}
-	e := fe.session_engine(&w.session)
-	from, to, insert, changed := change_between(ed.engine_text(e)[prefix:], text)
-	if changed {
-		start := uint(prefix) + from
-		applied, err := ed.engine_apply_edit(
-			e,
-			document.Edit{start, uint(prefix) + to, insert},
-			document.selection_cursor(start + uint(len(insert))),
-			.Input_Type,
-			true,
-		)
-		if !applied || err != .None {
-			project(w, false)
-			set_status(w, "Edit rejected")
-			return
-		}
-	}
-	selected := intrinsics.objc_send(NS._NSRange, view, "selectedRange")
-	anchor, anchor_ok := utf16_to_byte(text, uint(selected.location))
-	head, head_ok := utf16_to_byte(text, uint(selected.location) + uint(selected.length))
-	if anchor_ok && head_ok {
-		ed.engine_set_selection(e, document.Selection{uint(prefix) + anchor, uint(prefix) + head})
 	}
 	fe.session_sync(&w.session)
 	if fe.session_title_failed(&w.session) {
 		set_status(w, "The title could not be shown")
 	}
+}
+
+@(private)
+Sync_Result :: enum u8 {
+	Unknown, // the range cannot be used and nothing changed
+	Applied,
+	Rejected,
+}
+
+@(private)
+apply_control_edit :: proc(e: ^ed.Engine, from, to: int, insert: string) -> bool {
+	applied, err := ed.engine_apply_edit(
+		e,
+		document.Edit{uint(from), uint(to), insert},
+		document.selection_cursor(uint(from + len(insert))),
+		.Input_Type,
+		true,
+	)
+	return applied && err == .None
+}
+
+@(private)
+unit_at :: proc(str: Id, index: int) -> u16 {
+	return intrinsics.objc_send(u16, str, "characterAtIndex:", NS.UInteger(index))
+}
+
+// Whether the position index lies inside a surrogate pair of the control's text.
+@(private)
+splits_pair :: proc(str: Id, index, units: int) -> bool {
+	if index <= 0 || index >= units {
+		return false
+	}
+	low := unit_at(str, index)
+	high := unit_at(str, index - 1)
+	return low >= 0xDC00 && low <= 0xDFFF && high >= 0xD800 && high <= 0xDBFF
+}
+
+// The index of the shown text of the engine's current revision.
+@(private)
+current_index :: proc(w: ^File_Window, e: ^ed.Engine, shown: string) -> bool {
+	generation := fe.session_generation(&w.session)
+	revision := ed.engine_revision(e)
+	if w.index.valid && w.index_generation == generation && w.index_revision == revision && w.index.bytes == len(shown) {
+		return true
+	}
+	w.index_generation, w.index_revision = generation, revision
+	return index_build(&w.index, shown, w.allocator, &w.work)
+}
+
+@(private)
+sync_range :: proc(w: ^File_Window, str: Id, control_units: NS.UInteger) -> Sync_Result {
+	if u64(control_units) > u64(fe.MAX_FILE_BYTES) {
+		return .Rejected
+	}
+	units := int(control_units)
+	prefix := 3 if w.bom else 0
+	e := fe.session_engine(&w.session)
+	if !current_index(w, e, ed.engine_text(e)[prefix:]) {
+		return .Unknown
+	}
+	if !w.edit.dirty {
+		if units != w.index.units {
+			return .Unknown
+		}
+	} else {
+		start, old_units, new_units := w.edit.start, w.edit.old_units, w.edit.new_units
+		if start + new_units > units || start + old_units > w.index.units || w.index.units - old_units + new_units != units {
+			return .Unknown
+		}
+		// Both ends move to scalar boundaries.
+		if splits_pair(str, start, units) {
+			start, old_units, new_units = start - 1, old_units + 1, new_units + 1
+		}
+		if splits_pair(str, start + new_units, units) {
+			old_units, new_units = old_units + 1, new_units + 1
+		}
+		if start < 0 || start + old_units > w.index.units {
+			return .Unknown
+		}
+		shown := ed.engine_text(e)[prefix:]
+		from, from_ok := index_lookup(&w.index, shown, start, &w.work)
+		to, to_ok := from, from_ok
+		if old_units != 0 {
+			to, to_ok = index_lookup(&w.index, shown, start + old_units, &w.work)
+		}
+		if !from_ok || !to_ok {
+			return .Unknown
+		}
+		changed_str := intrinsics.objc_send(Id, str, "substringWithRange:", NS._NSRange{NS.UInteger(start), NS.UInteger(new_units)})
+		span, ok := ns_bytes(changed_str)
+		if !ok {
+			return .Rejected
+		}
+		w.work.converted_bytes += len(span)
+		if len(shown) - (to - from) > fe.MAX_FILE_BYTES - prefix - len(span) {
+			return .Rejected
+		}
+		w.work.compared_bytes += to - from + len(span)
+		head, tail, insert, changed := change_between(shown[from:to], span)
+		if changed && !apply_control_edit(e, prefix + from + int(head), prefix + from + int(tail), insert) {
+			return .Rejected
+		}
+		// The engine's text moved with the edit: borrow it again.
+		if index_replace(&w.index, ed.engine_text(e)[prefix:], from, to, len(span), old_units, new_units, &w.work) {
+			w.index_revision = ed.engine_revision(e)
+		}
+	}
+	w.edit = {known = true}
+
+	selected := intrinsics.objc_send(NS._NSRange, Id(w.view), "selectedRange")
+	shown := ed.engine_text(e)[prefix:]
+	if !current_index(w, e, shown) {
+		select_by_scan(w, e, shown, selected)
+		return .Applied
+	}
+	anchor, anchor_ok := index_lookup(&w.index, shown, int(selected.location), &w.work)
+	head, head_ok := anchor, anchor_ok
+	w.work.caret_lookups += 1
+	if selected.length != 0 {
+		head, head_ok = index_lookup(&w.index, shown, int(selected.location) + int(selected.length), &w.work)
+		w.work.caret_lookups += 1
+	}
+	if anchor_ok && head_ok {
+		ed.engine_set_selection(e, document.Selection{uint(prefix + anchor), uint(prefix + head)})
+	}
+	return .Applied
+}
+
+// Put the control's selection into the engine by walking the shown text.
+@(private)
+select_by_scan :: proc(w: ^File_Window, e: ^ed.Engine, shown: string, selected: NS._NSRange) {
+	prefix := uint(3 if w.bom else 0)
+	anchor, anchor_ok := utf16_to_byte(shown, uint(selected.location))
+	head, head_ok := anchor, anchor_ok
+	w.work.caret_lookups += 1
+	w.work.scanned_bytes += int(anchor)
+	if selected.length != 0 {
+		head, head_ok = utf16_to_byte(shown, uint(selected.location) + uint(selected.length))
+		w.work.caret_lookups += 1
+		w.work.scanned_bytes += int(head)
+	}
+	if anchor_ok && head_ok {
+		ed.engine_set_selection(e, document.Selection{prefix + anchor, prefix + head})
+	}
+}
+
+// Convert and compare the whole control, for an unknown edited range.
+@(private)
+sync_full :: proc(w: ^File_Window, str: Id, units: NS.UInteger) -> Sync_Result {
+	prefix := 3 if w.bom else 0
+	text: string
+	ok := u64(units) <= u64(fe.MAX_FILE_BYTES)
+	if ok {
+		text, ok = ns_bytes(str)
+		w.work.converted_bytes += len(text)
+		w.work.full_syncs += 1
+	}
+	if !ok || len(text) > fe.MAX_FILE_BYTES - prefix {
+		return .Rejected
+	}
+	e := fe.session_engine(&w.session)
+	w.work.compared_bytes += len(ed.engine_text(e)[prefix:]) + len(text)
+	from, to, insert, changed := change_between(ed.engine_text(e)[prefix:], text)
+	if changed && !apply_control_edit(e, prefix + int(from), prefix + int(to), insert) {
+		return .Rejected
+	}
+	w.index.valid = false
+	w.edit = {known = true}
+	select_by_scan(w, e, text, intrinsics.objc_send(NS._NSRange, Id(w.view), "selectedRange"))
+	return .Applied
 }
 
 // project makes the control show the engine's text. When AppKit cannot hold the bytes
@@ -672,6 +853,8 @@ project :: proc(w: ^File_Window, reset_selection: bool) {
 		}
 	}
 	w.unfaithful = !faithful
+	// A faithful control holds the engine's text: no edit is pending.
+	w.edit = {known = faithful}
 	intrinsics.objc_send(nil, view, "setEditable:", bool(faithful))
 	if reset_selection {
 		intrinsics.objc_send(nil, view, "setSelectedRange:", NS._NSRange{0, 0})
