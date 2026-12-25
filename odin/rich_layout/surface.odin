@@ -59,16 +59,25 @@ plan_frame :: proc(p: ^Plan, live: Inputs, a: A) -> (out: Frame, present: bool, 
 		return {}, false, .None
 	}
 	published := p.data.view
-	blocks, blocks_ok := alloc_slice(Block_Ref, strings.count(published.text, "\n") + 1, a)
-	if !blocks_ok {
-		return {}, false, .Out_Of_Memory
-	}
-	defer free_slice(blocks, a)
-	from: uint
-	for &block, line in blocks {
-		block = Block_Ref{u64(line), from}
-		to, _ := next_line(published.text, from)
-		from = to + 1
+	// lifetime: the retained table belongs to the plan and is only read here.
+	blocks := p.data.measures.lines[:]
+	// lifetime: an uncached or synthetic plan has no table; this one is local.
+	scanned: []Block_Ref
+	defer free_slice(scanned, a)
+	if !p.data.measures.complete {
+		scanned_ok: bool
+		scanned, scanned_ok = alloc_slice(Block_Ref, strings.count(published.text, "\n") + 1, a)
+		if !scanned_ok {
+			return {}, false, .Out_Of_Memory
+		}
+		from: uint
+		for &block, line in scanned {
+			block = Block_Ref{u64(line), from}
+			to, _ := next_line(published.text, from)
+			when ODIN_TEST {p.audit_scanned += int(to - from) + 1}
+			from = to + 1
+		}
+		blocks = scanned
 	}
 	targets, target_err := snapshot_to_targets(published.visible, published.media, blocks, a)
 	if target_err != .None {
@@ -92,9 +101,21 @@ line_text :: proc(p: ^Plan, live: Inputs, revision: u64, id: u64) -> (string, bo
 		return "", false
 	}
 	body := p.data.view.text
+	if m := &p.data.measures; m.complete {
+		if id >= u64(len(m.lines)) {
+			return "", false
+		}
+		index := int(id)
+		to := uint(len(body))
+		if index + 1 < len(m.lines) {
+			to = m.lines[index + 1].start - 1
+		}
+		return body[m.lines[index].start:to], true
+	}
 	from, line: uint
 	for {
 		to, more := next_line(body, from)
+		when ODIN_TEST {p.audit_scanned += int(to - from) + 1}
 		if u64(line) == id {
 			return body[from:to], true
 		}

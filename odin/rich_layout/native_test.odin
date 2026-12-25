@@ -334,6 +334,7 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, workspace_init(&w, allocator), Error.None)
 	defer workspace_destroy(&w)
 	defer plan_destroy(&p)
+	refresh_failures_keep_the_owner(tt, &w, &state)
 	if !build_text(tt, &p, &w, "first plan text", test_options(400)) {
 		return
 	}

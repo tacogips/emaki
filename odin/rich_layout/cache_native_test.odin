@@ -162,6 +162,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 		}
 	}
 	check(tt, &ok, same(lhs.heights, rhs.heights), label, "heights", 0, loc)
+	check(tt, &ok, same(lhs.line_offsets, rhs.line_offsets) && lhs.total_height == rhs.total_height, label, "line offsets and total height", 0, loc)
 	check(tt, &ok, len(lhs.visible) == len(rhs.visible), label, "visible count", 0, loc)
 	if len(lhs.visible) == len(rhs.visible) {
 		for index in 0 ..< len(lhs.visible) {
@@ -179,7 +180,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 		a, b := lhs.rows[index], rhs.rows[index]
 		scalar := a.segment == b.segment && a.display == b.display && a.y == b.y && a.height == b.height && a.baseline == b.baseline && a.origin_x == b.origin_x
 		check(tt, &ok, scalar, label, "row metrics", index, loc)
-		check(tt, &ok, a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && same(a.visual.runs, b.visual.runs), label, "row visual", index, loc)
+		check(tt, &ok, a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && a.visual.rect == b.visual.rect && same(a.visual.runs, b.visual.runs), label, "row visual", index, loc)
 		check(tt, &ok, a.ime.rect == b.ime.rect && same(a.ime.stops, b.ime.stops) && same(a.ime.glyphs, b.ime.glyphs), label, "row ime", index, loc)
 		check(tt, &ok, same(a.positions, b.positions), label, "row positions", index, loc)
 		check(tt, &ok, same(a.selection, b.selection) && same(a.marked, b.marked), label, "row selection", index, loc)
@@ -188,7 +189,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 		if len(a.pieces) == len(b.pieces) {
 			for piece in 0 ..< len(a.pieces) {
 				p, q := a.pieces[piece], b.pieces[piece]
-				check(tt, &ok, p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && same(p.glyphs, q.glyphs), label, "piece", index * 1000 + piece, loc)
+				check(tt, &ok, p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && same(p.glyphs, q.glyphs), label, "piece", index * 1000 + piece, loc)
 			}
 		}
 	}
@@ -328,6 +329,14 @@ selection_scroll_and_origin_changes_do_not_reshape :: proc(tt: ^testing.T) {
 		return
 	}
 	defer rig_destroy(&rig)
+	refresh_matches_uncached_build(tt, &rig)
+	commands: c.Rich_Commands
+	if !testing.expect_value(tt, c.init(&commands, "command text"), c.Error.None) {return}
+	defer c.destroy(&commands)
+	if !testing.expect_value(tt, build_commands(&rig.cached_plan, &rig.cached, &commands, test_options(180)), Error.None) {return}
+	if !testing.expect(tt, len(rig.cached_plan.data.measures.rows) > 0) {return}
+	stop_range := rig.cached_plan.data.measures.rows[0].stops
+	testing.expect(tt, stop_range[1] > stop_range[0], "command text row retains its final stops")
 	text := "first line of the document\nsecond line of the document wraps around"
 	options := test_options(180)
 	testing.expect(tt, frame(tt, &rig, Content{text = text}, options, "cold"))

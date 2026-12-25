@@ -125,6 +125,9 @@ Fail_State :: struct {
 	backing: runtime.Allocator,
 	count:   int,
 	fail_at: int, // 0 = never fail; else the allocation ordinal that fails
+	// Calls and requested bytes of allocations and resizes, by mode.
+	calls:   [runtime.Allocator_Mode]int,
+	bytes:   [runtime.Allocator_Mode]int,
 }
 
 fail_proc :: proc(
@@ -142,6 +145,8 @@ fail_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		state.count += 1
+		state.calls[mode] += 1
+		state.bytes[mode] += size
 		if state.fail_at != 0 && state.count == state.fail_at {
 			return nil, .Out_Of_Memory
 		}

@@ -52,7 +52,7 @@ build_commands :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Commands, opti
 	if w.ready && w.cache.ready {
 		cache = &w.cache
 	}
-	return build_with(p, w, content(commands), options, cache)
+	return build_with(p, w, content(commands), options, cache, capture = true)
 }
 
 // build_commands_correction reuses the frozen text of the immediately preceding
@@ -62,7 +62,15 @@ build_commands_correction :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Com
 	if commands == nil || w == nil {return .Invalid_Data}
 	cache: ^Text_Store
 	if w.ready && w.cache.ready {cache = &w.cache}
-	return build_with(p, w, content(commands), options, cache, nil, true)
+	return build_with(p, w, content(commands), options, cache, nil, true, true)
+}
+
+// The linear inputs of one staged build: validation reads the whole body and a
+// marked range was converted from UTF-16 by content.
+@(private)
+audit_inputs :: proc(w: ^Workspace, data: Content) {
+	w.audit.validated += len(data.text)
+	if data.marked.present {w.audit.utf16 += len(data.text)}
 }
 
 @(private)
@@ -125,7 +133,7 @@ build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error
 }
 
 @(private)
-build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, correction := false) -> Error {
+build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, correction := false, capture := false) -> Error {
 	if p == nil || w == nil || !w.ready {
 		return .Invalid_Data
 	}
@@ -136,20 +144,21 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 	}
 	if correction {
   pending: Pending_Build
-  err := stage_borrowed(&pending, p, p.revision, false, w, data, options, cache, resolved)
+  err := stage_borrowed(&pending, p, p.revision, false, w, data, options, cache, resolved, capture)
   if err != .None {return err}
   err = pending_commit(&pending, p)
   pending_discard(&pending)
   return err
  }
 
+	when ODIN_TEST {audit_inputs(w, data)}
 	if err := validate(data, options); err != .None {
 		return err
 	}
 	a := w.allocator
 	stage: Plan_Data
 	plan_data_init(&stage, a)
-	err := build_stage(&stage, w, data, options, cache, resolved)
+	err := build_stage(&stage, w, data, options, cache, resolved, capture = capture)
 	native_fonts_destroy(&w.fonts)
 	native_segment_release(&w.seg)
 	if err != .None {
@@ -171,29 +180,40 @@ stage_retained_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u6
  cache: ^Text_Store
  if w.ready && w.cache.ready {cache = &w.cache}
  when ODIN_TEST {w.audit_passes += 1}
- return stage_borrowed(pending, owner, stamp, true, w, content(commands), options, cache)
+ return stage_borrowed(pending, owner, stamp, true, w, content(commands), options, cache, capture = true)
 }
 
 @(private)
-stage_borrowed :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, revoked: bool, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
+stage_borrowed :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, revoked: bool, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, capture := false) -> Error {
  if pending == nil || pending.source != nil || pending.data.ready || owner == nil || w == nil || !w.ready {return .Invalid_Data}
  if owner.revision == max(u64) {return .Overflow}
  if !owner.live || !owner.data.ready || owner.revision != stamp || owner.invalidated != revoked ||
     owner.allocator.procedure != w.allocator.procedure || owner.allocator.data != w.allocator.data ||
     owner.data.text != data.text || owner.data.view.inputs.doc_version != data.revision ||
-    len(owner.data.scalar_bytes) == 0 || len(owner.data.scalar_bytes) != len(owner.data.scalar_units) {return .Invalid_Data}
- last := len(owner.data.scalar_bytes) - 1
- if owner.data.scalar_bytes[0] != 0 || owner.data.scalar_units[0] != 0 || owner.data.scalar_bytes[last] != uint(len(owner.data.text)) {return .Invalid_Data}
+    !prefix_tables_valid(&owner.data) {return .Invalid_Data}
+ when ODIN_TEST {
+  w.audit.compared += len(data.text)
+  audit_inputs(w, data)
+ }
  if err := validate(data, options); err != .None {return err}
  stage: Plan_Data
  plan_data_init(&stage, w.allocator)
  // lifetime: owner remains pinned and exclusive until this build is discarded or committed.
- err := build_stage(&stage, w, data, options, cache, resolved, &owner.data)
+ err := build_stage(&stage, w, data, options, cache, resolved, &owner.data, capture)
  native_fonts_destroy(&w.fonts)
  native_segment_release(&w.seg)
  if err != .None {plan_data_destroy(&stage, w.allocator); return err}
  pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = revoked}
  return .None
+}
+
+// The retained prefix tables that UTF-16 queries read: both present, of equal
+// length, starting at zero and ending at the end of the body.
+@(private)
+prefix_tables_valid :: proc(data: ^Plan_Data) -> bool {
+	n := len(data.scalar_bytes)
+	return n > 0 && n == len(data.scalar_units) && data.scalar_bytes[0] == 0 && data.scalar_units[0] == 0 &&
+		data.scalar_bytes[n - 1] == uint(len(data.text))
 }
 
 @(private)
@@ -231,10 +251,12 @@ Builder :: struct {
 	formats_sorted:  bool,
 	anchor_next:     int,
 	window_cursor:   int,
+	// Command builds keep the measurements a later refresh needs.
+	capture:         bool,
 }
 
 @(private)
-build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, source: ^Plan_Data = nil) -> Error {
+build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, source: ^Plan_Data = nil, capture := false) -> Error {
 	a := w.allocator
 	if source == nil {
 		cloned, clone_err := strings.clone(data.text, a)
@@ -339,6 +361,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		selection_color = DEFAULT_SELECTION,
 		y               = f32(inputs.viewport.y) - inputs.scroll_y,
 		formats_sorted  = formats_sorted(options.formats),
+		capture         = capture,
 	}
 	builder.collapsed = data.selection.anchor == data.selection.head
 	builder.width = f32(max(inputs.viewport.w, 0))
@@ -358,6 +381,9 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		line_to, more := next_line(text, line_from)
 		builder.line_from = line_from
 		when ODIN_TEST {w.audit_lines += 1}
+		if capture && !push(&stage.measures.lines, Block_Ref{u64(builder.line), line_from}) {
+			return .Out_Of_Memory
+		}
 		if err := layout_line(&builder, R{line_from, line_to}); err != .None {
 			return err
 		}
@@ -371,6 +397,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 	if err := finalize(stage, &builder, inputs); err != .None {
 		return err
 	}
+	stage.measures.complete = capture
 	return .None
 }
 
@@ -484,8 +511,12 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 		if preview.at < line.from {return .Invalid_Data}
 		b.preview_next += 1
 		id := u64(b.preview_next)
+		box_top := stack.height
 		next,rect := push_block(stack,b.viewport.x,b.viewport.w,preview.height)
 		stack = next
+		if b.capture && !push(&b.stage.measures.boxes, Box_Measure{b.line, box_top, id, rect.x, rect.w, rect.h}) {
+			return .Out_Of_Memory
+		}
 		if clipped,visible := clipped_media(rect,b.viewport); visible {
 			if !push(&b.stage.media,Media{id,clipped}) || !push(&b.stage.raw_media,Media{id,rect}) {
 				return .Out_Of_Memory
@@ -546,6 +577,10 @@ layout_block :: proc(
 	element := b.data.elements[w.anchor_elems[b.anchor_next + first]]
 	top := stack_y(stack)
 	next, rect := push_block(stack, b.viewport.x, b.viewport.w, element.metrics.height)
+	if b.capture && (!push(&stage.measures.boxes, Box_Measure{b.line, stack.height, element.id, rect.x, rect.w, rect.h}) ||
+		   !push(&stage.measures.rows, Row_Measure{stack_h = stack.height})) {
+		return stack, .Out_Of_Memory
+	}
 	if clipped, visible := clipped_media(rect, b.viewport); visible {
 		if !push(&stage.media, Media{element.id, clipped}) || !push(&stage.raw_media, Media{element.id, rect}) {
 			return stack, .Out_Of_Memory
@@ -866,7 +901,15 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	natural := min(widest, b.width)
 	offset := alignment_offset(b.align, b.width, natural)
 	seg_y := stack_y(stack)
+	segment_measure := Row_Measure{stack_h = stack.height}
+	if b.capture {
+		segment_measure.bounds = {len(stage.measures.bounds), len(stage.measures.bounds) + len(expanded.boundaries)}
+		if !append_all(&stage.measures.bounds, expanded.boundaries) {
+			return stack, .Out_Of_Memory
+		}
+	}
 	if background, has := b.line_style.background.?; has {
+		segment_measure.lead_bg = true
 		if !push(&stage.backgrounds, Background{Rect{f32(b.viewport.x) + offset, seg_y, b.width, seg_height}, background}) {
 			return stack, .Out_Of_Memory
 		}
@@ -902,7 +945,10 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	for index in 0 ..< row_count {
 		plan := w.row_plans[index]
 		row_y := seg_y + height_so_far
-		err := layout_row(b, range, expanded, runs, fragments, plan, index, row_count, row_y, offset, sized, is_justify, &bg_cursor)
+		measure := segment_measure
+		measure.hsf = height_so_far
+		measure.lead_bg = segment_measure.lead_bg && index == 0
+		err := layout_row(b, range, expanded, runs, fragments, plan, index, row_count, row_y, offset, sized, is_justify, &bg_cursor, measure)
 		if err != .None {
 			return stack, err
 		}
@@ -962,6 +1008,7 @@ layout_row :: proc(
 	row_y, offset: f32,
 	sized, is_justify: bool,
 	bg_cursor: ^int,
+	measure: Row_Measure,
 ) -> Error {
 	w := b.w
 	a := b.a
@@ -1108,6 +1155,7 @@ layout_row :: proc(
 	for bg_cursor^ < len(w.bg_items) && w.bg_items[bg_cursor^].row < uint(index) {
 		bg_cursor^ += 1
 	}
+	fixed_from := len(stage.backgrounds)
 	for item_index := bg_cursor^; item_index < len(w.bg_items) && w.bg_items[item_index].row == uint(index); item_index += 1 {
 		item := w.bg_items[item_index]
 		if shown, hit := display_range_for_row(expanded, range.from, item.bytes, R{from, to}); hit {
@@ -1125,6 +1173,7 @@ layout_row :: proc(
 		}
 	}
 
+	fixed_bg := len(stage.backgrounds) - fixed_from
 	ascent, descent := native.ascent, native.descent
 	if len(b.data.shifts) > 0 {
 		bytes := row_source(range, expanded, from, to)
@@ -1163,15 +1212,15 @@ layout_row :: proc(
 	}
 	if scalars.caret_x.present {
 		x := scalars.caret_x.value
-		caret_w, caret_h, caret_dy := f32(2), plan.height, f32(0)
-		switch b.options.cursor {
-		case .Bar:
-		case .Block:
-			caret_w = b.size * 0.6
-		case .Underline:
-			caret_w, caret_h, caret_dy = b.size * 0.6, 2, plan.height - 2
+		row.caret = r.Opt(Rect){true, caret_rect(b.options, origin_x + x, row_y, plan.height)}
+	}
+	if b.capture {
+		entry := measure
+		entry.center, entry.ascent = (plan.height - ascent - descent) / 2, ascent
+		entry.last, entry.fixed_bg = last_row, fixed_bg
+		if !capture_measure(&stage.measures, entry, xmap.stops, native) {
+			return .Out_Of_Memory
 		}
-		row.caret = r.Opt(Rect){true, Rect{origin_x + x, row_y + caret_dy, caret_w, caret_h}}
 	}
 	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
 		return .Out_Of_Memory
@@ -1233,7 +1282,7 @@ emit_pieces :: proc(
 				origin  = Point{origin_x + item.x + shift, baseline - item.y - rise},
 				advance = Point{item.adv_x, item.adv_y},
 			}
-			if !push(&stage.glyphs, glyph) {
+			if !push(&stage.glyphs, glyph) || (b.capture && !push(&stage.measures.glyph_y, item.y)) {
 				return .Out_Of_Memory
 			}
 		}
@@ -1248,7 +1297,8 @@ emit_pieces :: proc(
 			rtl     = lead.rtl,
 			rise    = rise,
 		}
-		if !push(&stage.pieces, piece) || !push(&stage.piece_glyphs, [2]int{first_glyph, len(stage.glyphs)}) {
+		if !push(&stage.pieces, piece) || !push(&stage.piece_glyphs, [2]int{first_glyph, len(stage.glyphs)}) ||
+		   (b.capture && !push(&stage.measures.piece_y, lead.y)) {
 			return .Out_Of_Memory
 		}
 		index = end
@@ -1281,6 +1331,20 @@ emit_pieces :: proc(
 	offsets.positions[1] = len(stage.positions)
 	slice.sort_by(stage.positions[offsets.positions[0]:offsets.positions[1]], position_less)
 	return .None
+}
+
+// caret_rect is the text caret of the configured cursor shape at x.
+@(private)
+caret_rect :: proc(options: Options, x, row_y, height: f32) -> Rect {
+	w, h, dy := f32(2), height, f32(0)
+	switch options.cursor {
+	case .Bar:
+	case .Block:
+		w = options.font.size * 0.6
+	case .Underline:
+		w, h, dy = options.font.size * 0.6, 2, height - 2
+	}
+	return Rect{x, row_y + dy, w, h}
 }
 
 // natural_x is the unjustified x of a display offset on the row.
@@ -1335,7 +1399,7 @@ range_rects :: proc(rects: ^[dynamic]Rect, native: ^Native_Row, xmap: []Stop, sh
 		left, right := x_for_stops(xmap, shown.from), x_for_stops(xmap, shown.to)
 		return push(rects, Rect{origin_x + left, row_y, right - left, height})
 	}
-	return push_run_rects(rects, native, shown, origin_x, row_y, height)
+	return push_run_rects(rects, run_source(native), shown, origin_x, row_y, height)
 }
 
 // trimmed_row_width is the width of the row without trailing whitespace. For an
@@ -1360,17 +1424,34 @@ trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: u
 // assigns the faces and the view.
 @(private)
 finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
-	a := b.a
-	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, a); err != .None {
+	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, b.a); err != .None {
 		return err
 	}
+	return publish_slices(stage, b.text, inputs, &b.w.audit)
+}
+
+// publish_slices binds every slice to its slab, publishes the ime rows and the
+// clipped visible rows and assigns the view. text is borrowed by the view.
+@(private)
+publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^Work_Audit) -> Error {
 	for index in 0 ..< len(stage.pieces) {
 		span := stage.piece_glyphs[index]
 		stage.pieces[index].glyphs = stage.glyphs[span[0]:span[1]]
 	}
+	// Visibility is decided on the placed integer rectangles. Neither bottoms
+	// nor, after saturation or f32 rounding, row heights order them, so the
+	// search key is the greatest bottom so far.
+	below := add_i32(inputs.viewport.y, inputs.viewport.h)
+	reach := min(i32)
+	end := 0
 	for index in 0 ..< len(stage.rows) {
-		off := stage.offsets[index]
 		row := &stage.rows[index]
+		reach = max(reach, add_i32(row.visual.rect.y, row.visual.rect.h))
+		stage.offsets[index].reach = reach
+		if row.visual.rect.y < below {
+			end = index + 1
+		}
+		off := stage.offsets[index]
 		row.visual.runs = stage.runs[off.runs[0]:off.runs[1]]
 		row.ime = Ime_Row{row.visual.rect, stage.ime_stops[off.ime_stops[0]:off.ime_stops[1]], stage.ime_glyphs[off.ime_glyphs[0]:off.ime_glyphs[1]]}
 		row.pieces = stage.pieces[off.pieces[0]:off.pieces[1]]
@@ -1381,14 +1462,20 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 			return .Out_Of_Memory
 		}
 	}
-	for index in 0 ..< len(stage.rows) {
+	// Only the rows from the first that reaches below the viewport top to the
+	// last that starts above its bottom can intersect it. The range is empty
+	// when they cross.
+	first := first_reaching_row(stage.offsets[:], inputs.viewport.y, audit)
+	for index in first ..< max(first, end) {
 		row := stage.rows[index]
+		when ODIN_TEST {audit.clip_candidates += 1}
 		clipped := intersect(row.visual.rect, inputs.viewport)
 		if is_empty(clipped) {
 			continue
 		}
 		start := len(stage.vis_runs)
 		for run in row.visual.runs {
+			when ODIN_TEST {audit.clip_runs += 1}
 			visible := intersect(run.rect, inputs.viewport)
 			if !is_empty(visible) && !push(&stage.vis_runs, Geom_Run{run.bytes, visible, run.composing}) {
 				return .Out_Of_Memory
@@ -1396,6 +1483,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		}
 		visual := row.visual
 		visual.rect = clipped
+		when ODIN_TEST {audit.clip_visible += 1}
 		if !push(&stage.visible, visual) || !push(&stage.vis_offsets, [2]int{start, len(stage.vis_runs)}) {
 			return .Out_Of_Memory
 		}
@@ -1405,7 +1493,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		stage.visible[index].runs = stage.vis_runs[span[0]:span[1]]
 	}
 	stage.view = View {
-		text        = b.text,
+		text        = text,
 		inputs      = inputs,
 		faces       = stage.faces[:],
 		rows        = stage.rows[:],
@@ -1419,4 +1507,20 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		details     = stage.details[:],
 	}
 	return .None
+}
+
+// The first row whose own or an earlier placed bottom lies below `top`.
+@(private)
+first_reaching_row :: proc(offsets: []Row_Offsets, top: i32, audit: ^Work_Audit) -> int {
+	lo, hi := 0, len(offsets)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		when ODIN_TEST {audit.clip_probes += 1}
+		if offsets[mid].reach > top {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo
 }

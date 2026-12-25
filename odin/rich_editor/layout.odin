@@ -166,6 +166,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 		body := rc.text(owner(p))
 		// A resize or scroll can reuse the bindings of the last complete
 		// plan. A failed build must never reuse bindings for another body.
+		when ODIN_TEST {p.work.audit.compared += len(body)}
 		if !p.slots_current || rl.view(&p.plan).text != body {
 			compatible = false
 			p.preview_slots = src.resolve(src.user,body)
@@ -180,15 +181,18 @@ build_locked :: proc(p: ^Panel) -> Error {
 	// lifetime: p.plan owns the retained indexes until pending is committed or discarded.
 	pending: rl.Pending_Build
 	defer rl.pending_discard(&pending)
+	when ODIN_TEST {p.work.audit_editor_pass_lines = {}}
 	for pass in 0 ..< 2 {
 		build_err := rl.Error.None
+		when ODIN_TEST {lines_before := p.work.audit_lines}
 		if compatible {
-			build_err = rl.stage_retained_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), build_options(p))
+			build_err = rl.stage_refreshed_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), build_options(p))
 		} else if pass == 0 {
 			build_err = rl.build_commands(&candidate, &p.work, owner(p), build_options(p))
 		} else {
 			build_err = rl.build_commands_correction(&candidate, &p.work, owner(p), build_options(p))
 		}
+		when ODIN_TEST {p.work.audit_editor_pass_lines[pass] = p.work.audit_lines - lines_before}
 		if build_err != .None {return layout_error(build_err)}
 		view := rl.pending_view(&pending) if compatible else rl.view(&candidate)
 		want := p.scroll_y
@@ -238,13 +242,30 @@ clamp_scroll :: proc(p: ^Panel, view: rl.View, want: f32) -> f32 {
 	return clamp(want, 0, max_scroll(p, view))
 }
 
-// The row that owns the head: the first row containing it, else the last row ending at it.
+// The row that owns the head: the first row containing it, else the last row
+// ending at it. Rows follow the document, so neither end of their byte ranges
+// decreases: search for the first row ending at or after the head and visit
+// only the rows that start at or before it.
 @(private)
-head_row :: proc(view: rl.View, head: uint) -> (int, bool) {
+head_row :: proc(view: rl.View, head: uint, audit: ^rl.Work_Audit) -> (int, bool) {
+	lo, hi := 0, len(view.rows)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		when ODIN_TEST {audit.head_probes += 1}
+		if view.rows[mid].visual.bytes.to < head {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
 	fallback := -1
-	for row, i in view.rows {
-		b := row.visual.bytes
-		if b.from <= head && (head < b.to || (b.from == b.to && head == b.from)) {
+	for i in lo ..< len(view.rows) {
+		b := view.rows[i].visual.bytes
+		if b.from > head {
+			break
+		}
+		when ODIN_TEST {audit.head_rows += 1}
+		if head < b.to || (b.from == b.to && head == b.from) {
 			return i, true
 		}
 		if head == b.to {
@@ -258,7 +279,7 @@ head_row :: proc(view: rl.View, head: uint) -> (int, bool) {
 @(private)
 reveal_target :: proc(p: ^Panel, view: rl.View) -> f32 {
 	sel := rc.selection(owner(p))
-	idx, ok := head_row(view, sel.head)
+	idx, ok := head_row(view, sel.head, &p.work.audit)
 	if !ok {
 		return p.scroll_y
 	}

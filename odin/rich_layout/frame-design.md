@@ -115,3 +115,32 @@ test and review links. Leave unverified behavior explicit. Rich currently
 uses [Plan](../rich_editor/layout.odin) and Code uses
 [editor_scene](../workspace_host/code.odin). Editable pane attachment,
 event delivery and native IME wiring remain separate UI gaps.
+
+## Selection and scroll refresh
+
+A command build (`build_commands`, the correction pass and
+`stage_retained_commands`) also keeps the unrounded measurements of its rows:
+stack positions, baseline terms, the final x map, source/display boundaries,
+every block and preview box, and the glyph extents of rows with RTL runs
+(`refresh.odin`). The public `build` keeps none.
+
+`stage_refreshed_commands` stages a pure selection or scroll change from them.
+It copies the retained slabs and recomputes y positions, selection, caret,
+selection backgrounds, visible rows and visible media. It does not segment,
+wrap or shape. The caller guarantees that no other layout input changed; text,
+revision, mark, wrap, viewport and font key are checked. The result equals an
+uncached build. Commit moves the text, the indexes and the measurements to the
+new data; discard leaves the owner unchanged.
+
+A command build also keeps the id and start of every logical line. `plan_frame`
+passes that table to `snapshot_to_targets` and `line_text` indexes it, so
+neither scans the body. Uncached and hand-assembled plans keep no table and
+scan as before. Clipping is decided on the placed integer rectangles. Each
+publication stores the greatest bottom up to each row and searches it for the
+first row that reaches below the viewport top; the range ends after the last
+row that starts above the viewport bottom. It assumes no order of tops or
+bottoms, so it holds where f32 sums or saturation collapse positions. The
+editor's reveal searches the rows by their byte ranges, which follow document
+order.
+Both retained stagings refuse prefix tables that are empty, unequal, not zero
+based or not ending at the body length.

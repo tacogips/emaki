@@ -6,6 +6,7 @@ package rich_editor
 // pointer, wheel, reveal, offsets and freshness. No window, no Metal device.
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import rc "../rich_commands"
@@ -761,19 +762,46 @@ audit_retained_selection_and_scroll :: proc(tt: ^testing.T) {
   }
   f: Fixture
   if !fixture_init(tt, &f, strings.to_string(b)) {strings.builder_destroy(&b); return}
+  length := uint(len(strings.to_string(b)))
+  // The offset the previous event must have left, starting at the top.
+  offset: f32
   for action in 0 ..< 4 {
    if action == 1 {
-    dispatch(&f.p, key("a", {.Command}))
+    select_stamp := f.p.plan.revision
+    f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
+    testing.expect(tt, dispatch(&f.p, key("a", {.Command})).handled)
     a, h := endpoints(&f)
     testing.expect(tt, a == 0 && h == uint(len(panel_text(&f))))
+    _, select_fresh := view(&f.p)
+    testing.expect(tt, !select_fresh)
     testing.expect_value(tt, layout(&f.p), Error.None)
+    _, select_current := view(&f.p)
+    testing.expect(tt, select_current)
+    testing.expect_value(tt, f.p.plan.revision, select_stamp + 1)
     testing.expect_value(tt, state(&f.p).scroll_y, 2.5)
+    offset = audit_matches_cold(tt, &f, 0, length, offset, false)
+    fmt.printf("warm lines=%d action=select-all passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+    testing.expect_value(tt, f.p.work.audit_passes, 1)
+    testing.expect_value(tt, f.p.work.audit_bytes, 0)
+    testing.expect_value(tt, f.p.work.audit_decodes, 0)
+    testing.expect_value(tt, f.p.work.audit_lines, 0)
+    testing.expect_value(tt, f.p.work.audit_tables, 0)
    }
    if action == 3 {
     dispatch(&f.p, key("left"))
     testing.expect_value(tt, layout(&f.p), Error.None)
+    offset = audit_matches_cold(tt, &f, length - 1, length - 1, offset, true)
    }
    _, before := endpoints(&f)
+   stamp := f.p.plan.revision
+   // lifetime: the frame owns its targets beyond the publication it read.
+   held, held_present, held_err := plan_frame(&f.p)
+   defer rl.frame_destroy(&held)
+   testing.expect(tt, held_present && held_err == .None)
+   // lifetime: an independent copy of the held targets, freed with this action.
+   held_copy := slice.clone(held.targets)
+   defer delete(held_copy)
+   scroll := state(&f.p).scroll_y
    f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
    r: Result
    switch action {
@@ -792,11 +820,30 @@ audit_retained_selection_and_scroll :: proc(tt: ^testing.T) {
    }
    _, fresh := view(&f.p)
    testing.expect(tt, !fresh)
+   _, revoked_text := line_text(&f.p, stamp, 0)
+   testing.expect(tt, !revoked_text)
    testing.expect_value(tt, layout(&f.p), Error.None)
    testing.expect(tt, state(&f.p).current)
+   testing.expect_value(tt, f.p.plan.revision, stamp + 1)
+   _, old_text := line_text(&f.p, stamp, 0)
+   testing.expect(tt, !old_text && slice.equal(held.targets, held_copy))
+   if action == 2 || action == 3 {
+    testing.expect_value(tt, state(&f.p).scroll_y, scroll)
+    testing.expect_value(tt, f.p.work.audit_lines, 0)
+   }
+   if action == 1 {
+    testing.expect_value(tt, f.p.work.audit_editor_pass_lines[0], 0)
+    testing.expect(tt, f.p.work.audit_lines <= count)
+   }
    if action == 1 {testing.expect(tt, state(&f.p).scroll_y > 2.5)}
-   fmt.printf("warm lines=%d action=%d passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, action, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+   fmt.printf("warm lines=%d action=%d passes=%d copied=%d decoded=%d layouts=%d per-pass=%v tables=%d\n", count, action, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_editor_pass_lines, f.p.work.audit_tables)
    testing.expect_value(tt, f.p.work.audit_passes, 2 if action == 1 else 1)
+   switch action {
+   case 0: offset = audit_matches_cold(tt, &f, 0, 0, offset + 2.5, false)
+   case 1: offset = audit_matches_cold(tt, &f, length, length, offset, true)
+   case 2: offset = audit_matches_cold(tt, &f, length, length - 1, offset, true)
+   case 3: offset = audit_matches_cold(tt, &f, length - 2, length - 2, offset, true)
+   }
    testing.expect_value(tt, f.p.work.audit_bytes, 0)
    testing.expect_value(tt, f.p.work.audit_decodes, 0)
    testing.expect_value(tt, f.p.work.audit_tables, 0)
@@ -812,7 +859,7 @@ audit_retained_cold_controls :: proc(tt: ^testing.T) {
   f: Fixture
   if !fixture_init(tt, &f, "first line\nsecond line\nthird line") {return}
   stamp, rev := f.p.plan.revision, rc.revision(&f.p.cmds)
-  f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables = 0, 0, 0
+  f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables, f.p.work.audit_lines = 0, 0, 0, 0
   switch case_index {
   case 0: testing.expect(tt, dispatch(&f.p, Event{kind = .Insert, text = "x"}).changed)
   case 1:
@@ -855,12 +902,15 @@ audit_retained_cold_controls :: proc(tt: ^testing.T) {
   }
   if case_index == 4 {testing.expect(tt, !marked_range(&f.p).present && rc.text(&f.p.cmds) == expected_text)}
   fmt.printf("cold case=%d bytes=%d decodes=%d tables=%d\n", case_index, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables)
-  testing.expect(tt, f.p.work.audit_bytes > 0 && f.p.work.audit_decodes > 0)
+  testing.expect(tt, f.p.work.audit_bytes > 0 && f.p.work.audit_decodes > 0 && f.p.work.audit_lines > 0)
   testing.expect_value(tt, f.p.work.audit_tables, 2)
   fixture_destroy(tt, &f)
  }
 }
 
+// Every required allocation and resize of both passes of a correcting Right
+// reveal fails in turn. The first pass stages, is discarded and moves the
+// scroll of the same owner before the second.
 @(test)
 audit_retained_failure_retry :: proc(tt: ^testing.T) {
  b := strings.builder_make()
@@ -869,57 +919,103 @@ audit_retained_failure_retry :: proc(tt: ^testing.T) {
   if i > 0 && !audit_write(tt, &b, "\n") {return}
   if !audit_write(tt, &b, "line") {return}
  }
- saw_first, saw_correction := false, false
- for n in 1 ..= 2048 {
+ text := strings.to_string(b)
+ length := uint(len(text))
+ total := 0
+ reached: [2]int
+ for n := 0; n <= total; n += 1 {
   // lifetime: builder owns the independent expected text through fixture teardown.
   // lifetime: fs owns allocator state until the fixture is destroyed.
   fs := Fail_State{backing = context.allocator}
   f: Fixture
-  if !fixture_init(tt, &f, strings.to_string(b), allocator = fail_allocator(&fs)) {return}
+  if !fixture_init(tt, &f, text, allocator = fail_allocator(&fs)) {return}
+  defer fixture_destroy(tt, &f)
   dispatch(&f.p, key("a", {.Command}))
-  if !testing.expect_value(tt, layout(&f.p), Error.None) {fixture_destroy(tt, &f); return}
+  if !testing.expect_value(tt, layout(&f.p), Error.None) {return}
   // lifetime: f owns the panel and o owns callback state until observer detach.
   o := Observer_Test{panel = &f.p}
   observer := Media_Observer{user = &o, invalidated = observer_invalidated, layout = observer_layout}
   testing.expect_value(tt, attach_media_observer(&f.p, observer), Error.None)
+  defer testing.expect_value(tt, detach_media_observer(&f.p, &o), Error.None)
   stamp := f.p.plan.revision
   callbacks := o.layouts
-  // lifetime: the panel plan owns this frozen text until successful retry.
-  old := rl.view(&f.p.plan).text
-  old_ptr := raw_data(old)
+  scroll := state(&f.p).scroll_y
+  // lifetime: the snapshot plan owns an independent copy of the old contents,
+  // built outside fault counting and released with this ordinal.
+  w: rl.Workspace
+  snapshot: rl.Plan
+  if !testing.expect_value(tt, rl.workspace_init(&w, context.allocator), rl.Error.None) {return}
+  defer rl.workspace_destroy(&w)
+  defer rl.plan_destroy(&snapshot)
+  if !testing.expect_value(tt, rl.build(&snapshot, &w, rl.content(owner(&f.p)), build_options(&f.p)), rl.Error.None) {return}
+  data := &f.p.plan.data
+  // lifetime: independent copies of the retained measurements, freed below.
+  rows := slice.clone(data.measures.rows[:])
+  stops := slice.clone(data.measures.stops[:])
+  lines := slice.clone(data.measures.lines[:])
+  defer {delete(rows); delete(stops); delete(lines)}
+  addresses := [?]rawptr{raw_data(data.view.text), raw_data(data.rows), raw_data(data.glyphs), raw_data(data.positions),
+   raw_data(data.scalar_bytes), raw_data(data.measures.rows), raw_data(data.measures.stops), raw_data(data.measures.lines)}
   dispatch(&f.p, key("right"))
   f.p.work.audit_passes = 0
-  fs.fail_at = fs.count + n
+  counted := fs.count
+  fs.fail_at = 0 if n == 0 else fs.count + n
   err := layout(&f.p)
   fs.fail_at = 0
-  if err != .None {
-   testing.expect_value(tt, o.layouts, callbacks)
-   if f.p.work.audit_passes == 1 {saw_first = true}
-   if f.p.work.audit_passes == 2 {saw_correction = true}
-   testing.expect(tt, f.p.plan.revision == stamp && raw_data(rl.view(&f.p.plan).text) == old_ptr && rl.view(&f.p.plan).text == strings.to_string(b))
-   _, fresh := view(&f.p)
-   testing.expect(tt, !fresh)
-   _, line_ok := line_text(&f.p, stamp, 0)
-   testing.expect(tt, !line_ok)
-   _, frame_ok, frame_err := plan_frame(&f.p)
-   testing.expect(tt, !frame_ok && frame_err == .None)
-   _, ime_ok := bounds_for_range(&f.p, {})
-   testing.expect(tt, !ime_ok)
-   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables = 0, 0, 0
-   testing.expect_value(tt, layout(&f.p), Error.None)
-   testing.expect(tt, f.p.work.audit_bytes > 0 && f.p.work.audit_decodes > 0 && f.p.work.audit_tables == 2)
-   _, old_ok := line_text(&f.p, stamp, 0)
-   testing.expect(tt, !old_ok)
-   dispatch(&f.p, key("left"))
-   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables = 0, 0, 0
-   testing.expect_value(tt, layout(&f.p), Error.None)
-   testing.expect(tt, f.p.work.audit_bytes == 0 && f.p.work.audit_decodes == 0 && f.p.work.audit_tables == 0)
+  if n == 0 {
+   // Calibration: the successful reveal takes two passes.
+   if !testing.expect_value(tt, err, Error.None) {return}
+   testing.expect_value(tt, f.p.work.audit_passes, 2)
+   total = fs.count - counted
+   testing.expect(tt, total > 0)
+   continue
   }
-  testing.expect_value(tt, detach_media_observer(&f.p, &o), Error.None)
-  fixture_destroy(tt, &f)
-  if saw_first && saw_correction {break}
+  if !testing.expectf(tt, err == .Allocation, "allocation %d of %d returned %v", n, total, err) {return}
+  pass := f.p.work.audit_passes
+  if !testing.expect(tt, pass == 1 || pass == 2) {return}
+  reached[pass - 1] += 1
+  if pass == 2 {testing.expect(tt, state(&f.p).scroll_y > scroll, "the first pass moved the scroll")}
+  testing.expect_value(tt, o.layouts, callbacks)
+  testing.expect_value(tt, f.p.plan.revision, stamp)
+  testing.expect(tt, addresses == [?]rawptr{raw_data(data.view.text), raw_data(data.rows), raw_data(data.glyphs), raw_data(data.positions),
+   raw_data(data.scalar_bytes), raw_data(data.measures.rows), raw_data(data.measures.stops), raw_data(data.measures.lines)})
+  testing.expect(tt, data.measures.complete && slice.equal(data.measures.rows[:], rows) && slice.equal(data.measures.stops[:], stops) && slice.equal(data.measures.lines[:], lines))
+  if !audit_view_equal(tt, rl.view(&f.p.plan), rl.view(&snapshot)) {return}
+  _, fresh := view(&f.p)
+  testing.expect(tt, !fresh)
+  _, line_ok := line_text(&f.p, stamp, 0)
+  testing.expect(tt, !line_ok)
+  _, frame_ok, frame_err := plan_frame(&f.p)
+  testing.expect(tt, !frame_ok && frame_err == .None)
+  _, ime_ok := bounds_for_range(&f.p, {})
+  testing.expect(tt, !ime_ok)
+  f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables = 0, 0, 0
+  testing.expect_value(tt, layout(&f.p), Error.None)
+  testing.expect(tt, f.p.work.audit_bytes > 0 && f.p.work.audit_decodes > 0 && f.p.work.audit_tables == 2)
+  testing.expect_value(tt, f.p.plan.revision, stamp + 1)
+  testing.expect_value(tt, o.layouts, callbacks + 1)
+  _, old_ok := line_text(&f.p, stamp, 0)
+  testing.expect(tt, !old_ok)
+  offset := audit_matches_cold(tt, &f, length, length, scroll, true)
+  dispatch(&f.p, key("left"))
+  f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_tables, f.p.work.audit_lines = 0, 0, 0, 0
+  testing.expect_value(tt, layout(&f.p), Error.None)
+  testing.expect(tt, f.p.work.audit_bytes == 0 && f.p.work.audit_decodes == 0 && f.p.work.audit_tables == 0 && f.p.work.audit_lines == 0)
+  audit_matches_cold(tt, &f, length - 1, length - 1, offset, true)
  }
- testing.expect(tt, saw_first && saw_correction, "allocation failures must reach both retained passes")
+ fmt.printf("retained faults: reached=%v of %d, each rejected\n", reached, total)
+ testing.expect(tt, reached[0] > 0 && reached[1] > 0 && reached[0] + reached[1] == total, "allocation failures must reach both retained passes")
+}
+
+// A panel destroyed while its retained plan is revoked releases it once.
+@(test)
+audit_retained_destroy_while_revoked :: proc(tt: ^testing.T) {
+ f: Fixture
+ if !fixture_init(tt, &f, "first\nsecond") {return}
+ testing.expect(tt, dispatch(&f.p, key("right")).handled)
+ _, fresh := view(&f.p)
+ testing.expect(tt, !fresh)
+ fixture_destroy(tt, &f)
 }
 
 @(test)
@@ -1066,5 +1162,83 @@ audit_equal_style_rebinds_snapshots :: proc(tt: ^testing.T) {
    if moved == 1 {a1, h1 := endpoints(&f); testing.expect(tt, a1 == 1 && h1 == 1)}
    fixture_destroy(tt, &f)
   }
+ }
+}
+
+@(test)
+audit_full_update_probe :: proc(tt: ^testing.T) {
+ for count in ([2]int{32, 2048}) {
+  b := strings.builder_make()
+  for i in 0 ..< count {
+   if i > 0 && !audit_write(tt, &b, "\n") {strings.builder_destroy(&b); return}
+   if !audit_write(tt, &b, "line") {strings.builder_destroy(&b); return}
+  }
+  f: Fixture
+  if fixture_init(tt, &f, strings.to_string(b)) {
+   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
+   r := dispatch(&f.p, Event{kind = .Scroll, x = PANEL_X + 20, y = PANEL_Y + 20, dy = -2.5, precise = true})
+   testing.expect(tt, r.handled && state(&f.p).scroll_y == 2.5)
+   _, fresh := view(&f.p)
+   testing.expect(tt, !fresh)
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   fmt.printf("lines=%d passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+   testing.expect_value(tt, f.p.work.audit_bytes, 0)
+   testing.expect_value(tt, f.p.work.audit_decodes, 0)
+   testing.expect_value(tt, f.p.work.audit_lines, 0)
+   testing.expect_value(tt, f.p.work.audit_tables, 0)
+   testing.expect_value(tt, f.p.work.audit_passes, 1)
+   // A directed selection and its collapse exercise reveal and correction.
+   dispatch(&f.p, key("a", {.Command}))
+   a, h := endpoints(&f)
+   testing.expect(tt, a == 0 && h == uint(len(panel_text(&f))))
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   testing.expect_value(tt, state(&f.p).scroll_y, 2.5)
+   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
+   r = dispatch(&f.p, key("right"))
+   a, h = endpoints(&f)
+   testing.expect(tt, r.handled && a == uint(len(panel_text(&f))) && h == a)
+   _, fresh = view(&f.p)
+   testing.expect(tt, !fresh)
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   testing.expect(tt, state(&f.p).current && state(&f.p).scroll_y > 2.5)
+   testing.expect_value(tt, f.p.work.audit_passes, 2)
+   fmt.printf("collapse lines=%d passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+   testing.expect_value(tt, f.p.work.audit_bytes, 0)
+   testing.expect_value(tt, f.p.work.audit_decodes, 0)
+   testing.expect_value(tt, f.p.work.audit_lines, 0)
+   testing.expect_value(tt, f.p.work.audit_tables, 0)
+   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
+   r = dispatch(&f.p, key("left", {.Shift}))
+   a, h = endpoints(&f)
+   testing.expect(tt, r.handled && a > h, "selection is reversed")
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   testing.expect(tt, state(&f.p).current)
+   fmt.printf("reverse lines=%d passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+   testing.expect_value(tt, f.p.work.audit_bytes, 0)
+   testing.expect_value(tt, f.p.work.audit_decodes, 0)
+   testing.expect_value(tt, f.p.work.audit_lines, 0)
+   testing.expect_value(tt, f.p.work.audit_tables, 0)
+   // Collapse the reversed selection outside the measurement, then move a caret.
+   dispatch(&f.p, key("left"))
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   a, h = endpoints(&f)
+   testing.expect(tt, a == h && h > 0)
+   before := h
+   f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
+   r = dispatch(&f.p, key("left"))
+   a, h = endpoints(&f)
+   testing.expect(tt, r.handled && a == before - 1 && h == a)
+   _, fresh = view(&f.p)
+   testing.expect(tt, !fresh)
+   testing.expect_value(tt, layout(&f.p), Error.None)
+   testing.expect(tt, state(&f.p).current)
+   fmt.printf("caret lines=%d passes=%d copied=%d decoded=%d layouts=%d tables=%d\n", count, f.p.work.audit_passes, f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_tables)
+   testing.expect_value(tt, f.p.work.audit_bytes, 0)
+   testing.expect_value(tt, f.p.work.audit_decodes, 0)
+   testing.expect_value(tt, f.p.work.audit_lines, 0)
+   testing.expect_value(tt, f.p.work.audit_tables, 0)
+   fixture_destroy(tt, &f)
+  }
+  strings.builder_destroy(&b)
  }
 }

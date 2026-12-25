@@ -102,11 +102,15 @@ Hit :: struct {
 }
 
 // Offsets of one row's items inside the plan slabs, used only until the slices
-// are finalized after the last slab has stopped growing.
+// are finalized after the last slab has stopped growing. A retained refresh
+// reads the piece, run, selection and marked ranges again.
 @(private)
 Row_Offsets :: struct {
 	pieces, positions, selection, marked:   [2]int,
-	runs, ime_stops, ime_glyphs, vis_runs:  [2]int,
+	runs, ime_stops, ime_glyphs:            [2]int,
+	// Greatest placed bottom of this row and all before it. Every publication
+	// recomputes it.
+	reach:                                  i32,
 }
 
 @(private)
@@ -134,6 +138,7 @@ Plan_Data :: struct {
 	ime_glyphs:   [dynamic]Ime_Glyph,
 	ime_rows:     [dynamic]Ime_Row,
 	offsets:      [dynamic]Row_Offsets,
+	measures:     Measures,
 	vis_offsets:  [dynamic][2]int,
 	scalar_bytes: [dynamic]uint,
 	scalar_units: [dynamic]uint,
@@ -148,6 +153,8 @@ Plan :: struct {
 	// Publication stamp of this owner and its revocation. See surface.odin.
 	revision:    u64,
 	invalidated: bool,
+	// Body bytes scanned by line queries; test builds only.
+	audit_scanned: int,
 }
 
 // Pending_Build is move-only. The caller keeps source pinned and exclusive
@@ -159,6 +166,8 @@ Pending_Build :: struct {
  source: ^Plan,
  stamp: u64,
  revoked: bool,
+ // The source's immutable measurements move to the published data at commit.
+ carries_measures: bool,
 }
 
 pending_view :: proc(pending: ^Pending_Build) -> View {
@@ -182,6 +191,10 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
  old, old_allocator := owner.data, owner.allocator
  pending.data.text, pending.data.scalar_bytes, pending.data.scalar_units = old.text, old.scalar_bytes, old.scalar_units
  old.text, old.scalar_bytes, old.scalar_units = "", nil, nil
+ if pending.carries_measures {
+  measures_destroy(&pending.data.measures)
+  pending.data.measures, old.measures = old.measures, {}
+ }
  owner.data, owner.allocator = pending.data, pending.allocator
  owner.revision += 1
  owner.invalidated = false
@@ -190,11 +203,24 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
  return .None
 }
 
+// Work of one editor event, counted only by test builds and owned by the
+// Workspace. Search probes and candidates are observed visits; lines to slab
+// count the materialization of the full output; compared, validated and utf16
+// are input lengths handed to linear routines, not observed visits.
+Work_Audit :: struct {
+	head_probes, head_rows:                                  int,
+	clip_probes, clip_candidates, clip_visible, clip_runs:   int,
+	lines, markers, boxes, rows, glyphs, slab:               int,
+	compared, validated, utf16:                              int,
+}
+
 // Workspace holds reusable scratch capacity only. Each build starts logically
 // empty; nothing here survives as semantic state.
 Workspace :: struct {
 	audit_bytes, audit_decodes, audit_lines, audit_passes, audit_tables: int,
+	audit_editor_pass_lines: [2]int,
 	audit_height_visits, audit_height_index_reads: int,
+	audit: Work_Audit,
 	allocator:    A,
 	fonts:        Native_Fonts,
 	seg:          Native_Segment,
@@ -344,6 +370,7 @@ plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage.ime_glyphs = make([dynamic]Ime_Glyph, 0, 0, a)
 	stage.ime_rows = make([dynamic]Ime_Row, 0, 0, a)
 	stage.offsets = make([dynamic]Row_Offsets, 0, 0, a)
+	measures_init(&stage.measures, a)
 	stage.vis_offsets = make([dynamic][2]int, 0, 0, a)
 	stage.scalar_bytes = make([dynamic]uint, 0, 0, a)
 	stage.scalar_units = make([dynamic]uint, 0, 0, a)
@@ -385,6 +412,7 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 	delete(stage.ime_glyphs)
 	delete(stage.ime_rows)
 	delete(stage.offsets)
+	measures_destroy(&stage.measures)
 	delete(stage.vis_offsets)
 	delete(stage.scalar_bytes)
 	delete(stage.scalar_units)

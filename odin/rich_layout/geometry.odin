@@ -121,11 +121,25 @@ glyph_partition :: proc(glyphs: []Row_Glyph, kind: Glyph_Bound, bound: uint) -> 
 	return lo
 }
 
+// Run_Source borrows the parts of a row that bidi range rectangles read, from
+// a live Native_Row or from the measurements a Plan retains.
+@(private)
+Run_Source :: struct {
+	glyphs: []Row_Glyph,
+	runs:   []Row_Run,
+	order:  []Run_Key,
+}
+
+@(private)
+run_source :: proc(row: ^Native_Row) -> Run_Source {
+	return Run_Source{row.glyphs[:], row.runs[:], row.order[:]}
+}
+
 // run_extent is the horizontal extent (row-relative, native points) of the
 // glyphs of one CTRun whose cluster overlaps display [from, to). It never
 // mixes glyphs of different runs, so it is valid across a bidi boundary.
 @(private)
-run_extent :: proc(row: ^Native_Row, run: Row_Run, from, to: uint) -> (left, right: f32, found: bool) {
+run_extent :: proc(row: Run_Source, run: Row_Run, from, to: uint) -> (left, right: f32, found: bool) {
 	glyphs := row.glyphs[run.first:run.last]
 	lo, hi := 0, len(glyphs)
 	if run.monotone {
@@ -151,7 +165,7 @@ run_extent :: proc(row: ^Native_Row, run: Row_Run, from, to: uint) -> (left, rig
 
 // Position in row.order of the first run whose display end is after `offset`.
 @(private)
-first_run_ending_after :: proc(row: ^Native_Row, offset: uint) -> int {
+first_run_ending_after :: proc(row: Run_Source, offset: uint) -> int {
 	lo, hi := 0, len(row.order)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
@@ -169,7 +183,7 @@ first_run_ending_after :: proc(row: ^Native_Row, offset: uint) -> int {
 // every range of a row with RTL runs, so two carets across a bidi boundary are
 // never subtracted.
 @(private)
-push_run_rects :: proc(rects: ^[dynamic]Rect, row: ^Native_Row, shown: R, origin_x, row_y, height: f32) -> bool {
+push_run_rects :: proc(rects: ^[dynamic]Rect, row: Run_Source, shown: R, origin_x, row_y, height: f32) -> bool {
 	at := first_run_ending_after(row, shown.from)
 	for at < len(row.order) {
 		run := row.runs[row.order[at].index]
@@ -188,7 +202,7 @@ push_run_rects :: proc(rects: ^[dynamic]Rect, row: ^Native_Row, shown: R, origin
 // bidi_glyph_extent is the extent of the cluster holding the leading scalar of
 // display [from, to), from its own CTRun.
 @(private)
-bidi_glyph_extent :: proc(row: ^Native_Row, from, to: uint) -> (left, right: f32, found: bool) {
+bidi_glyph_extent :: proc(row: Run_Source, from, to: uint) -> (left, right: f32, found: bool) {
 	at := first_run_ending_after(row, from)
 	if at >= len(row.order) {
 		return 0, 0, false
@@ -224,7 +238,7 @@ is_composing :: proc(input: Row_Input, bytes: R) -> bool {
 // and boxes each part by its own glyph extent, in logical order.
 @(private)
 emit_bidi_runs :: proc(input: Row_Input, out: Geometry_Out, bytes: R, origin: i32, rect: IRect) -> bool {
-	row := out.native
+	row := run_source(out.native)
 	from := display(input.expanded, sub_sat(bytes.from, input.line_start))
 	to := display(input.expanded, sub_sat(bytes.to, input.line_start))
 	at := first_run_ending_after(row, from)
@@ -360,7 +374,7 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 				// whole cluster; bidi rows take the extent of the scalar's own CTRun.
 				x1 = x_for_stops_ceil(stops, glyph_to)
 				if bidi {
-					if left, right, found := bidi_glyph_extent(out.native, glyph_from, glyph_to); found {
+					if left, right, found := bidi_glyph_extent(run_source(out.native), glyph_from, glyph_to); found {
 						x0, x1 = left, right
 					}
 				}
