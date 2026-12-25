@@ -18,6 +18,8 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAVEN_DIR = REPO_ROOT / ".raven"
@@ -115,7 +117,8 @@ def verify_stage_sources(stage_root: Path, expected_src: Path, label: str) -> di
     return got_hashes
 
 
-def build_staged(stage_root: Path, label: str) -> Path:
+def build_staged(stage_root: Path, label: str,
+                 mode: str = "speed") -> Path:  # check-modes: timing commands measure optimized code
     out_bin = stage_root / ".raven" / "paint-bench"
     deps_file = stage_root / ".raven" / "deps.json"
     log_path = RAVEN_DIR / f"build-{label}.log"
@@ -126,7 +129,7 @@ def build_staged(stage_root: Path, label: str) -> Path:
         "odin",
         "build",
         "bench/rich_paint",
-        "-o:speed",
+        "-o:" + mode,
         "-out:.raven/paint-bench",
         "-export-dependencies:json",
         "-export-dependencies-file:.raven/deps.json",
@@ -149,6 +152,7 @@ def build_staged(stage_root: Path, label: str) -> Path:
             raise RuntimeError(f"Build {label}: expected private sources for {directory}, got {files}")
     inputs = {str(f): sha256_file(Path(f)) for f in sources if Path(f).is_file()}
     inputs[str(out_bin)] = sha256_file(out_bin)
+    (stage_root / ".raven/mode").write_text(mode)
     (stage_root / ".raven/inputs.json").write_text(json.dumps(inputs))
     shutil.copy2(deps_file, RAVEN_DIR / f"deps-{label}.json")
     return out_bin
@@ -343,7 +347,8 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
-def ensure_staged_bin(stage_root: Path, src: Path, label: str, reuse: bool) -> tuple[Path, dict[str, str]]:
+def ensure_staged_bin(stage_root: Path, src: Path, label: str, reuse: bool,
+                      mode: str = "speed") -> tuple[Path, dict[str, str]]:  # check-modes: timing commands measure optimized code
     out_bin = stage_root / ".raven" / "paint-bench"
     if reuse and out_bin.exists() and (stage_root / "odin" / "rich_paint").exists():
         hashes = verify_stage_sources(stage_root, src, label)
@@ -351,17 +356,20 @@ def ensure_staged_bin(stage_root: Path, src: Path, label: str, reuse: bool) -> t
         if (str(out_bin) not in inputs or str(stage_root / "vendor/gekko/atlas/atlas.metal") not in inputs
                 or any(sha256_file(Path(f)) != digest for f, digest in inputs.items())):
             raise RuntimeError(f"Stale {label} binary or dependency. Run without --reuse.")
+        built = stage_root / ".raven/mode"
+        if not built.is_file() or built.read_text() != mode:
+            raise RuntimeError(f"{label} binary was not built with -o:{mode}. Run without --reuse.")
         return out_bin, hashes
     stage_tree(stage_root, src)
     hashes = verify_stage_sources(stage_root, src, label)
-    return build_staged(stage_root, label), hashes
+    return build_staged(stage_root, label, mode), hashes
 
 
 def cmd_pixels(args: argparse.Namespace) -> int:
     stage_a = RAVEN_DIR / "stage-a"
     stage_b = RAVEN_DIR / "stage-b"
-    bin_a, _ = ensure_staged_bin(stage_a, BASE_SRC, "A", args.reuse)
-    bin_b, _ = ensure_staged_bin(stage_b, CAND_SRC, "B", args.reuse)
+    bin_a, _ = ensure_staged_bin(stage_a, BASE_SRC, "A", args.reuse, check_modes.product())
+    bin_b, _ = ensure_staged_bin(stage_b, CAND_SRC, "B", args.reuse, check_modes.product())
 
     dir_a = RAVEN_DIR / "pixels-a"
     dir_b = RAVEN_DIR / "pixels-b"

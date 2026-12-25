@@ -11,6 +11,8 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
+import "core:time"
 import m "../markup"
 
 page_image :: proc(t: ^testing.T, res: ^m.Result, i: int) -> (img: Image, ok: bool) {
@@ -670,9 +672,41 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 	expect_clean(t, &cfg, before)
 }
 
+foreign import test_libc "system:System"
+@(default_calling_convention = "c")
+foreign test_libc {
+	@(link_name = "mkfifo")
+	test_mkfifo :: proc(path: cstring, mode: u16) -> i32 ---
+}
+
+Fifo_Rescue :: struct {
+	path: [PATH_CAP]u8,
+	ready, done: i32,
+	rescued: bool,
+	planted: bool,
+}
+
+fifo_rescue :: proc(th: ^thread.Thread) {
+	r := (^Fifo_Rescue)(th.data)
+	for sync.atomic_load(&r.ready) == 0 && sync.atomic_load(&r.done) == 0 {time.sleep(time.Millisecond)}
+	start := time.tick_now()
+	for sync.atomic_load(&r.done) == 0 {
+		if time.duration_seconds(time.tick_since(start)) >= 1 {
+			fd := c_open(cstring(raw_data(r.path[:])), i32(0x0001 | 0x0004)) // O_WRONLY | O_NONBLOCK
+			if fd >= 0 {
+				r.rescued = true
+				_ = c_close(fd)
+				return
+			}
+		}
+		time.sleep(time.Millisecond)
+	}
+}
+
 Tamper :: struct {
 	kind: string,
 	page: int,
+	rescue: ^Fifo_Rescue,
 }
 
 // put_file writes a fixture file and aborts when the write fails, so a tamper
@@ -724,6 +758,13 @@ tamper_output :: proc(data: rawptr, dir: string) {
 		buf: [PATH_CAP]u8
 		copy(buf[:], path)
 		c_unlink(cstring(raw_data(buf[:])))
+	case "fifo":
+		buf: [PATH_CAP]u8
+		copy(buf[:], path)
+		assert(c_unlink(cstring(raw_data(buf[:]))) == 0)
+		tm.rescue.planted = test_mkfifo(cstring(raw_data(buf[:])), 0o600) == 0
+		copy(tm.rescue.path[:], buf[:])
+		sync.atomic_store(&tm.rescue.ready, 1)
 	case "symlink":
 		buf, tbuf: [PATH_CAP]u8
 		copy(buf[:], path)
@@ -756,11 +797,26 @@ corrupt_incomplete_or_linked_output_is_refused_atomically :: proc(t: ^testing.T)
 	defer delete(text)
 	defer m.destroy(&doc)
 	cases := []Tamper {
-		{"signature", 1}, {"truncated", 1}, {"crc", 1}, {"trailing", 1}, {"extra", 1}, {"gap", 1}, {"missing", 1}, {"symlink", 1},
-		{"hardlink", 1}, {"oversized", 1}, {"missing", 2}, {"truncated", 2}, {"crc", 2}, {"symlink", 2},
+		{kind = "signature", page = 1}, {kind = "truncated", page = 1}, {kind = "crc", page = 1}, {kind = "trailing", page = 1}, {kind = "extra", page = 1}, {kind = "gap", page = 1}, {kind = "missing", page = 1}, {kind = "symlink", page = 1},
+		{kind = "hardlink", page = 1}, {kind = "oversized", page = 1}, {kind = "missing", page = 2}, {kind = "truncated", page = 2}, {kind = "crc", page = 2}, {kind = "symlink", page = 2}, {kind = "fifo", page = 1}, {kind = "fifo", page = 2},
 	}
 	for &c in cases {
+		rescue: Fifo_Rescue
+		c.rescue = &rescue
+		worker: ^thread.Thread
+		if c.kind == "fifo" {
+			worker = thread.create(fifo_rescue)
+			worker.data = &rescue
+			thread.start(worker)
+		}
 		r := direct(&cfg, &doc, 0, Hooks{data = &c, before_collect = tamper_output})
+		if worker != nil {
+			sync.atomic_store(&rescue.done, 1)
+			thread.join(worker)
+			thread.destroy(worker)
+			testing.expect(t, rescue.planted, "FIFO substitution succeeded")
+			testing.expect(t, !rescue.rescued, "FIFO collection did not block")
+		}
 		v := m.view(&r.res)
 		testing.expectf(t, v.status == .Invalid_Result, "%s page %d: status %v", c.kind, c.page, v.status)
 		testing.expectf(t, len(v.pages) == 0 && v.text != "", "%s page %d: no page may be published", c.kind, c.page)

@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
@@ -103,7 +106,7 @@ def verify(work):
     expected = parse(run("oracle", "lean", "-DwarningAsError=true", "--run", PKG/"proofs/Oracle.lean"))
     inputs = work / "inputs"
     inputs.write_text("".join(key + "\n" for key in expected))
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = work / f"vectors-{mode}"
         run("build-"+mode, "odin", "build", PKG/"vectors", "-vet", "-strict-style",
             "-warnings-as-errors", "-o:"+mode, "-out:"+str(exe))

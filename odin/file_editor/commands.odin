@@ -95,7 +95,7 @@ run_ex :: proc(s: ^Session, raw_name, args: string) -> Outcome {
 		if s.pending.active {
 			return failed(.Busy)
 		}
-		out := run_save(s, .Save, "")
+		out := run_save(s, .Save_As, basename(args)) if len(args) > 0 else run_save(s, .Save, "")
 		if out.kind == .Done && !ed.engine_is_dirty(s.engine) {
 			s.closed = true
 			out.close = .Approved

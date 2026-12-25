@@ -13,6 +13,22 @@ import "core:unicode/utf8"
 
 foreign import libc "system:System"
 
+// Darwin os_unfair_lock is a zero-initialized uint32_t (OS_UNFAIR_LOCK_INIT).
+// The lock protects issuance across all sessions, including reused storage.
+@(private = "file")
+ticket_lock: u32
+@(private = "file")
+ticket_serial: u64
+
+@(private)
+next_save_ticket :: proc() -> u64 {
+	sys_unfair_lock(&ticket_lock)
+	defer sys_unfair_unlock(&ticket_lock)
+	if ticket_serial == max(u64) {return 0}
+	ticket_serial += 1
+	return ticket_serial
+}
+
 O_RDONLY :: c.int(0x0000)
 O_WRONLY :: c.int(0x0001)
 O_NONBLOCK :: c.int(0x0004)
@@ -77,6 +93,10 @@ when ODIN_ARCH == .amd64 {
 
 @(default_calling_convention = "c")
 foreign libc {
+	@(link_name = "os_unfair_lock_lock")
+	sys_unfair_lock :: proc(lock: ^u32) ---
+	@(link_name = "os_unfair_lock_unlock")
+	sys_unfair_unlock :: proc(lock: ^u32) ---
 	@(link_name = "open")
 	sys_open :: proc(path: cstring, flags: c.int, #c_vararg args: ..any) -> c.int ---
 	@(link_name = "openat")
@@ -577,6 +597,17 @@ stage_name :: proc(leaf: string, buf: []u8) -> (name: cstring, ok: bool) {
 	return cstring(raw_data(buf)), true
 }
 
+// Rewalk the named path: an open descriptor alone can refer to a moved directory.
+@(private)
+named_parent_same :: proc(root_fd: c.int, rel: string, want: Ident) -> bool {
+	buf: [MAX_NAME_BYTES + 1]u8
+	fd, _, err := open_parent(root_fd, rel, buf[:])
+	if err != .None {return false}
+	defer sys_close(fd)
+	st: Stat
+	return sys_fstat(fd, &st) == 0 && dir_same(ident_of(st), want)
+}
+
 // publish_target stages the bytes beside the destination and publishes them. Before the
 // rename any failure leaves the destination unchanged and removes only this call's
 // staging entry. After the rename any failure is .Post_Publish.
@@ -650,6 +681,10 @@ publish_target :: proc(
 			cleanup(dirfd, tmp)
 			return {}, g
 		}
+		if !named_parent_same(root_fd, p.rel, p.dir) {
+			cleanup(dirfd, tmp)
+			return {}, .Replaced
+		}
 		if f.fail_rename || sys_renameat(dirfd, tmp, dirfd, leaf) != 0 {
 			cleanup(dirfd, tmp)
 			return {}, .Write
@@ -658,6 +693,10 @@ publish_target :: proc(
 		if f.fail_rename {
 			cleanup(dirfd, tmp)
 			return {}, .Write
+		}
+		if !named_parent_same(root_fd, p.rel, p.dir) {
+			cleanup(dirfd, tmp)
+			return {}, .Replaced
 		}
 		if sys_renameatx(dirfd, tmp, dirfd, leaf, RENAME_EXCL) != 0 {
 			e := errno()
@@ -669,6 +708,9 @@ publish_target :: proc(
 		}
 	}
 	// From here the destination may have changed on disk.
+	if f.after_rename != nil {
+		f.after_rename(f.user)
+	}
 	if f.fail_verify {
 		return {}, .Post_Publish
 	}
@@ -690,7 +732,7 @@ publish_target :: proc(
 	if string(d) != data || sys_fstat(vfd, &vst2) != 0 || ident_of(vst2) != ident_of(vst) {
 		return {}, .Post_Publish
 	}
-	if !full_sync(f, dirfd) {
+	if !full_sync(f, dirfd) || !named_parent_same(root_fd, p.rel, p.dir) {
 		return {}, .Post_Publish
 	}
 	return ident_of(vst2), .None

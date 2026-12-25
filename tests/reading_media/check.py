@@ -39,7 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reading_session"))
 import owned_scratch
 
 REPO = Path.cwd().resolve()
-STAGES = ("lean", "consumer", "debug", "speed", "native", "failures", "mutations")
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
+STAGES = ("lean", "consumer", "debug", *(("speed",) if check_modes.release() else ()),
+          "native", "failures", "mutations")
 BUILD_TIMEOUT = 600
 RUN_TIMEOUT = 60  # bounded child per consumer run (design: e.g. 60 s)
 LEAN_TIMEOUT = 600
@@ -289,7 +292,8 @@ class Gate:
     def stage_consumer(self):
         self.audit_imports()
         self.debug_bin = self.build_consumer("consumer", "consumer-debug", "odin", ["-o:none", "-debug"])
-        self.speed_bin = self.build_consumer("consumer", "consumer-speed", "odin", ["-o:speed"])
+        if check_modes.release():
+            self.speed_bin = self.build_consumer("consumer", "consumer-speed", "odin", ["-o:speed"])
 
     def run_modes(self, stage, binary, modes):
         if binary is None:
@@ -304,7 +308,7 @@ class Gate:
                        ("resize", "happy", "steady", "nilprovider", "observer"))
 
     def stage_speed(self):
-        self.run_modes("speed", getattr(self, "speed_bin", None),
+        self.run_modes("speed", getattr(self, "speed_bin", None),  # check-modes: stage runs only in release
                        ("resize", "happy", "steady", "nilprovider", "observer"))
 
     def stage_native(self):
@@ -326,7 +330,7 @@ class Gate:
         if binary is None:
             self.fail("failures", "consumer binary missing (build failed)")
             return
-        for item in (binary, self.speed_bin):
+        for item in (binary, self.speed_bin) if check_modes.release() else (binary,):
             if item is None:
                 self.fail("failures", "missing resize control binary")
                 continue
@@ -466,8 +470,8 @@ def main():
     cleanup_error = None
     try:
         print(f"evidence: {gate.evidence.name}", flush=True)
-        for stage in (gate.stage_lean, gate.stage_consumer, gate.stage_debug, gate.stage_speed,
-                      gate.stage_native, gate.stage_failures, gate.stage_mutations):
+        for stage in (gate.stage_lean, gate.stage_consumer, gate.stage_debug,
+                      *((gate.stage_speed,) if check_modes.release() else ()), gate.stage_native, gate.stage_failures, gate.stage_mutations):
             try:
                 stage()
             except Exception as exc:  # a crashed stage is a failed stage

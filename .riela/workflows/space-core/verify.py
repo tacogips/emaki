@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(HERE.parent / 'document-host'))
 from raven_workflow import prepare_raven
 from evidence import snapshot, unchanged
+import check_modes  # noqa: E402
 
 PKG = 'odin/space'
 DESIGN = ('design.md', 'proofs/Space.lean', 'scene.qnt')
@@ -62,7 +63,7 @@ def verify(base, log, prove):
             raise ValueError('missing ' + name)
     run(log, ['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
               PKG+'/consumer', '--require', PKG, '--forbid-tests-under', PKG])
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         flags = ['-vet', '-o:'+mode]
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('unit-'+mode))],

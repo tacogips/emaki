@@ -1,6 +1,10 @@
 """Run identical JSON requests through persistent Rust and Odin sessions."""
 import json
 import subprocess
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 
 def requests():
@@ -41,7 +45,7 @@ def check_commands(manifest, target, root, work):
     ]).splitlines()
     if len(expected) != len(rows)-1:
         raise SystemExit("Rust reply count mismatch")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = work / "commands"
         subprocess.run(["odin", "build", root, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
         actual = subprocess.check_output([exe, data]).splitlines()

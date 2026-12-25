@@ -3,6 +3,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("tests/rich_layout_integration")
@@ -65,7 +68,7 @@ def main():
     shutil.copytree(ROOT / PKG, tree / PKG)
     shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)
     (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         check(tree, "baseline-" + mode, CASES, mode)
     for i, (case, target, before, after, observation) in enumerate(FAULTS):
         path = tree / "odin" / (target + ".odin")

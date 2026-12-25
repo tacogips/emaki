@@ -1,4 +1,5 @@
 """Independent controls for the executable verification entry point."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import unittest
 from unittest import mock
 
 CHECK = Path(__file__).with_name("check.py").resolve()
+os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
 
 
 class GateTest(unittest.TestCase):
@@ -559,7 +561,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(module.finish(evidence, stages, [], {}), 0)
             manifest = json.loads((evidence / "manifest.json").read_text())
             self.assertEqual(manifest, {"complete": True, "failures": [],
-                                        "skipped": [], "stages": stages})
+                                        "skipped": [], "stages": stages, "release": True})
 
     def test_manifest_write_failure_leaves_no_published_or_temporary_file(self):
         import importlib.util
@@ -901,6 +903,68 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(log.count("command could not start:"), count)
                 self.assertEqual(log.count("exit status: 127"), count)
             self.assertFalse((evidence / "manifest.json").exists())
+
+
+class DefaultModes(unittest.TestCase):
+    """The default run: no optimized compile, no speed stage, and a bad value is an error."""
+
+    def load(self, value=None):
+        import importlib.util
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ODIN_CHECK_RELEASE", None)
+            if value is not None:
+                os.environ["ODIN_CHECK_RELEASE"] = value
+            spec = importlib.util.spec_from_file_location("check_default", CHECK)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def default(self):
+        """Keep the variable unset while the module under test runs."""
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ODIN_CHECK_RELEASE", None)
+
+    def test_bad_value_is_an_error(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.load("0")
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_commands_stages_and_manifest_have_no_optimized_build(self):
+        self.default()
+        module = self.load()
+        self.assertNotIn("speed", module.REQUIRED)
+        self.assertNotIn("speed", module.MISSING)
+        commands = []
+
+        def stage(name, stage_commands, evidence, *args, **kwargs):
+            commands.extend(stage_commands)
+            (evidence / (name + ".log")).write_text("21 passing\n")
+            if name == "quint":
+                (evidence / "itf").mkdir()
+                for index in range(221):
+                    (evidence / "itf" / f"{index}.itf.json").write_text("{}")
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(module, "run_stage", stage), \
+                mock.patch.dict(os.environ, {"RIELA_WIDGET_EVIDENCE": tmp}):
+            self.assertEqual(module.main(), 1)
+        flat = [word for command in commands for word in command]
+        self.assertIn("-debug", flat)
+        self.assertIn("-o:none", flat)
+        self.assertEqual([word for word in flat if "-o:speed" in word], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp).resolve()
+            stages = {}
+            for name in module.REQUIRED:
+                log = evidence / (name + ".log")
+                log.write_text(f"cwd: {module.ROOT}\nlog: {log}\ncommand: true\nexit status: 0\n")
+                stages[name] = log.name
+            without_debug = {k: v for k, v in stages.items() if k != "debug"}
+            self.assertEqual(module.finish(evidence, without_debug, [], {}), 1)
+            self.assertEqual(module.finish(evidence, stages, [], {}), 0)
+            self.assertIs(json.loads((evidence / "manifest.json").read_text())["release"], False)
 
 
 if __name__ == "__main__":

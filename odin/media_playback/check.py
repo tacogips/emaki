@@ -35,12 +35,19 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/media_playback"
 SEED = "69374795"
 TIMEOUT = 3600
-MODES = ("none", "speed")
+MODES = check_modes.modes()
+
+
+def mode_flags(mode):
+    return ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]  # check-modes: flags of a mode chosen by the helper
+
 RANDOM_TRACES = 100
 MAX_STEPS = "40"
 MAX_SAMPLES = "2000"
@@ -541,7 +548,7 @@ class Gate:
         for mode in MODES:
             name = f"test-{label}-{mode}"
             report = self.run / f"vectors-report-{label}-{mode}.txt"
-            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            flags = mode_flags(mode)
             env = {"MEDIA_PLAYBACK_VECTORS": str(self.vectors), "MEDIA_PLAYBACK_VECTORS_REPORT": str(report)}
             code, text = self.run_step(
                 name,
@@ -605,7 +612,7 @@ class Gate:
 
     def build(self, label, package, mode, extra=()):
         out = self.bins / f"{label}-{mode}"
-        flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+        flags = mode_flags(mode)
         code, _ = self.run_step(f"build-{label}-{mode}", [self.tools["odin"], "build", package, *flags, *extra, f"-out:{out}"])
         self.need(out.exists(), f"build-{label}-{mode}", f"missing binary {out}")
         return out
@@ -700,7 +707,7 @@ class Gate:
         self.facts[name] = facts
 
         for mode in MODES:
-            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            flags = mode_flags(mode)
             before = len(self.failures)
             runs = {}
             try:
@@ -871,7 +878,7 @@ class Gate:
                  "expected_step": expected_step, "pristine_sha256": hashlib.sha256(pristine.encode()).hexdigest(),
                  "mutant_sha256": hashlib.sha256(mutated.encode()).hexdigest(), "modes": {}}
         for mode in MODES:
-            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            flags = mode_flags(mode)
 
             def build(tag):
                 out = self.bins / f"negctl-{tag}-{mode}"
@@ -935,7 +942,7 @@ class Gate:
         (self.run / "stale-control.patch").write_text(patch, encoding="utf-8")
         facts = {"patch": str(self.run / "stale-control.patch"), "modes": {}}
         for mode in MODES:
-            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            flags = mode_flags(mode)
             env = {"MEDIA_PLAYBACK_VECTORS": str(self.vectors),
                    "MEDIA_PLAYBACK_VECTORS_REPORT": str(self.run / f"stale-vectors-{mode}.txt")}
 

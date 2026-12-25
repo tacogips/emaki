@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """Negative controls for fresh evidence and subprocess validation."""
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
-from check import Gate, under_raven
+os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
+from check import Gate, under_raven  # noqa: E402
 from deps import audit_editor_imports
 
 CHECK = Path(__file__).with_name("check.py")
+
+
+def copy_helper(checkout):
+    target = checkout / "scripts/check_modes.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes((CHECK.parents[2] / "scripts/check_modes.py").read_bytes())
 
 
 class PreflightNegativeControls(unittest.TestCase):
@@ -350,6 +359,7 @@ class PreflightNegativeControls(unittest.TestCase):
         package.mkdir(parents=True)
         check = package / "check.py"
         check.write_bytes(CHECK.read_bytes())
+        copy_helper(self.root / "checkout")
         evidence = self.root / "evidence"
         evidence.mkdir()
         result = self.run_check(evidence, check)
@@ -368,6 +378,7 @@ class PreflightNegativeControls(unittest.TestCase):
         package.mkdir(parents=True)
         check = package / "check.py"
         check.write_bytes(CHECK.read_bytes())
+        copy_helper(self.root / "checkout")
         for name in ("proofs/Verified.lean", "proofs/Oracle.lean",
                      "lifecycle.qnt", "deps.py"):
             path = package / name
@@ -391,6 +402,7 @@ class PreflightNegativeControls(unittest.TestCase):
         package.mkdir(parents=True)
         check = package / "check.py"
         check.write_bytes(CHECK.read_bytes())
+        copy_helper(self.root / "checkout")
         (package / "proofs" / "Verified.lean").mkdir(parents=True)
         (package / "proofs" / "Oracle.lean").mkdir()
         (package / "vectors").touch()
@@ -407,6 +419,7 @@ class PreflightNegativeControls(unittest.TestCase):
         package.mkdir(parents=True)
         check = package / "check.py"
         check.write_bytes(CHECK.read_bytes())
+        copy_helper(self.root / "checkout")
         (package / "proofs").mkdir()
         (package / "proofs" / "Oracle.lean").symlink_to(self.root / "absent-file")
         (package / "vectors").symlink_to(self.root / "absent-directory")
@@ -426,6 +439,92 @@ class PreflightNegativeControls(unittest.TestCase):
         self.assertIn("existing empty absolute directory", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((self.root / "absent-evidence").exists())
+
+
+class DefaultModes(unittest.TestCase):
+    """The default run: no optimized compile, no speed stage, and a bad value is an error."""
+
+    def load(self, value=None):
+        import importlib.util
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ODIN_CHECK_RELEASE", None)
+            if value is not None:
+                os.environ["ODIN_CHECK_RELEASE"] = value
+            spec = importlib.util.spec_from_file_location("check_default", CHECK)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def default(self):
+        """Keep the variable unset while the module under test runs."""
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ODIN_CHECK_RELEASE", None)
+
+    def test_bad_value_is_an_error(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.load("0")
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_runtime_and_manifest_have_no_optimized_build(self):
+        self.default()
+        module = self.load()
+        self.assertNotIn("speed", module.REQUIRED)
+        self.assertNotIn("benchmark", module.REQUIRED)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gate = module.Gate(base, dict(os.environ))
+            commands, modes = [], []
+
+            def run(stage, args, *markers, **kwargs):
+                commands.append([str(a) for a in args])
+                gate.log(stage, "ran")
+                return "", ""
+
+            with mock.patch.object(gate, "run", run), mock.patch.object(module, "require"), \
+                    mock.patch.object(module, "require_lifecycle_evidence"), \
+                    mock.patch.object(module, "require_region_evidence"):
+                gate.runtime("debug", "none")
+            flat = [word for command in commands for word in command]
+            self.assertIn("-o:none", flat)
+            self.assertEqual([word for word in flat if "-o:speed" in word], [])
+
+            def logic():
+                for stage in ("lean", "vectors", "quint", "replay", "mutations"):
+                    gate.log(stage, "ran")
+
+            def runtime(stage, mode):
+                modes.append((stage, mode))
+                gate.log(stage, "ran")
+                gate.log("native", "ran")
+
+            def verify(runtime_stub):
+                for name in gate.logs.values():
+                    (base / name).unlink(missing_ok=True)
+                gate.logs.clear()
+                with mock.patch.object(gate, "logic", logic), mock.patch.object(gate, "run", run), \
+                        mock.patch.object(gate, "runtime", runtime_stub):
+                    gate.verify()
+
+            def without_debug(stage, args, *markers, **kwargs):
+                if stage != "debug":
+                    gate.log(stage, "ran")
+                return "", ""
+
+            for name in gate.logs.values():
+                (base / name).unlink(missing_ok=True)
+            gate.logs.clear()
+            with self.assertRaisesRegex(ValueError, "incomplete stage coverage"), \
+                    mock.patch.object(gate, "logic", logic), mock.patch.object(gate, "run", without_debug), \
+                    mock.patch.object(gate, "runtime", lambda stage, mode: gate.log("native", "ran")):
+                gate.verify()
+            self.assertFalse((base / "manifest.json").exists())
+            verify(runtime)
+            self.assertEqual(modes, [("debug", "none")])
+            manifest = json.loads((base / "manifest.json").read_text())
+            self.assertIs(manifest["release"], False)
+            self.assertNotIn("speed", manifest["stages"])
 
 
 if __name__ == "__main__":

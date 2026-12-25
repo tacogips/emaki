@@ -7,6 +7,9 @@ import subprocess
 import time
 
 from lifecycle import audit_scenario, audit_transitions, check_controls
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_modes  # noqa: E402
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
             "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
@@ -261,7 +264,7 @@ def check_owner_reuse(root, evidence, trace, run_stage):
             source.write_bytes(clean.replace(anchor, bug + anchor) if phase == "mutated" else clean)
             if phase != "mutated" and source.read_bytes() != clean:
                 raise ValueError("receipt gate restoration failed")
-            for mode in ("none", "speed"):
+            for mode in check_modes.modes():
                 exe = tree / f"{phase}-{mode}"
                 stage = "owner-" + exe.name
                 run_stage(evidence, stage, [["odin", "build", "odin/video_source/region/commands",
@@ -313,14 +316,14 @@ def verify(evidence, run_stage, audit_quint_output):
         audit_quint_output(out,code,name)
     paths = corpus(work)
     builds = []
-    for mode in ("none","speed"):
+    for mode in check_modes.modes():
         exe = evidence / ("commands-"+mode)
         flags = ["-debug"] if mode == "none" else []
         builds.extend([["odin","build",str(package),"-vet","-strict-style","-warnings-as-errors",
                         "-o:"+mode,*flags,"-out:"+str(exe)], [str(exe),*paths]])
     results = []
     run_stage(evidence,"commands-replay",builds,results=results)
-    if results != [("","",0),(f"Replayed {len(paths)} traces (commands) leaks=0 bad_frees=0\n","",0)]*2:
+    if results != [("","",0),(f"Replayed {len(paths)} traces (commands) leaks=0 bad_frees=0\n","",0)]*len(check_modes.modes()):
         raise ValueError("invalid shared command replay")
     check_owner_reuse(root, evidence, work / "staleTest.0.itf.json", run_stage)
     # First successful reverse-order poll must leave the sibling's command
@@ -332,7 +335,7 @@ def verify(evidence, run_stage, audit_quint_output):
     row["s"]["x"]["#bigint"] = "0"
     damaged = evidence / "lost-sibling.itf.json"
     damaged.write_text(json.dumps(data))
-    for mode in ("none","speed"):
+    for mode in check_modes.modes():
         exe = evidence / ("commands-"+mode)
         result = recorded_replay([exe, damaged], evidence / ("lost-sibling-" + mode + ".log"))
         expected = (f"{damaged} step 13 action poll kind STATE_MISMATCH\n"
@@ -358,4 +361,4 @@ if __name__ == "__main__":
         raise ValueError("expected evidence path under .raven")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)
-    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, both builds, owner reuse and lost sibling controls")
+    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, builds={','.join(check_modes.modes())}, owner reuse and lost sibling controls")

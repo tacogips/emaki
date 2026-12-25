@@ -16,9 +16,9 @@ fresh .raven/catalog-view-run.* directory, all failures fail closed):
               Lean output AND an independent Python reference, line by line
   controls    two numeric negative controls on a staged mirror: matching baseline first, then
               one mutation each, with the exact predicted difference set
-  native      odin test of odin/catalog_view, debug -o:none and -o:speed, -vet, bounds checks,
+  native      odin test of odin/catalog_view, debug -o:none (and -o:speed in the release check), -vet, bounds checks,
               memory tracking and fail-on-bad-memory; expected test count from the sources
-  pixels      independent RGBA probes in both modes and staged order and clipping controls
+  pixels      independent RGBA probes in every selected mode and staged order and clipping controls
   consumer    external consumer built with -collection:emaki=odin -vet and run
   deps        .agents/skills/odin-package-design/scripts/deps.py closure check
 
@@ -43,6 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from catalog_capture import run_capture
+import check_modes  # noqa: E402
 HERE = ROOT / "tests" / "catalog-view"
 PKG = ROOT / "odin" / "catalog_view"
 RAVEN = ROOT / ".raven"
@@ -512,7 +513,7 @@ def build_oracle(g, tag, root, drv, binary, nav, *, production_alias=False):
                 raise Fail(f"{tag}: wrong staged source {path}")
             path.chmod(0o444)
     report = g.evidence / f"{tag}-deps.json"
-    g.run(f"{tag}-build", ["odin", "build", drv, "-vet", "-o:speed", f"-out:{binary}",
+    g.run(f"{tag}-build", ["odin", "build", drv, "-vet", "-o:" + check_modes.product(), f"-out:{binary}",
                            "-export-dependencies:json", f"-export-dependencies-file:{report}"])
     files = {Path(name).resolve() for name in json.loads(report.read_text())["source_files"]}
     if not required.keys() <= files:
@@ -894,7 +895,7 @@ def stage_native(g, lean):
                                      (PKG / "gpu_test.odin").read_text())
     g.facts["native_tests_expected"] = expected
     actions, turns = stage_turns(g)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         folder = g.evidence / f"pixels-{mode}"
         folder.mkdir()
         out_bin = g.evidence / f"catalog_view_{mode}.test"
@@ -1953,7 +1954,7 @@ def _build_replay_vetted(g, tag, drv, binary, roots, changed=None):
         raise Fail(f"{tag}: staged source differs before build")
     g.facts[f"{tag}_driver_sha256_before"] = sha256(before)
     report = g.evidence / f"{tag}-deps.json"
-    g.run(f"{tag}-build", ["odin", "build", drv, "-vet", "-o:speed", f"-out:{binary}",
+    g.run(f"{tag}-build", ["odin", "build", drv, "-vet", "-o:" + check_modes.product(), f"-out:{binary}",
                            "-export-dependencies:json", f"-export-dependencies-file:{report}"])
     _, odin_root, _ = g.run(f"{tag}-odin-root", ["odin", "root"])
     validate_replay_closure(report.read_text(), drv / "main.odin", roots,
@@ -2304,7 +2305,7 @@ def require_complete_catalog(facts):
     if (not facts.get("lean_audited") or not facts.get("production_sources_compiler") or
             not facts.get("consumer_linked_libraries") or facts.get("pressure_cases") != PRESSURE_CASES):
         raise Fail("missing proof, closure, consumer or pressure checks")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         if (not facts.get("native_tests_expected") or
                 facts.get(f"native_{mode}_tests") != facts["native_tests_expected"] or
                 not all(facts.get(f"{item}_{mode}") for item in

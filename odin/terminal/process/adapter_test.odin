@@ -28,6 +28,72 @@ wait_envelope :: proc(r: Runner, limit: time.Duration = 5 * time.Second) -> (env
 }
 
 @(test)
+adapter_rejects_partial_execution_config_before_acquisition :: proc(t: ^testing.T) {
+	configs := [?]Exec_Config{
+		{max_stream = 1},
+		{turn_bytes = 1, max_stream = 1},
+		{step_ms = 1, max_stream = 1},
+		{turn_bytes = -1, step_ms = 1},
+		{turn_bytes = 1, step_ms = -1},
+	}
+	for cfg in configs {
+		s := Script{stop_after = -1}
+		ops := script_ops(&s)
+		a: Adapter
+		ok := adapter_init(&a, Adapter_Config{exec = cfg, ops = &ops})
+		testing.expect(t, !ok)
+		if ok { _ = adapter_destroy(&a) }
+		testing.expect_value(t, a.stats.fds_opened, u64(0))
+		testing.expect_value(t, a.stats.workers, u64(0))
+	}
+}
+
+@(test)
+adapter_reports_wait_and_reap_failures :: proc(t: ^testing.T) {
+	for scenario in 0 ..< 6 {
+		s := Script{exit_at_ns = 0, stop_after = -1}
+		switch scenario {
+		case 0: s.exit_at_ns = -1; s.out_hold = true; s.wait_fail = true
+		case 1: s.reap_fail = true
+		case 2: s.exit_code = 7
+		case 3: s.exit_at_ns = -1; s.out_hold = true; s.wait_fail = true; s.reap_fail = true
+		case 4: s.exit_at_ns = 20_000_000; s.hold_until_wait = true
+		}
+		ops := script_ops(&s)
+		a: Adapter
+		if !testing.expect(t, adapter_init(&a, Adapter_Config{ops = &ops})) {return}
+		r := adapter_runner(&a)
+		req := term.Request{kind = .Run, generation = 1, serial = 1, command = "x", cwd = "/", allocator = context.allocator}
+		testing.expect_value(t, r.start(r.ctx, &req), Start_Status.Accepted)
+		env, ok := wait_envelope(r)
+		if testing.expect(t, ok) {
+			completion := envelope_completion(&env)
+			switch scenario {
+			case 0: testing.expect_value(t, completion.diagnostic, DIAG_WAIT)
+			case 1, 3: testing.expect_value(t, completion.diagnostic, DIAG_REAP)
+			case 2, 4, 5: testing.expect_value(t, completion.diagnostic, "")
+			}
+			r.release(r.ctx, &env)
+		}
+		r.shutdown(r.ctx)
+		testing.expect(t, adapter_destroy(&a))
+		testing.expect_value(t, s.reaps, 1)
+		testing.expect_value(t, s.closes, 2)
+		testing.expect_value(t, a.stats.envelopes, u64(1))
+		testing.expect_value(t, a.stats.envelopes_freed, u64(1))
+		testing.expect_value(t, s.nsignals, s.reaped_at)
+		if scenario == 1 || scenario == 5 {testing.expect_value(t, s.waits, 0)}
+		if s.wait_fail {
+			testing.expect_value(t, s.waits, 1)
+			testing.expect_value(t, s.signals[0], Signal.Kill)
+			testing.expect_value(t, s.reaped_at, 1)
+		} else {
+			testing.expect_value(t, s.nsignals, 0)
+		}
+	}
+}
+
+@(test)
 adapter_runs_one_job_and_releases_everything :: proc(t: ^testing.T) {
 	s := Script {
 		out_data   = transmute([]u8)string("from double\n"),

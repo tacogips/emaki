@@ -6,7 +6,7 @@
    and private selector tables. ALLOWED names every match that stays, with its count and
    why; an unknown match, a wrong count and an unused entry all fail. Planted violations in
    private copies must each be reported.
-2. Run the routed tests of every adopting package at -o:none and -o:speed.
+2. Run the routed tests of every adopting package in every selected mode.
 3. Mutation controls: each edits one line of a private copy, must build, and must fail one
    named test with the listed text.
 
@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIENT_SELECTORS = (
@@ -250,7 +252,7 @@ def main():
     print("evidence", out, flush=True)
     controls = planted(out)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in ("none", "speed")]
+        jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
         jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
         errors = []
         for job in concurrent.futures.as_completed(jobs):

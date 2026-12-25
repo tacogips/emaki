@@ -153,6 +153,7 @@ Faults :: struct {
 	user:          rawptr,
 	write:         proc(user: rawptr, fd: i32, buf: rawptr, n: int) -> int, // may return fewer bytes
 	before_rename: proc(user: rawptr), // after staging, before the final guard
+	after_rename:  proc(user: rawptr), // after publication, before verification
 	fail_stage:    bool,
 	fail_rename:   bool,
 	fail_verify:   bool,
@@ -317,7 +318,6 @@ Session :: struct {
 	ident:          Ident,
 	save_blocked:   bool,
 	generation:     u64,
-	next_ticket:    u64,
 	pending:        Pending,
 	initial_path:   string, // owned, empty when absent
 	startup_error:  Error,
@@ -875,9 +875,14 @@ begin_save_inner :: proc(s: ^Session, kind: Save_Kind, suggested: string) -> (t:
 		free_pending(s, &p)
 		return {}, failed(.Allocation)
 	}
-	s.next_ticket += 1
+	id := next_save_ticket()
+	if id == 0 {
+		delete(data, s.allocator)
+		free_pending(s, &p)
+		return {}, failed(.Stale)
+	}
 	p.active = true
-	p.id = s.next_ticket
+	p.id = id
 	p.gen = s.generation
 	p.data = data
 	s.pending = p

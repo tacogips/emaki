@@ -19,7 +19,7 @@ preserved so offline tool caches resolve.
 Stages, in order (a failure stops the run and the verdict is "fail"):
   preflight   tool versions, pinned Raven digest, cached Quint Rust evaluator
   boundary    compiler source closure allowlist, #+test discipline, vetted
-              checks and builds, debug and speed native tests with memory
+              checks and builds, native tests in debug (and speed in the release check) with memory
               tracking, named required tests, consumer linkage
   compare     public Odin procedures, evaluated Lean definitions and an
               independent Python reference on one boundary corpus
@@ -49,10 +49,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from catalog_capture import run_capture
+import check_modes  # noqa: E402
 PKG = ROOT / "odin" / "page_catalog"
 RAVEN = ROOT / ".raven"
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
-MODES = (("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"]))
+MODES = check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"]))
 M = 2**32 - 1
 FORBIDDEN_FLAGS = ("-disable-assert", "-no-bounds-check")
 PRODUCTION = {"range.odin", "grid.odin", "gesture.odin"}
@@ -633,8 +634,9 @@ def stage_compare(g, cases, bins):
         bad = disagreements(cases, results[mode])
         if bad:
             raise Fail(f"odin-compare-{mode}: {len(bad)} cases disagree with the Python reference: {bad[:5]}")
-    if results["debug"] != results["speed"]:
-        raise Fail("Odin debug and speed results differ")
+    if any(results[mode] != results["debug"] for mode, _ in MODES):
+        raise Fail("Odin results differ between builds")
+    print(f"page catalog comparison, modes run: {', '.join(mode for mode, _ in MODES)}")
     return results["debug"], cases_path
 
 
@@ -774,8 +776,9 @@ def stage_replay(g, replays, directed, sampled):
         summary[mode] = {"directed": counts, "random": rc, "directed_steps": steps, "random_steps": steps2}
         if regressions:
             g.run(f"replay-regressions-{mode}", [binary, *[str(p) for p in regressions]])
-    if summary["debug"] != summary["speed"]:
-        raise Fail("replay observations differ between debug and speed builds")
+    if any(summary[mode] != summary["debug"] for mode, _ in MODES):
+        raise Fail("replay observations differ between builds")
+    print(f"page catalog replay, modes run: {', '.join(mode for mode, _ in MODES)}")
     # The pinned Raven CLI replays the same traces through its own runner build: it must report
     # the same trace count, step total and witnesses as the vetted runs, with no leaks.
     for label, text, traces_n, key in (("directed", g.raven_directed_out, len(directed), "directed"),

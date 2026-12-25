@@ -18,9 +18,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/markup_djot"))
 import compare  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 NEW_FAMILIES = {"delimiters": 18, "autolinks": 15, "headings": 22, "footnotes": 16}
 
 # name, file, exact source text (must occur once), replacement, case, field that must differ

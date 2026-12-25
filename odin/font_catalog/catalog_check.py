@@ -15,6 +15,8 @@ import subprocess
 import sys
 
 from source_set import require_unchanged, snapshot
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 P = Path('odin/font_catalog')
 D = Path(os.environ['RAVEN_RUN_DIR'])
@@ -70,8 +72,7 @@ def odin_tests():
     targets = [('font_catalog', P), ('font_catalog_external', Path('tests/font_catalog')),
                ('typography', Path('odin/typography'))]
     for name, path in targets:
-        for mode in ('-debug', '-o:speed'):
-            tag = 'debug' if mode == '-debug' else 'speed'
+        for mode, tag in check_modes.select(('-debug', 'debug'), ('-o:speed', 'speed')):
             result = run('odin', 'test', path, '-collection:emaki=odin', '-vet', mode,
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', f'-out:{D / (name + "-" + tag)}')
             SUMMARY.append(f'odin test {name} {tag}: {count_tests(result.stdout)} tests passed')
@@ -151,9 +152,11 @@ def main():
     pristine = {t: t.read_bytes() for t in traces}
     replay = build_replay(Path('.'), 'debug', '-debug')
     run(replay, *traces)
-    build_replay(Path('.'), 'speed', '-o:speed')
-    run(D / 'replay-speed', *traces)
-    SUMMARY.append(f'directed replay: {len(traces)} ITF traces in debug and speed builds')
+    if check_modes.release():
+        build_replay(Path('.'), 'speed', '-o:speed')
+        run(D / 'replay-speed', *traces)
+    built = 'debug and speed builds' if check_modes.release() else 'the debug build'
+    SUMMARY.append(f'directed replay: {len(traces)} ITF traces in {built}')
     mutations(traces)
     # Restoration: sources are byte identical and the pristine replay still passes.
     require_unchanged(before, snapshot())

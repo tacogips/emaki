@@ -100,6 +100,8 @@ O_RDONLY :: i32(0x0000)
 @(private = "file")
 O_WRONLY :: i32(0x0001)
 @(private = "file")
+O_NONBLOCK :: i32(0x0004)
+@(private = "file")
 O_CREAT :: i32(0x0200)
 @(private = "file")
 O_EXCL :: i32(0x0800)
@@ -229,7 +231,7 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data
 	if !ok {
 		return nil, .Missing
 	}
-	fd := c_open(c, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+	fd := c_open(c, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
 	if fd < 0 {
 		return nil, .Missing if c_errno()^ == 2 else .Not_Regular
 	}

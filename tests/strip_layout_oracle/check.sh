@@ -3,7 +3,8 @@ set -eu
 raven_home=$(sh scripts/raven_home.sh)
 d=$(mktemp -d "$raven_home/layout-parity.XXXXXXXX")
 sh tests/strip_layout_oracle/reference.sh "$d"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
   odin build tests/strip_layout_oracle -vet -o:"$mode" -out:"$d/check"
   "$d/check" "$d/expected"
 done

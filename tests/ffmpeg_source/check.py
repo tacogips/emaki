@@ -31,6 +31,8 @@ import sys
 import tempfile
 import time
 import tomllib
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
@@ -38,7 +40,7 @@ PARENT = "odin/media_playback"
 HERE = "tests/ffmpeg_source"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 SEED = "69374795"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 THEOREMS = {"rate_zero", "rate_nonzero", "rate_lower", "rate_upper", "rate_threshold"}
 DIRECTED = ("eofTest", "truncatedTest", "decodeTest", "truncatedBeatsFailureTest",
@@ -90,7 +92,7 @@ def need(condition, message):
 
 
 def flags(mode):
-    return ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+    return ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]  # check-modes: flags of a mode chosen by the helper
 
 
 def capture(argv, env):
@@ -522,7 +524,7 @@ def stages(gate):
     gate.placement_regressions()
     gate.static_audit()
     vectors = gate.lean()
-    child = gate.build("child", f"{HERE}/child", "speed")
+    child = gate.build("child", f"{HERE}/child", check_modes.product())
     fixtures = gate.fixtures()
     gate.odin_tests(child, fixtures)
     gate.programs(child, fixtures, vectors)

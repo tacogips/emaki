@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -104,7 +106,7 @@ def exercise(out, log, sources, mode, case, original):
     sources[Path(trace.name)] = original.read_bytes()
     trace.write_bytes(original.read_bytes())
     binary = folder / "replay"
-    flags = ["-debug", "-o:none"] if mode == "debug" else ["-o:speed"]
+    flags = ["-debug", "-o:none"] if mode == "debug" else ["-o:speed"]  # check-modes: flags of a mode chosen by the helper
     build = ["odin", "build", HERE.relative_to(ROOT), *flags, "-vet", "-strict-style",
              "-warnings-as-errors", "-out:" + str(binary)]
     filename, before, after, _, _ = CASES[case]
@@ -154,12 +156,15 @@ def run(out):
             for cmd in (["odin", "version"], ["quint", "--version"], ["quint", "typecheck", "skip.qnt"]):
                 require(execute(out, log, cmd).returncode == 0, "tool or typecheck failed")
             skip, refusal = produce(out, log, False), produce(out, log, True)
-            for mode in ("debug", "speed"):
+            builds = check_modes.select("debug", "speed")
+            runs = 0
+            for mode in builds:
                 for case in CASES:
                     exercise(out, log, pristine, mode, case, refusal if case == "retire" else skip)
+                    runs += 1
         finally:
             require(inputs() == pristine, "checkout changed during verification")
-    print("PASS skip controls builds=2 mutations=8 baseline=8 restored=8")
+    print(f"PASS skip controls builds={','.join(builds)} mutations={runs} baseline={runs} restored={runs}")
 
 
 if __name__ == "__main__":

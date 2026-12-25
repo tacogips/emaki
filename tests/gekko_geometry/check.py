@@ -4,7 +4,7 @@
 1. Scan production Odin for private copies of what Gekko owns: rectangle overlap, half-open
    hit tests, segment clipping and hand-made key code constants. ALLOWED names every copy
    that stays and why; an entry that no longer matches fails too.
-2. Run the adoption tests in both optimization modes.
+2. Run the adoption tests in every selected mode.
 3. Mutation controls: the scan must reject deleted code put back, and each behaviour mutant
    must build and then fail in the named test.
 
@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = r"([A-Za-z_][\w.]*)"
@@ -212,7 +214,7 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="gekko-geometry.", dir=ROOT / ".raven"))
     print("evidence", out, flush=True)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in ("none", "speed")]
+        jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
         jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
         errors = []
         for job in concurrent.futures.as_completed(jobs):

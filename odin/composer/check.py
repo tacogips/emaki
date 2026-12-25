@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 P = Path('odin/composer')
 D = Path(os.environ['RAVEN_RUN_DIR'])
@@ -74,21 +76,21 @@ def main():
     run(replay, source)
     env = dict(os.environ, RAVEN_RUNNER=str(P / 'replay'))
     run(RAVEN, 'quint', 'test', model, 'safe', '100', '60', '12345', env=env)
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         run('odin', 'test', P, '-collection:emaki=odin', '-vet', f'-o:{mode}',
             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', f'-out:{D / ("composer-" + mode)}')
     # Native adapter: compile the production package and run its host tests in
-    # both optimization builds with the same checkout flags.
+    # every selected build with the same checkout flags.
     if sys.platform != 'darwin':
         raise RuntimeError('composer native verification requires macOS')
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         run('odin', 'test', P / 'native', '-collection:emaki=odin', '-vet', f'-o:{mode}',
             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
             f'-out:{D / ("composer-native-" + mode)}')
     # Live journey in a real non-activating window for both kinds. It asserts Return,
     # modified Return, marked text commit and discard, pointer focus and scroll routing,
     # and fails if the window ever becomes active or key.
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         journey = D / f'composer-journey-{mode}'
         run('odin', 'build', P / 'journey', '-collection:emaki=odin', '-vet',
             f'-o:{mode}', '-define:EMAKI_NATIVE_JOURNEY=true', f'-out:{journey}')

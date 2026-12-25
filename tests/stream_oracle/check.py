@@ -2,6 +2,9 @@
 from pathlib import Path
 from random import Random
 from subprocess import check_output, run
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 BASE = "6937479572a8e8fa83aecd514469fa73a44d409d"
 ROOT = Path(__file__).resolve().parent
@@ -56,7 +59,7 @@ def check():
     path = WORK / "actions.csv"
     expected = reference(data)
     path.write_bytes(data)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = WORK / "odin-stream"
         run(["odin", "build", ROOT, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
         actual = check_output([exe, path]).splitlines()

@@ -21,6 +21,8 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 MODEL = Path("odin/document_pdf/host.qnt")
 SRC = Path("tests/document_pdf/replay")
@@ -148,7 +150,7 @@ def export_traces():
 
 def build(src=SRC, collection=COLLECTION, tag="", labels=None):
     binaries = {}
-    for label, flags in (("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",))):
+    for label, flags in check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",))):
         if labels and label not in labels:
             continue
         out = WORK / f"replay{tag}-{label}"

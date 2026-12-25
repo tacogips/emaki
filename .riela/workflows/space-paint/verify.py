@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(HERE.parent / 'document-host'))
 from raven_workflow import prepare_raven
 from evidence import snapshot, unchanged
+import check_modes  # noqa: E402
 
 PKG = 'odin/space_paint'
 DESIGN = ('design.md', 'proofs/SpacePaint.lean', 'paint.qnt')
@@ -71,7 +72,7 @@ def verify(base, log, prove):
               '--require', 'vendor/gekko/projected',
               '--require', 'odin/rich_editor', '--forbid-tests-under', PKG])
     run(log, ['python', '-B', 'tests/gpu_boundary.py'])
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         flags = ['-vet', '-o:'+mode, '-collection:emaki=odin']
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('unit-'+mode))],

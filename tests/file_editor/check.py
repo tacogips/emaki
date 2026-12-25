@@ -12,13 +12,13 @@ status or an empty evidence set fails the gate.
 
 Gate groups (the manifest lists a group in `passed` only after every check of it succeeded):
   lean       Raven Lean proofs, olean compile, axiom audit, Oracle vectors
-  odin test  `odin test tests/file_editor` in checked (-o:none -debug) and speed builds, with the
+  odin test  `odin test tests/file_editor` in checked (-o:none -debug) builds (and speed in the release check), with the
              Lean vectors compared with the public production decisions
-  example    examples/file_editor linked and run in both modes, leaks=0, otool -L
+  example    examples/file_editor linked and run in every selected mode, leaks=0, otool -L
   private    a caller that names a private helper is rejected by the compiler
   deps       production, example and replay dependency closures and import audit
   quint      Raven/Quint typecheck, directed `quint test --backend rust`, seeded `simulate`
-  replay     the real Odin replay of every directed and randomized ITF in both modes, with
+  replay     the real Odin replay of every directed and randomized ITF in every selected mode, with
              altered-expectation, unknown-operation and truncation controls
   mutations  production mutants that must diverge at their witness step, each restored and rerun
   allocation the allocation sweeps ran as part of the suites
@@ -37,6 +37,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/file_editor")
@@ -48,7 +50,7 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 COLL = "-collection:emaki=odin"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 QNT = TESTS / "file_editor.qnt"
 SEED = "20261222"

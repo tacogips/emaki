@@ -10,6 +10,8 @@ import sys
 
 sys.path.insert(0, "tests")
 import workspace_silent as silent
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 PHASES = ("Init", "Service", "Draw", "Close")
 SCENARIOS = {
@@ -44,7 +46,7 @@ MUTATIONS = [
 
 
 def run_fixtures(out):
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = out / f"stream-pane-{mode}"
         silent.build(["odin", "build", "tests/stream_pane", "-vet", "-collection:emaki=odin",
                       "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"], 900)

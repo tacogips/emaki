@@ -8,13 +8,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 P = Path('odin/machine')
 D = Path(os.environ['RAVEN_RUN_DIR'])
 BASE = '6937479572a8e8fa83aecd514469fa73a44d409d'
 SOURCE = 'crates/emaki-core/src/machine.rs'
 DEPS = '.agents/skills/odin-package-design/scripts/deps.py'
-MODES = (('checked', '-debug'), ('speed', '-o:speed'))
+MODES = check_modes.select(('checked', '-debug'), ('speed', '-o:speed'))
 GUI = re.compile(r'/(Metal|MetalKit|AppKit|Cocoa|QuartzCore|AVFoundation|CoreVideo)\.framework/')
 
 
@@ -117,7 +119,7 @@ def main():
     for seed in ('12345', '4242'):
         run('.raven/raven', 'quint', 'test', model, 'safe', '100', '60', seed, env=env)
 
-    for label, flag in (('none', '-o:none'), ('speed', '-o:speed')):
+    for label, flag in check_modes.select(('none', '-o:none'), ('speed', '-o:speed')):
         run('odin', 'test', P, '-vet', flag, '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
             '-define:ODIN_TEST_TRACK_MEMORY=true', f'-out:{D / ("machine-" + label)}')
 

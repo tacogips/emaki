@@ -6,6 +6,9 @@ implement the smallest change that satisfies it, then run `mise run test`.
 Keep generated traces and binaries under .raven. Check in a minimized failing
 trace under tests when it becomes a regression test.
 
+Checks compile with -o:none; `mise run test:release` (ODIN_CHECK_RELEASE=1) adds the optimized builds before a release.
+Take modes from scripts/check_modes.py, never from a private list; `mise run verify:check-modes` enforces this.
+
 Use the homebrew-release skill for Odin CLI archives, GitHub Releases for
 Homebrew, tap formula updates and installation checks.
 

@@ -3,6 +3,8 @@ from pathlib import Path
 import sys
 
 import check
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 
 def verify(directory):
@@ -14,7 +16,7 @@ def verify(directory):
         [sys.executable, "-B", "odin/video_source/region/replay/check_retirement.py",
          str(evidence / ("region-replay-" + mode)), str(refusal),
          str(evidence / ("premature-retirement-" + mode + ".itf.json"))]
-        for mode in ("none", "speed")
+        for mode in check_modes.modes()
     ])
     print("PASS region decisions, replay and premature retirement controls", evidence)
 

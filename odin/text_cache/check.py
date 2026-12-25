@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 package = Path("odin/text_cache")
@@ -107,7 +109,7 @@ def deps():
 def odin_tests():
     run("odin", "check", package, "-no-entry-point", "-vet")
     run("odin", "check", layout, "-no-entry-point", "-vet")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         proc = run("odin", "test", package, "-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                    "-define:ODIN_TEST_THREADS=1", f"-out:{out}/cache-{mode}")
         log(f"text_cache -o:{mode}: {tests_run(proc.stdout, 'text_cache')} tests")
@@ -120,11 +122,14 @@ def odin_tests():
             raise SystemExit("No MEASURE lines: the native measurement test did not run")
         (out / f"measure-{mode}.txt").write_text("\n".join(measures) + "\n")
     # Deterministic: the counters must be identical between optimisation modes.
-    a = (out / "measure-none.txt").read_text()
-    b = (out / "measure-speed.txt").read_text()
-    if a != b:
-        raise SystemExit("Measurement counters differ between -o:none and -o:speed")
-    log("measurement counters identical across modes")
+    if check_modes.release():
+        a = (out / "measure-none.txt").read_text()
+        b = (out / "measure-speed.txt").read_text()
+        if a != b:
+            raise SystemExit("Measurement counters differ between -o:none and -o:speed")
+        log("measurement counters identical across modes")
+    else:
+        log("measurement counters: one mode ran (-o:none), nothing to compare")
 
 
 def build_model_copy():

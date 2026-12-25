@@ -38,8 +38,12 @@ from odin_snapshot import snapshot_odin
 import owned_scratch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
-STAGES = ["lean", "vectors", "quint", "replay", "debug", "speed", "consumer", "native", "mutations"]
+STAGES = ["lean", "vectors", "quint", "replay", "debug", *(["speed"] if check_modes.release() else []),
+          "consumer", "native", "mutations"]
 VECTOR_TESTS = ",".join(
     "rich_editor.session_vectors_" + n
     for n in ["progress", "gates", "stale", "traces", "preflight", "overflow", "finish"]
@@ -299,8 +303,8 @@ def stage_debug(scratch: Path) -> Stage:
 
 
 def stage_speed(scratch: Path) -> Stage:
-    st = Stage("speed")
-    st.run(odin_test_cmd(scratch / "rich-editor-speed", ["-o:speed"]),
+    st = Stage("speed")  # check-modes: only the release plan runs this stage
+    st.run(odin_test_cmd(scratch / "rich-editor-speed", ["-o:speed"]),  # check-modes: only the release plan runs this stage
            env={"MTL_DEBUG_LAYER": "1"}, timeout=1200)
     return st
 
@@ -459,7 +463,7 @@ def main() -> int:
             ("quint", lambda: stage_quint(scratch)),
             ("replay", lambda: stage_replay(scratch, proj)),
             ("debug", lambda: stage_debug(scratch)),
-            ("speed", lambda: stage_speed(scratch)),
+            *([("speed", lambda: stage_speed(scratch))] if check_modes.release() else []),
             ("consumer", lambda: stage_consumer(scratch)),
             ("native", lambda: stage_native(scratch)),
             ("mutations", lambda: stage_mutations(scratch)),

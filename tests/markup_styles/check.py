@@ -12,6 +12,8 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 STYLES = ("tests/markup_styles", "markup_styles_test.")
 NATIVE = ("odin/document_host/native", "document_host_native.")
@@ -109,7 +111,7 @@ def main():
     # The controls use their own tree and prove their own baseline, so they overlap the suites.
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
         jobs = [pool.submit(mutations, out)]
-        jobs += [pool.submit(suite, (out, mode, s)) for mode in ("speed", "none") for s in SUITES]
+        jobs += [pool.submit(suite, (out, mode, s)) for mode in reversed(check_modes.modes()) for s in SUITES]
         for job in jobs:
             job.result()
     print(f"MARKUP_STYLES_OK {len(MUTATIONS)} mutations")

@@ -3,7 +3,8 @@ set -eu
 raven_home=$(sh scripts/raven_home.sh)
 d=$(mktemp -d "$raven_home/gesture-parity.XXXXXXXX")
 sh tests/gesture_oracle/reference.sh "$d"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
   odin build tests/gesture_oracle -vet -o:"$mode" -out:"$d/check"
   "$d/check" "$d/cases" "$d/placement"
 done

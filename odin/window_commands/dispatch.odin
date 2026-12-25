@@ -325,7 +325,7 @@ run_admitted :: proc(
 
 	before := win.probe_of(h)
 	staged := before.cam
-	cmd.execute_json_borrowed(&h.sess, &staged, &h.catalog_res.catalog, frozen, &out.result, result_allocator, scratch_allocator)
+	cmd.execute_json_borrowed(&h.sess, &staged, h.active_cat, frozen, &out.result, result_allocator, scratch_allocator)
 	if out.result.status != .Ok {
 		out.disposition = .Failed
 		if out.result.status == .Command_Error {

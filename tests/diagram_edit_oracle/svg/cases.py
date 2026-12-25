@@ -2,6 +2,10 @@
 import json
 import subprocess
 import xml.etree.ElementTree as ET
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 
 def sources(lib):
@@ -60,7 +64,7 @@ def check_svg(manifest, target, src, work):
     numbers = src / "numbers"
     native = work / "odin-numbers"
     reference = work / "rust-numbers"
-    subprocess.run(["odin", "build", numbers, "-vet", "-o:speed", "-out:" + str(native)], check=True)
+    subprocess.run(["odin", "build", numbers, "-vet", "-o:" + check_modes.product(), "-out:" + str(native)], check=True)
     subprocess.run(["mise", "x", "rust@1.100.1", "--", "rustc", numbers / "reference.rs",
                     "-O", "-o", reference], check=True)
     observed = subprocess.check_output([native]).splitlines()

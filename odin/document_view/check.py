@@ -13,8 +13,8 @@ timeout, an unexpected status or an empty evidence set fails the gate.
 Gate groups (the manifest lists a group in `passed` only after every check of it succeeded):
   lean         Raven Lean proofs, olean compile, axiom audit
   vectors      Oracle.lean vectors compared with the production helpers by `odin test`
-  odin test    headless `odin test` in debug and speed with -vet and memory tracking
-  example      the external consumer in both modes, leaks=0, otool -L
+  odin test    headless `odin test` in debug, plus speed in the release check, with -vet and memory tracking
+  example      the external consumer in every selected mode, leaks=0, otool -L
   deps         production dependency closure of package and example, import audit
   quint        Raven/Quint typecheck, `quint test --backend rust` directed cases, `simulate` traces
   replay       the real Odin replay of every directed and randomized ITF, with negative controls
@@ -35,6 +35,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/document_view")
@@ -44,7 +46,7 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 COLL = "-collection:emaki=odin"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 QNT = PKG / "document_view.qnt"
 SEED = "20261216"

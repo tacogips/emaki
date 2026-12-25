@@ -13,8 +13,8 @@ last. A missing tool, a timeout, an unexpected status or an empty evidence set f
 Gate groups (the manifest lists a group in `passed` only after every check of it succeeded):
   lean              Raven Lean proofs, olean compile, axiom audit
   vectors           Oracle.lean vectors compared with production by `odin test`
-  odin test         headless `odin test` in -o:none -debug and -o:speed with -vet and memory tracking
-  example           the headless consumer in both modes, leaks=0, otool -L
+  odin test         headless `odin test` in -o:none -debug (and -o:speed in the release check) with -vet and memory tracking
+  example           the headless consumer in every selected mode, leaks=0, otool -L
   deps              production dependency closure of package, example and host_integration
   quint             Raven/Quint typecheck, `quint test --backend rust` directed runs, `simulate` traces
   replay            the real Odin replay of every directed and randomized ITF, with negative controls
@@ -38,6 +38,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/element_host")
@@ -47,7 +49,7 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 COLL = "-collection:emaki=odin"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 LEAN_NS = "Emaki.ElementHost"
 QNT = PKG / "host.qnt"

@@ -33,6 +33,8 @@ import tempfile
 import time
 import zlib
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/scan_reader"
@@ -40,7 +42,7 @@ TESTS = "tests/scan_reader"
 SEED = "2612"
 RAVEN = ".raven/raven"
 TIMEOUT = 3600
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 THEOREM_RE = re.compile(r"^#print axioms\s+(\S+)", re.M)
 RANDOM_TRACES = 50
@@ -336,7 +338,7 @@ class Gate:
                 self.test_bins[mode] = binary
         self.counts["scan_reader_tests"] = expected
         # Repeat the retained binaries: descriptor and allocation tests must be stable.
-        for mode, n in (("none", 2), ("speed", 3)):
+        for mode, n in check_modes.select(("none", 2), ("speed", 3)):
             binary = self.test_bins.get(mode)
             if binary is None:
                 continue

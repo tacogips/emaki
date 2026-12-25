@@ -10,6 +10,8 @@ import time
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "cli"))
 from build_paths import active_home
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_modes  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
 REQUIRED_TESTS = frozenset({
@@ -217,7 +219,7 @@ def audit_protocol(stdout, stderr, status, expected, binary=None):
 def run(destination):
     package = prepare(destination)
     names = expected_names(package)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         target = destination / ("private-" + mode)
         result = run_test_command(test_command(package, target, mode), destination, len(names))
         audit_protocol(result.stdout, result.stderr, result.returncode, names, target.name)

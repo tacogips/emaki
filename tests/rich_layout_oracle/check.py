@@ -2,6 +2,9 @@
 from pathlib import Path
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 BASE = "6937479572a8e8fa83aecd514469fa73a44d409d"
 HERE = Path(__file__).resolve().parent
@@ -66,7 +69,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=".raven") as tmp:
         work = Path(tmp)
         generate(work)
-        for mode in ("none", "speed"):
+        for mode in check_modes.modes():
             exe = work/f"layout-{mode}"
             run(["odin", "build", HERE, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
             run([exe, work/"cases"], check=True)

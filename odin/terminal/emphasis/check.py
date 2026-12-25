@@ -14,7 +14,7 @@ removed on exit.
 Stages, in order (the first failure stops the run, verdict "fail"):
   preflight   macOS, pinned tool versions, vendored Gekko emphasis hash, MTL_DEBUG_LAYER=1
   boundary    package helper closure, GPU and Gekko boundary scripts, source hashes
-  tests       view tests in debug and speed with vet and tracked memory, app build,
+  tests       view tests in debug (and speed in the release check) with vet and tracked memory, app build,
               named pixel tests (1x, 2x), per-row work counts
   consumer    external consumer of row_ink against evaluated Lean vectors
   lean        proof (no admit, sorry or axiom), olean build, evaluated definitions
@@ -36,6 +36,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PKG = ROOT / "odin" / "terminal" / "emphasis"
@@ -43,7 +45,7 @@ VIEW = ROOT / "odin" / "terminal" / "view"
 RAVEN = ROOT / ".raven"
 EMPHASIS_SHA256 = "3c020569d6a504b762b6db945ea924577566f488ecf231731fab32acadfa69a8"
 EMPHASIS_COMMIT = "0582489755ec7d68949e891acf6c941ce485fa49"
-MODES = {"none": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("none", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 TRACK = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 DIRECTED = [
     "cold_warm_Test", "style_change_Test", "refused_invalidation_Test", "rescale_Test",
@@ -344,15 +346,18 @@ def stage_tests(g):
         g.facts[f"view_tests_{mode}"] = finished(out + err, f"test-view-{mode}", expected)
         work[mode] = parse_work(out + err, f"test-view-{mode}")
         g.facts[f"routes_{mode}"] = parse_routes(out + err, work[mode], mode)
-    if work["none"] != work["speed"] or g.facts["routes_none"] != g.facts["routes_speed"]:
-        raise Fail("debug and speed disagree on terminal row work")
+    if check_modes.release():
+        if work["none"] != work["speed"] or g.facts["routes_none"] != g.facts["routes_speed"]:
+            raise Fail("debug and speed disagree on terminal row work")
+    else:
+        print("terminal row work: one mode ran (-o:none), nothing to compare")
     g.facts["row_work"] = work
     for mode in MODES:
         _, out, err = odin_test(g, f"test-pixels-{mode}", "odin/terminal/view", mode, names=PIXEL_TESTS)
         g.facts[f"pixel_tests_{mode}"] = finished(out + err, f"test-pixels-{mode}", len(PIXEL_TESTS))
     bin_dir = g.evidence / "bin"
     bin_dir.mkdir(exist_ok=True)
-    g.run("build-app", ["odin", "build", "odin/terminal/app", "-vet", "-o:speed", f"-out:{bin_dir / 'terminal-app'}"])
+    g.run("build-app", ["odin", "build", "odin/terminal/app", "-vet", "-o:" + check_modes.product(), f"-out:{bin_dir / 'terminal-app'}"])
 
 
 # ---------------------------------------------------------------------------

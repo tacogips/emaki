@@ -5,6 +5,8 @@ import tarfile
 import io
 import json
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 BASE = "6937479572a8e8fa83aecd514469fa73a44d409d"
@@ -42,7 +44,7 @@ def check_editor(manifest, target):
                       "--quiet", "--manifest-path", manifest, "--example", "observe").splitlines()
     if len(expected) != 64 * 48:
         raise SystemExit(f"unexpected reference length {len(expected)}")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = WORK / ("observe-" + mode)
         subprocess.run(["odin", "build", ROOT, "-vet", "-o:" + mode, "-out:" + str(exe)], check=True)
         actual = output(exe).splitlines()
