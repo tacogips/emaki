@@ -3,8 +3,8 @@ package rich_layout
 
 // Surface publication over a Plan (layout.rs SurfaceState invalidate, frame
 // and is_current, and the revision-checked block_text of the code and rich
-// editors). The counter and flag live on the Plan. build_with is the only
-// publisher. See frame-design.md.
+// editors). The counter and flag live on the Plan. Successful builds and
+// candidate publication share the checked commit. See frame-design.md.
 
 import "core:strings"
 
@@ -17,7 +17,7 @@ Frame :: struct {
 }
 
 // invalidate revokes freshness without freeing data, resetting the counter or
-// evicting shapes. view stays readable. Only a successful build restores it.
+// evicting shapes. view stays readable. Only a successful publication restores it.
 invalidate :: proc(p: ^Plan) {
 	if p != nil {
 		p.invalidated = true

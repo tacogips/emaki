@@ -158,17 +158,31 @@ build_locked :: proc(p: ^Panel) -> Error {
 			p.preview_slots = src.resolve(src.user,body)
 		}
 	}
+	if p.plan.revision == max(u64) {
+		return layout_error(.Overflow)
+	}
+	// lifetime: this local candidate owns its slabs until publication or cleanup.
+	candidate: rl.Plan
+	defer rl.plan_destroy(&candidate)
 	for pass in 0 ..< 2 {
-		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {
-			return layout_error(e)
+		build_err := rl.Error.None
+		if pass == 0 {
+			build_err = rl.build_commands(&candidate, &p.work, owner(p), build_options(p))
+		} else {
+			build_err = rl.build_commands_correction(&candidate, &p.work, owner(p), build_options(p))
 		}
-		view := rl.view(&p.plan)
+		if build_err != .None {return layout_error(build_err)}
+		view := rl.view(&candidate)
 		want := p.scroll_y
 		if p.reveal {
 			want = reveal_target(p, view)
 		}
 		want = clamp_scroll(p, view, want)
 		if want == p.scroll_y {
+			if e := rl.publish_candidate(&p.plan, &candidate); e != .None {
+				return layout_error(e)
+			}
+			view = rl.view(&p.plan)
 			p.reveal = false
 			p.built = true
 			p.built_gen = p.layout_gen
@@ -191,11 +205,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 
 @(private)
 max_scroll :: proc(p: ^Panel, view: rl.View) -> f32 {
-	total: f32
-	for h in view.heights {
-		total += h
-	}
-	return max(0, total - f32(text_area(p).h))
+	return max(0, view.total_height - f32(text_area(p).h))
 }
 
 @(private)
@@ -296,9 +306,8 @@ scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
 	if !is_current(p) {return .Stale}
 	v := rl.view(&p.plan)
 	if line >= uint(len(v.heights)) {return .Invalid}
-	target: f32
-	for height in v.heights[:line] {target += height}
-	return scroll_to_offset(p,target)
+	when ODIN_TEST {p.work.audit_height_index_reads += 1}
+	return scroll_to_offset(p,v.line_offsets[line])
 }
 
 // Restore a saved vertical position after a document swap. Clamp against

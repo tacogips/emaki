@@ -7,6 +7,7 @@ package rich_layout
 // limit and failure cases use real builds.
 
 import "core:testing"
+import c "../rich_commands"
 import NS "core:sys/darwin/Foundation"
 
 @(private = "file")
@@ -220,8 +221,33 @@ ime_bounds_match_the_rust_wrapped_rows ::proc(t: ^testing.T) {
 	testing.expect(t, !revoked)
 }
 
+@(private = "file")
+revoked_candidate_cannot_be_published :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	w: Workspace
+	if !testing.expect_value(t, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	p, candidate: Plan
+	defer plan_destroy(&p)
+	defer plan_destroy(&candidate)
+	options := test_options()
+	if !build_text(t, &p, &w, "old", options) {return}
+	if !build_text(t, &candidate, &w, "candidate", options) {return}
+	live := view(&p).inputs
+	rows := raw_data(view(&p).rows)
+	stamp := p.revision
+	invalidate(&candidate)
+	testing.expect_value(t, publish_candidate(&p, &candidate), Error.Invalid_Data)
+	testing.expect_value(t, p.revision, stamp)
+	testing.expect(t, is_revision_current(&p, stamp, live))
+	testing.expect(t, raw_data(view(&p).rows) == rows)
+	testing.expect_value(t, view(&p).text, "old")
+	testing.expect(t, candidate.live && candidate.invalidated)
+}
+
 @(test)
 publication_stamps_stop_at_the_limit :: proc(t: ^testing.T) {
+	revoked_candidate_cannot_be_published(t)
 	NS.scoped_autoreleasepool()
 	w: Workspace
 	testing.expect_value(t, workspace_init(&w, context.allocator), Error.None)
@@ -246,6 +272,46 @@ publication_stamps_stop_at_the_limit :: proc(t: ^testing.T) {
 	testing.expect(t, !is_current(&p, live))
 	testing.expect_value(t, p.revision, max(u64))
 	testing.expect_value(t, view(&p).text, "two")
+
+	// A pending build is bound to one owner and its original stamp.
+ plan_destroy(&p)
+ editor: c.Rich_Commands
+ if !testing.expect_value(t, c.init(&editor, "first 😀 second\nthird"), c.Error.None) {return}
+ defer c.destroy(&editor)
+ if !testing.expect_value(t, build_commands(&p, &w, &editor, options), Error.None) {return}
+ other: Plan
+ defer plan_destroy(&other)
+ if !testing.expect_value(t, build_commands(&other, &w, &editor, options), Error.None) {return}
+ p.revision, other.revision = max(u64) - 1, max(u64) - 1
+ live = view(&p).inputs
+ rows = raw_data(view(&p).rows)
+ other_rows := raw_data(view(&other).rows)
+ invalidate(&p)
+ invalidate(&other)
+ pending: Pending_Build
+ testing.expect_value(t, stage_retained_commands(&pending, &p, max(u64) - 2, &w, &editor, options), Error.Invalid_Data)
+ if !testing.expect_value(t, stage_retained_commands(&pending, &p, max(u64) - 1, &w, &editor, options), Error.None) {return}
+ testing.expect_value(t, pending_commit(&pending, &other), Error.Invalid_Data)
+ testing.expect(t, other.invalidated && other.revision == max(u64) - 1 && raw_data(view(&other).rows) == other_rows)
+ p.revision = max(u64) - 2
+ testing.expect_value(t, pending_commit(&pending, &p), Error.Invalid_Data)
+ testing.expect(t, p.invalidated && raw_data(view(&p).rows) == rows)
+ p.revision = max(u64) - 1
+ _, current := current_revision(&p, live)
+ _, frame_ok, frame_err := plan_frame(&p, live, context.allocator)
+ _, line_ok := line_text(&p, live, p.revision, 0)
+ _, ime_ok := revision_ime_bounds(&p, live, p.revision, R{6, 8})
+ testing.expect(t, !current && !frame_ok && frame_err == .None && !line_ok && !ime_ok)
+ testing.expect_value(t, view(&p).text, "first 😀 second\nthird")
+ testing.expect_value(t, pending_commit(&pending, &p), Error.None)
+ pending_discard(&pending)
+ testing.expect(t, !is_revision_current(&p, max(u64) - 1, view(&p).inputs))
+ testing.expect(t, is_revision_current(&p, max(u64), view(&p).inputs))
+ invalidate(&p)
+ rows = raw_data(view(&p).rows)
+ testing.expect_value(t, stage_retained_commands(&pending, &p, max(u64), &w, &editor, options), Error.Overflow)
+ testing.expect(t, p.invalidated && p.revision == max(u64) && raw_data(view(&p).rows) == rows)
+ pending_discard(&pending)
 
 	// Destroying ends the lifetime and a new one starts at 1.
 	plan_destroy(&p)

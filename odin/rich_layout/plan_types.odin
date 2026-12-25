@@ -85,6 +85,8 @@ View :: struct {
 	faces:                 []Face,
 	rows:                  []Row,
 	heights:               []f32,
+	line_offsets:          []f32,
+	total_height:          f32,
 	visible:               []Visual_Row,
 	media, raw_media:      []Media,
 	backgrounds:           []Background,
@@ -115,6 +117,8 @@ Plan_Data :: struct {
 	details:      [dynamic]Face_Detail,
 	rows:         [dynamic]Row,
 	heights:      [dynamic]f32,
+	line_offsets: [dynamic]f32,
+	total_height: f32,
 	visible:      [dynamic]Visual_Row,
 	media:        [dynamic]Media,
 	raw_media:    [dynamic]Media,
@@ -146,9 +150,51 @@ Plan :: struct {
 	invalidated: bool,
 }
 
+// Pending_Build is move-only. The caller keeps source pinned and exclusive
+// until pending_discard or pending_commit. Its view expires at either call.
+Pending_Build :: struct {
+ data: Plan_Data,
+ allocator: A,
+ // lifetime: source is owned by the caller and must outlive this pending build.
+ source: ^Plan,
+ stamp: u64,
+ revoked: bool,
+}
+
+pending_view :: proc(pending: ^Pending_Build) -> View {
+ if pending == nil || pending.source == nil {return {}}
+ return pending.data.view
+}
+
+pending_discard :: proc(pending: ^Pending_Build) {
+ if pending == nil {return}
+ plan_data_destroy(&pending.data, pending.allocator)
+ pending^ = {}
+}
+
+// Commit validates everything before transferring any of the three owners.
+pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
+ if pending == nil || owner == nil || pending.source != owner || !pending.data.ready ||
+    !owner.live || !owner.data.ready || owner.revision != pending.stamp ||
+    owner.invalidated != pending.revoked || owner.allocator.procedure != pending.allocator.procedure ||
+    owner.allocator.data != pending.allocator.data {return .Invalid_Data}
+ if owner.revision == max(u64) {return .Overflow}
+ old, old_allocator := owner.data, owner.allocator
+ pending.data.text, pending.data.scalar_bytes, pending.data.scalar_units = old.text, old.scalar_bytes, old.scalar_units
+ old.text, old.scalar_bytes, old.scalar_units = "", nil, nil
+ owner.data, owner.allocator = pending.data, pending.allocator
+ owner.revision += 1
+ owner.invalidated = false
+ pending^ = {}
+ plan_data_destroy(&old, old_allocator)
+ return .None
+}
+
 // Workspace holds reusable scratch capacity only. Each build starts logically
 // empty; nothing here survives as semantic state.
 Workspace :: struct {
+	audit_bytes, audit_decodes, audit_lines, audit_passes, audit_tables: int,
+	audit_height_visits, audit_height_index_reads: int,
 	allocator:    A,
 	fonts:        Native_Fonts,
 	seg:          Native_Segment,
@@ -282,6 +328,7 @@ plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage.details = make([dynamic]Face_Detail, 0, 0, a)
 	stage.rows = make([dynamic]Row, 0, 0, a)
 	stage.heights = make([dynamic]f32, 0, 0, a)
+	stage.line_offsets = make([dynamic]f32, 0, 0, a)
 	stage.visible = make([dynamic]Visual_Row, 0, 0, a)
 	stage.media = make([dynamic]Media, 0, 0, a)
 	stage.raw_media = make([dynamic]Media, 0, 0, a)
@@ -322,6 +369,7 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 	delete(stage.details)
 	delete(stage.rows)
 	delete(stage.heights)
+	delete(stage.line_offsets)
 	delete(stage.visible)
 	delete(stage.media)
 	delete(stage.raw_media)
@@ -349,6 +397,27 @@ plan_destroy :: proc(p: ^Plan) {
 	}
 	plan_data_destroy(&p.data, p.allocator)
 	p^ = {}
+}
+
+// publish_candidate moves a fully built candidate into the live owner. A failed
+// publication leaves both owners unchanged. The caller retains the candidate
+// until this operation succeeds and destroys it after an unsuccessful attempt.
+publish_candidate :: proc(p, candidate: ^Plan) -> Error {
+	if p == nil || candidate == nil || p == candidate || !candidate.live || candidate.invalidated {
+		return .Invalid_Data
+	}
+	if p.revision == max(u64) {
+		return .Overflow
+	}
+	old, old_allocator, was_live := p.data, p.allocator, p.live
+	p.data, p.allocator, p.live = candidate.data, candidate.allocator, true
+	candidate.data, candidate.allocator, candidate.live = {}, {}, false
+	p.revision += 1
+	p.invalidated = false
+	if was_live {
+		plan_data_destroy(&old, old_allocator)
+	}
+	return .None
 }
 
 // workspace_init prepares scratch capacity. `a` must be a live freeing

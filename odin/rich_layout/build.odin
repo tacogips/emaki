@@ -55,6 +55,16 @@ build_commands :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Commands, opti
 	return build_with(p, w, content(commands), options, cache)
 }
 
+// build_commands_correction reuses the frozen text of the immediately preceding
+// candidate. The caller must keep the command owner locked across both passes.
+// lifetime: p owns the frozen text and tables until the checked publication.
+build_commands_correction :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Commands, options: Options) -> Error {
+	if commands == nil || w == nil {return .Invalid_Data}
+	cache: ^Text_Store
+	if w.ready && w.cache.ready {cache = &w.cache}
+	return build_with(p, w, content(commands), options, cache, nil, true)
+}
+
 @(private)
 validate :: proc(data: Content, options: Options) -> Error {
 	if !t.valid_utf8(data.text) {
@@ -115,14 +125,24 @@ build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error
 }
 
 @(private)
-build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
+build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, correction := false) -> Error {
 	if p == nil || w == nil || !w.ready {
 		return .Invalid_Data
 	}
+	when ODIN_TEST {w.audit_passes += 1}
 	// Checked before staging so an exhausted owner changes nothing.
 	if p.revision == max(u64) {
 		return .Overflow
 	}
+	if correction {
+  pending: Pending_Build
+  err := stage_borrowed(&pending, p, p.revision, false, w, data, options, cache, resolved)
+  if err != .None {return err}
+  err = pending_commit(&pending, p)
+  pending_discard(&pending)
+  return err
+ }
+
 	if err := validate(data, options); err != .None {
 		return err
 	}
@@ -136,14 +156,44 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 		plan_data_destroy(&stage, a)
 		return err
 	}
-	old, old_allocator, was_live := p.data, p.allocator, p.live
-	p.data, p.allocator, p.live = stage, a, true
-	p.revision += 1
-	p.invalidated = false
-	if was_live {
-		plan_data_destroy(&old, old_allocator)
-	}
-	return .None
+	// The candidate owns the staged slabs until publication.
+	candidate := Plan{data = stage, allocator = a, live = true}
+	stage = {}
+	commit_err := publish_candidate(p, &candidate)
+	plan_destroy(&candidate)
+	return commit_err
+}
+
+// The caller must keep owner pinned and exclusive until discard or commit.
+// lifetime: owner owns the text and indexes borrowed by pending.
+stage_retained_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, w: ^Workspace, commands: ^c.Rich_Commands, options: Options) -> Error {
+ if commands == nil || w == nil {return .Invalid_Data}
+ cache: ^Text_Store
+ if w.ready && w.cache.ready {cache = &w.cache}
+ when ODIN_TEST {w.audit_passes += 1}
+ return stage_borrowed(pending, owner, stamp, true, w, content(commands), options, cache)
+}
+
+@(private)
+stage_borrowed :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, revoked: bool, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
+ if pending == nil || pending.source != nil || pending.data.ready || owner == nil || w == nil || !w.ready {return .Invalid_Data}
+ if owner.revision == max(u64) {return .Overflow}
+ if !owner.live || !owner.data.ready || owner.revision != stamp || owner.invalidated != revoked ||
+    owner.allocator.procedure != w.allocator.procedure || owner.allocator.data != w.allocator.data ||
+    owner.data.text != data.text || owner.data.view.inputs.doc_version != data.revision ||
+    len(owner.data.scalar_bytes) == 0 || len(owner.data.scalar_bytes) != len(owner.data.scalar_units) {return .Invalid_Data}
+ last := len(owner.data.scalar_bytes) - 1
+ if owner.data.scalar_bytes[0] != 0 || owner.data.scalar_units[0] != 0 || owner.data.scalar_bytes[last] != uint(len(owner.data.text)) {return .Invalid_Data}
+ if err := validate(data, options); err != .None {return err}
+ stage: Plan_Data
+ plan_data_init(&stage, w.allocator)
+ // lifetime: owner remains pinned and exclusive until this build is discarded or committed.
+ err := build_stage(&stage, w, data, options, cache, resolved, &owner.data)
+ native_fonts_destroy(&w.fonts)
+ native_segment_release(&w.seg)
+ if err != .None {plan_data_destroy(&stage, w.allocator); return err}
+ pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = revoked}
+ return .None
 }
 
 @(private)
@@ -153,6 +203,8 @@ Builder :: struct {
 	cache:           ^Text_Store, // nil: uncached
 	a:               A,
 	text:            string,
+	scalar_bytes:    []uint,
+	scalar_units:    []uint,
 	data:            Content,
 	options:         Options,
 	viewport:        IRect,
@@ -182,27 +234,38 @@ Builder :: struct {
 }
 
 @(private)
-build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
+build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, source: ^Plan_Data = nil) -> Error {
 	a := w.allocator
-	cloned, clone_err := strings.clone(data.text, a)
-	if clone_err != nil {
-		return .Out_Of_Memory
-	}
-	stage.text = cloned
-
-	// Frozen UTF-16 prefix table of the whole text.
-	units: uint
-	index := 0
-	for index < len(stage.text) {
-		ch, size := utf8.decode_rune_in_string(stage.text[index:])
-		if !push(&stage.scalar_bytes, uint(index)) || !push(&stage.scalar_units, units) {
+	if source == nil {
+		cloned, clone_err := strings.clone(data.text, a)
+		if clone_err != nil {
 			return .Out_Of_Memory
 		}
-		units += 2 if ch >= 0x10000 else 1
-		index += size
+		stage.text = cloned
+		when ODIN_TEST {w.audit_bytes += len(data.text)}
+
+		// Frozen UTF-16 prefix table of the whole text.
+		when ODIN_TEST {w.audit_tables += 2}
+		units: uint
+		index := 0
+		for index < len(stage.text) {
+			when ODIN_TEST {w.audit_decodes += 1}
+			ch, size := utf8.decode_rune_in_string(stage.text[index:])
+			if !push(&stage.scalar_bytes, uint(index)) || !push(&stage.scalar_units, units) {
+				return .Out_Of_Memory
+			}
+			units += 2 if ch >= 0x10000 else 1
+			index += size
+		}
+		if !push(&stage.scalar_bytes, uint(len(stage.text))) || !push(&stage.scalar_units, units) {
+			return .Out_Of_Memory
+		}
+
 	}
-	if !push(&stage.scalar_bytes, uint(len(stage.text))) || !push(&stage.scalar_units, units) {
-		return .Out_Of_Memory
+	text := stage.text
+	bytes, units := stage.scalar_bytes[:], stage.scalar_units[:]
+	if source != nil {
+		text, bytes, units = source.text, source.scalar_bytes[:], source.scalar_units[:]
 	}
 
 	if err := native_fonts_init(&w.fonts, options.font, a, resolved); err != .None {
@@ -261,7 +324,9 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		w               = w,
 		cache           = active,
 		a               = a,
-		text            = stage.text,
+		text            = text,
+		scalar_bytes    = bytes,
+		scalar_units    = units,
 		data            = data,
 		options         = options,
 		viewport        = inputs.viewport,
@@ -290,8 +355,9 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 
 	line_from: uint
 	for {
-		line_to, more := next_line(stage.text, line_from)
+		line_to, more := next_line(text, line_from)
 		builder.line_from = line_from
+		when ODIN_TEST {w.audit_lines += 1}
 		if err := layout_line(&builder, R{line_from, line_to}); err != .None {
 			return err
 		}
@@ -426,9 +492,10 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 			}
 		}
 	}
-	if !push(&b.stage.heights, stack.height) {
+	if !push(&b.stage.line_offsets, b.stage.total_height) || !push(&b.stage.heights, stack.height) {
 		return .Out_Of_Memory
 	}
+	b.stage.total_height += stack.height
 	b.y += stack.height
 	return .None
 }
@@ -447,9 +514,9 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 }
 
 @(private)
-units_at :: proc(stage: ^Plan_Data, offset: uint) -> uint {
-	count := count_le(stage.scalar_bytes[:], offset)
-	return stage.scalar_units[max(count - 1, 0)]
+units_at :: proc(b: ^Builder, offset: uint) -> uint {
+	count := count_le(b.scalar_bytes, offset)
+	return b.scalar_units[max(count - 1, 0)]
 }
 
 // layout_block stacks one embedded media box and its marker geometry.
@@ -504,8 +571,8 @@ layout_block :: proc(
 		}
 	}
 	marker := segment.bytes
-	left_edge := Position{marker.from, units_at(stage, marker.from), f32(rect.x), false}
-	right_edge := Position{marker.to, units_at(stage, marker.to), f32(add_i32(rect.x, rect.w)), false}
+	left_edge := Position{marker.from, units_at(b, marker.from), f32(rect.x), false}
+	right_edge := Position{marker.to, units_at(b, marker.to), f32(add_i32(rect.x, rect.w)), false}
 	if position_less(right_edge, left_edge) {
 		left_edge, right_edge = right_edge, left_edge
 	}
@@ -1200,7 +1267,7 @@ emit_pieces :: proc(
 		// drop them), so a lone scalar between two markers remains clickable.
 		absolute := range.from + src
 		primary_x := x_for_stops(xmap, stop.offset)
-		units := units_at(stage, absolute)
+		units := units_at(b, absolute)
 		if !push(&stage.positions, Position{absolute, units, origin_x + primary_x, false}) {
 			return .Out_Of_Memory
 		}
@@ -1338,11 +1405,13 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		stage.visible[index].runs = stage.vis_runs[span[0]:span[1]]
 	}
 	stage.view = View {
-		text        = stage.text,
+		text        = b.text,
 		inputs      = inputs,
 		faces       = stage.faces[:],
 		rows        = stage.rows[:],
 		heights     = stage.heights[:],
+		line_offsets = stage.line_offsets[:],
+		total_height = stage.total_height,
 		visible     = stage.visible[:],
 		media       = stage.media[:],
 		raw_media   = stage.raw_media[:],

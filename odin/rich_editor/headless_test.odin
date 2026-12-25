@@ -658,3 +658,46 @@ rich_save_keeps_formatting_and_blocks_composition :: proc(t:^testing.T) {
 	save := dispatch(&p,key("s",{.Command}))
 	testing.expect(t,save.submitted && !save.changed && len(rc.spans(&p.cmds)) > 0)
 }
+
+// Fail the probe setup if a builder cannot store the entire fixture.
+audit_write :: proc(tt: ^testing.T, b: ^strings.Builder, value: string) -> bool {
+ n, err := strings.write_string(b, value)
+ return testing.expect(tt, err == nil && n == len(value), "fixture write failed")
+}
+
+
+
+@(test)
+audit_scroll_height_index :: proc(tt: ^testing.T) {
+ b := strings.builder_make()
+ defer strings.builder_destroy(&b)
+ for i in 0 ..< 128 {
+  if i > 0 && !audit_write(tt, &b, "\n") {return}
+  if !audit_write(tt, &b, "line") {return}
+ }
+ f: Fixture
+ if !fixture_init(tt, &f, strings.to_string(b)) {return}
+ defer fixture_destroy(tt, &f)
+ v, fresh := view(&f.p)
+ testing.expect(tt, fresh)
+ reference: f32
+ for h in v.heights[:64] {
+  f.p.work.audit_height_visits += 1
+  reference += h
+ }
+ expected, target: f32
+ for h, i in v.heights {
+  testing.expect_value(tt, v.line_offsets[i], expected)
+  if i == 64 {target = expected}
+  expected += h
+ }
+ testing.expect_value(tt, v.total_height, expected)
+ testing.expect_value(tt, f.p.work.audit_height_visits, 64)
+ testing.expect_value(tt, reference, target)
+ f.p.work.audit_height_visits = 0
+ f.p.work.audit_height_index_reads = 0
+ testing.expect_value(tt, scroll_to_line(&f.p, 64), Error.None)
+ testing.expect_value(tt, state(&f.p).scroll_y, target)
+ testing.expect_value(tt, f.p.work.audit_height_visits, 0)
+ testing.expect_value(tt, f.p.work.audit_height_index_reads, 1)
+}

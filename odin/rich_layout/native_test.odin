@@ -7,7 +7,9 @@ package rich_layout
 
 import "base:runtime"
 import "core:testing"
+import "core:fmt"
 import d "../document"
+import c "../rich_commands"
 import r "../rich"
 import t "../typography"
 
@@ -354,6 +356,133 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
 	testing.expect(tt, succeeded)
 	testing.expect(tt, count_before > 0)
 	testing.expect_value(tt, view(&p).text, "second, longer plan text for failure")
+	// The corrective stage must leave the frozen non-BMP text and both index
+	// owners intact for every failed allocation, and transfer them on retry.
+	editor: c.Rich_Commands
+	body := "first 😀 second\nthird"
+	if !testing.expect_value(tt, c.init(&editor, body), c.Error.None) {return}
+	defer c.destroy(&editor)
+	w.audit_bytes, w.audit_decodes, w.audit_tables = 0, 0, 0
+	if !testing.expect_value(tt, build_commands(&p, &w, &editor, test_options(400)), Error.None) {return}
+	testing.expect(tt, w.audit_bytes > 0 && w.audit_decodes > 0 && w.audit_tables == 2)
+	text_ptr := raw_data(p.data.text)
+	bytes_ptr := raw_data(p.data.scalar_bytes[:])
+	units_ptr := raw_data(p.data.scalar_units[:])
+	stamp := p.revision
+	// The existing correction path cannot stage a revoked owner without publishing.
+	invalidate(&p)
+	testing.expect_value(tt, build_commands_correction(&p, &w, &editor, test_options(400)), Error.Invalid_Data)
+	testing.expect_value(tt, p.revision, stamp)
+	p.invalidated = false
+	old_bounds, old_bounds_ok := ime_bounds_window(&p, view(&p).inputs, {6, 8}, {})
+	testing.expect(tt, old_bounds_ok)
+	options := test_options(400)
+	options.inputs.scroll_y = 2.5
+	succeeded = false
+	for fail_at in 1 ..= 4000 {
+		state.count = 0
+		state.fail_at = fail_at
+		err := build_commands_correction(&p, &w, &editor, options)
+		state.fail_at = 0
+		if err == .None {succeeded = true; break}
+		testing.expect_value(tt, err, Error.Out_Of_Memory)
+		testing.expect_value(tt, p.revision, stamp)
+		testing.expect(tt, raw_data(p.data.text) == text_ptr)
+		testing.expect(tt, raw_data(p.data.scalar_bytes[:]) == bytes_ptr)
+		testing.expect(tt, raw_data(p.data.scalar_units[:]) == units_ptr)
+		testing.expect_value(tt, view(&p).text, body)
+	}
+	testing.expect(tt, succeeded)
+	testing.expect_value(tt, p.revision, stamp + 1)
+	testing.expect(tt, raw_data(p.data.text) == text_ptr)
+	testing.expect(tt, raw_data(p.data.scalar_bytes[:]) == bytes_ptr)
+	testing.expect(tt, raw_data(p.data.scalar_units[:]) == units_ptr)
+	testing.expect_value(tt, view(&p).text, body)
+	testing.expect_value(tt, p.data.scalar_bytes[7], uint(10))
+	testing.expect_value(tt, p.data.scalar_units[7], uint(8))
+	new_bounds, new_bounds_ok := ime_bounds_window(&p, view(&p).inputs, {6, 8}, {})
+	testing.expect(tt, new_bounds_ok)
+	testing.expect_value(tt, new_bounds.x, old_bounds.x)
+	testing.expect_value(tt, new_bounds.w, old_bounds.w)
+
+ // A retained stage borrows the original slabs across discard and retry.
+ stamp = p.revision
+ live := view(&p).inputs
+ rows_ptr := raw_data(view(&p).rows)
+ bytes_len, bytes_cap := len(p.data.scalar_bytes), cap(p.data.scalar_bytes)
+ units_len, units_cap := len(p.data.scalar_units), cap(p.data.scalar_units)
+ rows_len, rows_cap := len(p.data.rows), cap(p.data.rows)
+ if !testing.expect_value(tt, rows_len, 2) {return}
+ row_segments := [2]R{p.data.rows[0].segment, p.data.rows[1].segment}
+ row_y := [2]f32{p.data.rows[0].y, p.data.rows[1].y}
+ row_height := [2]f32{p.data.rows[0].height, p.data.rows[1].height}
+ expected_bytes := [21]uint{0,1,2,3,4,5,6,10,11,12,13,14,15,16,17,18,19,20,21,22,23}
+ expected_units := [21]uint{0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21}
+ invalidate(&p)
+ for pass in 0 ..< 2 {
+  stage_options := test_options(400)
+  if pass == 1 {stage_options = options}
+  // First calibrate the allocation range with a successful discarded stage.
+  pending: Pending_Build
+  state.count = 0
+  w.audit_bytes, w.audit_decodes, w.audit_tables = 0, 0, 0
+  if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options), Error.None) {return}
+  reached := state.count
+  testing.expect(tt, reached > 0 && len(pending_view(&pending).rows) > 0)
+  testing.expect_value(tt, w.audit_bytes, 0)
+  testing.expect_value(tt, w.audit_decodes, 0)
+  testing.expect_value(tt, w.audit_tables, 0)
+  pending_discard(&pending)
+  failures := 0
+  for ordinal in 1 ..= reached {
+   if pass == 1 {
+    testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, test_options(400)), Error.None)
+    pending_discard(&pending)
+   }
+   state.count, state.fail_at = 0, ordinal
+   err := stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options)
+   state.fail_at = 0
+   testing.expect(tt, err == .Out_Of_Memory || err == .None)
+   if err == .Out_Of_Memory {failures += 1}
+   pending_discard(&pending)
+   testing.expect(tt, p.invalidated && p.revision == stamp && !is_current(&p, live))
+   testing.expect(tt, raw_data(view(&p).rows) == rows_ptr && raw_data(p.data.text) == text_ptr)
+   testing.expect(tt, raw_data(p.data.scalar_bytes[:]) == bytes_ptr && raw_data(p.data.scalar_units[:]) == units_ptr)
+   testing.expect(tt, len(p.data.scalar_bytes) == bytes_len && cap(p.data.scalar_bytes) == bytes_cap)
+   testing.expect(tt, len(p.data.scalar_units) == units_len && cap(p.data.scalar_units) == units_cap)
+   testing.expect(tt, len(p.data.rows) == rows_len && cap(p.data.rows) == rows_cap && inputs_equal(view(&p).inputs, live))
+   for i in 0 ..< rows_len {
+    testing.expect(tt, p.data.rows[i].segment == row_segments[i] && p.data.rows[i].y == row_y[i] && p.data.rows[i].height == row_height[i])
+   }
+   for value, i in expected_bytes {testing.expect_value(tt, p.data.scalar_bytes[i], value)}
+   for value, i in expected_units {testing.expect_value(tt, p.data.scalar_units[i], value)}
+   _, stale_bounds := ime_bounds_window(&p, live, {6, 8}, {})
+   testing.expect(tt, !stale_bounds)
+   testing.expect_value(tt, view(&p).text, body)
+   // Retry on the same retained owner after each injected failure.
+   if err == .Out_Of_Memory {
+    if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options), Error.None) {return}
+    pending_discard(&pending)
+   }
+  }
+  testing.expect(tt, failures > 0)
+  fmt.printf("retained pass %d: reached=%d required failures=%d\n", pass + 1, reached, failures)
+ }
+ pending: Pending_Build
+ w.audit_bytes, w.audit_decodes, w.audit_tables = 0, 0, 0
+ if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, options), Error.None) {return}
+ testing.expect_value(tt, w.audit_bytes, 0)
+ testing.expect_value(tt, w.audit_decodes, 0)
+ testing.expect_value(tt, w.audit_tables, 0)
+ testing.expect_value(tt, pending_commit(&pending, &p), Error.None)
+ pending_discard(&pending)
+ testing.expect_value(tt, p.revision, stamp + 1)
+ testing.expect(tt, raw_data(p.data.text) == text_ptr && raw_data(p.data.scalar_bytes[:]) == bytes_ptr && raw_data(p.data.scalar_units[:]) == units_ptr)
+ testing.expect(tt, p.data.scalar_bytes[7] == 10 && p.data.scalar_units[7] == 8)
+ committed_bounds, bounds_ok := ime_bounds_window(&p, view(&p).inputs, {6, 8}, {})
+ testing.expect(tt, bounds_ok)
+ testing.expect_value(tt, committed_bounds.x, old_bounds.x)
+ testing.expect_value(tt, committed_bounds.w, old_bounds.w)
 }
 
 @(test)
