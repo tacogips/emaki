@@ -77,9 +77,15 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 		bump(p)
 		r.redraw = true
 		r.input_changed = true // geometry changed: the native input context must re-query
+	} else {
+		// lifetime: the caller owns style strings until the next replacement; rebind
+		// eligible snapshots while both the old and new strings remain valid.
+		if p.built {p.built_vp.style = p.style}
+		if p.retained {p.retained_vp.style = p.style}
 	}
 	if !p.vp_valid {
 		p.built = false
+		p.retained = false
 		rl.invalidate(&p.plan)
 		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
@@ -145,16 +151,23 @@ build_locked :: proc(p: ^Panel) -> Error {
 	defer {
 		p.slots_current = completed
 		if !completed {
+			p.retained = false
 			rl.invalidate(&p.plan)
 			blocks_cancel(p)
 		}
 		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
+	now := observe(p)
+	saved := p.retained_observed
+	vp := viewport_snapshot(p)
+	vp.scroll = p.retained_vp.scroll
+	compatible := p.retained && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp) && now.rev == saved.rev && now.prev == saved.prev && now.active == saved.active && now.serial == saved.serial && now.mark == saved.mark && now.len == saved.len
 	if src := p.source_previews; p.source_mode && src.resolve != nil {
 		body := rc.text(owner(p))
 		// A resize or scroll can reuse the bindings of the last complete
 		// plan. A failed build must never reuse bindings for another body.
 		if !p.slots_current || rl.view(&p.plan).text != body {
+			compatible = false
 			p.preview_slots = src.resolve(src.user,body)
 		}
 	}
@@ -164,29 +177,37 @@ build_locked :: proc(p: ^Panel) -> Error {
 	// lifetime: this local candidate owns its slabs until publication or cleanup.
 	candidate: rl.Plan
 	defer rl.plan_destroy(&candidate)
+	// lifetime: p.plan owns the retained indexes until pending is committed or discarded.
+	pending: rl.Pending_Build
+	defer rl.pending_discard(&pending)
 	for pass in 0 ..< 2 {
 		build_err := rl.Error.None
-		if pass == 0 {
+		if compatible {
+			build_err = rl.stage_retained_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), build_options(p))
+		} else if pass == 0 {
 			build_err = rl.build_commands(&candidate, &p.work, owner(p), build_options(p))
 		} else {
 			build_err = rl.build_commands_correction(&candidate, &p.work, owner(p), build_options(p))
 		}
 		if build_err != .None {return layout_error(build_err)}
-		view := rl.view(&candidate)
+		view := rl.pending_view(&pending) if compatible else rl.view(&candidate)
 		want := p.scroll_y
 		if p.reveal {
 			want = reveal_target(p, view)
 		}
 		want = clamp_scroll(p, view, want)
 		if want == p.scroll_y {
-			if e := rl.publish_candidate(&p.plan, &candidate); e != .None {
-				return layout_error(e)
-			}
+			publish_err := rl.pending_commit(&pending, &p.plan) if compatible else rl.publish_candidate(&p.plan, &candidate)
+			if publish_err != .None {return layout_error(publish_err)}
 			view = rl.view(&p.plan)
 			p.reveal = false
 			p.built = true
 			p.built_gen = p.layout_gen
 			p.built_vp = viewport_snapshot(p)
+			p.retained_vp = p.built_vp
+			p.retained_observed = observe(p)
+			p.retained_stamp = p.plan.revision
+			p.retained = true
 			completed = true
 			if p.media_attached {
 				p.media_observer.layout(p.media_observer.user, view, rc.elements(owner(p)), p.vp, p.built_gen)
@@ -196,9 +217,10 @@ build_locked :: proc(p: ^Panel) -> Error {
 		if pass == 1 {
 			break
 		}
+		if compatible {rl.pending_discard(&pending)}
 		p.scroll_y = want
 		p.reveal = false
-		bump(p)
+		bump(p, preserve = compatible)
 	}
 	return .Layout
 }
@@ -324,6 +346,6 @@ scroll_to_offset :: proc(p: ^Panel, offset: f32) -> Error {
 	defer p.busy -= 1
 	p.reveal = false
 	p.scroll_y = target
-	bump(p)
+	bump(p, preserve = true)
 	return .None
 }

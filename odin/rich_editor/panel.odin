@@ -171,6 +171,10 @@ Panel :: struct {
 	plan:          rl.Plan,
 	work:          rl.Workspace,
 	built:         bool,
+	retained:      bool,
+	retained_observed: Observed,
+	retained_vp: Snapshot,
+	retained_stamp: u64,
 	built_gen:     u64,
 	built_vp:      Snapshot,
 	scroll_y:      f32,
@@ -423,7 +427,8 @@ discard_preview :: proc(p: ^Panel) {
 // bump advances the checked visual generation and marks damage. The dispatch entry rejects
 // a nearly exhausted counter before any mutation, so bump itself cannot overflow.
 @(private)
-bump :: proc(p: ^Panel, replaced := false) {
+bump :: proc(p: ^Panel, replaced := false, preserve := false) {
+	if !preserve {p.retained = false}
 	if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), replaced)}
 	visual_damage(p)
 	p.layout_gen += 1

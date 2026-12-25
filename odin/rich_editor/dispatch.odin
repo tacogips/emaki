@@ -189,7 +189,9 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	}
 	// A rejected or failed request that changed nothing visible keeps the layout current.
 	if r.changed || r.selection_changed || r.input_changed || r.redraw {
-		bump(p)
+		pure_kind := event.kind == .Key || event.kind == .Select || event.kind == .Down || event.kind == .Drag || event.kind == .Scroll
+		pure := pure_kind && !r.changed && after.mark == before.mark && after.rev == before.rev && after.prev == before.prev && after.active == before.active && after.serial == before.serial && after.len == before.len && (after.sel != before.sel || after.scroll != before.scroll)
+		bump(p, preserve = pure)
 		r.redraw = true
 	} else if media_changed {
 		visual_damage(p)
