@@ -373,7 +373,7 @@ tickets_are_single_use_session_bound_and_cancelled_by_close :: proc(t: ^testing.
 	expect_outcome(t, begun, .Pending)
 	otk, _ := fe.begin_save(&other.s, .Save_As)
 	// A ticket of another session, a forged generation and a forged id change nothing.
-	expect_outcome(t, fe.finish_save(&w.s, otk), .Failed, .Stale)
+	expect_outcome(t, fe.finish_save(&w.s, fe.Ticket{owner = otk.owner, id = ticket.id, gen = ticket.gen}), .Failed, .Stale)
 	expect_outcome(t, fe.finish_save(&w.s, fe.Ticket{owner = ticket.owner, id = ticket.id, gen = ticket.gen + 1}), .Failed, .Stale)
 	expect_outcome(t, fe.finish_save(&w.s, fe.Ticket{owner = ticket.owner, id = ticket.id + 1, gen = ticket.gen}), .Failed, .Stale)
 	testing.expect(t, fe.session_pending(&w.s))
@@ -493,4 +493,88 @@ title_callback_cannot_reenter_during_init_and_sync :: proc(t: ^testing.T) {
 	testing.expect(t, fe.session_dirty(&w.s))
 	_, bound := fe.session_path(&w.s)
 	testing.expect(t, bound)
+}
+
+@(test)
+moved_parent_before_publication_is_rejected :: proc(t: ^testing.T) {
+	cases := [2]bool{false, true}
+	for create in cases {
+		w: World
+		if !world_begin(t, &w) {return}
+		testing.expect(t, fx.mkdir(w.root, "d"))
+		if !create {fx.put(w.root, "d/f", "old")}
+		if create {if !start(t, &w) {world_end(&w); return}} else if !restart(t, &w, {"bin", "d/f"}) {world_end(&w); return}
+		append_text(t, &w, "new")
+		before := snap(&w)
+		baseline := ed.engine_clean_baseline(fe.session_engine(&w.s))
+		w.f.save_pick = fx.pick(path_of(&w, "d/f"))
+		f := fe.session_faults(&w.s)
+		f.user = &w
+		f.before_rename = proc(user: rawptr) {
+			w := (^World)(user)
+			assert(fx.rename(w.root, "d", "moved"))
+			assert(fx.mkdir(w.root, "d"))
+		}
+		out := fe.dispatch(&w.s, fe.Cmd_Save_As{}) if create else fe.dispatch(&w.s, fe.Cmd_Save{})
+		expect_outcome(t, out, .Failed, .Replaced)
+		testing.expect(t, !fx.exists(w.root, "d/f"))
+		if create {testing.expect(t, !fx.exists(w.root, "moved/f"))} else {testing.expect_value(t, disk(&w, "moved/f"), "old")}
+		testing.expect_value(t, len(fx.names(w.root, "d")), 0)
+		testing.expect_value(t, len(fx.names(w.root, "moved")), 0 if create else 1)
+		expect_snap(t, &w, before)
+		testing.expect_value(t, ed.engine_clean_baseline(fe.session_engine(&w.s)), baseline)
+		world_end(&w)
+	}
+}
+
+@(test)
+ticket_from_prior_session_cannot_finish_new_pending_save :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	if !start(t, &w) {return}
+	append_text(t, &w, "first")
+	w.f.save_pick = fx.pick(path_of(&w, "a"))
+	old, begun := fe.begin_save(&w.s, .Save_As)
+	expect_outcome(t, begun, .Pending)
+	if !restart(t, &w, {"bin"}) {return}
+	append_text(t, &w, "second")
+	w.f.save_pick = fx.pick(path_of(&w, "b"))
+	current, next := fe.begin_save(&w.s, .Save_As)
+	expect_outcome(t, next, .Pending)
+	expect_outcome(t, fe.finish_save(&w.s, old), .Failed, .Stale)
+	testing.expect(t, fe.session_pending(&w.s))
+	testing.expect(t, !fx.exists(w.root, "a") && !fx.exists(w.root, "b"))
+	testing.expect_value(t, text_of(&w), "second")
+	testing.expect_value(t, ed.engine_clean_baseline(fe.session_engine(&w.s)), "")
+	expect_outcome(t, fe.finish_save(&w.s, current), .Done)
+	testing.expect_value(t, disk(&w, "b"), "second")
+	expect_outcome(t, fe.finish_save(&w.s, current), .Failed, .Stale)
+}
+
+@(test)
+moved_parent_after_publication_is_uncertain :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	testing.expect(t, fx.mkdir(w.root, "d"))
+	fx.put(w.root, "d/f", "old")
+	if !restart(t, &w, {"bin", "d/f"}) {return}
+	append_text(t, &w, "new")
+	before := snap(&w)
+	f := fe.session_faults(&w.s)
+	f.user = &w
+	f.after_rename = proc(user: rawptr) {
+		w := (^World)(user)
+		assert(fx.rename(w.root, "d", "moved"))
+		assert(fx.mkdir(w.root, "d"))
+	}
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	expect_snap(t, &w, before)
+	testing.expect_value(t, ed.engine_clean_baseline(fe.session_engine(&w.s)), "old")
+	testing.expect(t, !fe.session_pending(&w.s) && fe.session_dirty(&w.s) && fe.session_save_blocked(&w.s))
+	testing.expect(t, !fx.exists(w.root, "d/f"))
+	testing.expect_value(t, disk(&w, "moved/f"), "oldnew")
+	testing.expect_value(t, len(fx.names(w.root, "moved")), 1)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
 }

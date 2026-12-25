@@ -220,3 +220,34 @@ vim_toggle_preserves_the_baseline_and_routes_keys :: proc(t: ^testing.T) {
 	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Shortcut{key = 's'}), .Done)
 	testing.expect(t, !fe.session_dirty(&w.s))
 }
+
+@(test)
+named_write_quit_requires_picker_consent :: proc(t: ^testing.T) {
+	commands := [2]string{"wq sub/B.txt", "x sub/B.txt"}
+	for cmd in commands {
+		w: World
+		if !world_begin(t, &w) {return}
+		if !vim_open(t, &w, "a.txt", "old") {world_end(&w); return}
+		fx.put(w.root, "c.txt", "sentinel")
+		append_text(t, &w, "new")
+		w.f.save_pick = fx.cancelled()
+		out := ex(&w, cmd)
+		expect_outcome(t, out, .Cancelled)
+		testing.expect_value(t, fx.calls(&w.f), "pick_save:B.txt")
+		testing.expect_value(t, disk(&w, "a.txt"), "old")
+		testing.expect(t, fe.session_dirty(&w.s) && !fe.session_closed(&w.s))
+		w.f.save_pick = fx.pick(path_of(&w, "c.txt"))
+		w.f.overwrite = .Decline
+		expect_outcome(t, ex(&w, cmd), .Cancelled)
+		testing.expect_value(t, disk(&w, "c.txt"), "sentinel")
+		testing.expect(t, fe.session_dirty(&w.s) && !fe.session_closed(&w.s))
+		w.f.overwrite = .Accept
+		out = ex(&w, cmd)
+		testing.expect(t, out.kind == .Done && out.close == .Approved)
+		testing.expect_value(t, disk(&w, "a.txt"), "old")
+		testing.expect_value(t, disk(&w, "c.txt"), "oldnew")
+		rel, bound := fe.session_path(&w.s)
+		testing.expect(t, bound && rel == "c.txt")
+		world_end(&w)
+	}
+}
