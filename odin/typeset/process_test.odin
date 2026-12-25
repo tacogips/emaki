@@ -686,8 +686,7 @@ Fifo_Rescue :: struct {
 	planted: bool,
 }
 
-fifo_rescue :: proc(th: ^thread.Thread) {
-	r := (^Fifo_Rescue)(th.data)
+fifo_rescue :: proc(r: ^Fifo_Rescue) {
 	for sync.atomic_load(&r.ready) == 0 && sync.atomic_load(&r.done) == 0 {time.sleep(time.Millisecond)}
 	start := time.tick_now()
 	for sync.atomic_load(&r.done) == 0 {
@@ -805,9 +804,9 @@ corrupt_incomplete_or_linked_output_is_refused_atomically :: proc(t: ^testing.T)
 		c.rescue = &rescue
 		worker: ^thread.Thread
 		if c.kind == "fifo" {
-			worker = thread.create(fifo_rescue)
-			worker.data = &rescue
-			thread.start(worker)
+			// lifetime: rescue belongs to this iteration, which joins the worker below.
+			worker = thread.create_and_start_with_poly_data(&rescue, fifo_rescue)
+			if !testing.expect(t, worker != nil) {return}
 		}
 		r := direct(&cfg, &doc, 0, Hooks{data = &c, before_collect = tamper_output})
 		if worker != nil {
