@@ -473,6 +473,76 @@ module native {
       .expect(applied == 0 and retired == 1 and released == 1)
   }
 
+  run cancel_repeated_1_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish).then(cancel)
+      .then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "run")).then(release)
+      .expect(released == 1 and stage == 0)
+  }
+
+  run cancel_repeated_16_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish).then(cancel)
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "run")).then(release)
+      .expect(released == 1 and stage == 0)
+  }
+
+  run close_repeated_1_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish).then(close)
+      .then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(release)
+      .expect(released == 1 and stage == 0)
+  }
+
+  run close_repeated_16_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish).then(close)
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(release)
+      .expect(released == 1 and stage == 0)
+  }
+
+  run close_published_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish).then(close)
+      .then(apply(1, 1, "run"))
+      .expect(closed and applied == 0 and not(ok))
+      .then(release)
+      .expect(released == 1 and stage == 0)
+  }
+
   run cancel_first_Test = {
     init.then(mint).then(start("cd")).then(cancel).then(stop(1, 1, "cd")).then(take)
       .then(publish).then(apply(1, 1, "cd"))

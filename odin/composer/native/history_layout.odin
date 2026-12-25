@@ -13,13 +13,20 @@ History_Row :: struct {
  shape: text.Line,
 }
 
+History_Work :: struct { matching, retirement, prefix, pointers, releases, staged: u64 }
+
 History_Layout :: struct {
+ work: History_Work,
  allocator: runtime.Allocator,
  rows: [dynamic]^History_Row,
  copied_bytes, shaped_bytes: u64,
  scroll_y, history_height, editor_height: f64,
  anchor: History_Anchor,
  font_size: f64,
+ // Identity of the controller whose rows were last published; borrowed only.
+ source: ^composer.Controller,
+ entry_count: uint,
+ published_shape_limit: int,
  // Longest prefix of a row that is shaped, in bytes. Zero shapes whole rows.
  shape_limit: int,
 }
@@ -140,73 +147,113 @@ history_visible_row :: proc(layout: ^History_Layout, index: int) -> (History_Vis
  return {row, y, top, bottom}, true
 }
 
+// Dispose discarded rows that are not shared with the kept ordered list.
+@(private)
+history_discard_rows :: proc(layout: ^History_Layout, discarded: ^[dynamic]^History_Row, kept: []^History_Row) {
+ j := 0
+ for row in discarded^ {
+  for j < len(kept) {
+   layout.work.retirement += 1
+   other := kept[j]
+   if other.entry_id > row.entry_id || (other.entry_id == row.entry_id && other.start >= row.start) {break}
+   j += 1
+  }
+  retained := false
+  if j < len(kept) {
+   layout.work.pointers += 1
+   retained = kept[j] == row
+  }
+  if !retained {
+   layout.work.releases += 1
+   text.line_destroy(&row.shape)
+   free(row, layout.allocator)
+  }
+ }
+ delete(discarded^)
+}
+
 // Build a replacement pointer list before retiring any published shapes.
 history_refresh :: proc(a: ^Adapter, size: f64) -> text.Error {
  if a == nil || a.controller == nil {return .Bad_Input}
  layout := &a.history_layout
+ count := composer.controller_history_count(a.controller)
+ compatible := layout.source == a.controller && layout.font_size == size && layout.published_shape_limit == layout.shape_limit
+ captured := layout^
+ history_capture_anchor(&captured)
+ candidate := captured.anchor
+ if compatible && layout.entry_count == count && !a.history_pending && !a.history_rebuild && !a.dirty_all && len(a.dirty_ids) == 0 {
+  layout.anchor = candidate
+  history_restore_anchor(layout)
+  return .None
+ }
+ rebuild := !compatible || a.history_rebuild || a.dirty_all
  staged: History_Layout
  history_layout_init(&staged, layout.allocator)
  staged.shape_limit = layout.shape_limit
  committed := false
  defer {
-  if !committed {
-   for row in staged.rows {
-    borrowed := false
-    for old in layout.rows {if old == row {borrowed = true; break}}
-    if !borrowed {text.line_destroy(&row.shape); free(row, layout.allocator)}
-   }
-   delete(staged.rows)
-  }
+  if !committed {history_discard_rows(layout, &staged.rows, layout.rows[:])}
  }
- for i in 0 ..< composer.controller_history_count(a.controller) {
+ cursor := 0
+ for i in 0 ..< count {
   entry, found := composer.controller_history_entry_at(a.controller, i)
   if !found {return .Bad_Input}
-  dirty := a.dirty_all || layout.font_size != size
-  for id in a.dirty_ids {if id == entry.id {dirty = true; break}}
+  begin := cursor
+  for cursor < len(layout.rows) {
+   layout.work.matching += 1
+   old_id := layout.rows[cursor].entry_id
+   if old_id > entry.id {break}
+   cursor += 1
+   if old_id < entry.id {begin = cursor}
+  }
+  end_group := cursor
+  if layout.source == a.controller && candidate.valid && candidate.entry_id == entry.id && end_group > begin {
+   p := candidate.byte_offset
+   tail := layout.rows[end_group-1]
+   if p > 0 && p < len(entry.content) && entry.content[p-1] == '\r' && entry.content[p] == '\n' && tail.start == p && tail.end == p {
+    candidate.byte_offset = p + 1
+   }
+  }
   start := 0
   reached_end := false
-  has_rows := false
-  for old in layout.rows {
-   if old.entry_id != entry.id {continue}
-   has_rows = true
-   // Complete paragraphs survive append. The final open paragraph is reshaped
-   // only when the entry grew past it; content is append-only, so a row that
-   // already ends at the content end is unchanged (e.g. after finish).
-   stable := !a.dirty_all && layout.font_size == size
-   closed := history_break_len(entry.content, old.end) > 0
-   unchanged := old.end == len(entry.content)
-   reuse := !dirty || (stable && (closed || unchanged))
-   if !reuse {break}
-   _, err := append(&staged.rows, old)
-   if err != nil {return .Allocation}
-   if unchanged {reached_end = true}
-   start = old.end
-   start += history_break_len(entry.content, start)
+  if !rebuild {
+   for j in begin ..< end_group {
+    old := layout.rows[j]
+    layout.work.prefix += 1
+    if old.start != start || old.end > len(entry.content) {break}
+    break_len := history_break_len(entry.content, old.end)
+    if old.end != len(entry.content) && break_len == 0 {break}
+    _, err := append(&staged.rows, old)
+    if err != nil {return .Allocation}
+    layout.work.staged += 1
+    if old.end == len(entry.content) {reached_end = true; break}
+    start = old.end + break_len
+   }
   }
-  if reached_end || (!dirty && has_rows) {continue}
+  if reached_end {continue}
   for start <= len(entry.content) {
    end := start
    for end < len(entry.content) && history_break_len(entry.content, end) == 0 {end += 1}
    err := history_layout_shape_row(&staged, entry.content, start, end, size, entry.id)
    if err != .None {return err}
+   layout.work.staged += 1
    if end == len(entry.content) {break}
    start = end + history_break_len(entry.content, end)
   }
  }
- history_capture_anchor(layout)
- for old in layout.rows {
-  retained := false
-  for row in staged.rows {if row == old {retained = true; break}}
-  if !retained {text.line_destroy(&old.shape); free(old, layout.allocator)}
- }
- delete(layout.rows)
+ history_discard_rows(layout, &layout.rows, staged.rows[:])
  layout.rows = staged.rows
+ layout.anchor = candidate
  layout.copied_bytes += staged.copied_bytes
  layout.shaped_bytes += staged.shaped_bytes
  layout.font_size = size
+ layout.source = a.controller
+ layout.entry_count = count
+ layout.published_shape_limit = layout.shape_limit
  history_restore_anchor(layout)
  clear(&a.dirty_ids)
  a.dirty_all = false
+ a.history_pending, a.history_rebuild = false, false
  committed = true
  return .None
 }

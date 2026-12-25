@@ -150,6 +150,7 @@ State :: struct {
 	action:      Action, // recorded from the decoded action
 	ok:          bool,
 	apply_contract: bool,
+	apply_calls, expected_apply_calls: int,
 	// driver mirrors (see header)
 	delivery:    u64,
 	minted:      int,
@@ -292,6 +293,9 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.action = a
 	s.ok = false
 	s.apply_contract = true
+	s.apply_calls = 0
+	s.expected_apply_calls = 0
+	if a.op == "apply" && held_or_published(&s.l) && !resolved(s) {s.expected_apply_calls = 1}
 	l := &s.l
 	sess := &s.sess
 	switch a.op {
@@ -384,23 +388,31 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 	case "apply":
 		// The running session decides identity, including stale generation and wrong kind.
-		if held_or_published(l) && !resolved(s) && term.session_phase(sess) == .Running {
+		if held_or_published(l) && !resolved(s) {
 			kind, serial := term.session_live(sess)
+			phase := term.session_phase(sess)
+			ledger_before := l^
 			generation := term.session_generation(sess)
 			before := strings.clone(term.session_text(sess), context.allocator)
 			defer delete(before)
 			c := term.Completion{generation = u64(a.in_gen), serial = u64(a.in_serial), kind = kind_of(a.in_kind)}
-			st, _ := term.session_complete(sess, c)
-			if c.generation != generation || c.serial != serial {
+			s.apply_calls += 1
+			st, err := term.session_complete(sess, c)
+			if phase == .Closed {
+				s.apply_contract = st == .Closed
+			} else if phase != .Running {
+				s.apply_contract = st == .Wrong_Phase
+			} else if c.generation != generation || c.serial != serial {
 				s.apply_contract = st == .Stale
 			} else if c.kind != kind {
 				s.apply_contract = st == .Wrong_Kind
 			} else {
 				s.apply_contract = st == .Applied
 			}
+			s.apply_contract = s.apply_contract && err == .None
 			if st != .Applied {
 				live_kind, live_serial := term.session_live(sess)
-				s.apply_contract = s.apply_contract && term.session_phase(sess) == .Running && term.session_generation(sess) == generation && live_kind == kind && live_serial == serial && term.session_text(sess) == before
+				s.apply_contract = s.apply_contract && term.session_phase(sess) == phase && term.session_generation(sess) == generation && live_kind == kind && live_serial == serial && term.session_text(sess) == before && l^ == ledger_before
 			} else {
 				if l.stage == .Published {tp.ledger_poll(l)}
 				s.applied += 1
@@ -568,6 +580,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = c(diffs, "failures", e.failures, s.failures) && ok
 	// Production conservation and authority must hold at every step regardless of the
 	// expected row: every minted credit is spent, refused, withdrawn or unused.
+	ok = c(diffs, "apply_calls", s.expected_apply_calls, s.apply_calls) && ok
 	ok = c(diffs, "apply_contract", true, s.apply_contract) && ok
 	ok = c(diffs, "ledger_balanced", true, tp.ledger_balanced(l)) && ok
 	ok = c(diffs, "authority", s.minted, int(l.started) + s.rejects + s.credit + s.withdrawn) && ok

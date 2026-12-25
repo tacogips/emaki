@@ -23,6 +23,7 @@ Adapter :: struct {
  busy: bool,
  dirty_ids: [dynamic]u64,
  dirty_all: bool,
+ history_pending, history_rebuild: bool,
  history_layout: History_Layout,
  allocator: runtime.Allocator,
  native: win.Native,
@@ -158,9 +159,10 @@ blur :: proc(a: ^Adapter) {
 // Dirty tracking is conservative if allocating an ID fails.
 @(private)
 mark_dirty :: proc(a: ^Adapter, id: u64) {
+ a.history_pending = true
  for existing in a.dirty_ids { if existing == id { return } }
  _, err := append(&a.dirty_ids, id)
- if err != nil { a.dirty_all = true }
+ if err != nil { a.dirty_all = true; a.history_rebuild = true }
 }
 
 @(private)
@@ -175,6 +177,7 @@ repaint :: proc(a: ^Adapter) {
 history_changed :: proc(a: ^Adapter) -> bool {
  if a == nil || a.controller == nil {return false}
  a.dirty_all = true
+ a.history_pending, a.history_rebuild = true, true
  repaint(a)
  return true
 }

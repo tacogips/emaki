@@ -45,12 +45,13 @@ history_failed_shape_does_not_publish :: proc(t: ^testing.T) {
  testing.expect(t, len(layout.rows) == 2 && layout.rows[1].entry_id == 2)
 }
 
-History_Test_Allocator :: struct { backing: mem.Allocator, fail: bool }
+History_Test_Allocator :: struct { backing: mem.Allocator, fail: bool, fail_at, calls: int }
 history_test_allocate :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
  f := (^History_Test_Allocator)(data)
  #partial switch mode {
  case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-  if f.fail {return nil, .Out_Of_Memory}
+  f.calls += 1
+  if f.fail || (f.fail_at > 0 && f.calls == f.fail_at) {return nil, .Out_Of_Memory}
  }
  return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }

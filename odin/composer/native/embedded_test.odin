@@ -5,6 +5,7 @@ package composer_native
 // Embedded panes in a host window. Expected coordinates are literals or widths
 // the test shapes itself.
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
@@ -169,6 +170,14 @@ append_row :: proc(t: ^testing.T, a: ^Adapter, chunk: string) {
 
 @(test)
 embedded_follow_and_anchor :: proc(t: ^testing.T) {
+ for n in ([3]int{100, 500, 1000}) {history_clean_work_regression(t, n)}
+ history_late_failure_regression(t)
+ split_crlf_anchor_regression(t, "\nb", false)
+ split_crlf_anchor_regression(t, "\n", false)
+ split_crlf_anchor_regression(t, "\nb", true)
+ split_crlf_anchor_regression(t, "\n", true)
+ split_crlf_regression(t, 1)
+ split_crlf_regression(t, 100)
  r, ok := rig_open(t)
  if !ok {return}
  defer rig_close(t, r)
@@ -202,6 +211,167 @@ embedded_follow_and_anchor :: proc(t: ^testing.T) {
  testing.expect_value(t, embedded_insert(&r.a, whole, ime.MISSING), Edit_Outcome.Applied)
  embedded_reveal(&r.a)
  near(t, r.a.editor_scroll_y, 511.5)
+}
+
+@(private="file")
+history_clean_work_regression :: proc(t: ^testing.T, count: int) {
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ ids := make([]u64, count)
+ defer delete(ids)
+ for i in 0 ..< count {
+  id, err, accepted := start_stream(&r.a)
+  testing.expect(t, accepted && err == .None)
+  ids[i] = id
+  found, append_err, ran := append_by_id(&r.a, id, "row")
+  testing.expect(t, found && ran && append_err == .None)
+ }
+ testing.expect(t, embedded_prepare(&r.a))
+ layout := &r.a.history_layout
+ layout.work = {}
+ testing.expect(t, embedded_prepare(&r.a))
+ fmt.printf("work clean n=%d matching=%d retirement=%d staged=%d\n", count, layout.work.matching, layout.work.retirement, layout.work.staged)
+ testing.expect_value(t, layout.work.matching, 0)
+ testing.expect_value(t, layout.work.retirement, 0)
+ testing.expect_value(t, layout.work.staged, 0)
+ testing.expect_value(t, embedded_insert(&r.a, "draft", ime.MISSING), Edit_Outcome.Applied)
+ layout.work = {}
+ testing.expect(t, embedded_prepare(&r.a))
+ testing.expect(t, layout.work.matching == 0 && layout.work.retirement == 0 && layout.work.staged == 0)
+ found, append_err, ran := append_by_id(&r.a, ids[count/2], "x")
+ testing.expect(t, found && ran && append_err == .None)
+ testing.expect(t, clear_dirty(&r.a))
+ layout.work = {}
+ testing.expect(t, embedded_prepare(&r.a))
+ fmt.printf("work growth n=%d matching=%d prefix=%d retirement=%d pointers=%d staged=%d releases=%d\n", count, layout.work.matching, layout.work.prefix, layout.work.retirement, layout.work.pointers, layout.work.staged, layout.work.releases)
+ testing.expect(t, layout.work.matching <= u64(2*count) && layout.work.prefix <= u64(count))
+ testing.expect(t, layout.work.retirement <= u64(2*count) && layout.work.pointers <= u64(count))
+ testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == 1)
+ for id in ids {
+  found, append_err, ran = append_by_id(&r.a, id, "y")
+  testing.expect(t, found && ran && append_err == .None)
+ }
+ layout.work = {}
+ testing.expect(t, embedded_prepare(&r.a))
+ fmt.printf("work many-dirty n=%d matching=%d prefix=%d retirement=%d pointers=%d staged=%d releases=%d\n", count, layout.work.matching, layout.work.prefix, layout.work.retirement, layout.work.pointers, layout.work.staged, layout.work.releases)
+ testing.expect(t, layout.work.matching <= u64(2*count) && layout.work.prefix <= u64(count))
+ testing.expect(t, layout.work.retirement <= u64(2*count) && layout.work.pointers <= u64(count))
+ testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == u64(count))
+ testing.expect(t, history_changed(&r.a))
+ layout.work = {}
+ testing.expect(t, embedded_prepare(&r.a))
+ testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == u64(count))
+}
+
+@(private="file")
+history_late_failure_regression :: proc(t: ^testing.T) {
+ witnessed := false
+ for fail_at in 1 ..= 40 {
+  r, ok := rig_open(t)
+  if !ok {return}
+  ids: [3]u64
+  for i in 0 ..< 3 {
+   id, err, accepted := start_stream(&r.a)
+   testing.expect(t, accepted && err == .None)
+   ids[i] = id
+   found, append_err, ran := append_by_id(&r.a, id, "row")
+   testing.expect(t, found && ran && append_err == .None)
+  }
+  testing.expect(t, embedded_prepare(&r.a))
+  layout := &r.a.history_layout
+  if len(layout.rows) != 3 {rig_close(t, r); return}
+  saved := [3]^History_Row{layout.rows[0], layout.rows[1], layout.rows[2]}
+  copied, shaped, anchor, scroll := layout.copied_bytes, layout.shaped_bytes, layout.anchor, layout.scroll_y
+  for i in 1 ..< 3 {
+   found, append_err, ran := append_by_id(&r.a, ids[i], "x")
+   testing.expect(t, found && ran && append_err == .None)
+  }
+  original := layout.allocator
+  f := History_Test_Allocator{backing = original, fail_at = fail_at}
+  layout.allocator = {procedure = history_test_allocate, data = &f}
+  layout.work = {}
+  success := embedded_prepare(&r.a)
+  layout.allocator = original
+  if !success && layout.work.staged >= 2 && layout.work.releases >= 1 {
+   witnessed = true
+   testing.expect(t, len(layout.rows) == 3 && layout.rows[0] == saved[0] && layout.rows[1] == saved[1] && layout.rows[2] == saved[2])
+   testing.expect(t, layout.copied_bytes == copied && layout.shaped_bytes == shaped && layout.anchor == anchor && layout.scroll_y == scroll && r.a.history_pending)
+   testing.expect(t, embedded_prepare(&r.a))
+   testing.expect(t, layout.rows[0] == saved[0] && layout.rows[1] != saved[1] && layout.rows[2] != saved[2])
+  }
+  rig_close(t, r)
+  if witnessed {break}
+ }
+ testing.expect(t, witnessed)
+}
+
+@(private="file")
+split_crlf_anchor_regression :: proc(t: ^testing.T, suffix: string, full: bool) {
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ id, err, accepted := start_stream(&r.a)
+ testing.expect(t, accepted && err == .None)
+ found, aerr, ran := append_by_id(&r.a, id, "a\r")
+ testing.expect(t, found && ran && aerr == .None)
+ for _ in 0 ..< 20 {append_row(t, &r.a, "neighbor")}
+ testing.expect(t, embedded_prepare(&r.a))
+ layout := &r.a.history_layout
+ if !testing.expect(t, len(layout.rows) >= 3) {return}
+ first, old_empty, neighbor := layout.rows[0], layout.rows[1], layout.rows[2]
+ target := first.height + old_empty.height * 0.5
+ changed, hit := embedded_scroll(&r.a, 110, 100, layout.scroll_y - target)
+ testing.expect(t, changed && hit && !r.a.follow)
+ testing.expect(t, layout.anchor.valid && layout.anchor.entry_id == id && layout.anchor.byte_offset == 2 && layout.anchor.inset > 0)
+ inset, scroll := layout.anchor.inset, layout.scroll_y
+ if full {
+  found, aerr = composer.controller_append_by_id(&r.c, id, suffix)
+  testing.expect(t, found && aerr == .None && history_changed(&r.a))
+ } else {
+  found, aerr, ran = append_by_id(&r.a, id, suffix)
+  testing.expect(t, found && ran && aerr == .None)
+ }
+ fail := History_Test_Allocator{backing = layout.allocator, fail = true}
+ original := layout.allocator
+ layout.allocator = {procedure = history_test_allocate, data = &fail}
+ testing.expect(t, !embedded_prepare(&r.a))
+ layout.allocator = original
+ testing.expect(t, layout.rows[0] == first && layout.rows[1] == old_empty && layout.rows[2] == neighbor)
+ testing.expect(t, layout.anchor.entry_id == id && layout.anchor.byte_offset == 2)
+ near(t, layout.scroll_y, scroll)
+ testing.expect(t, embedded_prepare(&r.a))
+ if !full {testing.expect(t, layout.rows[0] == first && layout.rows[2] == neighbor)}
+ testing.expect(t, layout.anchor.valid && layout.anchor.entry_id == id && layout.anchor.byte_offset == 3)
+ near(t, layout.anchor.inset, inset)
+ near(t, layout.scroll_y, layout.rows[0].height + inset)
+ visible, is_visible := history_visible_row(layout, 1)
+ testing.expect(t, is_visible && visible.clip_top == 0 && visible.clip_bottom > 0)
+}
+
+@(private="file")
+split_crlf_regression :: proc(t: ^testing.T, count: int) {
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ for _ in 0 ..< count {
+  id, err, accepted := start_stream(&r.a)
+  testing.expect(t, accepted && err == .None)
+  found, aerr, ran := append_by_id(&r.a, id, "a\r")
+  testing.expect(t, found && ran && aerr == .None)
+  testing.expect(t, embedded_prepare(&r.a))
+  found, aerr, ran = append_by_id(&r.a, id, "\nb")
+  testing.expect(t, found && ran && aerr == .None)
+  testing.expect(t, embedded_prepare(&r.a))
+  finished, done := finish_by_id(&r.a, id)
+  testing.expect(t, finished && done)
+ }
+ testing.expect_value(t, len(r.a.history_layout.rows), 2 * count)
+ if len(r.a.history_layout.rows) != 2 * count {return}
+ for i in 0 ..< count {
+  first, second := r.a.history_layout.rows[2*i], r.a.history_layout.rows[2*i+1]
+  testing.expect(t, first.start == 0 && first.end == 1 && second.start == 3 && second.end == 4)
+ }
 }
 
 @(test)
