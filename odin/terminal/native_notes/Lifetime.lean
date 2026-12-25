@@ -69,7 +69,7 @@ structure S where
   retired    : Nat     -- retirements (all keys)
   keyRetired : Bool    -- the live key was retired
   retries    : Nat     -- failed applications of the held result
-  child      : Nat     -- 1 while a spawned child is unreaped
+  child      : Nat     -- 0 fresh, 1 live, 2 reaped until release
   refs       : Nat     -- active native callbacks
   gpu        : Nat     -- frames submitted and not yet retired
   closed     : Bool
@@ -104,8 +104,8 @@ def step (s : S) : E → S
   | .take => if s.stage = 1 then { s with stage := 2 } else s
   | .spawn => if s.stage = 2 ∧ s.child = 0 ∧ ¬ s.stopped then { s with child := 1 } else s
   | .signal => if s.child = 1 then { s with signals := s.signals + 1 } else s
-  | .reap => if s.child = 1 then { s with child := 0 } else s
-  | .publish => if s.stage = 2 ∧ s.child = 0 then { s with stage := 3 } else s
+  | .reap => if s.child = 1 then { s with child := 2 } else s
+  | .publish => if s.stage = 2 ∧ s.child ≠ 1 then { s with stage := 3 } else s
   | .stop =>
     if (s.stage = 1 ∨ s.stage = 2) ∧ (s.cancelling ∨ s.closed) then { s with stopped := true } else s
   | .cancel =>
@@ -131,7 +131,7 @@ def step (s : S) : E → S
   | .release =>
     if s.stage = 3 ∧ (s.keyApplied ∨ s.keyRetired ∨ s.closed) then
       { s with stage := 0, released := s.released + 1, stopped := false, cancelling := false,
-               keyApplied := false, keyRetired := false, retries := 0 }
+               keyApplied := false, keyRetired := false, retries := 0, child := 0 }
     else s
   | .enter => if ¬ s.destroyed then { s with refs := s.refs + 1 } else s
   | .exit => if s.refs > 0 then { s with refs := s.refs - 1 } else s
@@ -173,7 +173,7 @@ def Inv (s : S) : Prop :=
   (s.cancelling = true → (s.keyApplied = false ∧ s.keyRetired = false)) ∧
   (s.rej = true → s.stage = 0) ∧
   -- I15/I16 child and publication
-  s.child ≤ 1 ∧
+  s.child ≤ 2 ∧
   (s.child = 1 → s.stage = 2) ∧
   -- I17 a held result retries only while it exists
   (s.retries > 0 → s.stage = 3) ∧
@@ -298,6 +298,33 @@ theorem signal_after_reap (s : S) (h : s.child = 1) : (step (step s .reap) .sign
 /-- Publication needs the child reaped. -/
 theorem publish_needs_reap (s : S) (h : s.child = 1) : step s .publish = s := by
   simp [step, h]
+
+/-- Once spawned, only release resets the per-dispatch child phase. -/
+theorem child_nonzero_step (s : S) (e : E) (h : s.child ≠ 0) (hr : e ≠ .release) :
+    (step s e).child ≠ 0 := by
+  cases e <;> simp only [step] <;> (try split) <;> simp_all
+
+theorem child_nonzero_run (s : S) (es : List E) (h : s.child ≠ 0)
+    (hr : .release ∉ es) : (run s es).child ≠ 0 := by
+  induction es generalizing s with
+  | nil => simpa [run] using h
+  | cons e es ih =>
+    simp only [List.mem_cons, not_or] at hr
+    exact ih (step s e) (child_nonzero_step s e h (Ne.symm hr.1)) hr.2
+
+/-- After a successful spawn no further spawn can succeed before release, for any
+    finite event list. A release restores phase zero for the next dispatch. -/
+theorem no_second_spawn_before_release (s : S) (es : List E)
+    (h : (step s .spawn).child ≠ 0) (hr : .release ∉ es) :
+    step (run (step s .spawn) es) .spawn = run (step s .spawn) es := by
+  have hc := child_nonzero_run (step s .spawn) es h hr
+  generalize he : run (step s .spawn) es = state at *
+  simp [step, hc]
+
+theorem release_resets_child (s : S) (h : step s .release ≠ s) :
+    (step s .release).child = 0 := by
+  simp only [step] at h ⊢
+  split <;> simp_all
 
 /-- Release of native objects implies no active callback or GPU frame. -/
 theorem destroy_needs_quiescence (es : List E) (h : (run S0 es).destroyed = true) :

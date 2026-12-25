@@ -31,6 +31,7 @@ Script :: struct {
 	reaps:        int,
 	closes:       int,
 	signals:      [8]Signal,
+	signal_times: [8]i64,
 	nsignals:     int,
 	reaped_at:    int, // number of signals sent before the reap
 	stop_after:   int, // stopped() turns true after this many calls; -1 never
@@ -93,6 +94,7 @@ script_ops :: proc(s: ^Script) -> Ops {
 			s := (^Script)(ctx)
 			if s.nsignals < len(s.signals) {
 				s.signals[s.nsignals] = sig
+				s.signal_times[s.nsignals] = s.now
 			}
 			s.nsignals += 1
 			if sig == .Kill {s.peer_alive = false}
@@ -209,9 +211,13 @@ exec_stop_after_spawn_terms_then_kills_after_grace :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.nsignals, 2)
 	testing.expect_value(t, s.signals[0], Signal.Term)
 	testing.expect_value(t, s.signals[1], Signal.Kill)
-	testing.expect(t, s.now >= DEFAULT_EXEC_CONFIG.term_grace_ns, "KILL waited for the grace period")
+	testing.expect(t, s.signal_times[1] - s.signal_times[0] >= DEFAULT_EXEC_CONFIG.term_grace_ns, "KILL waited for the grace period")
 	testing.expect_value(t, s.reaps, 1)
 	testing.expect_value(t, s.reaped_at, 2) // every signal precedes the reap
+	testing.expect_value(t, s.spawns, 1)
+	testing.expect(t, s.waits > 1)
+	testing.expect_value(t, s.closes, 2)
+	testing.expect(t, res.drain_cut && res.stdout_truncated && !res.stderr_truncated)
 }
 
 @(test)
@@ -225,7 +231,7 @@ exec_term_exit_still_cleans_group_after_grace :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.nsignals, 2)
 	testing.expect_value(t, s.signals[0], Signal.Term)
 	testing.expect_value(t, s.signals[1], Signal.Kill)
-	testing.expect(t, s.now >= cfg.term_grace_ns)
+	testing.expect(t, s.signal_times[1] - s.signal_times[0] >= cfg.term_grace_ns)
 	testing.expect(t, !res.drain_cut && !res.stdout_truncated && !res.stderr_truncated)
 	testing.expect_value(t, s.reaps, 1)
 	testing.expect_value(t, s.reaped_at, 2)
@@ -242,6 +248,11 @@ exec_stop_observed_during_exit_drain_cleans_group :: proc(t: ^testing.T) {
 	defer exec_result_destroy(&res)
 	testing.expect(t, res.stopped && res.term_sent && res.kill_sent && res.drain_cut)
 	testing.expect_value(t, s.nsignals, 2)
+	testing.expect_value(t, s.signals[0], Signal.Term)
+	testing.expect_value(t, s.signals[1], Signal.Kill)
+	testing.expect(t, s.signal_times[1] - s.signal_times[0] >= cfg.term_grace_ns)
+	testing.expect_value(t, s.reaps, 1)
+	testing.expect(t, res.stdout_truncated && !res.stderr_truncated)
 	testing.expect_value(t, s.reaped_at, 2)
 	testing.expect(t, !s.peer_alive_at_reap)
 	testing.expect_value(t, s.closes, 2)

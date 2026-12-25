@@ -50,7 +50,7 @@ adapter_rejects_partial_execution_config_before_acquisition :: proc(t: ^testing.
 
 @(test)
 adapter_reports_wait_and_reap_failures :: proc(t: ^testing.T) {
-	for scenario in 0 ..< 5 {
+	for scenario in 0 ..< 6 {
 		s := Script{exit_at_ns = 0, stop_after = -1}
 		switch scenario {
 		case 0: s.exit_at_ns = -1; s.out_hold = true; s.wait_fail = true
@@ -71,7 +71,7 @@ adapter_reports_wait_and_reap_failures :: proc(t: ^testing.T) {
 			switch scenario {
 			case 0: testing.expect_value(t, completion.diagnostic, DIAG_WAIT)
 			case 1, 3: testing.expect_value(t, completion.diagnostic, DIAG_REAP)
-			case 2, 4: testing.expect_value(t, completion.diagnostic, "")
+			case 2, 4, 5: testing.expect_value(t, completion.diagnostic, "")
 			}
 			r.release(r.ctx, &env)
 		}
@@ -79,10 +79,16 @@ adapter_reports_wait_and_reap_failures :: proc(t: ^testing.T) {
 		testing.expect(t, adapter_destroy(&a))
 		testing.expect_value(t, s.reaps, 1)
 		testing.expect_value(t, s.closes, 2)
+		testing.expect_value(t, a.stats.envelopes, u64(1))
+		testing.expect_value(t, a.stats.envelopes_freed, u64(1))
+		testing.expect_value(t, s.nsignals, s.reaped_at)
+		if scenario == 1 || scenario == 5 {testing.expect_value(t, s.waits, 0)}
 		if s.wait_fail {
 			testing.expect_value(t, s.waits, 1)
 			testing.expect_value(t, s.signals[0], Signal.Kill)
 			testing.expect_value(t, s.reaped_at, 1)
+		} else {
+			testing.expect_value(t, s.nsignals, 0)
 		}
 	}
 }

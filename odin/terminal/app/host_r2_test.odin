@@ -6,6 +6,7 @@ package main
 // timestamps, a cancelled refused start, and close inside a callback. No window, no
 // device, no process: the runner is the Fake_Runner and the clipboard is memory.
 
+import "base:runtime"
 import "core:math"
 import "core:testing"
 import tp "../process"
@@ -227,4 +228,93 @@ only_outermost_text_return_resets_a_dirty_projection :: proc(t: ^testing.T) {
 	text_done(&h)
 	testing.expect(t, !h.view.proj.dirty)
 	testing.expect_value(t, h.view.proj.resyncs, before + 1)
+}
+
+// Fail only allocations made while servicing a submitted completion.
+Retry_Allocator :: struct {
+	backing: runtime.Allocator,
+	fail: bool,
+}
+
+retry_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	a := (^Retry_Allocator)(data)
+	if a.fail && size > 0 {
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+			return nil, .Out_Of_Memory
+		}
+	}
+	return a.backing.procedure(a.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+refused_completions_have_independent_retry_budgets :: proc(t: ^testing.T) {
+	for cancel_first in ([?]bool{false, true}) {
+		a := Retry_Allocator{backing = context.allocator}
+		allocator := runtime.Allocator{procedure = retry_allocator_proc, data = &a}
+		h: Host
+		if !testing.expect(t, host_init(&h, .Smoke, "/work/proj", "/work", 1, allocator)) {return}
+		host_use_fake(&h, hold)
+		h.fake.reject = .Unavailable
+		term.session_set_focus(&h.sess, true)
+		for job in 0 ..< 2 {
+			_, insert_err := term.session_insert_text(&h.sess, "echo hi")
+			testing.expect_value(t, insert_err, term.Error.None)
+			req, st, _ := term.session_submit(&h.sess, u64(job + 1))
+			testing.expect_value(t, st, term.Submit_Status.Dispatched)
+			a.fail = true
+			host_dispatch(&h, &req) // the first completion application fails
+			term.request_destroy(&req)
+			if job == 0 {
+				for _ in 1 ..< 64 {host_service(&h)}
+				testing.expect_value(t, h.held_fails, 64)
+				testing.expect(t, !h.failed)
+				if cancel_first {
+					_, changed := term.session_cancel(&h.sess)
+					testing.expect(t, changed)
+				}
+			} else {
+				testing.expect_value(t, h.held_fails, 1)
+				testing.expect_value(t, h.stats.retries, 65)
+				testing.expect(t, !h.failed)
+			}
+			a.fail = false
+			host_service(&h)
+			testing.expect(t, !h.has_rejected)
+			testing.expect_value(t, term.session_phase(&h.sess), term.Phase.Ready)
+		}
+		testing.expect_value(t, h.fake.releases, 0)
+		testing.expect(t, host_teardown(&h))
+	}
+}
+
+@(test)
+refused_completion_exhausts_only_after_64_failures :: proc(t: ^testing.T) {
+	a := Retry_Allocator{backing = context.allocator}
+	allocator := runtime.Allocator{procedure = retry_allocator_proc, data = &a}
+	h: Host
+	if !testing.expect(t, host_init(&h, .Smoke, "/work/proj", "/work", 1, allocator)) {return}
+	defer host_teardown(&h)
+	host_use_fake(&h, hold)
+	h.fake.reject = .Unavailable
+	term.session_set_focus(&h.sess, true)
+	term.session_insert_text(&h.sess, "echo hi")
+	req, st, _ := term.session_submit(&h.sess, 1)
+	testing.expect_value(t, st, term.Submit_Status.Dispatched)
+	a.fail = true
+	host_dispatch(&h, &req)
+	term.request_destroy(&req)
+	for _ in 1 ..< 63 {host_service(&h)}
+	testing.expect_value(t, h.held_fails, 63)
+	testing.expect(t, !h.failed)
+	host_service(&h)
+	testing.expect_value(t, h.held_fails, 64)
+	testing.expect(t, !h.failed)
+	host_service(&h)
+	testing.expect_value(t, h.held_fails, 65)
+	testing.expect(t, h.failed && h.has_rejected)
+	testing.expect_value(t, h.stats.dispatched, 1)
+	testing.expect_value(t, h.stats.retries, 65)
+	testing.expect_value(t, h.fake.releases, 0)
+	a.fail = false
 }

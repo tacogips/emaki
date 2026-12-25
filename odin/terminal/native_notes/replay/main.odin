@@ -28,6 +28,7 @@ import tp "../../process"
 import term "../.."
 import "core:mem"
 import "core:os"
+import "core:strings"
 import q "../../../../vendor/raven/quint-odin"
 
 CAP :: 4
@@ -148,6 +149,7 @@ State :: struct {
 	rej_c:       term.Completion, // the completion of a refused start (host: h.rejected)
 	action:      Action, // recorded from the decoded action
 	ok:          bool,
+	apply_contract: bool,
 	// driver mirrors (see header)
 	delivery:    u64,
 	minted:      int,
@@ -266,6 +268,7 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	s.ready = true
 	s.action = a
 	s.ok = true
+	s.apply_contract = true
 	s.owner = "ordinary"
 	if !session_open(s, 1) {
 		return false
@@ -288,6 +291,7 @@ held_or_published :: proc(l: ^tp.Ledger) -> bool {
 apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.action = a
 	s.ok = false
+	s.apply_contract = true
 	l := &s.l
 	sess := &s.sess
 	switch a.op {
@@ -346,7 +350,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 	case "reap":
 		if s.child == 1 {
-			s.child = 0
+			s.child = 2
 			s.ok = true
 		}
 	case "capture":
@@ -358,7 +362,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.ok = true
 		}
 	case "publish":
-		if l.stage == .Working && s.child == 0 {
+		if l.stage == .Working && s.child != 1 {
 			s.ok = tp.ledger_publish(l)
 		}
 	case "fail_spawn":
@@ -379,14 +383,26 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.ok = tp.ledger_stop(l, term.Stop{active = true, generation = u64(a.in_gen), serial = u64(a.in_serial)}) == .Recorded
 		}
 	case "apply":
-		// The host applies a polled envelope of the exact key through session_complete,
-		// which accepts only a Running session and the exact (generation, serial, kind).
-		if held_or_published(l) && !resolved(s) && key_is(s, a.in_gen, a.in_serial) {
+		// The running session decides identity, including stale generation and wrong kind.
+		if held_or_published(l) && !resolved(s) && term.session_phase(sess) == .Running {
+			kind, serial := term.session_live(sess)
+			generation := term.session_generation(sess)
+			before := strings.clone(term.session_text(sess), context.allocator)
+			defer delete(before)
 			c := term.Completion{generation = u64(a.in_gen), serial = u64(a.in_serial), kind = kind_of(a.in_kind)}
-			if st, _ := term.session_complete(sess, c); st == .Applied {
-				if l.stage == .Published {
-					tp.ledger_poll(l)
-				}
+			st, _ := term.session_complete(sess, c)
+			if c.generation != generation || c.serial != serial {
+				s.apply_contract = st == .Stale
+			} else if c.kind != kind {
+				s.apply_contract = st == .Wrong_Kind
+			} else {
+				s.apply_contract = st == .Applied
+			}
+			if st != .Applied {
+				live_kind, live_serial := term.session_live(sess)
+				s.apply_contract = s.apply_contract && term.session_phase(sess) == .Running && term.session_generation(sess) == generation && live_kind == kind && live_serial == serial && term.session_text(sess) == before
+			} else {
+				if l.stage == .Published {tp.ledger_poll(l)}
 				s.applied += 1
 				s.key_applied = true
 				s.ok = true
@@ -436,6 +452,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			}
 			if tp.ledger_release(l, l.key) {
 				s.key_applied, s.key_retired = false, false
+				s.child = 0
 				s.retries = 0
 				s.ok = true
 			}
@@ -551,6 +568,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = c(diffs, "failures", e.failures, s.failures) && ok
 	// Production conservation and authority must hold at every step regardless of the
 	// expected row: every minted credit is spent, refused, withdrawn or unused.
+	ok = c(diffs, "apply_contract", true, s.apply_contract) && ok
 	ok = c(diffs, "ledger_balanced", true, tp.ledger_balanced(l)) && ok
 	ok = c(diffs, "authority", s.minted, int(l.started) + s.rejects + s.credit + s.withdrawn) && ok
 	return ok

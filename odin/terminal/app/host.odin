@@ -343,6 +343,7 @@ host_dispatch :: proc(h: ^Host, req: ^term.Request) {
 		diagnostic = diag,
 	}
 	h.has_rejected = true
+	h.held_fails = 0
 	host_service(h)
 }
 
@@ -364,6 +365,7 @@ host_service :: proc(h: ^Host) {
 		}
 		if st != .Failed {
 			h.has_rejected = false
+			h.held_fails = 0
 			host_after(h)
 		} else {
 			host_note_retry(h)

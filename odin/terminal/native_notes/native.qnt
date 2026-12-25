@@ -171,7 +171,7 @@ module native {
     else refuse(s, "signal", s.key_gen, s.key_serial, s.key_kind, 0)
 
   pure def t_reap(s: St): St =
-    if (s.child == 1) { ...rec(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0), child: 0 }
+    if (s.child == 1) { ...rec(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0), child: 2 }
     else refuse(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // Bounded prefix capture of n bytes from the live job's streams.
@@ -184,7 +184,7 @@ module native {
 
   // Publication requires the child reaped (or never spawned).
   pure def t_publish(s: St): St =
-    if (s.stage == 2 and s.child == 0)
+    if (s.stage == 2 and s.child != 1)
       { ...rec(s, "publish", s.key_gen, s.key_serial, s.key_kind, 0), stage: 3 }
     else refuse(s, "publish", s.key_gen, s.key_serial, s.key_kind, 0)
 
@@ -254,7 +254,7 @@ module native {
     if (s.stage == 3 and (s.key_applied or s.key_retired or s.closed))
       { ...rec(s, "release", s.key_gen, s.key_serial, s.key_kind, 0),
         stage: 0, released: s.released + 1, stopped: false, cancelling: false,
-        key_applied: false, key_retired: false, retries: 0 }
+        key_applied: false, key_retired: false, retries: 0, child: 0 }
     else refuse(s, "release", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // A new generation restarts serials (reusing serial 1) once the ledger is idle.
@@ -374,7 +374,7 @@ module native {
   val cancel_ok = (cancelling implies ((stage != 0 or rej) and not(key_applied) and not(key_retired)))
   val rej_ok = (rej implies stage == 0)
   val retries_ok = retries >= 0 and retries <= MAX_RETRY and (retries > 0 implies stage == 3)
-  val child_ok = child <= 1 and (child == 1 implies stage == 2)
+  val child_ok = child <= 2 and (child == 1 implies stage == 2)
   val signals_need_child = signals == 0 or started > 0
   val capture_bounded = captured <= CAP and captured >= 0 and dropped >= 0
   val owner_ok = owner == "ordinary" or owner == "composing" or owner == "hop"
@@ -502,6 +502,8 @@ module native {
       .then(take).then(publish)
       .then(apply(1, 1, "run"))                      // stale generation: refused
       .expect(applied == 1 and not(ok))
+      .then(apply(2, 1, "cd"))                      // current identity, wrong kind
+      .expect(applied == 1 and not(ok))
       .then(apply(2, 1, "run"))
       .expect(applied == 2 and ok)
   }
@@ -564,6 +566,15 @@ module native {
       .expect(stage == 0 and not(ok))
       .then(disown).then(start("run"))
       .expect(stage == 1 and ok)
+  }
+
+  run one_spawn_per_dispatch_Test = {
+    init.then(mint).then(start("run")).then(take).then(spawn).then(reap)
+      .then(spawn).expect(not(ok))
+      .then(fail_spawn).expect(not(ok))
+      .then(publish).then(apply(1, 1, "run")).then(release)
+      .then(mint).then(start("run")).then(take).then(spawn)
+      .expect(ok and child == 1)
   }
 
   run capture_cap_Test = {
