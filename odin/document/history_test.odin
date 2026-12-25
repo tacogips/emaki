@@ -1,6 +1,7 @@
 #+test
 package document
 
+import "core:fmt"
 import "core:mem"
 import "core:testing"
 
@@ -1026,4 +1027,109 @@ test_projection_failure_and_overflow :: proc(t: ^testing.T) {
  testing.expect(t, !p.ready)
  testing.expect_value(t, h.done[0].payload.refs, uint(1))
  h.undone[0].payload.refs = 1
+}
+
+@(test)
+test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
+ tr: mem.Tracking_Allocator
+ ta := begin_track(&tr)
+ defer end_track(t, &tr)
+ for undo in ([2]bool{true, false}) {
+  coverage: [8]bool
+  for n in 1 ..= 8 {
+   fa: Fail_Alloc
+   a := fail_alloc_make(&fa, ta)
+   base: History
+   build_two_one(t, &base, ta, ta)
+   p: History
+   testing.expect_value(t, history_clone_projection(&p, &base, a), Error.None)
+   ref: History
+   testing.expect_value(t, history_clone(&ref, &p, ta), Error.None)
+   // lifetime: p owns both stack buffers until its destruction.
+   src := &p.done if undo else &p.undone
+   dst := &p.undone if undo else &p.done
+   if !testing.expect(t, len(src^) > 0 && len(dst^) == cap(dst^) && len(base.done) == len(p.done) && len(base.undone) == len(p.undone), "fixture stacks") {
+    history_destroy(&ref); history_destroy(&p); history_destroy(&base)
+    continue
+   }
+   if !testing.expect(t, src^[len(src^)-1].payload != nil && len(ref.done) == len(p.done) && len(ref.undone) == len(p.undone), "fixture payload and snapshot") {
+    history_destroy(&ref); history_destroy(&p); history_destroy(&base)
+    continue
+   }
+   testing.expect_value(t, src^[len(src^)-1].payload.refs, uint(2))
+   src_ptr, dst_ptr := raw_data(src^), raw_data(dst^)
+   src_cap, dst_cap := cap(src^), cap(dst^)
+   src_len, dst_len := len(src^), len(dst^)
+   // lifetime: base retains the original payload across this operation.
+   original := src^[src_len-1].payload
+   testing.expect(t, len(original.before_doc) > 0 && len(original.after_doc) > 0)
+   arm(&fa, n)
+   out: History_Entry
+   found: bool
+   err: Error
+   if undo {found, err = history_undo(&p, &out)} else {found, err = history_redo(&p, &out)}
+   site := "opposite clone" if n <= 3 else ("detachment" if n <= 6 else ("reserve" if n == 7 else "success"))
+   fmt.printf("undo=%v fault=%d calls=%d site=%s failed=%v found=%v error=%v\n", undo, n, fa.calls, site, fa.failed, found, err)
+   coverage[n-1] = (fa.failed && fa.calls == n && !found && err == .Out_Of_Memory) if n <= 7 else (!fa.failed && fa.calls == 7 && found && err == .None)
+   if fa.failed {
+    testing.expect(t, !found && err == .Out_Of_Memory && !out.ready)
+    testing.expect(t, out.payload == nil && out.allocator.procedure == nil && out.allocator.data == nil && out.before_doc == "" && out.after_doc == "" && out.before_sel == (Selection{}) && out.after_sel == (Selection{}) && out.bytes == 0, "failure returns a zero entry")
+    testing.expect(t, history_same(&p, &ref))
+    testing.expect(t, raw_data(src^) == src_ptr && raw_data(dst^) == dst_ptr, "failed transfer preserves backing addresses")
+    testing.expect(t, cap(src^) == src_cap && cap(dst^) == dst_cap, "failed transfer preserves capacities")
+    testing.expect(t, len(src^) == src_len && len(dst^) == dst_len)
+    for entry, i in p.done {
+     testing.expect(t, i < len(base.done) && entry.payload != nil && entry.payload == base.done[i].payload && entry.payload.refs == 2)
+    }
+    for entry, i in p.undone {
+     testing.expect(t, i < len(base.undone) && entry.payload != nil && entry.payload == base.undone[i].payload && entry.payload.refs == 2)
+    }
+    arm(&fa, 0)
+    if undo {found, err = history_undo(&p, &out)} else {found, err = history_redo(&p, &out)}
+    testing.expect(t, found && err == .None)
+   } else {
+    testing.expect(t, found && err == .None)
+   }
+   testing.expect(t, found && err == .None && out.ready && out.payload != nil, "successful transfer owns a payload")
+   if out.ready && out.payload != nil && len(src^) == src_len-1 && len(dst^) == dst_len + 1 && dst^[dst_len].payload != nil {
+    opposite := dst^[len(dst^)-1]
+    snapshot_src := &ref.done if undo else &ref.undone
+    snapshot_dst := &ref.undone if undo else &ref.done
+    expected := &snapshot_src^[src_len-1]
+    testing.expect(t, entry_equal(&out, expected) && entry_equal(&opposite, expected))
+    testing.expect(t, len(src^) == src_len-1 && p.budget == ref.budget && p.total == ref.total && p.reduced == ref.reduced)
+    base_src := &base.done if undo else &base.undone
+    base_dst := &base.undone if undo else &base.done
+    for i in 0 ..< src_len-1 {
+     testing.expect(t, entry_equal(&src^[i], &snapshot_src^[i]) && src^[i].payload != nil && src^[i].payload == base_src^[i].payload && src^[i].payload.refs == 2)
+    }
+    for i in 0 ..< dst_len {
+     testing.expect(t, entry_equal(&dst^[i], &snapshot_dst^[i]) && dst^[i].payload != nil && dst^[i].payload == base_dst^[i].payload && dst^[i].payload.refs == 2)
+    }
+    testing.expect_value(t, original.refs, uint(1))
+    testing.expect(t, out.payload != original && opposite.payload != original && out.payload != opposite.payload)
+    testing.expect(t, raw_data(out.before_doc) != raw_data(original.before_doc) && raw_data(out.before_doc) != raw_data(opposite.before_doc))
+    testing.expect(t, raw_data(out.after_doc) != raw_data(original.after_doc) && raw_data(out.after_doc) != raw_data(opposite.after_doc))
+    testing.expect(t, raw_data(opposite.before_doc) != raw_data(original.before_doc) && raw_data(opposite.after_doc) != raw_data(original.after_doc))
+    if n % 2 == 0 {
+     history_destroy(&base)
+     history_destroy(&p)
+    } else {
+     history_destroy(&p)
+     history_destroy(&base)
+    }
+    testing.expect(t, out.before_doc == expected.before_doc && out.after_doc == expected.after_doc)
+    entry_destroy(&out)
+   } else {
+    testing.expect(t, false, "successful transfer has valid stacks and payloads")
+    entry_destroy(&out)
+    history_destroy(&p)
+    history_destroy(&base)
+   }
+   history_destroy(&ref)
+  }
+  for covered, i in coverage {
+   testing.expectf(t, covered, "undo=%v fault=%d was not covered", undo, i+1)
+  }
+ }
 }

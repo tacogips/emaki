@@ -473,15 +473,22 @@ move_top :: proc(
 	if cerr := entry_clone(&staged, &src^[n - 1], h.allocator); cerr != .None {
 		return false, cerr
 	}
-	if rerr := reserve(dst, len(dst^) + 1); rerr != nil {
-		entry_destroy(&staged)
-		return false, .Out_Of_Memory
-	}
-	if src^[n - 1].payload.refs > 1 {
-		if cerr := entry_clone(out, &src^[n - 1], h.allocator); cerr != .None {
+	detached: History_Entry
+	shared := src^[n - 1].payload.refs > 1
+	if shared {
+		if cerr := entry_clone(&detached, &src^[n - 1], h.allocator); cerr != .None {
 			entry_destroy(&staged)
 			return false, cerr
 		}
+	}
+	if rerr := reserve(dst, len(dst^) + 1); rerr != nil {
+		entry_destroy(&staged)
+		if shared do entry_destroy(&detached)
+		return false, .Out_Of_Memory
+	}
+	if shared {
+		out^ = detached
+		detached = {}
 		entry_destroy(&src^[n - 1])
 	} else {
 		out^ = src^[n - 1]
@@ -489,5 +496,6 @@ move_top :: proc(
 	src^[n - 1] = {}
 	resize(src, n - 1)
 	append(dst, staged)
+	staged = {}
 	return true, .None
 }
