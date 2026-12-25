@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_modes  # noqa: E402
 
 COUNT = 1584
 UINT = re.compile(r"(?:0|[1-9][0-9]*)")
@@ -71,7 +73,7 @@ def main(out):
     expected = index(answers)
     src = out / "inputs.txt"
     src.write_text("\n".join(inputs) + "\n")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = out / ("compare-" + mode)
         subprocess.run(["odin", "build", "odin/widgets/tests/vectors", "-collection:emaki=odin",
                         "-vet", "-o:" + mode, f"-out:{binary}"], check=True)

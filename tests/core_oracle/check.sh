@@ -1,11 +1,12 @@
 #!/bin/sh
 # Compare the seeded format, vim, diff, rich, canvas, hop and decor rows of the
 # Rust lean_oracle.rs and its hop_decor module with the Lean interpreter. The
-# Odin driver runs in a debug and a speed build and both outputs must equal the
-# Lean answers row for row.
+# Odin driver runs in a debug build, plus a speed build in the release check,
+# and every output must equal the Lean answers row for row.
 set -eu
 lean_bin=$(mise which lean)
 out=.raven/core-oracle
+modes=$(python3 -B scripts/check_modes.py debug speed)
 rm -rf "$out"
 mkdir -p "$out"
 
@@ -17,7 +18,7 @@ for proof in format/proofs/Format vim/proofs/Vim diff/proofs/Diff rich/proofs/Ri
 done
 
 odin build tests/core_oracle -vet -debug -o:none -out:"$out/rows-debug"
-odin build tests/core_oracle -vet -o:speed -out:"$out/rows-speed"
+python3 -B scripts/check_modes.py --release-only odin build tests/core_oracle -vet -o:speed -out:"$out/rows-speed"
 
 # Cardinalities of the Rust loops: 2 fixed plus 200 generated texts, then the
 # four fixed counts of the other generators.
@@ -25,21 +26,21 @@ total=0
 for spec in format:202 vim:206 diff:204 rich:204 canvas:240; do
   family=${spec%:*}
   want=${spec#*:}
-  for mode in debug speed; do
+  for mode in $modes; do
     "$out/rows-$mode" "$family" > "$out/$family-$mode.actual"
     test "$(wc -l < "$out/$family-$mode.actual")" -eq "$want"
   done
-  cmp "$out/$family-debug.actual" "$out/$family-speed.actual"
+  python3 -B scripts/check_modes.py --release-only cmp "$out/$family-debug.actual" "$out/$family-speed.actual"
   cut -f1 "$out/$family-debug.actual" > "$out/$family.inputs"
   LEAN_PATH="$out" "$lean_bin" --run tests/core_oracle/Oracle.lean "$family" \
     < "$out/$family.inputs" > "$out/$family.expected"
   test "$(wc -l < "$out/$family.expected")" -eq "$want"
-  for mode in debug speed; do
+  for mode in $modes; do
     cut -f2 "$out/$family-$mode.actual" > "$out/$family-$mode.outputs"
     diff -u "$out/$family.expected" "$out/$family-$mode.outputs"
   done
   total=$((total + want))
-  echo "$family: $want rows agree with Lean in debug and speed"
+  echo "$family: $want rows agree with Lean in: $(echo $modes)"
 done
 
 # The fixed first rows of the Rust generators pin the order of the stream.
@@ -56,13 +57,13 @@ compare() {
 for family in hop decor; do
   LEAN_PATH="$out" "$lean_bin" --run tests/core_oracle/HopDecorOracle.lean "$family" \
     > "$out/$family.expected"
-  for mode in debug speed; do
+  for mode in $modes; do
     "$out/rows-$mode" "$family" > "$out/$family-$mode.actual"
     compare "$family" "$out/$family.expected" "$out/$family-$mode.actual"
   done
-  cmp "$out/$family-debug.actual" "$out/$family-speed.actual"
+  python3 -B scripts/check_modes.py --release-only cmp "$out/$family-debug.actual" "$out/$family-speed.actual"
   total=$((total + 240))
-  echo "$family: 240 rows agree with Lean in debug and speed"
+  echo "$family: 240 rows agree with Lean in: $(echo $modes)"
 done
 
 # Negative controls: each fault changes a passing stream and the same

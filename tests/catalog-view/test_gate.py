@@ -2,12 +2,14 @@
 
 import copy
 import json
+import os
 import unittest
 from unittest import mock
 from pathlib import Path
 import tempfile
 
-import check
+os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
+import check  # noqa: E402
 
 
 def _bi(n):

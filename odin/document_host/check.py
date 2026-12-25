@@ -12,8 +12,8 @@ stdout, and a JSON manifest naming that absolute path is printed last.
 Groups credited in `passed` only after every check of the group succeeded:
   lean         Raven Lean proofs, olean compile, axiom audit
   vectors      Oracle.lean vectors compared with the production helpers by `odin test`
-  odin test    headless `odin test` in debug and speed with -vet and memory tracking
-  example      the external consumer in both modes, leaks=0, otool -L
+  odin test    headless `odin test` in debug, plus speed in the release check, with -vet and memory tracking
+  example      the external consumer in every selected mode, leaks=0, otool -L
   deps         production dependency closure of package and example, GPU boundary scan
 
   quint        checked model traces with exact directed and random inventories
@@ -37,6 +37,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/document_host")
@@ -46,12 +48,12 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 COLL = "-collection:emaki=odin"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 NS = "Emaki.DocumentHost"
 # Requirements of design.md and review.md that no code or evidence yet satisfies. The gate must
 # not report "complete" while any remain; remove an entry only together with the check that proves it.
-# native_render is credited only after both modes pass all 26 native tests (Host-derived
+# native_render is credited only after every selected mode pass all 26 native tests (Host-derived
 # surface geometry, typed providers, client adapter, independent/bidi probes, block
 # owner, replacement refusal), the two
 # tracked 1x/2x readbacks, the settlement replay marker, and the ordered window-smoke
@@ -643,7 +645,7 @@ def replay_rejected(proc, field):
 def build_replay(tree, tag, mode="none"):
     exe = OUT / f"replay-{tag}-{mode}"
     coll = COLL.replace("=odin", "=" + str(tree / "odin"))
-    flags = ("-o:none", "-debug") if mode == "none" else ("-o:speed",)
+    flags = ("-o:none", "-debug") if mode == "none" else ("-o:speed",)  # check-modes: flags of a mode chosen by the helper
     run("odin", "build", tree / PKG / "replay", "-vet", coll, *flags, f"-out:{exe}",
         label=f"build replay {tag} -o:{mode}")
     return exe
@@ -691,7 +693,7 @@ def quint_traces():
 
 
 def replay(focused, rand):
-    executables = [build_replay(ROOT, "clean", mode) for mode in ("none", "speed")]
+    executables = [build_replay(ROOT, "clean", mode) for mode in check_modes.modes()]
     for exe in executables:
         proc = run(exe, "--model", "input", *focused, *rand, label=f"replay clean {exe.name}")
         m = re.search(r"coverage: traces=(\d+) steps=(\d+) moves=(\d+) denied=(\d+)", proc.stdout)
@@ -736,7 +738,7 @@ def mutations_replay(focused):
             if which == "mutant":
                 (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
             trees[which] = tree
-        for mode in ("none", "speed"):
+        for mode in check_modes.modes():
             clean = build_replay(trees["clean"], name + "-clean", mode)
             mutant = build_replay(trees["mutant"], name + "-mutant", mode)
             run(clean, *focused, label=f"mutant {name} clean -o:{mode}")
@@ -770,7 +772,7 @@ def mutations_model(focused, mutants, model, extra_argv):
             if which == "mutant":
                 (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
             trees[which] = tree
-        for mode in ("none", "speed"):
+        for mode in check_modes.modes():
             clean = build_replay(trees["clean"], name + "-clean", mode)
             mutant = build_replay(trees["mutant"], name + "-mutant", mode)
             run(clean, *extra_argv, *focused, label=f"mutant {name} clean -o:{mode}")
@@ -884,7 +886,7 @@ def draw_traces():
 
 
 def native_render():
-    """Credit native_render only on complete GPU evidence in both modes: all 26 native
+    """Credit native_render only on complete GPU evidence in every selected mode: all 26 native
     tests, tracked 1x/2x readbacks, settlement replay, and the finite window smoke."""
     global DRAW_TRACES_CACHE
     if DRAW_TRACES_CACHE is None:
@@ -949,7 +951,7 @@ def publication_traces():
 
 
 def publication_replay(focused, rand, input_focused):
-    exes = [OUT / f"replay-clean-{mode}" for mode in ("none", "speed")]
+    exes = [OUT / f"replay-clean-{mode}" for mode in check_modes.modes()]
     for exe in exes:
         proc = run(exe, "--model", "publication", *focused, *rand,
                    label=f"publication replay clean {exe.name}")
@@ -993,7 +995,7 @@ def interaction_replay():
         ("payload", 1, 4, "copyLo", {"#bigint": "0"}, "HOST"),
         ("unknown", 2, 1, "op", "missing", "ACTION_REJECTED"),
     ]
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = OUT / f"replay-clean-{mode}"
         result = run(exe, "--model", "interaction", *focused, *random,
                      label=f"Host dispatch replay {mode}")

@@ -46,11 +46,13 @@ import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[3]
 PKG = "odin/media_playback"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 LABELS = (
     "audio tail: track durations",
     "audio tail: video probe",
@@ -149,7 +151,7 @@ def run_step(name, argv, cwd, timeout=600):
 
 def build(odin, iso, mode, tag, out_dir):
     binary = out_dir / f"native-{tag}-{mode}"
-    flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+    flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]  # check-modes: flags of a mode chosen by the helper
     code, _ = run_step(
         f"build-{tag}-{mode}",
         [odin, "build", iso / PKG / "native_smoke", *flags, f"-out:{binary}"],

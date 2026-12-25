@@ -36,6 +36,8 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 PKG = Path("odin/pdf_embed")
 CONSUMER = Path("tests/pdf_embed/consumer")
@@ -48,7 +50,7 @@ PACKAGE_NAME = "pdf_embed"
 COLL_NAME = "emaki"
 CHECKS = ("-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
           "-define:ODIN_TEST_THREADS=1")
-MODES = (("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 CONTROL_MODE = MODES[0][1]
 SEED = 20261221
 TIMEOUT = 3600

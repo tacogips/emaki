@@ -20,6 +20,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 package = Path("odin/sprite_cache")
@@ -137,7 +139,7 @@ def deps():
 def odin_tests():
     for target in (package, strip):
         run("odin", "check", target, "-no-entry-point", "-vet")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         o = f"-o:{mode}"
         for label, target, extra in (
             ("library", package, ()),
@@ -164,9 +166,9 @@ REFERENCE_TESTS = [
 
 
 def reference_tests():
-    """The independent reference-model tests must each run, in both optimization modes."""
+    """The independent reference-model tests must each run, in every selected mode."""
     names = ",".join(f"emaki_sprite_cache.{n}" for n in REFERENCE_TESTS)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         proc = run("odin", "test", package, "-vet", f"-o:{mode}", FAIL_BAD, ONE,
                    f"-define:ODIN_TEST_NAMES={names}", f"-out:{out}/reference-{mode}")
         if tests_run(proc.stdout, f"reference {mode}") != len(REFERENCE_TESTS):
@@ -197,7 +199,7 @@ BAD_GPU = re.compile(r"validation|MTLDebug|assert(ion)? failed|command buffer.*(
 
 
 def gpu_tests():
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         for target, names in GPU_TESTS.items():
             for name in names:
                 selected = f"{GPU_PREFIX[target]}{name}"
@@ -213,14 +215,14 @@ def gpu_tests():
 
 
 def run_consumer():
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = out / f"consumer-{mode}"
         run("odin", "build", package / "consumer", "-vet", f"-o:{mode}", FAIL_BAD, f"-out:{exe}")
         proc = run(exe)
         want = "consumer: hits=5 admissions=7 evictions=3 live=4 bytes=300"
         if want not in proc.stdout or "consumer: ok" not in proc.stdout:
             raise SystemExit(f"consumer -o:{mode}: unexpected output")
-        if mode == "speed":
+        if mode == check_modes.modes()[-1]:
             libs = run("otool", "-L", exe).stdout.splitlines()[1:]
             for line in libs:
                 lib = line.strip().split(" ")[0]
@@ -482,9 +484,9 @@ def main_checks():
 
 
 def bench():
-    """Time the uninstrumented -o:speed build; take probe and victim counts from a separate instrumented one."""
-    timed = run("odin", "run", package / "bench", "-vet", "-o:speed", f"-out:{out}/bench", "--")
-    counted = run("odin", "run", package / "bench", "-vet", "-o:speed", "-define:SPRITE_CACHE_INSTRUMENT=true",
+    """Time the uninstrumented build (-o:speed in the release check); take probe and victim counts from a separate instrumented one."""
+    timed = run("odin", "run", package / "bench", "-vet", "-o:" + check_modes.product(), f"-out:{out}/bench", "--")
+    counted = run("odin", "run", package / "bench", "-vet", "-o:" + check_modes.product(), "-define:SPRITE_CACHE_INSTRUMENT=true",
                   f"-out:{out}/bench-instr", "--")
     for label, proc, flag in (("timed", timed, "instrumented=false"), ("counted", counted, "instrumented=true")):
         rows = [l for l in proc.stdout.splitlines() if "impl=" in l]

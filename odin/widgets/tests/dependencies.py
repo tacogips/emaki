@@ -4,6 +4,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 W = Path("odin/widgets")
@@ -48,7 +50,7 @@ def closures():
 
 
 def clients(out):
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         for name in ("state", "view", "example"):
             source = W / "example" if name == "example" else W / "tests" / name
             binary = out / f"{name}-{mode}"

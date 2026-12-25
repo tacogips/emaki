@@ -27,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 PKG = ROOT / "odin" / "viewer_source"
 sys.path.insert(0, str(ROOT / "tests" / "reading_session"))
 import owned_scratch  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 OUT = ROOT / ".raven" / "viewer-source"
 RAVEN = ROOT / ".raven" / "raven"
@@ -184,7 +186,7 @@ def stage_boundary() -> Stage:
 def stage_policy() -> Stage:
     st = Stage("policy")
     expected = count_tests(PKG / "policy_test.odin")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         child = policy_tests(st, PKG, "policy-test", mode)
         m = re.search(r"Finished (\d+) tests? in [^\n]*All tests were successful", child.out)
         if not m or int(m.group(1)) != expected or expected == 0:
@@ -489,7 +491,7 @@ def stage_native_mutants(scratch: Path) -> Stage:
 def stage_native() -> Stage:
     st = Stage("native")
     env = {"MTL_DEBUG_LAYER": "1"}
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         child = st.run(odin("test", "tests/document_viewer", "-vet", f"-o:{mode}", "-define:ODIN_TEST_INLINE=true",
                             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{OUT / ('document-viewer-' + mode)}"),
                        env=env, timeout=3000)

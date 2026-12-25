@@ -61,7 +61,7 @@ class Placement(unittest.TestCase):
         self.home = self.base / "user home"
         (self.home / ".config").mkdir(parents=True)
         self.work = self.base / "check out" / "work tree"
-        for rel in ("cli/build_paths.py", "scripts/odin_paths.py"):
+        for rel in ("cli/build_paths.py", "scripts/odin_paths.py", "scripts/check_modes.py"):
             (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REAL / rel, self.work / rel)
         deps = self.work / DEPS

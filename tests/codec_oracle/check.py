@@ -1,6 +1,10 @@
 """Compare canonical bytes, rejection offsets and messages with Rust."""
 from subprocess import check_output, run
 from reference import HERE, WORK, generate, dump, envelope
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 
 def compare(wanted, actual):
@@ -15,7 +19,7 @@ def compare(wanted, actual):
 
 
 reference, source, expected = generate()
-for mode in ('none', 'speed'):
+for mode in check_modes.modes():
     exe = WORK / f'odin-codec-{mode}'
     run(['odin', 'build', HERE, '-vet', f'-o:{mode}', f'-out:{exe}'], check=True)
     edited = check_output([exe, source, '--edit'])

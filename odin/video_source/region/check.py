@@ -19,12 +19,15 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "cli"))
 from build_paths import active_home
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 RAVEN = active_home(ROOT)
 REQUIRED = (
-    "lean", "vectors", "quint", "replay", "debug", "speed", "deps",
-    "native", "mutations", "benchmark",
+    "lean", "vectors", "quint", "replay", "debug", *(("speed",) if check_modes.release() else ()), "deps",
+    "native", "mutations", *(("benchmark",) if check_modes.release() else ()),
 )
+BUILD_NAMES = check_modes.select("debug", "speed")
 
 
 def audit_mutation_verdict(output, returncode, *, trace, step, field, expected, actual):
@@ -84,7 +87,7 @@ def audit_quint_output(output, returncode, directed=None):
 
 def audit_shared_commands(stdout, stderr, status):
     """Require the complete audited command corpus and both negative controls."""
-    expected = ("PASS 9 directed and 200 random command traces, both builds, "
+    expected = (f"PASS 9 directed and 200 random command traces, builds={','.join(check_modes.modes())}, "
                 "owner reuse and lost sibling controls\n")
     if type(status) is not int or status != 0 or stdout != expected or stderr:
         raise ValueError("invalid shared-command audit verdict")
@@ -290,7 +293,7 @@ def package_stages(evidence):
     decisions = ROOT / "odin/video_source/decisions"
     packages = (decisions, bridge)
     names = [protocol.expected_names(p) for p in packages]
-    for stage, mode in (("debug", "none"), ("speed", "speed")):
+    for stage, mode in check_modes.select(("debug", "none"), ("speed", "speed")):
         targets = [evidence / ("decisions-" + stage), tree / ("private-" + mode)]
         commands = [protocol.test_command(p, t, mode) for p, t in zip(packages, targets, strict=True)]
         results = []
@@ -313,8 +316,8 @@ def package_stages(evidence):
 
 def compare_region_vectors(outputs):
     """Compare independent producers with an exact, complete input inventory."""
-    if len(outputs) != 3:
-        raise ValueError("expected Lean, debug and speed vector outputs")
+    if len(outputs) != 1 + len(check_modes.modes()):
+        raise ValueError("expected Lean and one vector output per build mode")
     expected_keys = {f"region {p} {ok} {encoded}" for p in range(3)
                      for ok in range(2) for encoded in range(2)}
     expected_keys |= {f"cancel {p} {success}" for p in range(3) for success in range(2)}
@@ -367,16 +370,16 @@ def compare_region_vectors(outputs):
 
 
 def region_vector_control(evidence):
-    """Compare production decisions and cleanup accounting against Lean in both modes.
+    """Compare production decisions and cleanup accounting against Lean in every selected mode.
     """
     proof = ROOT / "odin/video_source/region/Verified.lean"
     oracle = ROOT / "odin/video_source/region/Oracle.lean"
-    binaries = [evidence / "region-vectors-debug", evidence / "region-vectors-speed"]
+    binaries = [evidence / ("region-vectors-" + name) for name in BUILD_NAMES]
     commands = [
         ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
         ["env", "LEAN_PATH=" + str(evidence), "lean", "--run", str(oracle)],
     ]
-    for binary, mode in zip(binaries, ("none", "speed")):
+    for binary, mode in zip(binaries, check_modes.modes()):
         commands.extend([
             ["odin", "build", "odin/video_source/region/vectors", "-o:" + mode,
              "-vet", "-strict-style", "-warnings-as-errors", "-out:" + str(binary)],
@@ -386,9 +389,10 @@ def region_vector_control(evidence):
     name = run_stage(evidence, "region-vector-control", commands, env=lean_environment(), results=results)
     if len(results) != len(commands):
         raise ValueError("incomplete region vector results")
-    if any(results[index][1] for index in (1, 3, 5)):
+    producers = range(1, len(commands), 2)
+    if any(results[index][1] for index in producers):
         raise ValueError("unexpected vector producer diagnostics")
-    inventory = compare_region_vectors([results[index][0] for index in (1, 3, 5)])
+    inventory = compare_region_vectors([results[index][0] for index in producers])
     with (evidence / name).open("a", encoding="utf-8") as log:
         print(json.dumps(inventory, sort_keys=True), file=log)
     return name
@@ -529,13 +533,13 @@ def region_trace_control(evidence):
 
 
 def audit_odin_replay(results, trace_count):
-    """Require both compiled replay runs to report the complete clean suite."""
-    if type(trace_count) is not int or trace_count != 202 or len(results) != 4:
+    """Require every compiled replay run to report the complete clean suite."""
+    if type(trace_count) is not int or trace_count != 202 or len(results) != 2 * len(check_modes.modes()):
         raise ValueError("incomplete Odin replay inventory")
-    for _, _, status in (results[0], results[2]):
+    for _, _, status in results[0::2]:
         if type(status) is not int or status != 0:
             raise ValueError("Odin replay build failed")
-    for stdout, stderr, status in (results[1], results[3]):
+    for stdout, stderr, status in results[1::2]:
         if (type(status) is not int or status != 0 or stderr or
                 stdout != f"Replayed {trace_count} traces (region) leaks=0 bad_frees=0\n"):
             raise ValueError("invalid Odin replay verdict")
@@ -586,11 +590,11 @@ def audit_region_smoke(stdout, stderr, status, *, counters):
 
 
 def region_smoke_control(evidence):
-    """Run both real smoke builds with a generated movie and Metal validation."""
+    """Run every selected real smoke build with a generated movie and Metal validation."""
     env = dict(os.environ, MTL_DEBUG_LAYER="1")
     commands = []
     instrumentation = []
-    for mode, counters in product(("none", "speed"), ("true", "false")):
+    for mode, counters in product(check_modes.modes(), ("true", "false")):
         instrumentation.append(counters == "true")
         binary = evidence / f"region-smoke-{mode}-{counters}"
         flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
@@ -603,7 +607,7 @@ def region_smoke_control(evidence):
         ])
     results = []
     name = run_stage(evidence, "region-smoke-control", commands, env=env, results=results)
-    if len(results) != 8:
+    if len(results) != 4 * len(check_modes.modes()):
         raise ValueError("incomplete region smoke transcript")
     for build, result, counters in zip(results[::2], results[1::2], instrumentation, strict=True):
         if build != ("", "", 0):
@@ -666,7 +670,7 @@ def audit_consumer(stdout, stderr, status):
 def consumer_control(evidence):
     """Exercise the public API on a validated Metal device."""
     commands = []
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = evidence / ("region-consumer-" + mode)
         flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
                  "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
@@ -677,7 +681,7 @@ def consumer_control(evidence):
     results = []
     name = run_stage(evidence, "region-consumer-control", commands,
                      env=dict(os.environ, MTL_DEBUG_LAYER="1"), results=results)
-    if len(results) != 4:
+    if len(results) != 2 * len(check_modes.modes()):
         raise ValueError("incomplete consumer transcript")
     for result in results[1::2]:
         audit_consumer(*result)
@@ -691,13 +695,13 @@ def decision_checks(evidence):
     run_stage(evidence, "region-replay-control", [
         [sys.executable, "-B", "odin/video_source/region/replay/control.py",
          str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
-        for mode in ("debug", "speed")
+        for mode in BUILD_NAMES
     ])
     # Compiled replay of the current limited model; this is supplemental
     # until the complete lifecycle and all approved observations exist.
     trace_paths = sorted((evidence / "region-traces").glob("*.itf.json"))
     commands = []
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = evidence / ("region-replay-" + mode)
         commands.append(["odin", "build", "odin/video_source/region/replay",
                          "-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
@@ -715,7 +719,7 @@ def command_evidence(evidence):
     if directory.is_symlink():
         raise ValueError("aliased command evidence")
     stages = {}
-    for name, count in (("quint", 14), ("replay", 4)):
+    for name, count in (("quint", 14), ("replay", 2 * len(check_modes.modes()))):
         path = directory / f"commands-{name}.log"
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError(f"missing or aliased {name} transcript")
@@ -727,7 +731,7 @@ def command_evidence(evidence):
         if name == "quint":
             if text.count("passed 1 test(s)") != 9 or text.count("Checked invariants: safe\n") != 2:
                 raise ValueError("missing Quint witnesses")
-        elif text.count("Replayed 209 traces (commands) leaks=0 bad_frees=0\n") != 2:
+        elif text.count("Replayed 209 traces (commands) leaks=0 bad_frees=0\n") != len(check_modes.modes()):
             raise ValueError("missing command replay witnesses")
         stages[name] = str(path.relative_to(evidence))
     return stages
@@ -760,7 +764,9 @@ def audit_mutation_runs(results, folder):
     if (type(status) is not int or status != 0 or out or
             not re.fullmatch(r"\.{3}\n-{70}\nRan 3 tests in [0-9]+\.[0-9]+s\n\nOK\n", err)):
         raise ValueError("mutation unit controls did not pass cleanly")
-    expected = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+    total = 4 * len(BUILD_NAMES)
+    expected = (f"{folder}\nPASS skip controls builds={','.join(BUILD_NAMES)} "
+                f"mutations={total} baseline={total} restored={total}\n")
     if type(code) is not int or code != 0 or diagnostics or report != expected:
         raise ValueError("invalid mutation runner verdict")
     log = folder / "checks.log"
@@ -768,7 +774,7 @@ def audit_mutation_runs(results, folder):
         raise ValueError("invalid mutation evidence path")
     markers = [line for line in log.read_text().splitlines() if line.lstrip().startswith("PASS")]
     required = [f"PASS {mode} {case} pristine mutant restored"
-                for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
+                for mode in BUILD_NAMES for case in ("bind", "cancel", "retire", "oracle")]
     if sorted(markers) != sorted(required):
         raise ValueError("missing or duplicate mutation control")
 
@@ -795,8 +801,8 @@ def native_stage(evidence, started_ns, digest):
     native = evidence / "native.log"
     with native.open("x", encoding="utf-8") as out:
         print("source-sha256", digest, file=out)
-        for name, (expected, count) in zip(logs, (("region-smoke-control.log", 8),
-                                                  ("region-consumer-control.log", 4))):
+        for name, (expected, count) in zip(logs, (("region-smoke-control.log", 4 * len(check_modes.modes())),
+                                                  ("region-consumer-control.log", 2 * len(check_modes.modes())))):
             if name != expected:
                 raise ValueError("wrong native transcript")
             path = evidence / name
@@ -855,7 +861,8 @@ def main():
         ], results=mutation_results)
         audit_mutation_runs(mutation_results, evidence / "skip-controls")
         stages["native"] = native_stage(evidence, started_ns, digest)
-        stages["benchmark"] = benchmark_stage(evidence)
+        if check_modes.release():
+            stages["benchmark"] = benchmark_stage(evidence)
         if source_digest() != digest:
             raise ValueError("verification inputs changed during the run")
         publish_manifest(evidence, started_ns, stages)

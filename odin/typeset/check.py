@@ -29,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/typeset")
@@ -39,12 +41,12 @@ DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 NAMESPACE = "Emaki.Typeset"
 COMPILER_VERSION = "0.15.1"
 SEED = "194"
-# The exact number of @(test) procedures per file. The total is the expected count in both modes.
+# The exact number of @(test) procedures per file. The total is the expected count in every mode.
 TESTS_PER_FILE = {
     "grammar_test.odin": 15,
     "core_test.odin": 12,

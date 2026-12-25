@@ -23,7 +23,8 @@ import unittest
 
 REAL = Path(__file__).resolve().parents[2]
 GATE = "tests/ffmpeg_source/check.py"
-COPIED = (GATE, "odin/media_playback/check.py", "cli/build_paths.py", "scripts/odin_paths.py", "mise.toml")
+COPIED = (GATE, "odin/media_playback/check.py", "cli/build_paths.py", "scripts/odin_paths.py",
+          "scripts/check_modes.py", "mise.toml")
 # A release no real Quint carries, so a hardcoded one cannot pass.
 RELEASE = "v99.98.97"
 OUTPUTS = {"odin": "odin version dev-2026-12-nightly:709b1cf", "quint": "0.35.0",

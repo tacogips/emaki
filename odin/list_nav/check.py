@@ -34,6 +34,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "odin" / "list_nav"
@@ -43,7 +45,7 @@ PINNED_PATH = "crates/emaki-gpui/src/kit/list_nav.rs"
 PINNED_SHA256 = "dbebf0db817f0b320bee16ea5a70fa4a716bd6f59117e4335328ce00709b417c"
 FROZEN_INPUT = ROOT / ".riela" / "workflows" / "list-nav" / "list_nav.rs.in"
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 DIRECTED = ["composingTest", "staleEnterTest", "outdatedTest", "blankTest", "stepTest", "shrinkTest"]
 WITNESSES = [
     "Composing_Modified_Enter", "Composing_Plain_Arrow", "Modified_Arrow_Pass", "Modified_Enter_Hit",

@@ -9,6 +9,8 @@ import time
 import os
 from pathlib import Path
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,11 +20,11 @@ REQUIRED = {
     "quint": ("odin/video_source/lifecycle.qnt",),
     "replay": ("odin/video_source/replay/",),
     "debug": ("odin/video_source/decisions/",),
-    "speed": ("odin/video_source/decisions/",),
+    **({"speed": ("odin/video_source/decisions/",)} if check_modes.release() else {}),
     "deps": ("odin/video_source/deps.py",),
     "native": ("odin/video_source/native/",),
     "mutations": ("odin/video_source/mutations/",),
-    "benchmark": ("odin/video_source/benchmark/",),
+    **({"benchmark": ("odin/video_source/benchmark/",)} if check_modes.release() else {}),
 }
 
 
@@ -161,8 +163,8 @@ class Gate:
         for name in ("lifecycle", "mutations"):
             self.run("mutations", [*PYTHON, PKG / f"verify_{name}_test.py"])
         work, _ = self.helper("vectors", "vectors", "Lean 26 theorems audited",
-                              "none matched 11328 vectors across 8 families",
-                              "speed matched 11328 vectors across 8 families")
+                              *(f"{mode} matched 11328 vectors across 8 families"
+                                for mode in check_modes.modes()))
         proof = "odin/video_source/proofs/Verified.lean"
         for name, command in (
             ("version", ["lean", "--version"]),
@@ -177,7 +179,7 @@ class Gate:
             data = (work / (name + ".log")).read_text()
             require(not re.search(r"fetching|downloading", data, re.I), "unexpected download")
             self.log("quint", data)
-        for mode in ("none", "speed"):
+        for mode in check_modes.modes():
             data = (work / f"replay-{mode}.log").read_text()
             require("Replayed 205 traces (video_source) leaks=0 bad_frees=0" in data, "incomplete replay")
             self.log("replay", data)
@@ -266,14 +268,16 @@ class Gate:
         self.run("deps", [*PYTHON, PKG / "deps.py"], "bridge exit 0", "consumer exit 0")
         self.run("deps", [*PYTHON, PKG / "verify_deps.py"], "PASS 9 compiler closures, bridge bindings, linked libraries")
         self.runtime("debug", "none")
-        self.runtime("speed", "speed")
+        if check_modes.release():
+            self.runtime("speed", "speed")
         require(self.logs.keys() == REQUIRED.keys(), "incomplete stage coverage")
         for stage, name in self.logs.items():
             log = self.base / name
             require(name == stage + ".log" and not log.is_symlink() and log.is_file()
                     and log.read_text().strip(), f"missing evidence: {stage}")
         temporary = self.base / "manifest.partial"
-        temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[], stages=self.logs)))
+        temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[], stages=self.logs,
+                                             release=check_modes.release())))
         temporary.replace(self.base / "manifest.json")
 
 

@@ -27,6 +27,8 @@ import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "tests" / "drawing-layout"
@@ -470,7 +472,7 @@ def directed_vector_checks(rows):
 
 def gate_native_tests(run):
     names = ",".join(f"emaki_drawing_window.{n}" for n in TESTS)
-    for mode, flag in (("debug", "-debug"), ("speed", "-o:speed")):
+    for mode, flag in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
         argv = mise(run,
             "odin", "test", "odin/drawing_window", "-vet", flag, f"-out:{run.bin / ('test-' + mode)}",
             "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
@@ -680,7 +682,7 @@ def gate_mutant(run, mirror_root):
                 raise Fail(f"mutant copy differs in {f.name}")
     exe = run.bin / "compare-mutant"
     run.command("build-mutant", mise(run, "odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
-                                     "-o:speed", f"-out:{exe}"))
+                                     "-o:" + check_modes.product(), f"-out:{exe}"))
     code, out, _ = run.command("run-mutant-witness", [exe, "witness"], expect=None)
     first = re.search(r"^MISMATCH .*$", out, re.M)
     if code != 1 or not first:
@@ -719,7 +721,7 @@ def gate_mutant_height(run, mirror_root):
         raise Fail("height mutant differs from production by more than one line")
     exe = run.bin / "compare-mutant-h"
     run.command("build-mutant-h", mise(run, "odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
-                                       "-o:speed", f"-out:{exe}"))
+                                       "-o:" + check_modes.product(), f"-out:{exe}"))
     code, out, _ = run.command("run-mutant-h-compare", [exe, "compare"], expect=None)
     first = re.search(r"^MISMATCH .*$", out, re.M)
     end = re.search(r"^END compare (PASS|FAIL)$", out, re.M)
@@ -741,14 +743,14 @@ def main_checks(run):
     stage_mirror(run, mirror)
     clean = run.bin / "compare-clean"
     run.command("build-compare", mise(run, "odin", "build", mirror / "driver", f"-collection:prod={ROOT / 'odin'}",
-                                      "-o:speed", f"-out:{clean}"))
+                                      "-o:" + check_modes.product(), f"-out:{clean}"))
     gate_compare(run, clean, "checkout")
     gate_join(run, clean, rows)
 
     iso = isolated_copy(run, "clean-copy")
     iso_exe = run.bin / "compare-isolated"
     run.command("build-isolated", mise(run, "odin", "build", mirror / "driver", f"-collection:prod={iso / 'odin'}",
-                                       "-o:speed", f"-out:{iso_exe}"))
+                                       "-o:" + check_modes.product(), f"-out:{iso_exe}"))
     gate_compare(run, iso_exe, "isolated")
     gate_mutant(run, mirror)
 

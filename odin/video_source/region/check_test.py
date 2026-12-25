@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-import check
+os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
+import check  # noqa: E402
 
 
 class SharedCommandVerdictTests(unittest.TestCase):
@@ -39,12 +40,12 @@ class SharedCommandVerdictTests(unittest.TestCase):
                 path.write_text(original)
 
     def test_requires_exact_complete_verdict(self):
-        success = ("PASS 9 directed and 200 random command traces, both builds, "
+        success = ("PASS 9 directed and 200 random command traces, builds=none,speed, "
                    "owner reuse and lost sibling controls\n")
         check.audit_shared_commands(success, "", 0)
         for stdout, stderr, status in (
             ("", "", 0), (success.replace("200", "199"), "", 0),
-            (success.replace("both builds", "debug"), "", 0),
+            (success.replace("none,speed", "none"), "", 0),
             (success + success, "", 0), (success, "warning\n", 0),
             (success, "", 1), (success, "", False),
         ):
@@ -185,7 +186,7 @@ class MutationVerdictControls(unittest.TestCase):
                        for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
             log.write_text("".join(markers))
             units = ("", "...\n" + "-" * 70 + "\nRan 3 tests in 0.010s\n\nOK\n", 0)
-            report = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+            report = f"{folder}\nPASS skip controls builds=debug,speed mutations=8 baseline=8 restored=8\n"
             runs = [units, (report, "", 0)]
             check.audit_mutation_runs(runs, folder)
             for bad in (runs[:1], [("", "", 0), runs[1]], [units, ("", "", 0)],
@@ -817,7 +818,7 @@ class EvidenceControls(unittest.TestCase):
         def stage(_evidence, name, commands, **kwargs):
             if name == "shared-commands":
                 kwargs["results"].append((
-                    "PASS 9 directed and 200 random command traces, both builds, "
+                    "PASS 9 directed and 200 random command traces, builds=none,speed, "
                     "owner reuse and lost sibling controls\n", "", 0))
             if name == "benchmark":
                 kwargs["results"].extend([("", "", 0)] * 3 + [(
@@ -841,7 +842,7 @@ class EvidenceControls(unittest.TestCase):
         self.assertFalse((evidence / ".manifest.pending").exists())
 
     def test_shared_command_failure_stops_later_stages(self):
-        verdict = ("PASS 9 directed and 200 random command traces, both builds, "
+        verdict = ("PASS 9 directed and 200 random command traces, builds=none,speed, "
                    "owner reuse and lost sibling controls\n", "", 0)
         for results in ([], [verdict, verdict], [(verdict[0], "warning\n", 0)],
                         [(verdict[0].replace("200", "199"), "", 0)],
@@ -1070,6 +1071,59 @@ class ManifestControls(unittest.TestCase):
         os.utime(log, ns=(manifest_time + 1_000_000_000, manifest_time + 1_000_000_000))
         with self.assertRaisesRegex(ValueError, "modified after manifest"):
             check.validate_manifest(self.root, self.started)
+
+
+class DefaultModes(unittest.TestCase):
+    """The default run: no optimized compile, no speed stage, and a bad value is an error."""
+
+    def load(self, value=None):
+        import importlib.util
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ODIN_CHECK_RELEASE", None)
+            if value is not None:
+                os.environ["ODIN_CHECK_RELEASE"] = value
+            spec = importlib.util.spec_from_file_location("check_default", Path(check.__file__))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def default(self):
+        """Keep the variable unset while the module under test runs."""
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ODIN_CHECK_RELEASE", None)
+
+    def test_bad_value_is_an_error(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.load("0")
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_native_commands_and_verdicts_have_no_optimized_build(self):
+        self.default()
+        module = self.load()
+        self.assertNotIn("speed", module.REQUIRED)
+        self.assertNotIn("benchmark", module.REQUIRED)
+        self.assertIn("debug", module.REQUIRED)
+        commands = []
+
+        def stage(evidence, name, stage_commands, results=None, **kwargs):
+            commands.extend(stage_commands)
+            results.extend([("", "", 0)] * len(stage_commands))
+            return name + ".log"
+
+        with mock.patch.object(module, "run_stage", stage), mock.patch.object(module, "audit_region_smoke"), \
+                mock.patch.object(module, "audit_consumer"):
+            module.region_smoke_control(Path("evidence"))
+            module.consumer_control(Path("evidence"))
+        flat = [word for command in commands for word in command]
+        self.assertEqual(flat.count("-o:none"), 3)
+        self.assertEqual([word for word in flat if "-o:speed" in word], [])
+        module.audit_shared_commands("PASS 9 directed and 200 random command traces, builds=none, "
+                                     "owner reuse and lost sibling controls\n", "", 0)
+        with self.assertRaises(ValueError):
+            module.audit_shared_commands("PASS 9 directed and 200 random command traces, builds=none,speed, "
+                                         "owner reuse and lost sibling controls\n", "", 0)
 
 
 if __name__ == "__main__":

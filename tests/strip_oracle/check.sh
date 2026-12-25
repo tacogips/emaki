@@ -10,7 +10,8 @@ cp tests/strip_oracle/reference.rs "$work/$src/reference.rs"
 mise x rust@1.100.1 -- rustc --edition=2024 "$work/$src/reference.rs" -o "$work/reference"
 "$work/reference" >"$work/expected"
 test "$(wc -l <"$work/expected")" -eq 4480
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
   odin build tests/strip_oracle -vet -o:"$mode" -out:"$work/strip"
   "$work/strip" >"$work/actual"
   diff -u "$work/expected" "$work/actual"

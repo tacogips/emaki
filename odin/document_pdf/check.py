@@ -14,8 +14,8 @@ Steps
   2. proof       Lean proofs/Verified.lean without escape hatches and every required theorem
   3. model       quint check, directed witnesses and the safe invariant of host.qnt
   4. native      odin test of odin/document_pdf, odin/document_host/native and odin/pdf_embed
-                 in debug and -o:speed with bad-memory failure and tracked memory
-  5. consumer    the public non-test consumer, built and run in both modes
+                 in debug, plus -o:speed in the release check, with bad-memory failure and tracked memory
+  5. consumer    the public non-test consumer, built and run in every selected mode
   6. replay      tests/document_pdf/replay/check.py: ITF replay through the production Panel,
                  tamper controls and compiled production mutations
 
@@ -29,6 +29,8 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 PKG = Path("odin/document_pdf")
 CONSUMER = Path("tests/document_pdf/consumer")
@@ -41,7 +43,7 @@ LEAN = PKG / "proofs/Verified.lean"
 COLL = "-collection:emaki=odin"
 CHECKS = ("-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
           "-define:ODIN_TEST_THREADS=1")
-MODES = (("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 SEED = 20261222
 TIMEOUT = 3600
 

@@ -28,6 +28,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/page_images"
@@ -36,7 +38,7 @@ HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 SEED = "165"
 RAVEN = ".raven/raven"
 TIMEOUT = 3600
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 REQUIRED_FRAMEWORKS = {
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
     "/System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO",
@@ -404,8 +406,7 @@ class Gate:
 
     def stress_repeats(self):
         """Run each compiled package test binary repeatedly: concurrency and lease tests must be stable."""
-        counts = {"none": 3, "speed": 5}
-        for mode, n in counts.items():
+        for mode, n in check_modes.select(("none", 3), ("speed", 5)):
             binary = self.test_bins.get(mode)
             if binary is None:
                 self.fail("stress", f"no test binary for {mode}")
@@ -452,7 +453,7 @@ class Gate:
                     self.need(want in text, f"{name}-{mode}-{label}", f"diagnostic lacks {want!r}")
 
     def replay_regressions(self):
-        """Checked-in minimized traces under odin/page_images/tests are replayed in both modes."""
+        """Checked-in minimized traces under odin/page_images/tests are replayed in every selected mode."""
         name = "regressions"
         traces = sorted((REPO / PKG / "tests").glob("*.itf.json"))
         self.steps.append({"step": name, "traces": [t.name for t in traces]})
@@ -529,7 +530,7 @@ class Gate:
     # -- negative controls -------------------------------------------------------------------
 
     def clean_baselines(self, label):
-        """The comparator and the replay pass on clean inputs, in both modes."""
+        """The comparator and the replay pass on clean inputs, in every selected mode."""
         for mode in MODES:
             report = self.run / f"oracle-clean-{label}-{mode}.txt"
             self.run_step(f"clean-oracle-{label}-{mode}", [str(self.test_bins[mode])],

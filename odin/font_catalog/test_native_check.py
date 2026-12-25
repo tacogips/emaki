@@ -14,8 +14,9 @@ import tomllib
 import unittest
 from unittest import mock
 
-import check
-import native_check
+os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
+import check  # noqa: E402
+import native_check  # noqa: E402
 import source_set
 
 REPO = Path(__file__).resolve().parents[2]
@@ -294,6 +295,34 @@ class Tasks(unittest.TestCase):
         self.assertEqual([t for t in tasks if repeated.search(self.runs(t))], [])
         self.assertEqual([t for t in tasks if 'native_check.py' in self.runs(t)], [COMMON])
         self.assertEqual([t for t in tasks if re.search(r'font_catalog/check\.py', self.runs(t))], [])
+
+
+class DefaultModes(unittest.TestCase):
+    """The default run: only debug cells, and a bad value is an error."""
+
+    def load(self, value=None):
+        import importlib.util
+        with mock.patch.dict(os.environ):
+            os.environ.pop('ODIN_CHECK_RELEASE', None)
+            if value is not None:
+                os.environ['ODIN_CHECK_RELEASE'] = value
+            spec = importlib.util.spec_from_file_location('native_default', native_check.__file__)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def test_runs_debug_cells_only(self):
+        module = self.load()
+        fake = Fake()
+        with scratch() as tmp, redirect_stdout(StringIO()):
+            counts = module.run_cells(Path(tmp), execute=fake, snapshot=lambda: {})
+        self.assertEqual(list(counts.values()), [LAYOUT, INTEGRATION])
+        self.assertEqual([a[5] for a in fake.calls], ['-debug', '-debug'])
+
+    def test_bad_value_is_an_error(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.load('0')
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == '__main__':

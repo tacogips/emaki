@@ -11,8 +11,12 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'scripts'))
+import check_modes  # noqa: E402
+
 RAVEN = (ROOT / '.raven').resolve()
-STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'native', 'mutations', 'editor')
+STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', *(('speed',) if check_modes.release() else ()),
+          'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
 # count, so a silently omitted test cannot produce acceptance evidence.
 ODIN_TEST_COUNTS = (23, 24)
@@ -52,7 +56,7 @@ QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
 #   UTF-8 width ranges (utf8Width_*); IEEE f32 narrowing and the Odin decoder
 #   stay outside the theorems by design and are covered independently by
 #   proofs/vectors.py (IEEE-754 f64 with explicit f32 narrowing, strict
-#   scalar validation) asserted against production in both builds.
+#   scalar validation) asserted against production in every selected build.
 # * quint: cache.qnt models a reduced two-page / generation<=3 domain; the
 #   physical sixteen pages and max(u64) exhaustion are covered by the
 #   production Odin lease/cache tests, and replay_test.odin enforces the
@@ -278,14 +282,11 @@ def main():
                          'odin/vim_status/proofs/Bounds.lean']]
         elif stage == 'vectors':
             commands = [['python3', '-B', 'odin/vim_status/proofs/vectors.py', '--check'],
-                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:none',
+                        *[['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:' + mode,
                          '-define:ODIN_TEST_NAMES=test_differential_vectors',
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
-                         '-out:' + str(out / 'vectors-none')],
-                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:speed',
-                         '-define:ODIN_TEST_NAMES=test_differential_vectors',
-                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
-                         '-out:' + str(out / 'vectors-speed')]]
+                         '-out:' + str(out / 'vectors-' + mode)]
+                          for mode in check_modes.modes()]]
         elif stage == 'replay':
             trace_dir = out / 'replay-traces'
             trace_dir.mkdir()
@@ -296,14 +297,11 @@ def main():
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust',
                          '--seed=12345', '--out-itf=' + str(trace_dir / 'directed_{test}_{seq}.itf.json'),
                          '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
-                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:none',
+                        *[['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:' + mode,
                          '-define:ODIN_TEST_NAMES=test_replay_directed_traces,test_replay_altered_trace_rejected,test_replay_random_traces',
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
-                         '-out:' + str(out / 'replay-none')],
-                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:speed',
-                         '-define:ODIN_TEST_NAMES=test_replay_directed_traces,test_replay_altered_trace_rejected,test_replay_random_traces',
-                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
-                         '-out:' + str(out / 'replay-speed')]]
+                         '-out:' + str(out / 'replay-' + mode)]
+                          for mode in check_modes.modes()]]
         elif stage == 'quint':
             commands = [['mise', 'exec', '--', '.raven/raven', 'quint', 'check', 'odin/vim_status/cache.qnt'],
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
@@ -312,7 +310,7 @@ def main():
             commands = [['python3', '-B', 'odin/vim_status/mutation_check.py',
                          '--work-dir', str(out / 'mutations-work')]]
         elif stage in ('debug', 'speed'):
-            mode = 'none' if stage == 'debug' else 'speed'
+            mode = 'none' if stage == 'debug' else 'speed'  # check-modes: the speed stage is in STAGES only in release
             commands = [['mise', 'exec', '--', 'odin', 'test', pkg, '-vet', '-o:' + mode,
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
                          '-out:' + str(out / (stage + '-' + name))]

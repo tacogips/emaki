@@ -24,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/markup")
@@ -34,7 +36,7 @@ SEED = "194"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 FAMILIES = ("step", "budget", "merge", "lf", "split", "doc", "roman", "cont")
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 DIRECTED = [
@@ -482,7 +484,7 @@ def controls(vectors, runners, dtraces, rtraces, model):
                 fail(f"oracle control did not name the tampered {family} vector")
             if "bad=1" not in proc.stdout:
                 fail(f"oracle control {family} -o:{mode}: expected exactly one bad vector")
-    # --- ITF target, request line and input token, in both modes
+    # --- ITF target, request line and input token, in every selected mode
     t_tg, i_tg = pick(traces, lambda s: len(s["m"]["tg"]) > 0)
     t_rq, i_rq = pick(traces, lambda s: len(s["m"]["reqs"]) > 0)
     t_in, i_in = None, None

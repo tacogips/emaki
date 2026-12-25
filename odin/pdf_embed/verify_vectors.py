@@ -11,7 +11,7 @@ executables and pdf-embed-vectors.log. Steps:
   1. lean --run prints every row from the proved definitions. Output is validated: known row
      kinds only, an `end N` row with the true row count, no duplicates, every kind covering the
      endpoint, offset, reversed, tiny and limit classes, and a minimum row count per kind.
-  2. tests/pdf_embed/vectors is built (checked and -o:speed) from this checkout with -vet and
+  2. tests/pdf_embed/vectors is built (checked, plus -o:speed in the release check) from this checkout with -vet and
      run on the rows. It checks every row against the public Odin procedures and reports its
      per kind counts, which must equal the Lean counts.
   3. Controls: a changed result in one row per kind, a dropped end row and a dropped row must
@@ -25,12 +25,14 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 PKG = Path("odin/pdf_embed")
 PROOFS = PKG / "proofs"
 VECTORS = Path("tests/pdf_embed/vectors")
 COLL = "-collection:emaki=odin"
-MODES = (("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 CLASSES = ("endpoint", "offset", "reversed", "tiny", "limit")
 KINDS = ("axis", "point", "drag", "abs", "valid")
 MIN_ROWS = {"axis": 150, "point": 12, "drag": 10, "abs": 20, "valid": 12}

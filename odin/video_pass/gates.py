@@ -12,10 +12,15 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
+
 VP = Path("odin/video_pass")
 D = VP / "decisions"
 RAVEN = Path(".raven/raven")
-GROUPS = set("lean vectors quint replay debug speed deps native mutations editor".split())
+GROUPS = set("lean vectors quint replay debug deps native mutations editor".split())
+if check_modes.release():
+    GROUPS.add("speed")
 FLAGS = ["-vet", "-strict-style", "-warnings-as-errors"]
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 
@@ -220,7 +225,7 @@ class Suite:
             # odin rejects unused defines.
             if pkg != Path("odin/rich_paint"):
                 counter_defines.append(f"-define:VIDEO_SOURCE_COUNTERS={setting}")
-        args = ["odin", "test", pkg, *FLAGS, "-o:speed" if speed else "-debug",
+        args = ["odin", "test", pkg, *FLAGS, "-o:speed" if speed else "-debug",  # check-modes: speed is True only in release
                 "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                 "-define:ODIN_TEST_TRACK_MEMORY=true", *counter_defines,
                 *([f"-define:ODIN_TEST_NAMES={names}"] if names else []), "-keep-executable",
@@ -241,9 +246,9 @@ class Suite:
         # tests() (-keep-executable). On the first pass they do not exist
         # yet; on the post-build pass require_linked makes a missing
         # binary a hard failure instead of silently skipping the audit.
-        for name in ("debug-editor-true", "debug-editor-false",
-                     "speed-editor-true", "speed-editor-false",
-                     "editor-editor-true", "editor-editor-false"):
+        for name in [f"{stage}-editor-{counters}"
+                     for stage in (*check_modes.select("debug", "speed"), "editor")
+                     for counters in ("true", "false")]:
             binary = self.out / name
             if not binary.is_file():
                 if require_linked:
@@ -273,7 +278,8 @@ class Suite:
         before = fingerprint()
         self.proofs()
         self.tests("vectors", D, 18)
-        self.tests("vectors", D, 18, speed=True)
+        if check_modes.release():
+            self.tests("vectors", D, 18, speed=True)
         self.model("disposition", "replay", "video_pass_disposition", 5)
         self.model("ownership", "ownership_replay", "video_ownership", 17)
         self.dependencies()
@@ -282,15 +288,15 @@ class Suite:
         check_count = max(1, len(re.findall(r"def test_", (VP / "test_check.py").read_text())))
         self.run("deps", [sys.executable, "-B", VP / "test_check.py", "-v"],
                  f"Ran {check_count} tests", "OK")
-        for speed in (False, True):
+        for speed in check_modes.select(False, True):
             for counters in (False, True):
                 for pkg, count in ((D, 18), (VP, 8), (VP / "editor", 3)):
-                    self.tests("speed" if speed else "debug", pkg, count, speed, counters)
+                    self.tests("speed" if speed else "debug", pkg, count, speed, counters)  # check-modes: speed is True only in release
         self.tests("native", VP, 8)
         # The scoped-pass glyph scenario needs the main thread, so it runs
-        # inline here in both builds; the non-inline rich_paint suite can
+        # inline here in every selected build; the non-inline rich_paint suite can
         # only witness the off-main lazy rejection (see ordered_test.odin).
-        for speed in (False, True):
+        for speed in check_modes.select(False, True):
             self.tests("native", Path("odin/rich_paint"), 1, speed=speed,
                        names="rich_paint.ordered_clipped_text_retains_pins_until_terminal")
         self.tests("editor", VP / "editor", 3)

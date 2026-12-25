@@ -2,6 +2,9 @@
 from pathlib import Path
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 BASE = "6937479572a8e8fa83aecd514469fa73a44d409d"
 HERE = Path(__file__).resolve().parent
@@ -47,6 +50,6 @@ with TemporaryDirectory(dir=".raven", prefix="palette.") as tmp:
     rows = check_output([work / "reference"], input="\n".join(keys)+"\n", text=True)
     assert len(rows.splitlines()) == len(keys)
     (work / "cases.tsv").write_text(rows)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         run(["odin", "run", HERE, "-vet", "-o:"+mode, "-out:"+str(work / "check"),
              "--", work / "cases.tsv"], check=True)

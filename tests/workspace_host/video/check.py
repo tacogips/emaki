@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import zlib
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/workspace_host/video")
@@ -27,7 +29,7 @@ MODEL = PKG / "mount.qnt"
 PROOF = PKG / "proofs/Verified.lean"
 RAVEN = ".raven/raven"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = {"checked": ["-o:none", "-debug"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("checked", ["-o:none", "-debug"]), ("speed", ["-o:speed"])))
 TRACES = 10
 MAXIMUM = 2**64 - 1
 

@@ -2,6 +2,8 @@
 from pathlib import Path
 import sys
 from verify_vectors import parse, compare, audit
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 
 def rejects(fn, *args):
@@ -19,7 +21,7 @@ def test_controls(work):
     rejects(audit, proof.replace("propext", "sorryAx", 1))
     rows = (work / "oracle").read_text()
     expected = parse(rows)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         compare(expected, parse((work / ("rows-"+mode)).read_text()))
     head, rest = rows.split("\n", 1)
     rejects(parse, rest)

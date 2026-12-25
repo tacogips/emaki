@@ -47,6 +47,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/markup_cache")
@@ -56,7 +58,7 @@ DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
-MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 NAMESPACE = "Emaki.MarkupCache"
 REQUIRED_FILES = [
@@ -676,8 +678,8 @@ def stage_quint_replay():
     _data = json.loads(bad_trace.read_text())
     corrupt_charge(_data["states"])
     corrupt_path.write_text(json.dumps(_data))
-    expect_replay_mismatch(binaries["none"], corrupt_path, bad_step, "STATE_MISMATCH", "queue[0]/charge")
-    expect_replay_mismatch(binaries["speed"], corrupt_path, bad_step, "STATE_MISMATCH", "queue[0]/charge")
+    for binary in binaries.values():
+        expect_replay_mismatch(binary, corrupt_path, bad_step, "STATE_MISMATCH", "queue[0]/charge")
     _good = next(t for t in dtraces if t.name == "warmHitTest.itf.json")
     _op_step = next(i for i, s in enumerate(itf_states(_good)) if s["op"] == "probe")
     _data = json.loads(_good.read_text())
@@ -880,7 +882,7 @@ def write_manifest(status):
 
 EVIDENCE_GROUPS = {
     "debug": ("preflight", "structure", "tests"),
-    "speed": ("tests",),
+    **({"speed": ("tests",)} if check_modes.release() else {}),
     "consumer": ("consumer",),
     "deps": ("deps",),
     "allocation": ("tests",),

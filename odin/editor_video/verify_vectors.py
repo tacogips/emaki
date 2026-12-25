@@ -5,6 +5,9 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -54,7 +57,7 @@ def main():
         run(name, [lean, "-o", name + ".olean", name + ".lean"])
     expected = run("oracle", [lean, "--run", "ExactVectors.lean"])
     check(expected)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = work / ("vectors-" + mode)
         run("build-" + mode, [odin, "build", HERE / "tests/exact_vectors", "-vet",
                               "-o:" + mode, "-out:" + str(binary)])

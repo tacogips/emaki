@@ -4,6 +4,8 @@ import re
 import sys
 
 import workspace_silent as silent
+sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+import check_modes  # noqa: E402
 
 REQUIRED = ("Init", "Service", "Draw", "Close")
 
@@ -40,7 +42,7 @@ def validate(name, stdout, stderr):
 def check(output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         directory = output / mode
         directory.mkdir(exist_ok=True)
         exe = directory / "input"

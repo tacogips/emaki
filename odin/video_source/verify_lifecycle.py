@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
@@ -163,7 +166,7 @@ def pending_mutation(work):
 def verify(work):
     generate(work)
     paths = validate(work)
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         exe = build(work, "runner-"+mode, mode)
         replay(work, "replay-"+mode, exe, paths)
         if mode == "none":

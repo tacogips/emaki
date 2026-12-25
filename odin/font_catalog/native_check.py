@@ -1,4 +1,4 @@
-"""Run the shared native rich layout tests: two packages, debug and speed.
+"""Run the shared native rich layout tests: two packages, debug, plus speed in the release check.
 
 `mise run test:rich-layout-native` and `odin/font_catalog/check.py` both run
 this through `.raven/raven builds run`, which supplies a private
@@ -13,6 +13,8 @@ import subprocess
 import sys
 
 from source_set import require_unchanged, snapshot
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 # The single reviewed test inventory. Expected counts are reviewed values: update
@@ -20,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 # source declarations, and check_output compares them with each real run.
 PACKAGES = (('rich_layout', 'odin/rich_layout', 135),
             ('rich_layout_integration', 'tests/rich_layout_integration', 40))
-MODES = (('debug', '-debug'), ('speed', '-o:speed'))
+MODES = check_modes.select(('debug', '-debug'), ('speed', '-o:speed'))
 
 Cell = namedtuple('Cell', 'label args binary log expected')
 

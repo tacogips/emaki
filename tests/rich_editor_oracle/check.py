@@ -3,6 +3,8 @@ import runpy
 from pathlib import Path
 from subprocess import run
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WORK = Path(".raven/rich-editor-oracle")
@@ -39,7 +41,7 @@ def reference():
 if __name__ == "__main__":
     cases = reference()
     if sys.argv[1:] != ["--reference-only"]:
-        for mode in ("none", "speed"):
+        for mode in check_modes.modes():
             exe = WORK/f"check-{mode}"
             run(["odin", "build", HERE, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
             run([exe, cases], check=True)

@@ -10,9 +10,13 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
+
 MISSING = {
     "debug": "full debug-stage evidence has not been registered and validated",
-    "speed": "full speed-stage evidence has not been registered and validated",
+    **({"speed": "full speed-stage evidence has not been registered and validated"}
+       if check_modes.release() else {}),
     "lean": "complete independent proofs and axiom audit",
     "vectors": "keyed Lean vectors compared with compiled production Odin",
     "quint": "resource and state invariants and directed traces",
@@ -22,7 +26,8 @@ MISSING = {
     "mutations": "exact hit-edge and stale-activation clean/mutated/restored comparisons",
     "benchmark": "warm allocation and GPU submission measurements",
 }
-REQUIRED = frozenset(("lean", "vectors", "quint", "replay", "debug", "speed",
+REQUIRED = frozenset(("lean", "vectors", "quint", "replay", "debug",
+                      *(("speed",) if check_modes.release() else ()),
                       "deps", "native", "mutations", "benchmark"))
 
 
@@ -83,7 +88,8 @@ def finish(evidence, stages, failures, missing):
             print(f"FAIL: {error}", file=sys.stderr)
         print("FAIL: verification incomplete; no manifest written", file=sys.stderr)
         return 1
-    manifest = {"complete": True, "failures": [], "skipped": [], "stages": stages}
+    manifest = {"complete": True, "failures": [], "skipped": [], "stages": stages,
+                "release": check_modes.release()}
     # A failed write must not leave a partial file at the published name.
     # The evidence directory is private to this run and starts empty.
     temporary = None
@@ -205,7 +211,7 @@ def check_traces(path, stages, failures, missing):
     runner = "odin/widgets/replay"
     commands = [
         base + [".raven/raven", "quint", "replay", *traces],
-        base + ["odin", "build", runner, "-vet", "-o:speed", "-out:" + binary],
+        base + ["odin", "build", runner, "-vet", "-o:" + check_modes.product(), "-out:" + binary],
         [binary, *traces],
         base + ["python", "-B", "odin/widgets/tests/replay_controls.py", str(path)],
     ]
@@ -238,10 +244,10 @@ def main():
         stages = {}
         missing = dict(MISSING)
         # Run useful package checks even when later evidence is unavailable.
-        # The example exercises Metal; require validation in both modes even
+        # The example exercises Metal; require validation in every mode even
         # if the invoking coordinator did not set it.
         package_env = dict(os.environ, MTL_DEBUG_LAYER="1")
-        for name, mode in (("debug", "-debug"), ("speed", "-o:speed")):
+        for name, mode in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
             common = ["mise", "exec", "--", "odin"]
             commands = [
                 common + ["test", "odin/widgets", mode, "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{path / (name + '-tests') }"],
@@ -281,7 +287,8 @@ def main():
         vectors = [base + ["python", "-B", "odin/widgets/tests/vectors/check.py", str(path)]]
         vectors_ok = run_stage("vectors", vectors, path, lean_env, timeout=900)
         if vectors_ok:
-            absent = [name for name in ("oracle.txt", "inputs.txt", "none.txt", "speed.txt")
+            absent = [name for name in ("oracle.txt", "inputs.txt",
+                                        *(mode + ".txt" for mode in check_modes.modes()))
                       if not (path / name).is_file() or (path / name).stat().st_size == 0]
             if absent:
                 print("FAIL: vectors: missing or empty outputs " + ", ".join(absent), file=sys.stderr)
@@ -359,7 +366,8 @@ def main():
             failures.append("mutations")
         bench_commands = [base + ["odin", "version"], base + ["sw_vers"],
                           base + ["odin", "run", "odin/widgets/tests/benchmark", "-vet",
-                                  "-o:speed", "-collection:emaki=odin", f"-out:{path / 'benchmark'}"]]
+                                  "-o:" + check_modes.product(), "-collection:emaki=odin",
+                                  f"-out:{path / 'benchmark'}"]]
         bench_ok = run_stage("benchmark", bench_commands, path, package_env, timeout=900)
         report = (path / "benchmark.log").read_text()
         if bench_ok and not valid_benchmark(report):

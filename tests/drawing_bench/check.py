@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -41,8 +43,9 @@ def main():
             src.write_text(src.read_text().replace('package drawing_view\n',
                                                    'package drawing_view_base\n', 1))
         exe = stage / 'bench'
+        mode = 'speed' if sys.argv[1:] == ["--suite"] else check_modes.product()  # check-modes: --suite measures optimized code
         subprocess.run(['odin', 'build', stage / 'odin/drawing_view/bench_interleave',
-                        '-o:speed', '-vet', f'-out:{exe}'], check=True)
+                        '-o:' + mode, '-vet', f'-out:{exe}'], check=True)
         if sys.argv[1:] == ["--suite"]:
             from stats import summarize
             results = Path(tempfile.mkdtemp(prefix="metal-pairs.", dir=ROOT / ".raven"))

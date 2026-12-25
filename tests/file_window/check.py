@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/file_window")
@@ -24,7 +26,7 @@ RAVEN = ROOT / ".raven/raven"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 IMPORTS = ".agents/skills/odin-package-design/scripts/darwin_imports.py"
 COLL = "-collection:emaki=odin"
-MODES = (("debug", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+MODES = check_modes.select(("debug", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 TEST_FLAGS = ("-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
               "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true")
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}

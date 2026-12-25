@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 package = Path("odin/bento_view")
 model = package / "view.qnt"
@@ -137,14 +139,14 @@ def verify():
         RAVEN_RUNNER=str(package / "replay"))
     run("quint", "run", model, "--backend", "rust", "--invariant=safe",
         "--max-samples=1000", "--max-steps=60", "--seed=12345", "--verbosity=1")
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         for sub in (".", "interaction", "tests/consumer", "tests/render_consumer", "example",
                     "replay"):
             name = Path(sub).name or "painter"
             run("odin", "test", package / sub, "-vet", f"-o:{mode}",
                 "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                 f"-out:{out}/{name}-{mode}", MTL_DEBUG_LAYER="1")
-    run("odin", "build", package / "example", "-vet", "-o:speed", f"-out:{out}/bento")
+    run("odin", "build", package / "example", "-vet", "-o:" + check_modes.product(), f"-out:{out}/bento")
     check_linkage(out / "bento", ())
     run(raven, "lean", "prove", package / "proofs/View.lean")
 

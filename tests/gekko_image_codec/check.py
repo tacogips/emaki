@@ -3,7 +3,7 @@
 Run from the repository root: mise run verify:gekko-image-codec
 
 1. Boundary: no private ImageIO code under odin/, and each planted violation is found.
-2. The page_images tests at -o:none and -o:speed, a run against a Gekko copy that reports
+2. The page_images tests in every selected mode, a run against a Gekko copy that reports
    every image property as a float, and a program that links the image and PDF packages.
 3. Mutation controls: each edits one line of a private copy and must fail one named test.
 
@@ -20,6 +20,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 PKG = "odin/page_images"
@@ -174,8 +176,8 @@ class Gate:
         self.report("boundary", "; ".join(problems) or None)
         self.boundary_controls()
         count = sum(len(re.findall(r"^@\(test\)", p.read_text(encoding="utf-8"), re.M)) for p in (REPO / PKG).glob("*_test.odin"))
-        jobs = [lambda m=m: self.passing(f"tests-{m}", count, root=REPO, mode=m) for m in ("none", "speed")]
-        jobs += [lambda m=m: self.coexist(m) for m in ("none", "speed")]
+        jobs = [lambda m=m: self.passing(f"tests-{m}", count, root=REPO, mode=m) for m in check_modes.modes()]
+        jobs += [lambda m=m: self.coexist(m) for m in check_modes.modes()]
         jobs += [self.float_properties, *(lambda c=c: self.control(*c) for c in CONTROLS)]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             for future in [pool.submit(j) for j in jobs]:

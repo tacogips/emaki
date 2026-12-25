@@ -10,6 +10,8 @@ import sys
 
 sys.path.insert(0, "tests")
 import workspace_silent as silent
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 PHASES = ("Init", "Service", "Draw", "Close")
 SCENARIOS = {
@@ -56,7 +58,7 @@ MUTATIONS = [
 
 
 def run_pixels(out):
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         result = silent.run_direct(
             ["odin", "test", "odin/workspace_host/consumer", "-vet", "-collection:emaki=odin", f"-o:{mode}",
              "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
@@ -70,7 +72,7 @@ def run_pixels(out):
 
 
 def run_fixtures(out):
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         binary = out / f"code-ime-{mode}"
         silent.build(["odin", "build", "tests/code_ime", "-vet", "-collection:emaki=odin",
                       "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"], 900)

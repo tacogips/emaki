@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 ROOT = Path.cwd().resolve()
 # The workspace root package is forbidden by itself. Its code_ime child is reused.
@@ -121,7 +123,7 @@ def run_controls(out, traces):
 
 
 def run_counted(out, package, names, label):
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         done = subprocess.run(
             ["odin", "test", package, "-vet", "-collection:emaki=odin", f"-o:{mode}",
              "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_RANDOM_SEED=12345",

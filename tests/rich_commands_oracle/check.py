@@ -4,6 +4,8 @@ from subprocess import check_output, run
 import sys
 import tarfile
 from io import BytesIO
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 BASE = '6937479572a8e8fa83aecd514469fa73a44d409d'
@@ -48,7 +50,7 @@ def reference():
 if __name__ == '__main__':
     cases = reference()
     if sys.argv[1:] != ['--reference-only']:
-        for mode in ('none', 'speed'):
+        for mode in check_modes.modes():
             exe = WORK / f'check-{mode}'
             run(['odin', 'build', HERE, '-vet', f'-o:{mode}', f'-out:{exe}'], check=True)
             run([exe, cases], check=True)
