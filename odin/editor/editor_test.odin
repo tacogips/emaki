@@ -8,6 +8,7 @@ package editor
 // not counted as passing.
 
 import "base:runtime"
+import "core:log"
 import "core:strings"
 import "core:testing"
 import "../document"
@@ -891,4 +892,114 @@ failure_injection_init :: proc(t: ^testing.T) {
 		failures += 1
 	}
 	testing.expect(t, failures > 0 && succeeded)
+}
+
+// ---- history entries that would be evicted at once ------------------------
+
+@(private = "file")
+expect_history_equal :: proc(t: ^testing.T, got, want: ^document.History, loc := #caller_location) {
+	testing.expect_value(t, document.history_undo_depth(got), document.history_undo_depth(want), loc = loc)
+	testing.expect_value(t, document.history_redo_depth(got), document.history_redo_depth(want), loc = loc)
+	testing.expect_value(t, document.history_total_bytes(got), document.history_total_bytes(want), loc = loc)
+	testing.expect_value(t, document.history_reduced(got), document.history_reduced(want), loc = loc)
+	for i in 0 ..< document.history_undo_depth(want) {
+		g, ok := document.history_undo_at(got, i)
+		w, _ := document.history_undo_at(want, i)
+		testing.expect(t, ok && g == w, loc = loc)
+	}
+	for i in 0 ..< document.history_redo_depth(want) {
+		g, ok := document.history_redo_at(got, i)
+		w, _ := document.history_redo_at(want, i)
+		testing.expect(t, ok && g == w, loc = loc)
+	}
+}
+
+// Forwards to the backing allocator and counts the requests of the edit under test.
+@(private = "file")
+Edit_Requests :: struct {
+	backing: runtime.Allocator,
+	watch:   bool,
+	staging: int, // the staged document and its line index
+	history: int, // every other request
+}
+
+@(private = "file")
+edit_requests_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int,
+	loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	r := (^Edit_Requests)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if r.watch {
+			switch loc.procedure {
+			case "document_build_edit", "build_line_starts":
+				r.staging += 1
+			case:
+				r.history += 1
+			}
+		}
+	}
+	return r.backing.procedure(r.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// Over budget by any amount no snapshot is made; the result is that of an ordinary push.
+@(test)
+edits_past_the_history_budget_copy_no_snapshots :: proc(t: ^testing.T) {
+	body := strings.repeat("x", 1000, context.temp_allocator)
+	for step in 0 ..< 4 {
+		for with_redo in ([2]bool{false, true}) {
+			// lifetime: this iteration owns `requests`; the engine and its history use it until
+			// engine_destroy, which is deferred later and so runs first.
+			requests := Edit_Requests{backing = context.allocator}
+			e: Engine
+			err := engine_init(&e, body, config_default(), {edit_requests_proc, &requests})
+			if !testing.expect_value(t, err, Error.None) {return}
+			defer engine_destroy(&e)
+			history := engine_history(&e)
+			if with_redo {
+				for _ in 0 ..< 2 {
+					applied, ierr := engine_insert_text(&e, "")
+					_ = applied
+					testing.expect_value(t, ierr, Error.None)
+					applied, ierr = engine_insert_text(&e, "a")
+					expect_ok(t, applied, ierr)
+				}
+				applied, uerr := engine_undo(&e)
+				expect_ok(t, applied, uerr)
+				applied, uerr = engine_delete_backward(&e)
+				expect_ok(t, applied, uerr)
+				applied, uerr = engine_undo(&e)
+				expect_ok(t, applied, uerr)
+				testing.expect(t, document.history_redo_depth(history) > 0)
+			}
+			engine_set_selection(&e, sel(0, 0))
+			before := strings.clone(engine_text(&e), context.temp_allocator)
+			after := strings.concatenate({"yz", before}, context.temp_allocator)
+			entry: document.History_Entry
+			testing.expect_value(t, document.entry_init(&entry, before, after, sel(0, 0), sel(2, 2)), document.Error.None)
+			charge := entry.bytes
+			budgets := [4]uint{0, 300, charge - 1, charge}
+			budget := budgets[step]
+			history.budget = budget
+			reference: document.History
+			testing.expect_value(t, document.history_clone(&reference, history), document.Error.None)
+			defer document.history_destroy(&reference)
+			testing.expect_value(t, document.history_push(&reference, &entry), document.Error.None)
+
+			document.history_snapshot_bytes = 0
+			revision := engine_revision(&e)
+			requests.watch = true
+			applied, ierr := engine_insert_text(&e, "yz")
+			requests.watch = false
+			expect_ok(t, applied, ierr)
+			testing.expect_value(t, engine_text(&e), after)
+			testing.expect_value(t, engine_selection(&e), sel(2, 2))
+			testing.expect_value(t, engine_revision(&e), revision + 1)
+			testing.expect_value(t, requests.staging, 2)
+			copied := 0 if charge > budget else len(before) + len(after)
+			testing.expectf(t, document.history_snapshot_bytes == copied, "budget %d charge %d: %d snapshot bytes, want %d", budget, charge, document.history_snapshot_bytes, copied)
+			testing.expectf(t, (requests.history > 0) == (charge <= budget), "budget %d charge %d redo %v: %d history requests", budget, charge, with_redo, requests.history)
+			log.infof("budget %d charge %d redo %v: staging %d history %d copied %d", budget, charge, with_redo, requests.staging, requests.history, document.history_snapshot_bytes)
+			expect_history_equal(t, history, &reference)
+		}
+	}
 }

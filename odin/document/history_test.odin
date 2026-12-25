@@ -1133,3 +1133,158 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
   }
  }
 }
+
+// ---------------------------------------------------------------------------
+// Eviction cost and behaviour after the oldest entries have gone
+
+// The sequence number of an entry travels in its selection.
+@(private = "file")
+push_numbered :: proc(t: ^testing.T, h: ^History, a: mem.Allocator, number: uint, bytes: uint = 10) {
+	e: History_Entry
+	testing.expect_value(t, entry_init_with_bytes(&e, "before", "after", cursor(number), cursor(number), bytes, a), Error.None)
+	testing.expect_value(t, history_push(h, &e), Error.None)
+}
+
+@(private = "file")
+expect_numbers :: proc(t: ^testing.T, h: ^History, done_from, done_count, redo_count: uint, loc := #caller_location) {
+	testing.expect_value(t, history_undo_depth(h), done_count, loc = loc)
+	testing.expect_value(t, history_redo_depth(h), redo_count, loc = loc)
+	for i in 0 ..< done_count {
+		v, ok := history_undo_at(h, i)
+		testing.expect(t, ok && v.after_sel.head == done_from + i && v.after_doc == "after", loc = loc)
+	}
+	for i in 0 ..< redo_count {
+		// The redo stack is oldest first: its back is the next one after the newest done.
+		v, ok := history_redo_at(h, i)
+		testing.expect(t, ok && v.after_sel.head == done_from + done_count + redo_count - 1 - i, loc = loc)
+	}
+	_, past := history_undo_at(h, done_count)
+	testing.expect(t, !past, loc = loc)
+	testing.expect_value(t, history_total_bytes(h), 10 * (done_count + redo_count), loc = loc)
+}
+
+@(test)
+eviction_relocations_stay_linear :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	for n in ([]uint{64, 128, 256}) {
+		h: History
+		history_init(&h, 10 * n, a)
+		defer history_destroy(&h)
+		history_relocated = 0
+		for i in 0 ..< 5 * n {
+			push_numbered(t, &h, a, i)
+		}
+		testing.expectf(t, history_relocated <= int(8 * 5 * n), "capacity %d: %d records moved by %d pushes", n, history_relocated, 5 * n)
+		expect_numbers(t, &h, 4 * n, n, 0)
+	}
+}
+
+@(test)
+evicted_front_keeps_views_clones_and_pops :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	for extra in uint(0) ..< 12 {
+		h: History
+		history_init(&h, 50, a)
+		defer history_destroy(&h)
+		for i in 0 ..< 5 + extra {
+			push_numbered(t, &h, a, i)
+		}
+		expect_numbers(t, &h, extra, 5, 0)
+		for _ in 0 ..< 2 {
+			out: History_Entry
+			found, err := history_undo(&h, &out)
+			testing.expect(t, found && err == .None)
+			entry_destroy(&out)
+		}
+		expect_numbers(t, &h, extra, 3, 2)
+		deep, projection: History
+		testing.expect_value(t, history_clone(&deep, &h, a), Error.None)
+		testing.expect_value(t, history_clone_projection(&projection, &h, a), Error.None)
+		expect_numbers(t, &deep, extra, 3, 2)
+		expect_numbers(t, &projection, extra, 3, 2)
+		// A pop of a shared payload detaches it and leaves the other holder intact.
+		out: History_Entry
+		found, err := history_undo(&projection, &out)
+		testing.expect(t, found && err == .None && out.after_sel.head == extra + 2)
+		entry_destroy(&out)
+		expect_numbers(t, &projection, extra, 2, 3)
+		expect_numbers(t, &h, extra, 3, 2)
+		history_destroy(&projection)
+		history_destroy(&deep)
+		// A smaller budget evicts the done front, then the redo front.
+		h.budget = 10
+		history_trim(&h)
+		testing.expect_value(t, history_undo_depth(&h), uint(0))
+		testing.expect_value(t, history_redo_depth(&h), uint(1))
+		last, ok := history_redo_at(&h, 0)
+		testing.expect(t, ok && last.after_sel.head == extra + 3)
+		redone: History_Entry
+		found, err = history_redo(&h, &redone)
+		testing.expect(t, found && err == .None && redone.after_sel.head == extra + 3)
+		entry_destroy(&redone)
+		testing.expect_value(t, history_undo_depth(&h), uint(1))
+		history_reset(&h)
+		testing.expect(t, history_total_bytes(&h) == 0 && !history_reduced(&h) && history_undo_depth(&h) == 0)
+		push_numbered(t, &h, a, 0)
+		expect_numbers(t, &h, 0, 1, 0)
+	}
+}
+
+// The preflight agrees with an ordinary push for every mix of charges, saturation included.
+@(test)
+preflight_agrees_with_push :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	values := [?]uint{0, 1, 10, max(uint) / 2, max(uint) - 1, max(uint)}
+	evicted, kept := 0, 0
+	for budget in values {
+		for first in values {
+			for second in values {
+				for charge in values {
+					for undo in ([2]bool{false, true}) {
+						h: History
+						history_init(&h, max(uint), a)
+						defer history_destroy(&h)
+						push_numbered(t, &h, a, 1, first)
+						push_numbered(t, &h, a, 2, second)
+						if undo {
+							out: History_Entry
+							_, err := history_undo(&h, &out)
+							testing.expect_value(t, err, Error.None)
+							entry_destroy(&out)
+						}
+						h.budget = budget
+						pushed: History
+						testing.expect_value(t, history_clone(&pushed, &h, a), Error.None)
+						defer history_destroy(&pushed)
+						push_numbered(t, &pushed, a, 3, charge)
+						depth := history_undo_depth(&pushed)
+						retained := false
+						if depth > 0 {
+							v, _ := history_undo_at(&pushed, depth - 1)
+							retained = v.after_sel.head == 3
+						}
+						would := history_push_would_evict(&h, charge)
+						if !testing.expectf(t, would == !retained, "budget %d stacks %d %d charge %d undo %v", budget, first, second, charge, undo) {return}
+						if !would {
+							kept += 1
+							continue
+						}
+						evicted += 1
+						history_push_evicted(&h, charge)
+						testing.expect_value(t, history_total_bytes(&h), history_total_bytes(&pushed))
+						testing.expect_value(t, history_reduced(&h), history_reduced(&pushed))
+						testing.expect_value(t, history_undo_depth(&h), depth)
+						testing.expect_value(t, history_redo_depth(&h), history_redo_depth(&pushed))
+					}
+				}
+			}
+		}
+	}
+	testing.expect(t, evicted > 0 && kept > 0)
+}

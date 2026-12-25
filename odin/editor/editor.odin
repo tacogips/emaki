@@ -720,7 +720,19 @@ engine_apply_edit :: proc(
 		}
 	}
 
+	evicted_charge: uint
+	evicted := false
 	if record_history && changed {
+		charge, fits := document.entry_charge(uint(len(document.document_text(&e.doc))), uint(len(document.document_text(&staged))))
+		if !fits {
+			return false, .Overflow
+		}
+		// An entry that would be evicted at once is accounted for without copying its documents.
+		if document.history_push_would_evict(&e.history, charge) {
+			evicted_charge, evicted = charge, true
+		}
+	}
+	if record_history && changed && !evicted {
 		entry: document.History_Entry
 		if eerr := document.entry_init(
 			&entry,
@@ -739,6 +751,9 @@ engine_apply_edit :: proc(
 		}
 	}
 
+	if evicted {
+		document.history_push_evicted(&e.history, evicted_charge)
+	}
 	document.document_swap_contents(&e.doc, &staged)
 	if map_decor {
 		// Exchange only the owned tables and revision. The live store keeps its

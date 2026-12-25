@@ -210,14 +210,54 @@ code_command :: proc(user: rawptr, sel: rawptr) -> bool {
 	return true
 }
 
+when ODIN_TEST {
+	@(thread_local) code_shapes, code_shaped_bytes: int
+}
+
+// The one place the Code pane shapes a row for a geometry query.
+code_shape :: proc(e: ^ed.Engine, line: ^gtext.Line, text: string) -> bool {
+	when ODIN_TEST {
+		code_shapes += 1
+		code_shaped_bytes += len(text)
+	}
+	return gtext.line_init(line,text,"",f64(ed.engine_font_size(e))) == .None
+}
+
 // Shaping failure stays a failure. It must not look like column zero.
 code_prefix_width :: proc(e: ^ed.Engine, text: string) -> (f64, bool) {
 	if len(text) == 0 {return 0,true}
 	line: gtext.Line
-	if gtext.line_init(&line,text,"",f64(ed.engine_font_size(e))) != .None {return 0,false}
+	if !code_shape(e,&line,text) {return 0,false}
 	defer gtext.line_destroy(&line)
 	width := gtext.line_metrics(&line).advance
 	return width, finite64(width)
+}
+
+// The horizontal extent of the caret positions from start toward limit that stay within
+// [from, to], for a row whose pen origin is at origin, and the byte offset they reach. A limit
+// inside a cluster takes the whole cluster. False when the row cannot be shaped or the start
+// position itself is clipped.
+code_fragment :: proc(e: ^ed.Engine, text: string, start, limit: int, origin, from, to: f64) -> (left, right: f64, end: int, ok: bool) {
+	end = start
+	if len(text) == 0 {
+		return origin, origin, end, origin >= from && origin <= to
+	}
+	line: gtext.Line
+	if !code_shape(e,&line,text) {return}
+	defer gtext.line_destroy(&line)
+	caret, err := gtext.caret_at(&line,start)
+	x := origin + caret.x
+	if err != .None || !finite64(x) || x < from || x > to {return}
+	left, right = x, x
+	for stop in gtext.line_stops(&line) {
+		if end >= limit {break}
+		if stop.byte_offset <= start {continue}
+		x = origin + stop.primary
+		if !finite64(x) || x < from || x > to {break}
+		left, right = min(left,x), max(right,x)
+		end = min(stop.byte_offset,limit)
+	}
+	return left, right, end, true
 }
 
 // The caret or the first visible fragment that begins at the requested start,
@@ -225,6 +265,14 @@ code_prefix_width :: proc(e: ^ed.Engine, text: string) -> (f64, bool) {
 code_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, bool) {
 	bind := (^code_ime.Binding)(user)
 	b := (^Pane_Box)(bind.owner)
+	rect, end, ok := code_caret_rect(b,v,lo,hi)
+	if !ok {return {},0,false}
+	screen, converted := text_screen(b.ws,rect)
+	return screen, end, converted
+}
+
+// code_caret in window points, before the conversion to the screen.
+code_caret_rect :: proc(b: ^Pane_Box, v: ime.View, lo, hi: int) -> (rl.Rect, int, bool) {
 	e := code_engine(b)
 	if v.text != ed.engine_text(e) {return {},0,false}
 	doc := ed.engine_doc(e)
@@ -241,33 +289,13 @@ code_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, bo
 	y1 := min(top + f64(heightmap.text_height(hm,line)),clip.y + clip.h)
 	if !(y1 > y0) {return {},0,false}
 	start := int(uint(lo) - row.from)
-	x, ok := code_prefix_width(e,text[:start])
-	left := content.x + x
-	edge := clip.x + clip.w
-	if !ok || left < clip.x || left > edge {return {},0,false}
-	right := left
-	end := start
-	if hi > lo {
-		limit := int(min(uint(hi),row.to) - row.from)
-		full, full_ok := code_prefix_width(e,text[:limit])
-		if !full_ok {return {},0,false}
-		if content.x + full <= edge {
-			end, right = limit, content.x + full
-		} else {
-			for end < limit {
-				_, size := utf8.decode_rune_in_string(text[end:])
-				wide, wide_ok := code_prefix_width(e,text[:end+size])
-				if !wide_ok {return {},0,false}
-				if content.x + wide > edge {break}
-				end += size
-				right = content.x + wide
-			}
-		}
-		if end == start {return {},0,false}
-	}
+	limit := start
+	if hi > lo {limit = int(min(uint(hi),row.to) - row.from)}
+	// The row is shaped once; every position is one of its caret stops.
+	left, right, end, ok := code_fragment(e,text,start,limit,content.x,clip.x,clip.x+clip.w)
+	if !ok || (hi > lo && end == start) {return {},0,false}
 	rect := rl.Rect{f32(left),f32(y0),f32(right-left),f32(y1-y0)}
-	screen, converted := text_screen(b.ws,rect)
-	return screen, int(row.from) + end, converted
+	return rect, int(row.from) + end, true
 }
 
 // Gutter, out of content and past the last row are misses, never clamped hits.

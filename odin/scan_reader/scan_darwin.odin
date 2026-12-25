@@ -339,17 +339,33 @@ read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8,
 	if st.size < 0 {
 		return nil, 0, .Unreadable
 	}
-	// Read through EOF or the first byte over budget. The size only sizes the buffer.
+	when ODIN_TEST {
+		if after_sidecar_stat != nil {
+			after_sidecar_stat(path)
+		}
+	}
+	// Read through EOF or the first byte over budget. The size only picks the first buffer:
+	// a file that grew since then is followed by growing the buffer.
+	limit := MAX_JSON_BYTES + 1
 	capacity := int(min(u64(st.size), u64(MAX_JSON_BYTES))) + 1
 	buf, merr := make([]u8, capacity, allocator)
 	if merr != .None {
 		return nil, 0, .Out_Of_Memory
 	}
 	n: int = 0
-	total_cap: int = len(buf)
-	for n < total_cap {
-		remaining: int = total_cap - n
-		got := sys_read(fd, rawptr(&buf[n]), c.size_t(remaining))
+	for n < limit {
+		if n == len(buf) {
+			grown, gerr := make([]u8, min(limit, max(len(buf), 4096) * 2), allocator)
+			if gerr != .None {
+				delete(buf, allocator)
+				return nil, 0, .Out_Of_Memory
+			}
+			copy(grown, buf)
+			delete(buf, allocator)
+			buf = grown
+		}
+		remaining: int = len(buf) - n
+		got := read_chunk(fd, rawptr(&buf[n]), c.size_t(remaining))
 		if got < 0 {
 			if sys_errno()^ == E_INTR {
 				continue
@@ -367,6 +383,18 @@ read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8,
 		return nil, 0, .Oversized
 	}
 	return buf, n, .Ok
+}
+
+@(private)
+read_chunk :: proc(fd: c.int, buf: rawptr, n: c.size_t) -> c.ssize_t {
+	when ODIN_TEST {
+		if read_interrupts > 0 {
+			read_interrupts -= 1
+			sys_errno()^ = E_INTR
+			return -1
+		}
+	}
+	return sys_read(fd, buf, n)
 }
 
 @(private)
@@ -477,6 +505,20 @@ when ODIN_TEST {
 
 	test_counters :: proc() -> Counters {
 		return Counters{fd_opened, fd_closed, dir_opened, dir_closed}
+	}
+
+	// Run hook after each sidecar's size was taken and before it is read. Nil disables it.
+	test_after_sidecar_stat :: proc(hook: proc(path: string)) {
+		after_sidecar_stat = hook
+	}
+
+	// Make the next n sidecar reads fail with EINTR.
+	test_interrupt_reads :: proc(n: int) {
+		read_interrupts = n
+	}
+
+	test_pending_interrupts :: proc() -> int {
+		return read_interrupts
 	}
 
 	// Make the nth readdir call from now report an I/O failure. Zero disables the fault.

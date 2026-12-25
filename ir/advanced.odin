@@ -180,7 +180,6 @@ lower_array_lit :: proc(c: ^Ctx, n: ^ast.Comp_Lit, t: Type, sp: Source_Span) -> 
 // `a[i] op= v` reads and writes the same element: bind every non-trivial index
 // to a temporary so it is evaluated (and guarded) once.
 hoist_place_indexes :: proc(c: ^Ctx, p: ^Place, out: ^[dynamic]^Stmt, sp: Source_Span) {
-    pd := &c.m.procs[c.fn.pi]
     for &step in p.path {
         if step.kind != .Index {
             continue
@@ -189,10 +188,7 @@ hoist_place_indexes :: proc(c: ^Ctx, p: ^Place, out: ^[dynamic]^Stmt, sp: Source
         case Int_Lit, Const_Ref, Local_Ref:
             continue
         }
-        tmp := len(pd.locals)
-        append(&pd.locals, Local{tmp, "_idx", step.index.type, false, false})
-        push_stmt(out, sp, Local_Decl{tmp, step.index})
-        step.index = new_expr(c, step.index.span, step.index.type, Local_Ref{tmp, "_idx"})
+        freeze_index(c, &step, out, sp)
     }
 }
 

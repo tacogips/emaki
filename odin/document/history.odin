@@ -3,7 +3,10 @@ package document
 // Bounded undo/redo history (Rust history.rs, Lean Emaki/History.lean).
 //
 // Orientation: `done` and `undone` are both stored oldest-first; the back of
-// each array is the next entry to pop. Lean keeps the most recent entry at the
+// each array is the next entry to pop. Eviction takes from the front: the live
+// entries of a stack start at its head, the slots before it are zeroed, and they
+// are compacted away once they are at least as many as the live ones, so that
+// eviction and growth move a bounded number of records per push. Lean keeps the most recent entry at the
 // head of its lists, so Lean's `done` is the reverse of this package's `done`.
 //
 // Ownership: every retained entry owns a reference to immutable strings, whose
@@ -20,6 +23,12 @@ package document
 
 import "base:runtime"
 import "core:unicode/utf8"
+
+when ODIN_TEST {
+	// Work counters for tests: snapshot bytes copied into entries, and entry records moved by
+	// eviction and by growth of the stacks. Per test thread.
+	@(thread_local) history_snapshot_bytes, history_relocated: int
+}
 
 // Default undo byte budget (32 MiB).
 DEFAULT_HISTORY_BYTES :: uint(32 * 1024 * 1024)
@@ -64,6 +73,8 @@ History_Entry_View :: struct {
 History :: struct {
 	done:      [dynamic]History_Entry, // oldest first, back = next undo
 	undone:    [dynamic]History_Entry, // oldest first, back = next redo
+	done_head:   int, // index of the oldest live entry of done
+	undone_head: int, // index of the oldest live entry of undone
 	budget:    uint,
 	total:     uint, // cached sum of charges in both stacks (saturating)
 	reduced:   bool, // sticky: an entry was evicted since init/reset
@@ -84,9 +95,8 @@ entry_init :: proc(
 ) -> Error {
 	ensure(!e.ready, "entry already initialized; call entry_destroy first")
 	e^ = {}
-	la := uint(len(before_doc))
-	lb := uint(len(after_doc))
-	if la > max(uint) - ENTRY_OVERHEAD || lb > max(uint) - ENTRY_OVERHEAD - la {
+	charge, fits := entry_charge(uint(len(before_doc)), uint(len(after_doc)))
+	if !fits {
 		return .Overflow
 	}
 	return entry_init_with_bytes(
@@ -95,9 +105,17 @@ entry_init :: proc(
 		after_doc,
 		before_sel,
 		after_sel,
-		ENTRY_OVERHEAD + la + lb,
+		charge,
 		allocator,
 	)
+}
+
+// The normal charge of an entry whose documents have these lengths; false on overflow.
+entry_charge :: proc(before_len, after_len: uint) -> (charge: uint, ok: bool) {
+	if before_len > max(uint) - ENTRY_OVERHEAD || after_len > max(uint) - ENTRY_OVERHEAD - before_len {
+		return 0, false
+	}
+	return ENTRY_OVERHEAD + before_len + after_len, true
 }
 
 // entry_init_with_bytes preserves an explicit charge (including zero), for
@@ -113,6 +131,9 @@ entry_init_with_bytes :: proc(
 	e^ = {}
 	if !utf8.valid_string(before_doc) || !utf8.valid_string(after_doc) {
 		return .Invalid_Utf8
+	}
+	when ODIN_TEST {
+		history_snapshot_bytes += len(before_doc) + len(after_doc)
 	}
 	before, err1 := clone_string(before_doc, allocator)
 	if err1 != .None {
@@ -193,11 +214,11 @@ history_clone :: proc(dst: ^History, src: ^History, allocator := context.allocat
 	check_history(src)
 	ensure(!dst.ready, "destination history already initialized; call history_destroy first")
 	history_init(dst, src.budget, allocator)
-	if err := clone_stack(&dst.done, &src.done, allocator); err != .None {
+	if err := clone_stack(&dst.done, src.done[src.done_head:], allocator); err != .None {
 		history_destroy(dst)
 		return err
 	}
-	if err := clone_stack(&dst.undone, &src.undone, allocator); err != .None {
+	if err := clone_stack(&dst.undone, src.undone[src.undone_head:], allocator); err != .None {
 		history_destroy(dst)
 		return err
 	}
@@ -214,11 +235,11 @@ history_clone_projection :: proc(dst: ^History, src: ^History, allocator := cont
  check_history(src)
  ensure(!dst.ready, "destination history already initialized")
  history_init(dst, src.budget, allocator)
- if err := retain_stack(&dst.done, &src.done); err != .None {
+ if err := retain_stack(&dst.done, src.done[src.done_head:]); err != .None {
   history_destroy(dst)
   return err
  }
- if err := retain_stack(&dst.undone, &src.undone); err != .None {
+ if err := retain_stack(&dst.undone, src.undone[src.undone_head:]); err != .None {
   history_destroy(dst)
   return err
  }
@@ -228,9 +249,9 @@ history_clone_projection :: proc(dst: ^History, src: ^History, allocator := cont
 }
 
 @(private)
-retain_stack :: proc(dst, src: ^[dynamic]History_Entry) -> Error {
- if reserve(dst, len(src^)) != nil {return .Out_Of_Memory}
- for entry in src^ {
+retain_stack :: proc(dst: ^[dynamic]History_Entry, src: []History_Entry) -> Error {
+ if reserve(dst, len(src)) != nil {return .Out_Of_Memory}
+ for entry in src {
   if entry.payload.refs == max(uint) {return .Overflow}
   entry.payload.refs += 1
   append(dst, entry)
@@ -258,12 +279,12 @@ history_reduced :: proc(h: ^History) -> bool {
 
 history_undo_depth :: proc(h: ^History) -> uint {
 	check_history(h)
-	return uint(len(h.done))
+	return uint(live(h.done, h.done_head))
 }
 
 history_redo_depth :: proc(h: ^History) -> uint {
 	check_history(h)
-	return uint(len(h.undone))
+	return uint(live(h.undone, h.undone_head))
 }
 
 // Borrowed view of done[index] (0 = oldest). The returned struct shares
@@ -271,19 +292,19 @@ history_redo_depth :: proc(h: ^History) -> uint {
 // next mutation.
 history_undo_at :: proc(h: ^History, index: uint) -> (view: History_Entry_View, ok: bool) {
 	check_history(h)
-	if index >= uint(len(h.done)) {
+	if index >= uint(live(h.done, h.done_head)) {
 		return {}, false
 	}
-	return entry_view(&h.done[int(index)]), true
+	return entry_view(&h.done[h.done_head + int(index)]), true
 }
 
 // Borrowed view of undone[index] (0 = oldest).
 history_redo_at :: proc(h: ^History, index: uint) -> (view: History_Entry_View, ok: bool) {
 	check_history(h)
-	if index >= uint(len(h.undone)) {
+	if index >= uint(live(h.undone, h.undone_head)) {
 		return {}, false
 	}
-	return entry_view(&h.undone[int(index)]), true
+	return entry_view(&h.undone[h.undone_head + int(index)]), true
 }
 
 // entry_view borrows an owned entry as a read-only view (valid while e is unchanged).
@@ -311,15 +332,22 @@ entry_matches_view :: proc(e: ^History_Entry, v: History_Entry_View) -> bool {
 history_push :: proc(h: ^History, entry: ^History_Entry) -> Error {
 	check_history(h)
 	assert(entry.ready, "history_push needs an initialized entry")
-	if err := reserve(&h.done, len(h.done) + 1); err != nil {
+	when ODIN_TEST {
+		before_cap := cap(h.done)
+	}
+	if err := reserve_one(&h.done); err != nil {
 		return .Out_Of_Memory
 	}
+	when ODIN_TEST {
+		if cap(h.done) != before_cap {history_relocated += len(h.done)}
+	}
 	// Commit: nothing below can fail.
-	for i in 0 ..< len(h.undone) {
+	for i in h.undone_head ..< len(h.undone) {
 		h.total = sat_sub(h.total, h.undone[i].bytes)
 	}
 	destroy_entries(&h.undone)
 	clear(&h.undone)
+	h.undone_head = 0
 	h.total = sat_add(h.total, entry.bytes)
 	append(&h.done, entry^)
 	entry^ = {}
@@ -327,28 +355,63 @@ history_push :: proc(h: ^History, entry: ^History_Entry) -> Error {
 	return .None
 }
 
+// Whether history_push of an entry with this charge would evict that entry at once.
+history_push_would_evict :: proc(h: ^History, bytes: uint) -> bool {
+	check_history(h)
+	// An entry within the budget on its own always survives: trimming stops before it.
+	if bytes <= h.budget {
+		return false
+	}
+	total := total_without_redo(h)
+	total = sat_add(total, bytes)
+	for i in h.done_head ..< len(h.done) {
+		if total <= h.budget {
+			return false
+		}
+		total = sat_sub(total, h.done[i].bytes)
+	}
+	return total > h.budget
+}
+
+// The effect of history_push for an entry that history_push_would_evict: both stacks empty and
+// `reduced` is set. It needs no entry, allocates nothing and cannot fail.
+history_push_evicted :: proc(h: ^History, bytes: uint) {
+	ensure(history_push_would_evict(h, bytes), "the entry would be retained")
+	total := sat_add(total_without_redo(h), bytes)
+	for i in h.done_head ..< len(h.done) {
+		total = sat_sub(total, h.done[i].bytes)
+	}
+	destroy_entries(&h.done)
+	destroy_entries(&h.undone)
+	clear(&h.done)
+	clear(&h.undone)
+	h.done_head, h.undone_head = 0, 0
+	h.total = sat_sub(total, bytes)
+	h.reduced = true
+}
+
 // history_trim evicts the oldest done entries first, then the oldest undone
-// entries, while total > budget. Each stack is compacted once. Evicting any
-// entry (even a zero-charge one) sets `reduced`.
+// entries, while total > budget. Evicting any entry (even a zero-charge one)
+// sets `reduced`.
 history_trim :: proc(h: ^History) {
 	check_history(h)
 	total := h.total
 	drop_done := 0
 	drop_undone := 0
 	for total > h.budget {
-		if drop_done < len(h.done) {
-			total = sat_sub(total, h.done[drop_done].bytes)
+		if drop_done < len(h.done) - h.done_head {
+			total = sat_sub(total, h.done[h.done_head + drop_done].bytes)
 			drop_done += 1
-		} else if drop_undone < len(h.undone) {
-			total = sat_sub(total, h.undone[drop_undone].bytes)
+		} else if drop_undone < len(h.undone) - h.undone_head {
+			total = sat_sub(total, h.undone[h.undone_head + drop_undone].bytes)
 			drop_undone += 1
 		} else {
 			break
 		}
 		h.reduced = true
 	}
-	evict_prefix(&h.done, drop_done)
-	evict_prefix(&h.undone, drop_undone)
+	evict_front(&h.done, &h.done_head, drop_done)
+	evict_front(&h.undone, &h.undone_head, drop_undone)
 	h.total = total
 }
 
@@ -358,13 +421,13 @@ history_trim :: proc(h: ^History) {
 // changed. Total, budget and reduced are preserved.
 history_undo :: proc(h: ^History, out: ^History_Entry) -> (found: bool, err: Error) {
 	check_history(h)
-	return move_top(h, &h.done, &h.undone, out)
+	return move_top(h, &h.done, &h.done_head, &h.undone, out)
 }
 
 // history_redo is the mirror of history_undo.
 history_redo :: proc(h: ^History, out: ^History_Entry) -> (found: bool, err: Error) {
 	check_history(h)
-	return move_top(h, &h.undone, &h.done, out)
+	return move_top(h, &h.undone, &h.undone_head, &h.done, out)
 }
 
 // history_reset releases every retained entry, zeroes the total and clears
@@ -375,6 +438,7 @@ history_reset :: proc(h: ^History) {
 	destroy_entries(&h.undone)
 	clear(&h.done)
 	clear(&h.undone)
+	h.done_head, h.undone_head = 0, 0
 	h.total = 0
 	h.reduced = false
 }
@@ -420,32 +484,64 @@ destroy_entries :: proc(a: ^[dynamic]History_Entry) {
 	}
 }
 
-// Destroys the first k entries and compacts the rest to the front in one move,
-// clearing the stale tail so no owner is destroyed twice.
 @(private)
-evict_prefix :: proc(a: ^[dynamic]History_Entry, k: int) {
-	if k <= 0 {
-		return
-	}
-	for i in 0 ..< k {
-		entry_destroy(&a^[i])
-	}
-	n := len(a^) - k
-	copy(a^[:n], a^[k:])
-	for i in n ..< len(a^) {
-		a^[i] = {}
-	}
-	resize(a, n)
+live :: proc(a: [dynamic]History_Entry, head: int) -> int {
+	return len(a) - head
 }
 
 @(private)
-clone_stack :: proc(dst: ^[dynamic]History_Entry, src: ^[dynamic]History_Entry, allocator: runtime.Allocator) -> Error {
-	if err := reserve(dst, len(src^)); err != nil {
+total_without_redo :: proc(h: ^History) -> uint {
+	total := h.total
+	for i in h.undone_head ..< len(h.undone) {
+		total = sat_sub(total, h.undone[i].bytes)
+	}
+	return total
+}
+
+// Room for one more record. Growth is geometric so that it moves a bounded number of records per
+// push; an exact reserve would move all of them every time.
+@(private)
+reserve_one :: proc(a: ^[dynamic]History_Entry) -> runtime.Allocator_Error {
+	if len(a^) < cap(a^) {
+		return nil
+	}
+	return reserve(a, max(8, 2 * cap(a^)))
+}
+
+// Destroys the k oldest live entries and advances the head past them. The dead slots are
+// compacted away in one move once they are at least as many as the live records.
+@(private)
+evict_front :: proc(a: ^[dynamic]History_Entry, head: ^int, k: int) {
+	if k <= 0 {
+		return
+	}
+	for i in head^ ..< head^ + k {
+		entry_destroy(&a^[i])
+	}
+	head^ += k
+	n := len(a^) - head^
+	if head^ < n {
+		return
+	}
+	when ODIN_TEST {
+		history_relocated += n
+	}
+	copy(a^[:n], a^[head^:])
+	for i in n ..< len(a^) {
+		a^[i] = {}
+	}
+	resize(a, n) // shrinking cannot fail
+	head^ = 0
+}
+
+@(private)
+clone_stack :: proc(dst: ^[dynamic]History_Entry, src: []History_Entry, allocator: runtime.Allocator) -> Error {
+	if err := reserve(dst, len(src)); err != nil {
 		return .Out_Of_Memory
 	}
-	for i in 0 ..< len(src^) {
+	for i in 0 ..< len(src) {
 		c: History_Entry
-		if err := entry_clone(&c, &src^[i], allocator); err != .None {
+		if err := entry_clone(&c, &src[i], allocator); err != .None {
 			return err // already-cloned entries are in dst and freed by the caller
 		}
 		append(dst, c)
@@ -458,7 +554,9 @@ clone_stack :: proc(dst: ^[dynamic]History_Entry, src: ^[dynamic]History_Entry, 
 @(private)
 move_top :: proc(
 	h: ^History,
-	src, dst: ^[dynamic]History_Entry,
+	src: ^[dynamic]History_Entry,
+	src_head: ^int,
+	dst: ^[dynamic]History_Entry,
 	out: ^History_Entry,
 ) -> (
 	found: bool,
@@ -466,7 +564,7 @@ move_top :: proc(
 ) {
 	ensure(!out.ready, "undo/redo output must be a zeroed entry")
 	n := len(src^)
-	if n == 0 {
+	if n == src_head^ {
 		return false, .None
 	}
 	staged: History_Entry
@@ -481,7 +579,7 @@ move_top :: proc(
 			return false, cerr
 		}
 	}
-	if rerr := reserve(dst, len(dst^) + 1); rerr != nil {
+	if rerr := reserve_one(dst); rerr != nil {
 		entry_destroy(&staged)
 		if shared do entry_destroy(&detached)
 		return false, .Out_Of_Memory
@@ -495,6 +593,10 @@ move_top :: proc(
 	}
 	src^[n - 1] = {}
 	resize(src, n - 1)
+	if n - 1 == src_head^ {
+		clear(src)
+		src_head^ = 0
+	}
 	append(dst, staged)
 	staged = {}
 	return true, .None

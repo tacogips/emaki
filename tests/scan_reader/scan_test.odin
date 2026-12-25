@@ -705,6 +705,155 @@ test_sidecar_buffers_are_released_whole :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(w.live), 0)
 }
 
+// The bytes that the hook writes over a sidecar between its size probe and its first read.
+@(private)
+rewrite: struct {
+	data:  []u8,
+	calls: int,
+}
+
+@(private)
+rewrite_hook :: proc(path: string) {
+	rewrite.calls += 1
+	fx.write_file(path, rewrite.data)
+}
+
+Growth_Result :: struct {
+	warnings, malformed, oversized: int,
+	attached:                       bool,
+	status:                         scans.Status,
+	buffers, bad, live:             int,
+}
+
+// Open one page whose sidecar holds before at the size probe and after at the read.
+grow_case :: proc(t: ^testing.T, before_text: string, after: []u8, interrupts := 0) -> (r: Growth_Result) {
+	e := env_make("grow")
+	defer env_free(e)
+	testing.expect(t, add_image(e, {"a.png", 12, 16, {7, 7, 7}, .PNG}))
+	testing.expect(t, add_text(e, "a.ocr.json", before_text))
+	w := Size_Watch {
+		backing = runtime.heap_allocator(),
+		live    = make(map[rawptr]Held),
+	}
+	defer delete(w.live)
+	log: Log
+	defer log_free(&log)
+	rewrite = {data = after}
+	if after != nil {scans.test_after_sidecar_stat(rewrite_hook)}
+	scans.test_interrupt_reads(interrupts)
+	counters := scans.test_counters()
+	src, err := scans.open(e.dir, sink_of(&log), runtime.Allocator{procedure = size_watch_proc, data = &w})
+	scans.test_after_sidecar_stat(nil)
+	testing.expect_value(t, scans.test_pending_interrupts(), 0)
+	r.status = err.status
+	if err.status == .None {
+		_, r.attached, _ = layer_text(scans.source(src), 0)
+	}
+	scans.close(&src)
+	scans.error_destroy(&err)
+	balanced(t, counters)
+	r.warnings = len(log.items)
+	r.malformed = count_kind(&log, .Ocr_Malformed)
+	r.oversized = count_kind(&log, .Ocr_Oversized)
+	r.buffers, r.bad, r.live = w.buffers, w.bad, len(w.live)
+	return
+}
+
+// n bytes: the text followed by spaces.
+padded :: proc(text: string, n: int) -> []u8 {
+	out := make([]u8, n)
+	for &b in out {b = ' '}
+	copy(out, text)
+	return out
+}
+
+@(test)
+test_sidecar_growth_cannot_hide_a_suffix :: proc(t: ^testing.T) {
+	good := sidecar_json(12, 16, "alpha")
+	after := strings.concatenate({good, " junk"})
+	defer delete(after)
+	r := grow_case(t, good, transmute([]u8)after)
+	testing.expect_value(t, r.status, scans.Status.None)
+	testing.expect_value(t, r.warnings, 1)
+	testing.expect_value(t, r.malformed, 1)
+	testing.expect(t, !r.attached, "a sidecar with a hidden suffix was attached")
+	testing.expect_value(t, r.bad, 0)
+	testing.expect_value(t, r.live, 0)
+}
+
+@(test)
+test_sidecar_growth_is_read_to_the_cap :: proc(t: ^testing.T) {
+	good := sidecar_json(12, 16, "alpha")
+	// Valid growth, far past the first buffer.
+	grown := padded(good, 64 * 1024)
+	defer delete(grown)
+	r := grow_case(t, good, grown)
+	testing.expect(t, r.status == .None && r.attached && r.warnings == 0)
+	testing.expect(t, r.buffers > 1 && r.bad == 0 && r.live == 0)
+	exact := padded(good, scans.MAX_JSON_BYTES)
+	defer delete(exact)
+	r = grow_case(t, good, exact)
+	testing.expect(t, r.status == .None && r.attached && r.warnings == 0)
+	testing.expect(t, r.bad == 0 && r.live == 0)
+	over := padded(good, scans.MAX_JSON_BYTES + 1)
+	defer delete(over)
+	r = grow_case(t, good, over)
+	testing.expect(t, r.status == .None && !r.attached)
+	testing.expect(t, r.warnings == 1 && r.oversized == 1 && r.bad == 0 && r.live == 0)
+	// A stable file needs one buffer, also when its reads are interrupted.
+	r = grow_case(t, good, nil, interrupts = 3)
+	testing.expect(t, r.status == .None && r.attached && r.warnings == 0)
+	testing.expect_value(t, r.buffers, 1)
+	testing.expect(t, r.bad == 0 && r.live == 0)
+}
+
+// Refuse every read_sidecar allocation after the first.
+Fail_Growth :: struct {
+	backing: runtime.Allocator,
+	buffers: int,
+	refused: int,
+}
+
+fail_growth_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	f := (^Fail_Growth)(data)
+	if (mode == .Alloc || mode == .Alloc_Non_Zeroed) && loc.procedure == "read_sidecar" {
+		f.buffers += 1
+		if f.buffers > 1 {
+			f.refused += 1
+			return nil, .Out_Of_Memory
+		}
+	}
+	return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+test_sidecar_growth_refusal_unwinds :: proc(t: ^testing.T) {
+	e := env_make("nogrow")
+	defer env_free(e)
+	testing.expect(t, add_image(e, {"a.png", 12, 16, {7, 7, 7}, .PNG}))
+	good := sidecar_json(12, 16, "alpha")
+	testing.expect(t, add_text(e, "a.ocr.json", good))
+	grown := padded(good, 64 * 1024)
+	defer delete(grown)
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	f := Fail_Growth{backing = mem.tracking_allocator(&track)}
+	rewrite = {data = grown}
+	scans.test_after_sidecar_stat(rewrite_hook)
+	counters := scans.test_counters()
+	src, err := scans.open(e.dir, {}, runtime.Allocator{procedure = fail_growth_proc, data = &f})
+	scans.test_after_sidecar_stat(nil)
+	testing.expect_value(t, f.refused, 1)
+	testing.expect_value(t, err.status, scans.Status.Out_Of_Memory)
+	testing.expect(t, scans.source(src).table == nil)
+	scans.close(&src)
+	scans.error_destroy(&err)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+	balanced(t, counters)
+}
+
 @(test)
 test_allocation_failure_sweep :: proc(t: ^testing.T) {
 	e := env_make("alloc")

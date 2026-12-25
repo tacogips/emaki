@@ -135,6 +135,10 @@ when ODIN_TEST {
 	fault_enumeration_after: int // 0 = off, N = fail the Nth readdir call
 	@(private)
 	readdir_calls: int
+	@(private)
+	after_sidecar_stat: proc(path: string) // runs between the size probe and the first read
+	@(private)
+	read_interrupts: int // the next N sidecar reads fail with EINTR
 }
 
 @(private)

@@ -14,11 +14,22 @@ import "core:odin/tokenizer"
 // ---------------------------------------------------------------- helpers
 
 new_expr :: proc(c: ^Ctx, span: Source_Span, type: Type, node: Expr_Node) -> ^Expr {
-    e := new(Expr)
+    e, err := new(Expr)
+    if err != nil {
+        return refused_expr(c, span)
+    }
     e.span = span
     e.type = type
     e.node = node
     return e
+}
+
+// An allocation was refused: reject the module and hand out the one Invalid expression that Ctx
+// holds, so that nothing more has to be allocated. Uses of an Invalid expression stay silent.
+refused_expr :: proc(c: ^Ctx, span: Source_Span) -> ^Expr {
+    c.m.rejected = true
+    c.refused = Expr{span = span}
+    return &c.refused
 }
 
 invalid_expr :: proc(c: ^Ctx, span: Source_Span) -> ^Expr {
@@ -194,7 +205,10 @@ zero_value :: proc(c: ^Ctx, t: Type, span: Source_Span) -> ^Expr {
         if sd == nil {
             return invalid_expr(c, span)
         }
-        fields := make([]Field_Init, len(sd.fields))
+        fields, ferr := make([]Field_Init, len(sd.fields))
+        if ferr != nil {
+            return refused_expr(c, span)
+        }
         for f, i in sd.fields {
             v := zero_value(c, f.type, span)
             if is_invalid(v) {
@@ -204,7 +218,10 @@ zero_value :: proc(c: ^Ctx, t: Type, span: Source_Span) -> ^Expr {
         }
         return new_expr(c, span, t, Struct_Lit{fields = fields})
     case .Array:
-        elems := make([]^Expr, t.array_len)
+        elems, eerr := make([]^Expr, t.array_len)
+        if eerr != nil {
+            return refused_expr(c, span)
+        }
         for i in 0 ..< t.array_len {
             v := zero_value(c, t.elem^, span)
             if is_invalid(v) {
@@ -844,7 +861,7 @@ lower_call :: proc(c: ^Ctx, ce: ^ast.Call_Expr, hint: Type, sp: Source_Span) -> 
     }
     if c.advanced && (id.name == "min" || id.name == "max") && len(ce.args) == 1 {
         // `max(u32)` / `min(i16)`: the extreme value of a fixed-width integer type
-        if tid, is_id := ast.unparen_expr(ce.args[0]).derived_expr.(^ast.Ident); is_id {
+        if tid, is_type_id := ast.unparen_expr(ce.args[0]).derived_expr.(^ast.Ident); is_type_id {
             if _, shadowed := c.by_name[intern(c, tid.name)]; !shadowed {
                 if k, is_int := int_kind_from_name(tid.name); is_int {
                     v := int_max(k) if id.name == "max" else int_min(k)
@@ -1419,6 +1436,10 @@ place_read :: proc(c: ^Ctx, p: Place, sp: Source_Span) -> ^Expr {
         base = state_expr(c, sp)
         t = base.type
     }
+    // A refused expression has no type to step into: hand it on unchanged.
+    if is_invalid(base) {
+        return base
+    }
     for step in p.path {
         switch step.kind {
         case .Field:
@@ -1429,6 +1450,9 @@ place_read :: proc(c: ^Ctx, p: Place, sp: Source_Span) -> ^Expr {
         case .Index:
             t = t.elem^
             base = new_expr(c, sp, t, Index_Read{base, step.index, step.guards})
+        }
+        if is_invalid(base) {
+            return base
         }
     }
     return base
@@ -1598,6 +1622,9 @@ lower_assign :: proc(c: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt, sp: Sou
     // `a[f(x)] op= v` must evaluate the index (and its bounds guard) once.
     hoist_place_indexes(c, &place, out, sp)
     cur := place_read(c, place, node_span(c, n.lhs[0]))
+    if is_invalid(cur) {
+        return
+    }
     rhs_hint := place.type
     if op == .Shl || op == .Shr {
         rhs_hint = Type{}
