@@ -15,6 +15,8 @@ import "core:testing"
 import "core:thread"
 import cmd "../diagram_command"
 import dg "../diagram"
+import catalog "../diagram_catalog"
+import watch "../diagram_watch"
 import edit "../diagram_edit"
 import input "../diagram_input"
 import win "../diagram_window"
@@ -28,6 +30,65 @@ MOVE_5 :: `{"cmd":"apply_ops","ops":[{"op":"move_elements","ids":["box"],"dx":5,
 UNDO :: `{"cmd":"undo"}`
 REDO :: `{"cmd":"redo"}`
 EXPORT :: `{"cmd":"export_jsonl"}`
+
+Library_Fixture :: struct {bytes: string, stamp: i64}
+
+library_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) -> (bytes: []byte, id: watch.Ident, st: watch.Read_Status) {
+	f := (^Library_Fixture)(data)
+	if path != "lib.jsonl" {return nil, {}, .Missing}
+	if u64(len(f.bytes)) > limit {return nil, {}, .Too_Large}
+	out, err := make([]byte, len(f.bytes), a)
+	if err != nil {return nil, {}, .Allocation}
+	copy(out, f.bytes)
+	return out, watch.Ident{dev = 1, ino = 1, size = i64(len(f.bytes)), mtime_s = f.stamp}, .Ok
+}
+
+library_stat :: proc(data: rawptr, path: string) -> (id: watch.Ident, st: watch.Read_Status) {
+	f := (^Library_Fixture)(data)
+	if path != "lib.jsonl" {return {}, .Missing}
+	return watch.Ident{dev = 1, ino = 1, size = i64(len(f.bytes)), mtime_s = f.stamp}, .Ok
+}
+
+@(test)
+active_external_catalog_survives_command_and_reload :: proc(t: ^testing.T) {
+	asset := catalog.BUILTIN_FLOWCHART_JSONL
+	first := strings.index_byte(asset, '\n')
+	rest := asset[first + 1:]
+	second := strings.index_byte(rest, '\n')
+	line, _ := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1, context.allocator)
+	defer delete(line)
+	changed, _ := strings.replace(line, `"name":"Rect"`, `"name":"Rect Two"`, 1, context.allocator)
+	defer delete(changed)
+	testing.expect(t, changed != line)
+	f := Library_Fixture{bytes = line, stamp = 1}
+	h := win.host_make(false)
+	defer win.host_free(h)
+	h.reader = watch.Reader{data = &f, read = library_read, stat = library_stat}
+	h.fake_clock = true
+	if !testing.expect(t, win.host_open_document(h, BOX_DOC, "test", {"lib.jsonl"})) {return}
+	win.host_resize(nil, h, win.HEADLESS_METRICS)
+	testing.expect(t, h.active_cat != &h.catalog_res.catalog && win.host_single_authority(h))
+	for pass in 0 ..< 2 {
+		before := shot_of(h)
+		testing.expect(t, expect_ok(t, h, EXPORT))
+		testing.expect(t, shot_of(h) == before)
+		testing.expect(t, expect_ok(t, h, MOVE_5))
+		after := shot_of(h)
+		testing.expect_value(t, after.x, before.x + 5)
+		testing.expect_value(t, after.gen, before.gen + 1)
+		testing.expect(t, win.host_single_authority(h))
+		if pass == 0 {
+			epoch := h.binding.catalog_epoch
+			f.bytes = changed
+			f.stamp += 1
+			testing.expect_value(t, win.host_reload_libraries(h), win.Reload_Outcome.Committed)
+			testing.expect(t, h.binding.catalog_epoch > epoch && win.host_single_authority(h))
+		}
+	}
+	h.ctrl.binding.catalog_epoch += 1
+	expect_refused(t, h, EXPORT, .Binding)
+	h.ctrl.binding.catalog_epoch -= 1
+}
 
 // ---- helpers --------------------------------------------------------------------------
 

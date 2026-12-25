@@ -75,6 +75,8 @@ Ops :: struct {
 	now_ns:       proc(ctx: rawptr) -> i64,
 }
 
+// Nondefault configurations require positive step_ms and turn_bytes; zero capture,
+// grace and drain values remain meaningful.
 Exec_Config :: struct {
 	term_grace_ns: i64, // TERM before KILL
 	drain_ns:      i64, // post-exit drain for inherited writers
@@ -105,6 +107,7 @@ Exec_Result :: struct {
 	exit:             Exit_Info,
 	signals_sent:     int,
 	alloc_failed:     bool,
+	wait_failed:      bool,
 }
 
 exec_result_destroy :: proc(r: ^Exec_Result) {
@@ -169,14 +172,14 @@ run_exec :: proc(
 		if !res.stopped && stopped(stop_ctx) {
 			res.stopped = true
 		}
-		if res.stopped && !res.term_sent && !exited {
+		if res.stopped && !res.term_sent && !res.kill_sent {
 			res.term_sent = true
 			term_at = now
 			if ops.signal_group(ops.ctx, child.pid, .Term) {
 				res.signals_sent += 1
 			}
 		}
-		if res.term_sent && !res.kill_sent && !exited && now - term_at >= cfg.term_grace_ns {
+		if res.term_sent && !res.kill_sent && now - term_at >= cfg.term_grace_ns {
 			res.kill_sent = true
 			if ops.signal_group(ops.ctx, child.pid, .Kill) {
 				res.signals_sent += 1
@@ -241,10 +244,10 @@ run_exec :: proc(
 			}
 		}
 
-		if exited && (forced || (out_fd < 0 && err_fd < 0)) {
+		if exited && (forced || (out_fd < 0 && err_fd < 0 && (!res.term_sent || res.kill_sent))) {
 			break
 		}
-		if exited && now - exit_at >= cfg.drain_ns {
+		if exited && (out_fd >= 0 || err_fd >= 0) && now - exit_at >= cfg.drain_ns {
 			// An inherited writer keeps a pipe open. Cut and flag, then clear the group
 			// while the unreaped leader still pins its identity.
 			if out_fd >= 0 {
@@ -254,6 +257,11 @@ run_exec :: proc(
 				res.stderr_truncated = true
 			}
 			res.drain_cut = true
+			if res.term_sent && !res.kill_sent {
+				if out_fd >= 0 {ops.close_fd(ops.ctx, out_fd); out_fd = -1}
+				if err_fd >= 0 {ops.close_fd(ops.ctx, err_fd); err_fd = -1}
+				continue
+			}
 			if !res.kill_sent {
 				res.kill_sent = true
 				if ops.signal_group(ops.ctx, child.pid, .Kill) {
@@ -265,7 +273,15 @@ run_exec :: proc(
 
 		// Wait only if no stream still has pending data: a short wait keeps the loop
 		// responsive to stop, wake and exit even when the pipes are quiet.
-		ops.wait(ops.ctx, out_fd, err_fd, cfg.step_ms)
+		wait := ops.wait(ops.ctx, out_fd, err_fd, cfg.step_ms)
+		if wait.failed {
+			res.wait_failed = true
+			if !res.kill_sent {
+				res.kill_sent = true
+				if ops.signal_group(ops.ctx, child.pid, .Kill) {res.signals_sent += 1}
+			}
+			break
+		}
 	}
 
 	if out_fd >= 0 {

@@ -13,11 +13,18 @@ Script :: struct {
 	out_off:      int,
 	err_off:      int,
 	chunk:        int,
+	hold_until_wait: bool,
+	peer_alive: bool,
+	peer_alive_at_reap: bool,
 	out_hold:     bool, // never reaches EOF (an inherited writer)
 	exit_at_ns:   i64, // -1: exits only after a signal
 	exit_on_term: bool,
 	exit_on_kill: bool,
 	peek_fail:    bool,
+	wait_fail:    bool,
+	waits:        int,
+	reap_fail:    bool,
+	exit_code:    int,
 	now:          i64,
 	exited:       bool,
 	spawns:       int,
@@ -48,7 +55,7 @@ script_ops :: proc(s: ^Script) -> Ops {
 				data, off = s.err_data, &s.err_off
 			}
 			if off^ >= len(data) {
-				if fd == 10 && s.out_hold {
+				if fd == 10 && (s.out_hold || (s.hold_until_wait && s.waits == 0)) {
 					return 0, .Would_Block
 				}
 				return 0, .Eof
@@ -61,7 +68,9 @@ script_ops :: proc(s: ^Script) -> Ops {
 		wait = proc(ctx: rawptr, out_fd, err_fd: i32, timeout_ms: i32) -> Wait_Result {
 			s := (^Script)(ctx)
 			s.now += i64(timeout_ms) * 1_000_000
-			return {}
+			s.waits += 1
+			if s.wait_fail && s.waits >= 3 {s.exited = true}
+			return Wait_Result{failed = s.wait_fail}
 		},
 		peek_exit = proc(ctx: rawptr, pid: i32) -> (bool, bool) {
 			s := (^Script)(ctx)
@@ -77,7 +86,8 @@ script_ops :: proc(s: ^Script) -> Ops {
 			s := (^Script)(ctx)
 			s.reaps += 1
 			s.reaped_at = s.nsignals
-			return Exit_Info{code = 0, reaped = true}
+			s.peer_alive_at_reap = s.peer_alive
+			return Exit_Info{code = s.exit_code, reaped = !s.reap_fail}
 		},
 		signal_group = proc(ctx: rawptr, pid: i32, sig: Signal) -> bool {
 			s := (^Script)(ctx)
@@ -85,6 +95,7 @@ script_ops :: proc(s: ^Script) -> Ops {
 				s.signals[s.nsignals] = sig
 			}
 			s.nsignals += 1
+			if sig == .Kill {s.peer_alive = false}
 			if (sig == .Term && s.exit_on_term) || (sig == .Kill && s.exit_on_kill) {
 				s.exited = true
 			}
@@ -204,16 +215,49 @@ exec_stop_after_spawn_terms_then_kills_after_grace :: proc(t: ^testing.T) {
 }
 
 @(test)
-exec_term_that_works_skips_kill :: proc(t: ^testing.T) {
-	s := Script {
-		exit_at_ns   = -1,
-		exit_on_term = true,
-		stop_after   = 1,
-	}
-	res := run_script(&s)
+exec_term_exit_still_cleans_group_after_grace :: proc(t: ^testing.T) {
+	s := Script{exit_at_ns = -1, exit_on_term = true, stop_after = 1, peer_alive = true}
+	cfg := DEFAULT_EXEC_CONFIG
+	cfg.drain_ns = 1_000_000
+	res := run_script(&s, cfg)
 	defer exec_result_destroy(&res)
-	testing.expect(t, res.term_sent && !res.kill_sent)
-	testing.expect_value(t, s.nsignals, 1)
+	testing.expect(t, res.term_sent && res.kill_sent)
+	testing.expect_value(t, s.nsignals, 2)
+	testing.expect_value(t, s.signals[0], Signal.Term)
+	testing.expect_value(t, s.signals[1], Signal.Kill)
+	testing.expect(t, s.now >= cfg.term_grace_ns)
+	testing.expect(t, !res.drain_cut && !res.stdout_truncated && !res.stderr_truncated)
+	testing.expect_value(t, s.reaps, 1)
+	testing.expect_value(t, s.reaped_at, 2)
+	testing.expect(t, !s.peer_alive_at_reap)
+	testing.expect_value(t, s.closes, 2)
+}
+
+@(test)
+exec_stop_observed_during_exit_drain_cleans_group :: proc(t: ^testing.T) {
+	s := Script{exit_at_ns = 0, out_hold = true, stop_after = 2, peer_alive = true}
+	cfg := DEFAULT_EXEC_CONFIG
+	cfg.drain_ns = 10_000_000
+	res := run_script(&s, cfg)
+	defer exec_result_destroy(&res)
+	testing.expect(t, res.stopped && res.term_sent && res.kill_sent && res.drain_cut)
+	testing.expect_value(t, s.nsignals, 2)
+	testing.expect_value(t, s.reaped_at, 2)
+	testing.expect(t, !s.peer_alive_at_reap)
+	testing.expect_value(t, s.closes, 2)
+}
+
+@(test)
+exec_small_capture_drains_both_streams :: proc(t: ^testing.T) {
+	s := Script{out_data = transmute([]u8)string("abcdef"), err_data = transmute([]u8)string("uvwxyz"), chunk = 2, exit_at_ns = 0, stop_after = -1}
+	cfg := Exec_Config{turn_bytes = 2, step_ms = 1, max_stream = 2, drain_ns = 250_000_000}
+	res := run_script(&s, cfg)
+	defer exec_result_destroy(&res)
+	testing.expect_value(t, string(res.stdout[:]), "ab")
+	testing.expect_value(t, string(res.stderr[:]), "uv")
+	testing.expect(t, res.stdout_truncated && res.stderr_truncated)
+	testing.expect_value(t, s.out_off, len(s.out_data))
+	testing.expect_value(t, s.err_off, len(s.err_data))
 	testing.expect_value(t, s.reaps, 1)
 }
 

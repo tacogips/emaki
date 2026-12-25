@@ -89,6 +89,8 @@ adapter_init :: proc(a: ^Adapter, cfg: Adapter_Config) -> bool {
 	a.cfg = cfg
 	if a.cfg.exec == {} {
 		a.cfg.exec = DEFAULT_EXEC_CONFIG
+	} else if a.cfg.exec.turn_bytes <= 0 || a.cfg.exec.step_ms <= 0 {
+		return false
 	}
 	ok := false
 	defer if !ok {
@@ -382,7 +384,11 @@ run_job :: proc(a: ^Adapter, key: Key) -> (env: Envelope) {
 		res.stderr = {}
 		env.stdout_truncated = res.stdout_truncated
 		env.stderr_truncated = res.stderr_truncated
-		if res.alloc_failed {
+		if !res.exit.reaped {
+			env.diagnostic, env.static_diag = DIAG_REAP, true
+		} else if res.wait_failed {
+			env.diagnostic, env.static_diag = DIAG_WAIT, true
+		} else if res.alloc_failed {
 			env.diagnostic, env.static_diag = DIAG_OOM, true
 		}
 	}

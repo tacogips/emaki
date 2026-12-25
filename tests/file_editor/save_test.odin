@@ -506,7 +506,7 @@ moved_parent_before_publication_is_rejected :: proc(t: ^testing.T) {
 		if create {if !start(t, &w) {world_end(&w); return}} else if !restart(t, &w, {"bin", "d/f"}) {world_end(&w); return}
 		append_text(t, &w, "new")
 		before := snap(&w)
-		baseline := ed.engine_clean_baseline(fe.session_engine(&w.s))
+		baseline := "" if create else "old"
 		w.f.save_pick = fx.pick(path_of(&w, "d/f"))
 		f := fe.session_faults(&w.s)
 		f.user = &w

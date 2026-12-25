@@ -9,8 +9,6 @@ package typeset
 import "base:runtime"
 import "core:sync"
 import "core:testing"
-import "core:thread"
-import "core:time"
 import m "../markup"
 import mc "../markup_cache"
 
@@ -202,27 +200,6 @@ generation_invalidation_and_cancellation_force_new_work :: proc(t: ^testing.T) {
 	expect_clean(t, &cfg, before)
 }
 
-Job :: struct {
-	cfg:     ^Config,
-	cache:   ^mc.Cache,
-	doc:     ^m.Document,
-	hooks:   Hooks,
-	delay:   time.Duration,
-	res:     m.Result,
-	failure: mc.Failure,
-	info:    Run_Info,
-}
-
-job_proc :: proc(th: ^thread.Thread) {
-	j := (^Job)(th.data)
-	time.sleep(j.delay)
-	j.res, j.failure = render_cached_with(j.cfg, j.hooks, j.cache, j.doc, 0, runtime.heap_allocator(), &j.info)
-}
-
-hold_child :: proc(data: rawptr, child: ^Child) {
-	time.sleep(700 * time.Millisecond)
-}
-
 @(test)
 an_attached_duplicate_joins_the_single_flight :: proc(t: ^testing.T) {
 	cfg, ok := real_config(t)
@@ -239,17 +216,9 @@ an_attached_duplicate_joins_the_single_flight :: proc(t: ^testing.T) {
 		return
 	}
 	before := stats_snapshot()
-	leader := Job{cfg = &cfg, cache = &cache, doc = &doc, hooks = Hooks{after_launch = hold_child}}
-	follower := Job{cfg = &cfg, cache = &cache, doc = &doc, delay = 250 * time.Millisecond}
-	t1 := thread.create(job_proc)
-	t2 := thread.create(job_proc)
-	t1.data, t2.data = &leader, &follower
-	thread.start(t1)
-	thread.start(t2)
-	thread.join(t1)
-	thread.join(t2)
-	thread.destroy(t1)
-	thread.destroy(t2)
+	leader, follower: Pair
+	run_pair(&leader, &follower, &cfg, &cache, &doc, Hooks{})
+	testing.expect(t, follower.attached, "the follower joined the flight")
 	testing.expect_value(t, leader.failure, mc.Failure.None)
 	testing.expect_value(t, follower.failure, mc.Failure.None)
 	testing.expect_value(t, leader.info.launched, true)

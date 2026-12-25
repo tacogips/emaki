@@ -80,4 +80,6 @@ runner_valid :: proc(r: Runner) -> bool {
 DIAG_OOM :: "[out of memory]"
 DIAG_SPAWN :: "[could not start the command]"
 DIAG_SETUP :: "[could not prepare the command]"
+DIAG_WAIT :: "[could not wait for the command]"
+DIAG_REAP :: "[could not confirm command cleanup]"
 DIAG_WORKER :: "[worker unavailable]"

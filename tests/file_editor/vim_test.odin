@@ -233,12 +233,15 @@ named_write_quit_requires_picker_consent :: proc(t: ^testing.T) {
 		w.f.save_pick = fx.cancelled()
 		out := ex(&w, cmd)
 		expect_outcome(t, out, .Cancelled)
+		testing.expect(t, out.close == .Denied)
 		testing.expect_value(t, fx.calls(&w.f), "pick_save:B.txt")
 		testing.expect_value(t, disk(&w, "a.txt"), "old")
 		testing.expect(t, fe.session_dirty(&w.s) && !fe.session_closed(&w.s))
 		w.f.save_pick = fx.pick(path_of(&w, "c.txt"))
 		w.f.overwrite = .Decline
-		expect_outcome(t, ex(&w, cmd), .Cancelled)
+		out = ex(&w, cmd)
+		expect_outcome(t, out, .Cancelled)
+		testing.expect(t, out.close == .Denied)
 		testing.expect_value(t, disk(&w, "c.txt"), "sentinel")
 		testing.expect(t, fe.session_dirty(&w.s) && !fe.session_closed(&w.s))
 		w.f.overwrite = .Accept
