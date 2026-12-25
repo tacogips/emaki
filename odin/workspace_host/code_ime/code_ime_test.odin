@@ -202,3 +202,74 @@ direction_survives_one_undo_base :: proc(t: ^testing.T) {
 	testing.expect(t, applied && err == .None)
 	testing.expect_value(t, ed.engine_selection(&e), document.Selection{11, 11})
 }
+
+// A preview must retain the immutable history snapshot instead of cloning it.
+@(test)
+projection_retains_snapshot_storage :: proc(t: ^testing.T) {
+ e: ed.Engine
+ b: Binding
+ if !start(t, &e, &b, context.allocator, context.allocator) {return}
+ defer stop(t, &e, &b)
+ ok, err := ed.engine_insert_text(&e, "x")
+ testing.expect(t, ok && err == .None)
+ base, found := document.history_undo_at(ed.engine_history(&e), 0)
+ testing.expect(t, found && len(base.before_doc) > 0)
+ testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None)
+ projected, pfound := document.history_undo_at(ed.engine_history(visible(&b, &e)), 0)
+ testing.expect(t, pfound && raw_data(base.before_doc) == raw_data(projected.before_doc), "projection copied retained snapshot")
+}
+
+@(test)
+projection_preserves_both_retained_stacks :: proc(t: ^testing.T) {
+ for count in ([3]int{0, 2, 128}) {
+  f := Fault{backing=context.allocator}
+  a := mem.Allocator{fault_proc, &f}
+  e: ed.Engine
+  b: Binding
+  if !start(t, &e, &b, a, context.allocator) {return}
+  h := ed.engine_history(&e)
+  for i in 0 ..< count {
+   entry: document.History_Entry
+   testing.expect_value(t, document.entry_init_with_bytes(&entry, "before", "after", {6, 1}, {5, 0}, uint(i + 1), a), document.Error.None)
+   testing.expect_value(t, document.history_push(h, &entry), document.Error.None)
+  }
+  for _ in 0 ..< count / 2 {
+   entry: document.History_Entry
+   found, err := document.history_undo(h, &entry)
+   testing.expect(t, found && err == .None)
+   document.entry_destroy(&entry)
+  }
+  reference: document.History
+  testing.expect_value(t, document.history_clone(&reference, h, a), document.Error.None)
+  testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None)
+  projected := ed.engine_history(visible(&b, &e))
+  testing.expect_value(t, document.history_undo_depth(projected), document.history_undo_depth(h))
+  testing.expect_value(t, document.history_redo_depth(projected), document.history_redo_depth(h))
+  for i in 0 ..< count {
+   base, preview, deep: document.History_Entry_View
+   found_base, found_preview, found_deep: bool
+   if i < count / 2 {
+    base, found_base = document.history_redo_at(h, uint(i))
+    preview, found_preview = document.history_redo_at(projected, uint(i))
+    deep, found_deep = document.history_redo_at(&reference, uint(i))
+   } else {
+    idx := uint(i - count / 2)
+    base, found_base = document.history_undo_at(h, idx)
+    preview, found_preview = document.history_undo_at(projected, idx)
+    deep, found_deep = document.history_undo_at(&reference, idx)
+   }
+   testing.expect(t, found_base && found_preview && found_deep)
+   testing.expect(t, base == preview && base == deep)
+   testing.expect(t, raw_data(base.before_doc) == raw_data(preview.before_doc))
+   testing.expect(t, raw_data(base.after_doc) == raw_data(preview.after_doc))
+   testing.expect(t, raw_data(base.before_doc) != raw_data(deep.before_doc))
+   testing.expect(t, raw_data(base.after_doc) != raw_data(deep.after_doc))
+  }
+  testing.expect_value(t, ed.engine_selection(&e), document.Selection{8, 5})
+  f.calls = 0
+  testing.expect_value(t, cancel(&b, capture(&b)), Refusal.None)
+  testing.expect_value(t, f.calls, 0)
+  document.history_destroy(&reference)
+  stop(t, &e, &b)
+ }
+}

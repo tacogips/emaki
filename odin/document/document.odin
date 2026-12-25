@@ -456,6 +456,22 @@ document_next_char_boundary :: proc(doc: ^Document, offset: uint) -> uint {
 // it unchanged. The insertion may borrow from this document: the new text and
 // index are built in temporary storage before the old storage is released.
 document_apply_edit :: proc(doc: ^Document, edit: Edit) -> (applied: bool, err: Error) {
+ check_doc(doc)
+ staged: Document
+ ok, build_err := document_build_edit(&staged, doc, edit, doc.text.allocator)
+ if !ok {return false, build_err}
+ document_swap_contents(doc, &staged)
+ document_destroy(&staged)
+ return true, .None
+}
+
+// Builds an independent result while borrowing the source and insertion. The
+// caller owns dst on success; dst is zero on rejection or failure.
+// lifetime: doc and edit.insert are owned by the caller through this call.
+document_build_edit :: proc(dst, doc: ^Document, edit: Edit, allocator: runtime.Allocator) -> (applied: bool, err: Error) {
+	ensure(dst != doc, "result destination must differ from source")
+	ensure(!dst.ready, "result destination already initialized")
+	dst^ = {}
 	check_doc(doc)
 	n := uint(len(doc.text))
 	if !edit_is_wf(edit, n) {
@@ -472,7 +488,6 @@ document_apply_edit :: proc(doc: ^Document, edit: Edit) -> (applied: bool, err: 
 	if k > MAX_TEXT_LEN - kept { // kept <= n <= MAX_TEXT_LEN
 		return false, .Overflow
 	}
-	allocator := doc.text.allocator
 	buf, merr := make([dynamic]u8, 0, int(kept + k), allocator)
 	if merr != nil {
 		return false, .Out_Of_Memory
@@ -485,11 +500,9 @@ document_apply_edit :: proc(doc: ^Document, edit: Edit) -> (applied: bool, err: 
 		delete(buf)
 		return false, serr
 	}
-	// Commit: no fallible work remains. The insertion's last read is above.
-	delete(doc.text)
-	delete(doc.line_starts)
-	doc.text = buf
-	doc.line_starts = starts
+	dst.text = buf
+	dst.line_starts = starts
+	dst.ready = true
 	return true, .None
 }
 

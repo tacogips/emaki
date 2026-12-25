@@ -6,8 +6,8 @@ package document
 // each array is the next entry to pop. Lean keeps the most recent entry at the
 // head of its lists, so Lean's `done` is the reverse of this package's `done`.
 //
-// Ownership: every retained entry owns its strings (and records its
-// allocator). history_push consumes the entry on success and leaves it with the
+// Ownership: every retained entry owns a reference to immutable strings, whose
+// payload records its allocator. history_push consumes the entry on success and leaves it with the
 // caller on failure. history_undo / history_redo give the caller an
 // independent owner of the popped entry (release it with entry_destroy, even
 // after the History is reset or destroyed) and keep a deep clone on the
@@ -30,6 +30,14 @@ ENTRY_OVERHEAD :: uint(128)
 // One undoable transaction snapshot. Both documents are owned, valid UTF-8.
 // The selections are returned verbatim by history operations (the editor
 // length-clamps restored selections itself).
+// lifetime: each entry holding a payload owns one reference; the payload's
+// allocator must outlive the last history or returned entry using it.
+Snapshot_Payload :: struct {
+ before_doc, after_doc: string,
+ allocator: runtime.Allocator,
+ refs: uint,
+}
+
 History_Entry :: struct {
 	before_doc: string,
 	after_doc:  string,
@@ -38,6 +46,7 @@ History_Entry :: struct {
 	bytes:      uint, // charge
 	allocator:  runtime.Allocator,
 	ready:      bool, // false for a zeroed (empty) entry
+	payload:    ^Snapshot_Payload,
 }
 
 // Borrowed, read-only view of a retained entry. It has no allocator or ready
@@ -114,34 +123,37 @@ entry_init_with_bytes :: proc(
 		free_string(before, allocator)
 		return err2
 	}
-	e^ = History_Entry{before, after, before_sel, after_sel, bytes, allocator, true}
+	payload, perr := new(Snapshot_Payload, allocator)
+	if perr != nil {
+		free_string(before, allocator)
+		free_string(after, allocator)
+		return .Out_Of_Memory
+	}
+	payload^ = {before, after, allocator, 1}
+	e^ = {before, after, before_sel, after_sel, bytes, allocator, true, payload}
 	return .None
 }
 
 // entry_clone deep-copies src (charge included) into fresh storage.
 entry_clone :: proc(dst: ^History_Entry, src: ^History_Entry, allocator := context.allocator) -> Error {
-	ensure(dst != src, "cannot clone entry onto itself")
-	assert(src.ready, "History_Entry used before entry_init")
-	ensure(!dst.ready, "destination entry already initialized; call entry_destroy first")
-	dst^ = {}
-	before, err1 := clone_string(src.before_doc, allocator)
-	if err1 != .None {
-		return err1
-	}
-	after, err2 := clone_string(src.after_doc, allocator)
-	if err2 != .None {
-		free_string(before, allocator)
-		return err2
-	}
-	dst^ = History_Entry{before, after, src.before_sel, src.after_sel, src.bytes, allocator, true}
-	return .None
+ ensure(dst != src, "cannot clone entry onto itself")
+ assert(src.ready, "History_Entry used before entry_init")
+ ensure(!dst.ready, "destination entry already initialized; call entry_destroy first")
+ return entry_init_with_bytes(dst, src.before_doc, src.after_doc, src.before_sel, src.after_sel, src.bytes, allocator)
 }
 
-// entry_destroy releases both strings with the entry's own allocator and zeroes it.
+// Release one reference and destroy the payload through its original allocator.
 entry_destroy :: proc(e: ^History_Entry) {
-	free_string(e.before_doc, e.allocator)
-	free_string(e.after_doc, e.allocator)
-	e^ = {}
+ if e.payload != nil {
+  p := e.payload
+  p.refs -= 1
+  if p.refs == 0 {
+   free_string(p.before_doc, p.allocator)
+   free_string(p.after_doc, p.allocator)
+   free(p, p.allocator)
+  }
+ }
+ e^ = {}
 }
 
 // entry_equal compares by contents (strings, selections, charge).
@@ -192,6 +204,38 @@ history_clone :: proc(dst: ^History, src: ^History, allocator := context.allocat
 	dst.total = src.total
 	dst.reduced = src.reduced
 	return .None
+}
+
+// Projection clone has independent stack storage and retains immutable payloads.
+// All access to shared payload reference counts must be serialized by the caller.
+// lifetime: the payload allocator stored by each source entry outlives all clones.
+history_clone_projection :: proc(dst: ^History, src: ^History, allocator := context.allocator) -> Error {
+ ensure(dst != src, "cannot clone history onto itself")
+ check_history(src)
+ ensure(!dst.ready, "destination history already initialized")
+ history_init(dst, src.budget, allocator)
+ if err := retain_stack(&dst.done, &src.done); err != .None {
+  history_destroy(dst)
+  return err
+ }
+ if err := retain_stack(&dst.undone, &src.undone); err != .None {
+  history_destroy(dst)
+  return err
+ }
+ dst.total = src.total
+ dst.reduced = src.reduced
+ return .None
+}
+
+@(private)
+retain_stack :: proc(dst, src: ^[dynamic]History_Entry) -> Error {
+ if reserve(dst, len(src^)) != nil {return .Out_Of_Memory}
+ for entry in src^ {
+  if entry.payload.refs == max(uint) {return .Overflow}
+  entry.payload.refs += 1
+  append(dst, entry)
+ }
+ return .None
 }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +477,15 @@ move_top :: proc(
 		entry_destroy(&staged)
 		return false, .Out_Of_Memory
 	}
-	out^ = src^[n - 1]
+	if src^[n - 1].payload.refs > 1 {
+		if cerr := entry_clone(out, &src^[n - 1], h.allocator); cerr != .None {
+			entry_destroy(&staged)
+			return false, cerr
+		}
+		entry_destroy(&src^[n - 1])
+	} else {
+		out^ = src^[n - 1]
+	}
 	src^[n - 1] = {}
 	resize(src, n - 1)
 	append(dst, staged)

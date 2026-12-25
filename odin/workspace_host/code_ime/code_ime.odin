@@ -208,7 +208,7 @@ accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> 
 	if b.revoked || !ed.engine_allows_text_input(b.engine) {return false}
 	if b.preview.ready && ed.engine_revision(b.engine) != b.base_revision {return false}
 	preview := kind == .Mark && proposed.has_mark
-	if err := ed.engine_clone(&b.candidate, b.engine, b.allocator, b.map_allocator); err != .None {
+	if err := ed.engine_clone_projection(&b.candidate, b.engine, b.allocator, b.map_allocator); err != .None {
 		b.fault = err
 		return false
 	}

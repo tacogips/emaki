@@ -246,6 +246,18 @@ engine_clone :: proc(
 	allocator := context.allocator,
 	map_allocator: runtime.Allocator = {},
 ) -> Error {
+	return engine_clone_internal(dst, src, allocator, map_allocator, false)
+}
+
+// Stages independent history stacks while retaining immutable snapshots.
+// The caller serializes access to shared snapshots, including destruction.
+// lifetime: each snapshot allocator outlives every engine sharing its payload.
+engine_clone_projection :: proc(dst, src: ^Engine, allocator := context.allocator, map_allocator: runtime.Allocator = {}) -> Error {
+ return engine_clone_internal(dst, src, allocator, map_allocator, true)
+}
+
+@(private)
+engine_clone_internal :: proc(dst, src: ^Engine, allocator, map_allocator: runtime.Allocator, projection: bool) -> Error {
 	check(src)
 	ensure(dst != src, "cannot clone an engine onto itself")
 	ensure(!dst.ready, "engine_clone needs a zeroed destination")
@@ -260,7 +272,8 @@ engine_clone :: proc(
 		dst^ = {}
 		return berr
 	}
-	if herr := document.history_clone(&dst.history, &src.history, allocator); herr != .None {
+	herr := document.history_clone_projection(&dst.history, &src.history, allocator) if projection else document.history_clone(&dst.history, &src.history, allocator)
+	if herr != .None {
 		document.document_destroy(&dst.doc)
 		free_text(baseline, allocator)
 		dst^ = {}
@@ -654,11 +667,8 @@ engine_apply_edit :: proc(
 		return false, .Overflow
 	}
 	staged: document.Document
-	if cerr := document.document_clone(&staged, &e.doc, e.allocator); cerr != .None {
-		return false, from_doc(cerr)
-	}
+	ok, aerr := document.document_build_edit(&staged, &e.doc, edit, e.allocator)
 	defer document.document_destroy(&staged)
-	ok, aerr := document.document_apply_edit(&staged, edit)
 	if aerr != .None {
 		return false, from_doc(aerr)
 	}

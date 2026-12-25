@@ -5,6 +5,7 @@ package editor
 // The expected numbers are computed independently by counting LF bytes, never by
 // calling document_line_at_offset.
 
+import "base:runtime"
 import "core:strings"
 import "core:testing"
 import "../document"
@@ -203,4 +204,28 @@ transition_preserved_on_revision_overflow :: proc(t: ^testing.T) {
 	ok, err = engine_undo(&e)
 	testing.expect(t, !ok)
 	testing.expect_value(t, engine_transition(&e), before)
+}
+
+// A direct unrecorded edit must not allocate a disposable copy of the source.
+Edit_Alloc_Probe :: struct {backing: runtime.Allocator, enabled: bool, source_size, source_allocations: int}
+edit_alloc_probe :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+ p := (^Edit_Alloc_Probe)(data)
+ if p.enabled && (mode == .Alloc || mode == .Alloc_Non_Zeroed) && size == p.source_size {p.source_allocations += 1}
+ return p.backing.procedure(p.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+@(test)
+transition_edit_avoids_source_copy :: proc(t: ^testing.T) {
+ for n in ([2]int{64, 1048576}) {
+  text := strings.repeat("x", n, context.temp_allocator)
+  probe := Edit_Alloc_Probe{backing=context.allocator, source_size=n}
+  a := runtime.Allocator{edit_alloc_probe, &probe}
+  e: Engine
+  testing.expect_value(t, engine_init(&e, text, config_default(), a, context.allocator), Error.None)
+  probe.enabled = true
+  ok, err := engine_apply_edit(&e, {0, 0, "y"}, {1, 1}, .Input_Type, false)
+  probe.enabled = false
+  testing.expect(t, ok && err == .None)
+  testing.expect_value(t, probe.source_allocations, 0)
+  engine_destroy(&e)
+ }
 }

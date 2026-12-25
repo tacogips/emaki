@@ -963,3 +963,67 @@ test_view_does_not_own_storage :: proc(t: ^testing.T) {
 	testing.expect(t, raw_data(e.before_doc) != raw_data(v.before_doc))
 	testing.expect(t, entry_matches_view(&e, v))
 }
+
+@(test)
+test_projection_retains_and_detaches :: proc(t: ^testing.T) {
+ tr: mem.Tracking_Allocator
+ a := begin_track(&tr)
+ defer end_track(t, &tr)
+ for destroy_base_first in ([2]bool{false, true}) {
+  h: History
+  build_two_one(t, &h, a, a)
+  p: History
+  testing.expect_value(t, history_clone_projection(&p, &h, a), Error.None)
+  testing.expect(t, history_same(&h, &p))
+  hv, _ := history_undo_at(&h, 1)
+  pv, _ := history_undo_at(&p, 1)
+  testing.expect(t, raw_data(hv.before_doc) == raw_data(pv.before_doc))
+  out: History_Entry
+  found, err := history_undo(&p, &out)
+  testing.expect(t, found && err == .None)
+  testing.expect(t, raw_data(out.before_doc) != raw_data(hv.before_doc), "returned entry must be independent")
+  if destroy_base_first {
+   history_destroy(&h)
+   testing.expect_value(t, out.before_doc, "ab")
+   entry_destroy(&out)
+   history_destroy(&p)
+  } else {
+   entry_destroy(&out)
+   history_destroy(&p)
+   testing.expect_value(t, hv.before_doc, "ab")
+   history_destroy(&h)
+  }
+ }
+}
+
+@(test)
+test_projection_failure_and_overflow :: proc(t: ^testing.T) {
+ tr: mem.Tracking_Allocator
+ ta := begin_track(&tr)
+ defer end_track(t, &tr)
+ fa: Fail_Alloc
+ a := fail_alloc_make(&fa, ta)
+ h: History
+ build_two_one(t, &h, ta, ta)
+ defer history_destroy(&h)
+ for n in 1 ..= 3 {
+  arm(&fa, n)
+  p: History
+  err := history_clone_projection(&p, &h, a)
+  if fa.failed {
+   testing.expect_value(t, err, Error.Out_Of_Memory)
+   testing.expect(t, !p.ready)
+  } else {
+   testing.expect_value(t, err, Error.None)
+   history_destroy(&p)
+  }
+  testing.expect_value(t, h.done[0].payload.refs, uint(1))
+  testing.expect_value(t, h.undone[0].payload.refs, uint(1))
+ }
+ h.undone[0].payload.refs = max(uint)
+ p: History
+ testing.expect_value(t, history_clone_projection(&p, &h, ta), Error.Overflow)
+ testing.expect(t, !p.ready)
+ testing.expect_value(t, h.done[0].payload.refs, uint(1))
+ h.undone[0].payload.refs = 1
+}
