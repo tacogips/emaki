@@ -82,7 +82,7 @@ fs_kind :: proc(path: string) -> (kind: Entry_Kind, nlink: int, size: u64) {
 	return .Missing, 0, 0
 }
 
-fs_remove_tree :: proc(path: string, depth := 0) -> bool {
+fs_remove_tree :: proc(path: string, depth := 0, faults := Io_Faults{}) -> bool {
 	return false
 }
 

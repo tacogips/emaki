@@ -312,15 +312,17 @@ enumerate :: proc(dir: string, paths: ^[dynamic]string, allocator: runtime.Alloc
 	return error_ok()
 }
 
+// On .Ok data is the whole buffer, owned by the caller and released unsliced; the file's
+// bytes are data[:read].
 @(private)
-read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8, status: Read_Status) {
+read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8, read: int, status: Read_Status) {
 	cp: Cpath
 	fd := sys_open(cpath_set(&cp, path), O_RDONLY | O_NONBLOCK | O_CLOEXEC)
 	if fd < 0 {
 		if sys_errno()^ == E_NOENT {
-			return nil, .Missing
+			return nil, 0, .Missing
 		}
-		return nil, .Unreadable
+		return nil, 0, .Unreadable
 	}
 	count_fd_open()
 	defer {
@@ -329,19 +331,19 @@ read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8,
 	}
 	st: Stat
 	if sys_fstat(fd, &st) != 0 {
-		return nil, .Unreadable
+		return nil, 0, .Unreadable
 	}
 	if st.mode & S_IFMT != S_IFREG {
-		return nil, .Not_Regular
+		return nil, 0, .Not_Regular
 	}
 	if st.size < 0 {
-		return nil, .Unreadable
+		return nil, 0, .Unreadable
 	}
 	// Read through EOF or the first byte over budget. The size only sizes the buffer.
 	capacity := int(min(u64(st.size), u64(MAX_JSON_BYTES))) + 1
 	buf, merr := make([]u8, capacity, allocator)
 	if merr != .None {
-		return nil, .Out_Of_Memory
+		return nil, 0, .Out_Of_Memory
 	}
 	n: int = 0
 	total_cap: int = len(buf)
@@ -353,7 +355,7 @@ read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8,
 				continue
 			}
 			delete(buf, allocator)
-			return nil, .Unreadable
+			return nil, 0, .Unreadable
 		}
 		if got == 0 {
 			break
@@ -362,9 +364,9 @@ read_sidecar :: proc(path: string, allocator: runtime.Allocator) -> (data: []u8,
 	}
 	if n > MAX_JSON_BYTES {
 		delete(buf, allocator)
-		return nil, .Oversized
+		return nil, 0, .Oversized
 	}
-	return buf[:n], .Ok
+	return buf, n, .Ok
 }
 
 @(private)
@@ -406,7 +408,7 @@ attach_layers :: proc(deck: pi.Deck, paths: []string, sink: Sink, allocator: run
 		if state, known := seen[side]; known && state == .Bad_Read {
 			continue
 		}
-		data, rs := read_sidecar(side, allocator)
+		data, read, rs := read_sidecar(side, allocator)
 		switch rs {
 		case .Ok:
 		case .Missing:
@@ -428,7 +430,7 @@ attach_layers :: proc(deck: pi.Deck, paths: []string, sink: Sink, allocator: run
 			}
 			continue
 		}
-		doc, perr := pi.parse_ocr_sidecar(string(data), allocator)
+		doc, perr := pi.parse_ocr_sidecar(string(data[:read]), allocator)
 		delete(data, allocator)
 		if perr.res == .Out_Of_Memory {
 			return fail(allocator, .Out_Of_Memory, side, i)

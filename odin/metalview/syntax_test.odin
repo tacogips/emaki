@@ -14,6 +14,7 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
+import "../decor"
 import "../document"
 import "../editor"
 import hl "../highlight"
@@ -656,4 +657,92 @@ test_gpu_syntax_colors_match_uniform_witnesses :: proc(t: ^testing.T) {
 		image_destroy(&img)
 		harness_destroy(&colored)
 	}
+}
+
+// Counts the token batch allocations still live and refuses decoration allocations on demand.
+Batch_Watch :: struct {
+	inner:  mem.Allocator,
+	live:   map[rawptr]bool,
+	made:   int,
+	freed:  int,
+	refuse: bool,
+}
+
+batch_watch_proc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	w := (^Batch_Watch)(data)
+	if w.refuse && strings.contains(loc.file_path, "/odin/decor/") {
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+			return nil, .Out_Of_Memory
+		}
+	}
+	#partial switch mode {
+	case .Free:
+		if old_memory in w.live {
+			delete_key(&w.live, old_memory)
+			w.freed += 1
+		}
+	}
+	out, err := w.inner.procedure(w.inner.data, mode, size, alignment, old_memory, old_size, loc)
+	if err != nil {
+		return out, err
+	}
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		if raw_data(out) != nil && strings.contains(loc.file_path, "/odin/highlight/") {
+			w.live[raw_data(out)] = true
+			w.made += 1
+		}
+	case .Resize, .Resize_Non_Zeroed:
+		// A grown batch buffer keeps its identity at its new address.
+		if old_memory in w.live {
+			delete_key(&w.live, old_memory)
+			w.live[raw_data(out)] = true
+		}
+	}
+	return out, err
+}
+
+@(test)
+test_syntax_decoration_failure_returns_an_empty_pass :: proc(t: ^testing.T) {
+	w := Batch_Watch {
+		inner = context.allocator,
+		live  = make(map[rawptr]bool),
+	}
+	defer delete(w.live)
+	h: Harness
+	if !harness_init(t, &h, rust_rows(8), {}, mem.Allocator{procedure = batch_watch_proc, data = &w}) {return}
+	defer harness_destroy(&h)
+	testing.expect_value(t, syntax_bind(&h.view, "m.rs"), Error.None)
+	marks := []decor.Mark{{from = 0, to = 2, style = decor.Mark_Style{color = [4]f32{1, 0, 0, 1}}}}
+	testing.expect_value(t, editor.engine_set_marks(&h.eng, "m", marks), editor.Error.None)
+
+	requests := h.view.syntax.stats.requests
+	held := len(w.live)
+	made := w.made
+	w.refuse = true
+	pass, err := syntax_begin(&h.view, Window{0, 4}, 4, false, false)
+	testing.expect_value(t, err, Error.Allocation)
+	testing.expect_value(t, h.view.syntax.stats.requests, requests + 1)
+	testing.expect(t, w.made > made, "the fetch allocated a batch before decoration failed")
+	testing.expect(t, !pass.has_b, "a failed pass owns no batch")
+	testing.expect_value(t, len(w.live), held)
+	testing.expect_value(t, w.made - made, w.freed)
+
+	w.refuse = false
+	pass, err = syntax_begin(&h.view, Window{0, 4}, 4, false, false)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, pass.has_b, "the retry owns its batch")
+	syntax_pass_destroy(&pass)
+	testing.expect_value(t, len(w.live), held)
 }

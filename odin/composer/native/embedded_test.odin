@@ -5,11 +5,16 @@ package composer_native
 // Embedded panes in a host window. Expected coordinates are literals or widths
 // the test shapes itself.
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
 import composer ".."
+import rich "../../rich"
+import rp "../../rich_paint"
+import rich_commands "../../rich_commands"
+import rl "../../rich_layout"
 import gm "../../../vendor/gekko/gpu"
 import ime "../../../vendor/gekko/ime"
 import text "../../../vendor/gekko/text"
@@ -156,6 +161,146 @@ embedded_rows_share_one_height :: proc(t: ^testing.T) {
   near(t, run.height, 20)
  }
  testing.expect(t, found_b)
+ expect_classes_released_whole(t, &r.a)
+}
+
+// Holds each allocation's size: a release must name its address and every byte.
+@(private="file")
+Class_Watch :: struct {
+ backing: runtime.Allocator,
+ live: map[rawptr]int,
+ bad: int,
+ refuse: bool,
+ // Acquisitions and releases, with the address and size of the last of each.
+ made, freed: int,
+ made_at, freed_at: rawptr, // lifetime: addresses for comparison only, never dereferenced
+ made_size, freed_size: int,
+}
+
+@(private="file")
+class_watch_proc :: proc(
+ data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int,
+ old_memory: rawptr, old_size: int, loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+ w := (^Class_Watch)(data)
+ if w.refuse && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {return nil, .Out_Of_Memory}
+ if mode == .Free && old_memory != nil {
+  held, known := w.live[old_memory]
+  if !known || held != old_size {w.bad += 1}
+  delete_key(&w.live, old_memory)
+  w.freed += 1
+  w.freed_at, w.freed_size = old_memory, old_size
+ }
+ out, err := w.backing.procedure(w.backing.data, mode, size, alignment, old_memory, old_size, loc)
+ if err == nil && (mode == .Alloc || mode == .Alloc_Non_Zeroed) && raw_data(out) != nil {
+  w.live[raw_data(out)] = size
+  w.made += 1
+  w.made_at, w.made_size = raw_data(out), size
+ }
+ return out, err
+}
+
+// Wrapped and block rows leave the class buffer partly used; it is still released whole.
+@(private="file")
+expect_classes_released_whole :: proc(t: ^testing.T, a: ^Adapter) {
+ o: rich_commands.Rich_Commands
+ if !testing.expect_value(t, rich_commands.init(&o, "word word", nil), rich_commands.Error.None) {return}
+ defer rich_commands.destroy(&o)
+ wrapped, block: rl.Row
+ wrapped.segment = {from = 0, to = 4}
+ block.block = {present = true, value = 1}
+ w := Class_Watch{backing = context.allocator, live = make(map[rawptr]int)}
+ defer delete(w.live)
+ owned := a.allocator
+ defer a.allocator = owned
+ a.allocator = {procedure = class_watch_proc, data = &w}
+ cases := [][]rl.Row{{wrapped, wrapped, wrapped}, {wrapped, block, wrapped}, {block, block}}
+ want := []int{1, 1, 0}
+ for rows, i in cases {
+  {
+   classes, ok := derive_classes(a, &o, rl.View{rows = rows})
+   testing.expect(t, ok)
+   testing.expectf(t, len(classes) == want[i], "case %d: %d classes", i, len(classes))
+   for c in classes {testing.expect(t, c.bytes == wrapped.segment && !c.sized)}
+   delete(classes)
+  }
+  testing.expectf(t, w.bad == 0 && len(w.live) == 0, "case %d: bad %d live %d", i, w.bad, len(w.live))
+ }
+ w.refuse = true
+ classes, ok := derive_classes(a, &o, rl.View{rows = cases[0]})
+ testing.expect(t, !ok && len(classes) == 0 && len(w.live) == 0, "a refused buffer yields nothing")
+ w.refuse = false
+ expect_preparation_releases_classes(t, a, &w)
+}
+
+// Stands in for the painter: it inspects the parameters while the class buffer is live.
+// lifetime: watch points at the caller's Class_Watch, which outlives the synchronous call.
+@(private="file")
+Prepare_Probe :: struct {
+ watch: ^Class_Watch,
+ rows: int,
+ calls: int,
+ result: rp.Error,
+}
+
+@(private="file")
+probe_prepare :: proc(probe: ^Prepare_Probe, view: rl.View, params: ^rp.Panel_Params) -> (rp.Panel_Handle, rp.Error) {
+ t := (^testing.T)(context.user_ptr)
+ probe.calls += 1
+ classes := params.meta.classes
+ _, live := probe.watch.live[raw_data(classes)]
+ testing.expect(t, live, "the classes are live during preparation")
+ want := [2]rp.Segment_Class{
+  {line = 0, bytes = {from = 0, to = 4}, sized = true},
+  {line = 0, bytes = {from = 5, to = 9}, sized = false},
+ }
+ testing.expect_value(t, len(classes), len(want))
+ if len(classes) == len(want) {
+  testing.expect_value(t, classes[0], want[0])
+  testing.expect_value(t, classes[1], want[1])
+ }
+ testing.expect(t, len(classes) < probe.rows, "fewer classes than rows")
+ testing.expect_value(t, params.meta.selection, rp.Selection_Mode.Native)
+ testing.expect_value(t, len(params.meta.edits), 0)
+ testing.expect(t, params.content_key == view.inputs.content_key && params.font_key == view.inputs.font_key)
+ // A nonzero handle: the caller must not pass it on together with an error.
+ return rp.Panel_Handle{index = 1}, probe.result
+}
+
+// The helper draw_frame uses releases the whole class buffer when preparation fails and succeeds.
+@(private="file")
+expect_preparation_releases_classes :: proc(t: ^testing.T, a: ^Adapter, w: ^Class_Watch) {
+ store: rich.Rich_Store
+ rich.store_init(&store)
+ defer rich.store_destroy(&store)
+ _, serr := rich.add_span(&store, rich.Rich_Span{from = 0, to = 4, font_size = rich.Opt(f32){true, 28}}, 9)
+ if !testing.expect_value(t, serr, rich.Error.None) {return}
+ o: rich_commands.Rich_Commands
+ if !testing.expect_value(t, rich_commands.init(&o, "word word", &store), rich_commands.Error.None) {return}
+ defer rich_commands.destroy(&o)
+ first, second, block: rl.Row
+ first.segment = {from = 0, to = 4}
+ second.segment = {from = 5, to = 9}
+ block.block = {present = true, value = 1}
+ rows := []rl.Row{first, first, block, second, second}
+ view := rl.View{rows = rows, inputs = {content_key = 7, font_key = 9}}
+ pane := Pane{100, 50, 300, 100}
+ context.user_ptr = t
+ for result in ([2]rp.Error{.Metal, .None}) {
+  probe := Prepare_Probe{watch = w, rows = len(rows), result = result}
+  made, freed, bad := w.made, w.freed, w.bad
+  handle, ok := prepare_rich_panel(a, &o, view, pane, &probe, probe_prepare)
+  testing.expect_value(t, probe.calls, 1)
+  testing.expect_value(t, ok, result == .None)
+  testing.expect_value(t, handle != rp.Panel_Handle{}, result == .None)
+  testing.expect_value(t, w.made - made, 1)
+  testing.expect_value(t, w.freed - freed, 1)
+  testing.expect(t, w.freed_at == w.made_at, "the released address is the acquired one")
+  testing.expect_value(t, w.made_size, len(rows) * size_of(rp.Segment_Class))
+  testing.expect_value(t, w.freed_size, len(rows) * size_of(rp.Segment_Class))
+  testing.expect_value(t, w.bad - bad, 0)
+  testing.expect_value(t, len(w.live), 0)
+ }
 }
 
 @(private="file")

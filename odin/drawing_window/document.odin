@@ -83,9 +83,10 @@ Doc :: struct {
 
 // ---- lossless admission ------------------------------------------------------------------
 
-// Removes the JSON whitespace that lies outside quoted strings, tracking escapes. The result
-// is allocated; the caller frees it.
-strip_json_ws :: proc(s: string, allocator: runtime.Allocator) -> (out: []u8, ok: bool) {
+// Removes the JSON whitespace that lies outside quoted strings, tracking escapes. The caller
+// owns the array and deletes it: its capacity is the source length, so a slice of it would not
+// release it whole.
+strip_json_ws :: proc(s: string, allocator: runtime.Allocator) -> (out: [dynamic]u8, ok: bool) {
 	buf, err := make([dynamic]u8, 0, len(s), allocator)
 	if err != nil {
 		return nil, false
@@ -113,7 +114,7 @@ strip_json_ws :: proc(s: string, allocator: runtime.Allocator) -> (out: []u8, ok
 		}
 		append(&buf, b)
 	}
-	return buf[:], true
+	return buf, true
 }
 
 // Whether the raw source is exactly the codec's compact encoding of its own decoding, up to
@@ -124,8 +125,8 @@ source_is_lossless :: proc(raw: []u8, reencoded: []u8, allocator: runtime.Alloca
 	if !ok {
 		return false
 	}
-	defer delete(stripped, allocator)
-	return slice.equal(stripped, reencoded)
+	defer delete(stripped)
+	return slice.equal(stripped[:], reencoded)
 }
 
 // ---- camera and canvas validation ---------------------------------------------------------

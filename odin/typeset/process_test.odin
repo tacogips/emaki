@@ -671,6 +671,7 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 	testing.expect_value(t, d2.injected, u64(3))
 	expect_clean(t, &cfg, before)
 	expect_wait_outcomes_are_recorded(t, cfg, stall, &doc)
+	expect_uninspected_scratch_is_retained(t, cfg, &doc)
 }
 
 

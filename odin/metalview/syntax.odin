@@ -528,7 +528,8 @@ map_engine_error :: proc(v: ^View, err: editor.Error) -> Error {
 // rows are all reusable for the window (checked by the caller). On error nothing is
 // committed; engine progress (a catch-up already done) is kept and the committed phase
 // stays in force for the retry.
-syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bool) -> (p: Syntax_Pass, err: Error) {
+syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bool) -> (Syntax_Pass, Error) {
+	p: Syntax_Pass
 	s := &v.syntax
 	eng := v.eng
 	lang := editor.engine_language(eng)
@@ -551,7 +552,9 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 		s.commit.store_uid == store.uid &&
 		s.commit.store_rev == store.revision &&
 		(!p.decor_on || decor_window_current(s, win, store, eng.revision))
-	defer if err != .None {
+	// The pass is handed over only on success; every failure returns an empty one.
+	published := false
+	defer if !published {
 		syntax_pass_destroy(&p)
 	}
 	if stored_ok {
@@ -564,12 +567,13 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 				p.pending = phase
 			}
 			s.stats.reused_frames += 1
+			published = true
 			return p, .None
 		case phase == .Catching_Up:
 			done, cerr := editor.engine_catch_up_highlight(eng)
 			s.stats.catchups += 1
 			if cerr != .None {
-				return p, map_engine_error(v, cerr)
+				return {}, map_engine_error(v, cerr)
 			}
 			p.reuse = true
 			p.pending = Syntax_Phase.Catching_Up
@@ -577,6 +581,7 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 				p.pending = .Requery
 			}
 			s.stats.reused_frames += 1
+			published = true
 			return p, .None
 		}
 		// Requery falls through to a fetch.
@@ -586,16 +591,16 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 	if p.hl_on {
 		pal, perr := editor.engine_palette(eng)
 		if perr != .None {
-			return p, map_engine_error(v, perr)
+			return {}, map_engine_error(v, perr)
 		}
 		p.pal = pal
 		if ferr := syntax_fetch(v, &p, win); ferr != .None {
-			return p, ferr
+			return {}, ferr
 		}
 	}
 	if p.decor_on {
 		if derr := syntax_decor_window(v, win); derr != .None {
-			return p, derr
+			return {}, derr
 		}
 	} else {
 		clear(&s.marks)
@@ -607,6 +612,7 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 		clear(&s.marker_blob)
 		s.dwin.valid = false
 	}
+	published = true
 	return p, .None
 }
 

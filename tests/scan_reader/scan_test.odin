@@ -621,6 +621,90 @@ fail_alloc_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignm
 	return s.backing.procedure(s.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
+// Checks that each allocation is released once, to this allocator, at its address and size.
+// free of a single object passes no size, so a zero size is accepted except for sidecar buffers.
+Held :: struct {
+	size:  int,
+	exact: bool,
+}
+
+Size_Watch :: struct {
+	backing: runtime.Allocator,
+	live:    map[rawptr]Held,
+	bad:     int,
+	buffers: int,
+}
+
+size_watch_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	w := (^Size_Watch)(data)
+	exact := loc.procedure == "read_sidecar"
+	#partial switch mode {
+	case .Free, .Resize, .Resize_Non_Zeroed:
+		if old_memory != nil {
+			held, known := w.live[old_memory]
+			if !known || (held.size != old_size && (held.exact || old_size != 0)) {
+				w.bad += 1
+				fmt.printfln("release of %d bytes, allocated %d (known %v), from %v", old_size, held.size, known, loc)
+			}
+			delete_key(&w.live, old_memory)
+		}
+	}
+	out, err := w.backing.procedure(w.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	if err == nil && mode != .Free && raw_data(out) != nil {
+		w.live[raw_data(out)] = {size, exact}
+		if exact {
+			w.buffers += 1
+		}
+	}
+	return out, err
+}
+
+// The sidecar buffer keeps its probe byte until it is released: stable, empty and oversized files.
+@(test)
+test_sidecar_buffers_are_released_whole :: proc(t: ^testing.T) {
+	e := env_make("sizes")
+	defer env_free(e)
+	for name in ([?]string{"a.png", "b.png", "c.png"}) {
+		testing.expect(t, add_image(e, {name, 12, 16, {7, 7, 7}, .PNG}))
+	}
+	testing.expect(t, add_text(e, "a.ocr.json", sidecar_json(12, 16, "alpha")))
+	testing.expect(t, add_text(e, "b.ocr.json", ""))
+	over := make([]u8, scans.MAX_JSON_BYTES + 1)
+	defer delete(over)
+	for &byte in over {byte = ' '}
+	testing.expect(t, add_file(e, "c.ocr.json", over))
+	w := Size_Watch {
+		backing = runtime.heap_allocator(),
+		live    = make(map[rawptr]Held),
+	}
+	defer delete(w.live)
+	log: Log
+	defer log_free(&log)
+	allocator := runtime.Allocator{procedure = size_watch_proc, data = &w}
+	src, err := scans.open(e.dir, sink_of(&log), allocator)
+	if testing.expect_value(t, err.status, scans.Status.None) {
+		testing.expect_value(t, count_kind(&log, .Ocr_Malformed), 1)
+		testing.expect_value(t, count_kind(&log, .Ocr_Oversized), 1)
+		text, present, _ := layer_text(scans.source(src), 0)
+		testing.expect(t, present && text == "alpha", "the stable sidecar is attached")
+	}
+	scans.close(&src)
+	scans.error_destroy(&err)
+	testing.expect_value(t, w.buffers, 3)
+	testing.expect_value(t, w.bad, 0)
+	testing.expect_value(t, len(w.live), 0)
+}
+
 @(test)
 test_allocation_failure_sweep :: proc(t: ^testing.T) {
 	e := env_make("alloc")

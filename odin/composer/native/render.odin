@@ -442,9 +442,10 @@ build_code_decorations :: proc(a: ^Adapter, eng: ^editor.Engine, pane: Pane, qua
 }
 
 // Segments are keyed by (line, segment bytes) in increasing order; sized segments are
-// justified blocks or segments overlapped by a font-size span.
+// justified blocks or segments overlapped by a font-size span. The caller owns the array and
+// deletes it: its capacity is one entry per row, so a slice of it would not release it whole.
 @(private)
-derive_classes :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, v: rl.View) -> ([]rp.Segment_Class, bool) {
+derive_classes :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, v: rl.View) -> ([dynamic]rp.Segment_Class, bool) {
  spans := rich.spans(&o.store)
  out, merr := make([dynamic]rp.Segment_Class, 0, len(v.rows), a.allocator)
  if merr != nil {return nil, false}
@@ -466,7 +467,49 @@ derive_classes :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, v: rl.View)
    return nil, false
   }
  }
- return out[:], true
+ return out, true
+}
+
+// lifetime: painter is the adapter's painter, borrowed only for the call that passes this value.
+@(private)
+Panel_Target :: struct {
+ painter: ^rp.Painter,
+ frame: rp.Frame_Handle,
+}
+
+@(private)
+prepare_on_painter :: proc(target: Panel_Target, view: rl.View, params: ^rp.Panel_Params) -> (rp.Panel_Handle, rp.Error) {
+ return rp.prepare_panel(target.painter, target.frame, view, params)
+}
+
+// Classifies the view and prepares the editor panel from it. The class buffer lives only for
+// this call: prepare copies everything it keeps.
+// lifetime: a, o and view are borrowed for the call. The class buffer is owned and deleted here and
+// only lent to prepare. target belongs to the caller and is not kept.
+@(private)
+prepare_rich_panel :: proc(
+ a: ^Adapter, o: ^rich_commands.Rich_Commands, view: rl.View, pane: Pane,
+ target: $T, prepare: proc(target: T, view: rl.View, params: ^rp.Panel_Params) -> (rp.Panel_Handle, rp.Error),
+) -> (rp.Panel_Handle, bool) {
+ classes, cok := derive_classes(a, o, view)
+ if !cok {return {}, false}
+ defer delete(classes)
+ cursor := EDITOR_FOREGROUND
+ if !native_focused(a) {cursor[3] = 0}
+ bounds := gm.Rect{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD}
+ params := rp.Panel_Params{
+  origin = {a.editor_x, a.editor_y},
+  bounds = bounds,
+  clip = bounds,
+  composition = {0.2, 0.4, 0.9, 1},
+  cursor = cursor,
+  content_key = view.inputs.content_key,
+  font_key = view.inputs.font_key,
+  meta = rp.Paint_Meta{classes = classes[:], selection = .Native},
+ }
+ handle, err := prepare(target, view, &params)
+ if err != .None {return {}, false}
+ return handle, true
 }
 
 // Build a throwaway rich document holding the draft with the active preedit marked.
@@ -621,8 +664,6 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  defer rich_commands.destroy(&preview)
  panel: rp.Panel_Handle
  rich_mode := composer.controller_mode(a.controller) == .Rich
- classes: []rp.Segment_Class
- defer if classes != nil {delete(classes, a.allocator)}
  // A Rich viewport that truncates to nothing is skipped; both backgrounds still draw.
  rich_panel := rich_mode && i32(editor_pane.w - 2 * PANE_PAD) > 0 && i32(editor_pane.h - 2 * PANE_PAD) > 0
  if rich_panel {
@@ -633,24 +674,8 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
   frame, berr := rp.begin_frame(&r.painter, f.command_buffer, f.pass, target, logical, true, HISTORY_BACKGROUND)
   if berr != .None {return fail(a, s)}
   s.frame, s.has_frame = frame, true
-  cls, cok := derive_classes(a, o, view)
-  classes = cls
-  if !cok {return fail(a, s)}
-  cursor := EDITOR_FOREGROUND
-  if !native_focused(a) {cursor[3] = 0}
-  bounds := gm.Rect{a.editor_x, a.editor_y, editor_pane.w - 2 * PANE_PAD, editor_pane.h - 2 * PANE_PAD}
-  params := rp.Panel_Params{
-   origin = {a.editor_x, a.editor_y},
-   bounds = bounds,
-   clip = bounds,
-   composition = {0.2, 0.4, 0.9, 1},
-   cursor = cursor,
-   content_key = view.inputs.content_key,
-   font_key = view.inputs.font_key,
-   meta = rp.Paint_Meta{classes = classes, selection = .Native},
-  }
-  handle, perr := rp.prepare_panel(&r.painter, frame, view, &params)
-  if perr != .None {return fail(a, s)}
+  handle, ok_panel := prepare_rich_panel(a, o, view, editor_pane, Panel_Target{&r.painter, frame}, prepare_on_painter)
+  if !ok_panel {return fail(a, s)}
   panel = handle
  } else if !rich_mode {
   eng := &a.controller.engines[a.controller.engine_index]

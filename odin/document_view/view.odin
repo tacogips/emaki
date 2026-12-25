@@ -272,16 +272,15 @@ Stage :: struct {
 // stage_gen builds one complete private generation. On error nothing it
 // allocated survives and the caller's state is untouched.
 @(private)
-stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
+stage_gen :: proc(s: ^State, st: Stage) -> (^Gen, Error) {
 	alloc := s.allocator
-	ng, nerr := new(Gen, alloc)
+	g, nerr := new(Gen, alloc)
 	if nerr != nil {
 		return nil, .Out_Of_Memory
 	}
-	g = ng
-	defer if err != .None {
+	published := false
+	defer if !published {
 		gen_destroy(g, alloc)
-		g = nil
 	}
 
 	body: string
@@ -299,13 +298,13 @@ stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
 	switch x in st.src {
 	case Text_Source:
 		if !valid_utf8(x.text) {
-			return g, .Invalid_Utf8
+			return nil, .Invalid_Utf8
 		}
 		body = x.text
 		cfg.language = x.language
 	case Rich_Source:
 		if !valid_utf8(x.text) {
-			return g, .Invalid_Utf8
+			return nil, .Invalid_Utf8
 		}
 		body = x.text
 		store = x.store
@@ -313,19 +312,19 @@ stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
 	case ^stream.Stream:
 		jn, berr := build_entries(g, Feed{src = x}, alloc)
 		if berr != .None {
-			return g, berr
+			return nil, berr
 		}
 		join = jn
 		body = string(join)
 	case []stream.Entry_View:
 		jn, berr := build_entries(g, Feed{entries = x}, alloc)
 		if berr != .None {
-			return g, berr
+			return nil, berr
 		}
 		join = jn
 		body = string(join)
 	case:
-		return g, .Invalid_Data
+		return nil, .Invalid_Data
 	}
 
 	// Rich marks are validated and staged before the engine exists.
@@ -336,7 +335,7 @@ stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
 	if store != nil {
 		ms, merr := rich_marks(store, body, fg, alloc)
 		if merr != .None {
-			return g, merr
+			return nil, merr
 		}
 		rich_staged = ms
 	}
@@ -347,18 +346,18 @@ stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
 	if len(st.query) > 0 {
 		hs, herr := search_marks(body, st.query, alloc)
 		if herr != .None {
-			return g, herr
+			return nil, herr
 		}
 		hits = hs
 		qc, cerr := clone_string(st.query, alloc)
 		if cerr != .None {
-			return g, cerr
+			return nil, cerr
 		}
 		g.query = qc
 	}
 
 	if eerr := editor.engine_init(&g.engine, body, cfg, alloc, s.map_allocator); eerr != .None {
-		return g, from_editor(eerr)
+		return nil, from_editor(eerr)
 	}
 	if st.prev != nil {
 		editor.engine_set_viewport_height(&g.engine, editor.engine_viewport_height(&st.prev.engine))
@@ -368,17 +367,18 @@ stage_gen :: proc(s: ^State, st: Stage) -> (g: ^Gen, err: Error) {
 	}
 	if store != nil {
 		if merr := editor.engine_set_marks(&g.engine, OWNER_RICH, rich_staged); merr != .None {
-			return g, from_editor(merr)
+			return nil, from_editor(merr)
 		}
 	}
 	if len(hits) > 0 {
 		if merr := editor.engine_set_marks(&g.engine, OWNER_SEARCH, hits); merr != .None {
-			return g, from_editor(merr)
+			return nil, from_editor(merr)
 		}
 	}
 	if a, ok := st.anchor.?; ok {
 		restore_anchor(g, a)
 	}
+	published = true
 	return g, .None
 }
 

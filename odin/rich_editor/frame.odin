@@ -42,7 +42,7 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 	if cerr != .None {
 		return {}, cerr
 	}
-	defer delete(classes, p.allocator)
+	defer delete(classes)
 	params := rp.Panel_Params {
 		origin      = {p.vp.bounds.x, p.vp.bounds.y},
 		bounds      = p.vp.bounds,
@@ -52,7 +52,7 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 		cursor      = caret,
 		content_key = v.inputs.content_key,
 		font_key    = v.inputs.font_key,
-		meta        = rp.Paint_Meta{classes = classes, selection = .Native},
+		meta        = rp.Paint_Meta{classes = classes[:], selection = .Native},
 		media       = media,
 	}
 	h, err := rp.prepare_panel(painter, frame, v, &params)
@@ -65,9 +65,10 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 // derive_classes classifies every text segment of the view like the layout planner: a segment
 // is sized when its block is justified or an active font-size span overlaps it. Segments are
 // keyed by (line, segment bytes), shared by all wraps, in strictly increasing order. Media
-// rows are not text segments and get no class.
+// rows are not text segments and get no class. The caller owns the array and deletes it: its
+// capacity is one entry per row, so a slice of it would not release it whole.
 @(private)
-derive_classes :: proc(p: ^Panel, v: rl.View) -> ([]rp.Segment_Class, Error) {
+derive_classes :: proc(p: ^Panel, v: rl.View) -> ([dynamic]rp.Segment_Class, Error) {
 	store := &owner(p).store
 	spans := rich.spans(store)
 	out, merr := make([dynamic]rp.Segment_Class, 0, len(v.rows), p.allocator)
@@ -96,7 +97,7 @@ derive_classes :: proc(p: ^Panel, v: rl.View) -> ([]rp.Segment_Class, Error) {
 			return nil, .Allocation
 		}
 	}
-	return out[:], .None
+	return out, .None
 }
 
 @(private)

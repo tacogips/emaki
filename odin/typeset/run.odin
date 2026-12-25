@@ -17,14 +17,18 @@ Io_Step :: enum u8 {
 	Stat,
 	Read,
 	Probe, // the end of file probe
+	Open_Missing, // the listed page is gone when opened
+	Read_Eof, // the file ends before its recorded size
+	Probe_Byte, // the end of file probe reads one more byte
 }
 
 // Controlled scratch IO faults. The zero value changes nothing.
 Io_Faults :: struct {
-	step:       Io_Step, // that step of a page read fails with EIO
+	step:       Io_Step, // that step of a page read fails
 	links_set:  bool,
 	links:      u16, // observed link count of an open page
 	list_after: string, // the listing returns only this name and then fails with EIO
+	lstat:      bool, // the inspection of the scratch tree during cleanup fails with EIO
 }
 
 // A test double of waitpid. It returns the call's result and its errno.
@@ -415,7 +419,7 @@ run_flight :: proc(f: ^Frame, source: []u8, layout: Layout) -> Disposition {
 	if f.hooks.fail_cleanup {
 		bump(&g_stats.injected)
 	}
-	removed := fs_remove_tree(dir)
+	removed := fs_remove_tree(dir, 0, f.hooks.io)
 	if removed {
 		bump(&g_stats.dirs_removed)
 	}
@@ -559,7 +563,10 @@ collect_pages :: proc(f: ^Frame, fl: ^Flight, outdir: string, layout: Layout) {
 			data, rerr := fs_read_regular(path, remaining, f.a, f.hooks.io)
 			kind: u8
 			ok := rerr == .None
-			if rerr == .Oom || rerr == .Transient {
+			// The listing was complete, so a page that is gone or changes size
+			// while it is read is retried, not remembered as invalid.
+			#partial switch rerr {
+			case .Oom, .Transient, .Missing, .Short, .Long:
 				kind = 1
 			}
 			info: Png_Info

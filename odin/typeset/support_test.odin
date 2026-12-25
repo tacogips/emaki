@@ -289,6 +289,9 @@ expect_transient_io_is_retried :: proc(t: ^testing.T, cfg: Config) {
 		{step = .Stat},
 		{step = .Read},
 		{step = .Probe},
+		{step = .Open_Missing},
+		{step = .Read_Eof},
+		{step = .Probe_Byte},
 		{links_set = true, links = 0},
 		{list_after = "page-1.png"},
 	}
@@ -322,4 +325,42 @@ expect_transient_io_is_retried :: proc(t: ^testing.T, cfg: Config) {
 	testing.expect_value(t, retried.launched, false)
 	testing.expect_value(t, m.view(&again).status, m.Status.Invalid_Result)
 	expect_clean(t, &cfg, stats_snapshot())
+}
+
+// A root that cannot be inspected is not removed: nothing is published and no removal is counted.
+expect_uninspected_scratch_is_retained :: proc(t: ^testing.T, cfg: Config, doc: ^m.Document) {
+	cfg := cfg
+	before := stats_snapshot()
+	r := direct(&cfg, doc, 0, Hooks{io = {lstat = true}})
+	testing.expect_value(t, r.info.disposition, Disposition.Temporary)
+	testing.expect_value(t, len(m.view(&r.res).pages), 0)
+	testing.expect_value(t, r.info.flight.verdict, Verdict.Temporary)
+	testing.expect(t, r.info.flight.scratch && !r.info.flight.published, "scratch ownership retained")
+	testing.expect_value(t, r.info.live_after, 0)
+	m.result_destroy(&r.res)
+	delta := stats_delta(before, stats_snapshot())
+	testing.expect_value(t, delta.dirs_made, u64(1))
+	testing.expect_value(t, delta.dirs_removed, u64(0))
+	testing.expect_value(t, delta.published, u64(0))
+
+	l: Dir_List
+	fs_list(cfg.scratch_root, &l)
+	testing.expect(t, !l.failed && l.count <= 1, "at most the retained directory")
+	if l.count == 1 {
+		left := strings.concatenate({cfg.scratch_root, "/", list_name(&l, 0)})
+		defer delete(left)
+		testing.expect(t, fs_remove_tree(left), "the later cleanup succeeds")
+		testing.expect(t, fs_remove_tree(left), "and is idempotent")
+		// The test performed this removal, so it accounts for it once.
+		bump(&g_stats.dirs_removed)
+	} else {
+		testing.expect(t, false, "the scratch directory was not retained")
+	}
+	expect_clean(t, &cfg, before)
+	good := direct(&cfg, doc, 0)
+	testing.expect_value(t, good.info.disposition, Disposition.Pages)
+	m.result_destroy(&good.res)
+	after := stats_delta(before, stats_snapshot())
+	testing.expect_value(t, after.dirs_made, u64(2))
+	testing.expect_value(t, after.dirs_removed, u64(2))
 }

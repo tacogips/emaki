@@ -7,6 +7,7 @@ package emaki_drawing_window
 // controls). Runs under the tracking allocator of the test runner with
 // ODIN_TEST_FAIL_ON_BAD_MEMORY, so leaks and double frees fail.
 
+import "base:runtime"
 import "core:strings"
 import "core:testing"
 import d "../drawing"
@@ -205,8 +206,81 @@ test_strip_json_ws_tracks_strings_and_escapes :: proc(t: ^testing.T) {
 	out, ok := strip_json_ws(`{ "a b" : "x \" y" , "c" :[ 1 , 2 ] }`, context.allocator)
 	testing.expect(t, ok)
 	defer delete(out)
-	testing.expect_value(t, string(out), `{"a b":"x \" y","c":[1,2]}`)
+	testing.expect_value(t, string(out[:]), `{"a b":"x \" y","c":[1,2]}`)
 	out2, _ := strip_json_ws(`"\\" "a"`, context.allocator)
 	defer delete(out2)
-	testing.expect_value(t, string(out2), `"\\""a"`)
+	testing.expect_value(t, string(out2[:]), `"\\""a"`)
+}
+
+// Holds each allocation's size: a release must name its address and every byte.
+Strip_Watch :: struct {
+	backing: runtime.Allocator,
+	live:    map[rawptr]int,
+	bad:     int,
+	refuse:  bool,
+}
+
+strip_watch_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	w := (^Strip_Watch)(data)
+	if w.refuse && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
+		return nil, .Out_Of_Memory
+	}
+	if mode == .Free && old_memory != nil {
+		held, known := w.live[old_memory]
+		if !known || held != old_size {
+			w.bad += 1
+		}
+		delete_key(&w.live, old_memory)
+	}
+	out, err := w.backing.procedure(w.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	if err == nil && (mode == .Alloc || mode == .Alloc_Non_Zeroed) && raw_data(out) != nil {
+		w.live[raw_data(out)] = size
+	}
+	return out, err
+}
+
+// The buffer is sized for the source; stripped whitespace must not shorten its release.
+@(test)
+test_stripped_source_is_released_whole :: proc(t: ^testing.T) {
+	w := Strip_Watch {
+		backing = context.allocator,
+		live    = make(map[rawptr]int),
+	}
+	defer delete(w.live)
+	watched := runtime.Allocator{procedure = strip_watch_proc, data = &w}
+	Case :: struct {
+		source, compact: string,
+		lossless:        bool,
+	}
+	cases := []Case {
+		{`{"a":1}`, `{"a":1}`, true},
+		{"{ \"a\" :\n\t1 }\r\n", `{"a":1}`, true},
+		{" \t\r\n  ", ``, true},
+		{`{ "a b" : "x \" y " }`, `{"a b":"x \" y "}`, true},
+		// Another spelling of the same value stays unequal.
+		{`{"a" : "\u0041"}`, `{"a":"A"}`, false},
+		{`{"a":1.50}`, `{"a":1.5}`, false},
+	}
+	for c, i in cases {
+		raw := transmute([]u8)c.source
+		same := source_is_lossless(raw, transmute([]u8)c.compact, watched)
+		testing.expectf(t, same == c.lossless, "case %d: lossless %v", i, same)
+		testing.expectf(t, w.bad == 0 && len(w.live) == 0, "case %d: bad %d live %d", i, w.bad, len(w.live))
+		clear(&w.live)
+		w.bad = 0
+	}
+	w.refuse = true
+	out, ok := strip_json_ws(`{"a":1}`, watched)
+	testing.expect(t, !ok && len(out) == 0 && len(w.live) == 0, "a refused buffer yields nothing")
+	testing.expect(t, !source_is_lossless(transmute([]u8)cases[0].source, nil, watched), "a refusal is never lossless")
 }

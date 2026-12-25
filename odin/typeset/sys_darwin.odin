@@ -243,6 +243,8 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults :
 	fd: i32 = -1
 	if faults.step == .Open {
 		c_errno()^ = EIO
+	} else if faults.step == .Open_Missing {
+		c_errno()^ = ENOENT
 	} else {
 		fd = c_open(c, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
 	}
@@ -288,6 +290,8 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults :
 		n := -1
 		if faults.step == .Read {
 			c_errno()^ = EIO
+		} else if faults.step == .Read_Eof {
+			n = 0
 		} else {
 			n = c_read(fd, raw_data(out[off:]), uint(remaining))
 		}
@@ -309,6 +313,8 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults :
 		n := -1
 		if faults.step == .Probe {
 			c_errno()^ = EIO
+		} else if faults.step == .Probe_Byte {
+			n = 1
 		} else {
 			n = c_read(fd, &extra[0], 1)
 		}
@@ -393,32 +399,49 @@ Entry_Kind :: enum {
 }
 
 fs_kind :: proc(path: string) -> (kind: Entry_Kind, nlink: int, size: u64) {
+	kind, nlink, size, _ = fs_inspect(path)
+	return
+}
+
+// Like fs_kind, but only ENOENT confirms that an entry is missing: any other
+// inspection failure reports ok = false.
+@(private = "file")
+fs_inspect :: proc(path: string, faults := Io_Faults{}) -> (kind: Entry_Kind, nlink: int, size: u64, ok: bool) {
 	buf: [PATH_CAP]u8
-	c, ok := cpath(&buf, path)
-	if !ok {
-		return .Missing, 0, 0
+	c, pok := cpath(&buf, path)
+	if !pok {
+		return .Missing, 0, 0, false
 	}
 	raw: [256]u8
-	if c_lstat(c, &raw) != 0 {
-		return .Missing, 0, 0
+	rc: i32 = -1
+	if faults.lstat {
+		c_errno()^ = EIO
+	} else {
+		rc = c_lstat(c, &raw)
+	}
+	if rc != 0 {
+		return .Missing, 0, 0, c_errno()^ == ENOENT
 	}
 	st := decode_stat(&raw)
 	switch st.mode & S_IFMT {
 	case S_IFREG:
-		return .Regular, int(st.nlink), st.size
+		return .Regular, int(st.nlink), st.size, true
 	case S_IFDIR:
-		return .Directory, int(st.nlink), st.size
+		return .Directory, int(st.nlink), st.size, true
 	}
-	return .Other, int(st.nlink), st.size
+	return .Other, int(st.nlink), st.size, true
 }
 
 // Removes exactly the tree below path, never following a link, to a bounded
 // depth. Reports whether nothing is left behind.
-fs_remove_tree :: proc(path: string, depth := 0) -> bool {
+fs_remove_tree :: proc(path: string, depth := 0, faults := Io_Faults{}) -> bool {
 	if depth > 6 {
 		return false
 	}
-	kind, _, _ := fs_kind(path)
+	kind, _, _, inspected := fs_inspect(path, faults)
+	if !inspected {
+		return false
+	}
 	buf: [PATH_CAP]u8
 	c, ok := cpath(&buf, path)
 	if !ok {

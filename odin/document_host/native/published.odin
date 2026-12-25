@@ -110,7 +110,8 @@ visible_line_window :: proc(s: ^Surface, scroll: f64, height: f64) -> (int, int)
 // cloned rich elements, in document order. Scratch uses the temp allocator.
 @(private)
 media_reserved :: proc(s: ^Surface, line_count: uint) -> ([]f64, bool) {
-	reserved := make([]f64, int(line_count), context.temp_allocator)
+	reserved, merr := make([]f64, int(line_count), context.temp_allocator)
+	if merr != nil {return nil,false}
 	elements := host.media_anchors(s.host)
 	if len(elements) == 0 {return reserved,true}
 	avail_f := math.floor(f64(s.width))

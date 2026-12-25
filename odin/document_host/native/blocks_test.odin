@@ -6,6 +6,7 @@ package document_host_native
 // pixels come from the hand-authored 2x1 PNG (left red, right blue) and the Host's
 // published slot geometry, not from the owner's own bookkeeping.
 
+import "base:runtime"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 
@@ -246,6 +247,71 @@ owner_rejects_implicit_keys_and_caps :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, owner_stats(&x.o).slots, 1)
+	// Without the height scratch nothing is published, with and without media.
+	expect_height_scratch_refused(t, x, media = false)
+	expect_height_scratch_refused(t, x, media = true)
+}
+
+// Refuses only the allocations media_reserved makes.
+Height_Refusal :: struct {
+	backing: runtime.Allocator,
+	refused: int,
+}
+
+height_refusal_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	r := (^Height_Refusal)(data)
+	if loc.procedure == "media_reserved" && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
+		r.refused += 1
+		return nil, .Out_Of_Memory
+	}
+	return r.backing.procedure(r.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+expect_height_scratch_refused :: proc(t: ^testing.T, x: ^Owner_Fixture, media: bool) {
+	if media {
+		if !bind_blocks(t, &x.h, "good") {
+			return
+		}
+	} else if !testing.expect_value(t, host.bind(&x.h, dv.Text_Source{text = "one\ntwo\nthree"}).err, host.Error.None) {
+		return
+	}
+	lines, ok := host.line_count(&x.h)
+	testing.expect(t, ok && lines > 0)
+	testing.expect_value(t, len(host.media_anchors(&x.h)) > 0, media)
+	before, _ := surface_stats(&x.s)
+	refusal := Height_Refusal{backing = context.temp_allocator}
+	{
+		context.temp_allocator = runtime.Allocator{procedure = height_refusal_proc, data = &refusal}
+		reserved, reserved_ok := media_reserved(&x.s, lines)
+		testing.expectf(t, reserved == nil && !reserved_ok, "media %v: heights accepted without scratch", media)
+		_, err := surface_prepare_published(&x.s)
+		testing.expectf(t, err == .Layout, "media %v: %v", media, err)
+	}
+	testing.expect_value(t, refusal.refused, 2)
+	testing.expect(t, !x.s.prepared && !x.s.has_stamp && !x.s.layout.valid, "nothing was published")
+	after, _ := surface_stats(&x.s)
+	testing.expect_value(t, after.shaped_lines, before.shaped_lines)
+	_, err := surface_prepare_published(&x.s)
+	testing.expect_value(t, err, Error.None)
+	reserved, reserved_ok := media_reserved(&x.s, lines)
+	if !testing.expect(t, reserved_ok && len(reserved) == int(lines)) {
+		return
+	}
+	total := 0.0
+	for height in reserved {
+		total += height
+	}
+	testing.expect_value(t, total > 0, media)
 }
 
 @(test)

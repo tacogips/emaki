@@ -11,6 +11,7 @@ package rich_editor
 
 import "core:fmt"
 import "core:strings"
+import "base:runtime"
 import "core:testing"
 import rc "../rich_commands"
 import rich "../rich"
@@ -317,4 +318,110 @@ identical_revision_preview_replacement_invalidates :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, layout(&f.p), Error.None)
 	_, fresh := bounds_for_range(&f.p, rc.UTF16_Range{0, 1})
 	testing.expect(tt, fresh, "answers after the rebuild")
+}
+
+// Holds each allocation's size: a release must name its address and every byte.
+Class_Watch :: struct {
+	backing: runtime.Allocator,
+	live:    map[rawptr]int,
+	bad:     int,
+	made:    int,
+}
+
+class_watch_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	w := (^Class_Watch)(data)
+	if mode == .Free && old_memory != nil {
+		held, known := w.live[old_memory]
+		if !known || held != old_size {
+			w.bad += 1
+		}
+		delete_key(&w.live, old_memory)
+	}
+	out, err := w.backing.procedure(w.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	if err == nil && (mode == .Alloc || mode == .Alloc_Non_Zeroed) && raw_data(out) != nil {
+		w.live[raw_data(out)] = size
+		w.made += 1
+	}
+	return out, err
+}
+
+// The class buffer is sized for every row; skipped wraps and blocks must not shorten its release.
+@(test)
+derive_classes_releases_the_whole_buffer :: proc(tt: ^testing.T) {
+	f: Fixture
+	if !fixture_init(tt, &f, strings.repeat("word ", 120, context.temp_allocator)) {
+		return
+	}
+	defer fixture_destroy(tt, &f)
+	w := Class_Watch {
+		backing = context.allocator,
+		live    = make(map[rawptr]int),
+	}
+	defer delete(w.live)
+	owned := f.p.allocator
+	watched := runtime.Allocator{procedure = class_watch_proc, data = &w}
+
+	wrap :: proc(line: uint, from, to: uint) -> rl.Row {
+		row: rl.Row
+		row.visual.line = line
+		row.segment = {from = from, to = to}
+		return row
+	}
+	media := wrap(0, 0, 0)
+	media.block = {present = true, value = 1}
+	cases := [][]rl.Row {
+		{wrap(0, 0, 3), wrap(0, 0, 3), wrap(0, 0, 3)},
+		{wrap(0, 0, 3), media, wrap(0, 0, 3), wrap(1, 4, 8), media},
+		{media, media, media},
+	}
+	want := []int{1, 2, 0}
+	for rows, i in cases {
+		f.p.allocator = watched
+		{
+			classes, err := derive_classes(&f.p, rl.View{rows = rows})
+			testing.expect_value(tt, err, Error.None)
+			testing.expectf(tt, len(classes) == want[i], "case %d: %d classes", i, len(classes))
+			for c, k in classes {
+				testing.expect(tt, c.line == uint(k) && !c.sized, "ordered and unsized")
+			}
+			delete(classes)
+		}
+		f.p.allocator = owned
+		testing.expectf(tt, w.bad == 0 && len(w.live) == 0, "case %d: bad %d live %d", i, w.bad, len(w.live))
+	}
+
+	// Refusing the one request for the class buffer yields nothing, so the caller cleans up nothing.
+	refusal := Fail_State{backing = watched, fail_at = 1}
+	made_before := w.made
+	f.p.allocator = fail_allocator(&refusal)
+	refused, rerr := derive_classes(&f.p, rl.View{rows = cases[0]})
+	f.p.allocator = owned
+	testing.expect_value(tt, rerr, Error.Allocation)
+	testing.expect_value(tt, refusal.count, 1)
+	testing.expect_value(tt, refusal.bytes[.Alloc] + refusal.bytes[.Alloc_Non_Zeroed], len(cases[0]) * size_of(rp.Segment_Class))
+	testing.expect(tt, raw_data(refused) == nil && len(refused) == 0 && cap(refused) == 0, "a refused buffer is nil and empty")
+	testing.expect_value(tt, w.made, made_before)
+	testing.expectf(tt, w.bad == 0 && len(w.live) == 0, "refused buffer: bad %d live %d", w.bad, len(w.live))
+
+	// A painter that was never initialized refuses the panel after the classes exist.
+	v, vok := view(&f.p)
+	testing.expect(tt, vok && len(v.rows) > 1, "the line wraps")
+	painter: rp.Painter
+	made := w.made
+	f.p.allocator = watched
+	_, perr := prepare(&f.p, &painter, {}, {})
+	f.p.allocator = owned
+	testing.expect(tt, perr != .None, "preparation fails")
+	testing.expect(tt, w.made > made, "the classes were allocated")
+	testing.expectf(tt, w.bad == 0 && len(w.live) == 0, "failed preparation: bad %d live %d", w.bad, len(w.live))
 }
