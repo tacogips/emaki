@@ -511,7 +511,10 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	drop_host(s)
-	h := win.host_make(!a.b)
+	h, err := win.host_make(!a.b)
+	if err != nil {
+		return false
+	}
 	s.fake = repl_fake_make()
 	h.reader = watch.Reader {
 		data = s.fake,

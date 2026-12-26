@@ -26,7 +26,9 @@ foreign capture_libc {
 }
 
 recover_host :: proc(f: ^Lib_Fake, doc: string) -> (h: ^Host, ok: bool) {
-	h = host_make(false)
+	made, h_err := host_make(false)
+	assert(h_err == nil)
+	h = made
 	h.recover = true
 	h.reader = watch.Reader{data = f, read = lib_read, stat = lib_stat}
 	h.fake_clock = true
@@ -131,7 +133,8 @@ scripted_source_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allo
 }
 
 scripted_opens :: proc(s: ^Scripted_Sources, n: int, doc: string) -> (opened: bool, message: string) {
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	h.recover = true
 	h.reader = watch.Reader{data = s, read = scripted_source_read}
@@ -228,7 +231,8 @@ strict_and_recoverable_opens_write_their_exact_stderr_line_once :: proc(t: ^test
 	log := fixture_path(fx, "stderr.log")
 	testing.expect(t, write_file(doc, SMOKE_FIXTURE))
 
-	strict := host_make(false)
+	strict, strict_err := host_make(false)
+	assert(strict_err == nil)
 	strict.quiet = false
 	saved := capture_stderr_begin(log)
 	if !testing.expect(t, saved >= 0) {
@@ -243,7 +247,8 @@ strict_and_recoverable_opens_write_their_exact_stderr_line_once :: proc(t: ^test
 	testing.expect(t, strings.contains(written, line), written)
 	host_free(strict)
 
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	h.quiet = false
 	h.recover = true
@@ -264,7 +269,8 @@ strict_and_recoverable_opens_write_their_exact_stderr_line_once :: proc(t: ^test
 	testing.expect(t, write_file(lib, lib_line("custom/rect")))
 	testing.expect_value(t, tick(h, 2 * INTERVAL), Reload_Outcome.Committed)
 	testing.expect_value(t, h.warning_len, 0)
-	again := host_make(false)
+	again, again_err := host_make(false)
+	assert(again_err == nil)
 	defer host_free(again)
 	testing.expect(t, host_open_path(again, doc, {lib}), diag_text(again))
 	testing.expect(t, !again.degraded)

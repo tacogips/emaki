@@ -12,7 +12,7 @@ checks](tests.md) cover the integrated behavior.
 | `lifecycle.odin` | pure `Lifecycle` state machine (slots, obligations, demand/ack, close veto, save guard) shared by host, Lean, Quint and replay |
 | `layout.odin` | toolbar flow layout, hit testing, control state, swatch/size validation |
 | `plan.odin` | key to intent plan (Cmd-S, Cmd-Z, Cmd-Shift-Z, Escape, Space, Cmd-W/Q) |
-| `file.odin` | no-follow open, guarded safe replacement (adapted from `diagram_window`, 64 MiB cap, writable admission) |
+| `file.odin` | this host's rules over `odin/document_file` (no-follow walk, 64 MiB cap, writable admission, staged check, parent sync first) |
 | `document.odin` | single-writer document owner, lossless admission, dirty test, `verify_proposed` |
 | `toolbar.odin` | Metal quads and Core Text sprites for the toolbar, validated before the encoder opens |
 | `host.odin` | Gekko hooks (resize, pointer, key, focus), gesture routing, save, close decision, unwind |

@@ -35,7 +35,8 @@ startup_refuses_a_document_the_libraries_cannot_serve :: proc(t: ^testing.T) {
 
 	f: Lib_Fake
 	fake_one(&f, lib_line("custom/rect"))
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	h.reader = watch_reader(&f)
 	h.fake_clock = true
 	// The connector names a port the library's shape does not define.
@@ -46,7 +47,8 @@ startup_refuses_a_document_the_libraries_cannot_serve :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.allocation_map), 0)
 
 	// A shape the libraries do not define at all.
-	h = host_make(false)
+	h, h_err = host_make(false)
+	assert(h_err == nil)
 	h.reader = watch_reader(&f)
 	h.fake_clock = true
 	other, _ := strings.replace(LIB_DOC, `"shape":"custom/rect"`, `"shape":"custom/none"`, 1, context.temp_allocator)

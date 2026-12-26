@@ -15,17 +15,98 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REAL = Path(__file__).resolve().parents[2]
+sys.path.append(str(REAL / "scripts"))
+import check_jobs  # noqa: E402
+
 GATE = "tests/ffmpeg_source/check.py"
 COPIED = (GATE, "odin/media_playback/check.py", "cli/build_paths.py", "scripts/odin_paths.py",
           "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/quint_evaluator.py",
           "mise.toml")
+# Runs in a child that imported the copied gate. Every launch and wait is replaced,
+# so nothing is started and each limit is only recorded.
+LIMIT_PROBE = """
+import json, os, pathlib, signal, subprocess
+seen, killed = {}, []
+base = pathlib.Path(BASE)
+
+class Done:
+    returncode, stdout, stderr = 0, "/bin/sh\\n", ""
+
+def launch(label, expire):
+    def run(argv, **options):
+        seen.setdefault(label, []).append(options.get("timeout"))
+        if expire:
+            raise subprocess.TimeoutExpired(argv, options.get("timeout"))
+        return Done()
+    check.subprocess.run = run
+
+def expired(label, action):
+    try:
+        action()
+    except subprocess.TimeoutExpired:
+        return
+    raise SystemExit(label + " swallowed its expiry")
+
+shim = base / "shim bin"
+shim.mkdir()
+(shim / "ffmpeg").symlink_to(MISE)
+shim_env = {"PATH": str(shim)}
+for expire in (False, True):
+    launch("capture", expire)
+    capture = lambda: check.capture(["tool"], {})
+    expired("capture", capture) if expire else capture()
+    launch("shim", expire)
+    lookup = lambda: check.real_program("ffmpeg", MISE, shim_env)
+    expired("shim", lookup) if expire else lookup()
+
+class Child:
+    pid = 424242
+
+    def __init__(self, expire):
+        self.expire = expire
+
+    def wait(self, timeout=None):
+        seen.setdefault("reap" if self.expire is None else "stage", []).append(timeout)
+        if self.expire:
+            self.expire = None
+            raise subprocess.TimeoutExpired("stage", timeout)
+        return 0
+
+def stage(expire):
+    def popen(argv, **options):
+        options["stdout"].write(b"stage output\\n")
+        return Child(expire)
+    check.subprocess.Popen = popen
+
+run = base / "gate run"
+(run / "logs").mkdir(parents=True)
+check.os.killpg = lambda pid, sig: killed.append([pid, int(sig)])
+gate = check.Gate(run, base, {}, {})
+stage(False)
+gate.step("default", ["tool"])
+gate.step("longer", ["tool"], timeout=7200)
+gate.step("shorter", ["tool"], timeout=5)
+try:
+    gate.step("unexpected", ["tool"], expect=1)
+except check.Failed:
+    pass
+else:
+    raise SystemExit("an unexpected exit passed")
+stage(True)
+expired("stage", lambda: gate.step("expiry", ["tool"]))
+logs = {p.name: p.read_text() for p in sorted((run / "logs").iterdir())}
+print(json.dumps({"seen": seen, "killed": killed, "logs": logs}))
+"""
+
 # A release no real Quint carries, so a hardcoded one cannot pass.
 RELEASE = "v99.98.97"
 OUTPUTS = {"odin": "odin version dev-2026-12-nightly:709b1cf", "quint": "0.35.0",
@@ -44,7 +125,7 @@ def scratch_base():
     if configured and Path(configured).is_dir():
         return Path(configured)
     proc = subprocess.run([sys.executable, "-I", "-B", str(REAL / "scripts/odin_paths.py")],
-                          capture_output=True, text=True, check=True)
+                          capture_output=True, text=True, check=True, timeout=check_jobs.TIMEOUT)
     return Path(proc.stdout.strip())
 
 
@@ -136,7 +217,7 @@ class Placement(unittest.TestCase):
 
     def sh(self, argv, env):
         return subprocess.run([str(a) for a in argv], capture_output=True, text=True, env=env,
-                              cwd=self.alias, check=False, timeout=120)
+                              cwd=self.alias, check=False, timeout=check_jobs.TIMEOUT)
 
     def drive(self, patch):
         """Run the copied gate's main() after applying patch to the module."""
@@ -283,6 +364,45 @@ class Placement(unittest.TestCase):
         script(self.pinned["quint"], '# QUINT_EVALUATOR_VERSION = "v1.0.0"\n'
                                      '# QUINT_EVALUATOR_VERSION = "v2.0.0"\necho 0.35.0')
         self.refuse("cannot derive one evaluator release")
+
+    # -- child limits -------------------------------------------------------------------------
+
+    def test_child_limits_share_the_floor(self):
+        floor = check_jobs.TIMEOUT
+        self.assertGreaterEqual(floor, 1800)
+        mise = str(self.operator / "mise")
+        code = (f"import sys\nsys.path.insert(0, {str(self.work / 'tests/ffmpeg_source')!r})\n"
+                f"import check\nBASE = {str(self.base)!r}\nMISE = {mise!r}\n{LIMIT_PROBE}")
+        proc = self.sh([sys.executable, "-I", "-B", "-c", code], self.env())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        report = json.loads(proc.stdout.splitlines()[-1])
+        seen = report["seen"]
+        self.assertEqual(seen["capture"], [floor, floor])
+        self.assertEqual(seen["shim"], [floor, floor])
+        self.assertEqual(seen["stage"], [floor, 7200, floor, floor, floor])
+        self.assertEqual(seen["reap"], [None], "the killed child must be reaped without a limit")
+        self.assertEqual(report["killed"], [[424242, int(signal.SIGKILL)]])
+        self.assertEqual(len(report["logs"]), 5)
+        self.assertEqual(set(report["logs"].values()), {"stage output\n"})
+
+        # The limits of this harness itself: its shell and its scratch lookup.
+        for expire in (False, True):
+            limits = []
+
+            def run(argv, **options):
+                limits.append(options.get("timeout"))
+                if expire:
+                    raise subprocess.TimeoutExpired(argv, options.get("timeout"))
+                return subprocess.CompletedProcess(argv, 0, f"{self.base}\n", "")
+
+            with mock.patch.object(subprocess, "run", run), mock.patch.dict(os.environ, {"TMPDIR": ""}):
+                for action in (lambda: self.sh(["tool"], {}), scratch_base):
+                    if expire:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            action()
+                    else:
+                        action()
+            self.assertEqual(limits, [floor, floor])
 
     # -- cleanup ----------------------------------------------------------------------------
 

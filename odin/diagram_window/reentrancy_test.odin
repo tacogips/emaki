@@ -348,7 +348,8 @@ nested_save_and_title_are_postponed :: proc(t: ^testing.T) {
 
 @(test)
 status_truncation_keeps_whole_scalars :: proc(t: ^testing.T) {
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&sb, 'a')

@@ -83,6 +83,29 @@ test_file_edit_save_and_reopen :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.io_calls, 3)
 }
 
+// The smoke run's independent reopen, exercised over a private fixture without a window.
+@(test)
+test_file_smoke_reopen_helper :: proc(t: ^testing.T) {
+	dir, path, ok := fixture_sandbox(t)
+	if !ok {return}
+	defer sandbox_remove(dir, "fixture.json")
+	h, hok := host_make_file(path, false)
+	testing.expect(t, hok)
+	if !hok {return}
+	defer host_free(h)
+	draw_one_rect(h)
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	h.smoke.added_a, h.smoke.added_b = {40, 48}, {160, 112}
+	testing.expect(t, smoke_reopen_ok(h))
+	h.smoke.added_b = {161, 112}
+	testing.expect(t, !smoke_reopen_ok(h), "a different rectangle is refused")
+	h.smoke.added_b = {160, 112}
+	got, _ := read_back(path)
+	changed, _ := strings.replace(got, "Keep", "Kept", 1, context.temp_allocator)
+	testing.expect(t, overwrite(path, changed))
+	testing.expect(t, !smoke_reopen_ok(h), "a file that is not the saved identity is refused")
+}
+
 @(test)
 test_file_save_conflict_keeps_edits_and_disk :: proc(t: ^testing.T) {
 	dir, path, ok := fixture_sandbox(t)
@@ -148,7 +171,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	if dir == "" {return}
 	defer sandbox_remove(dir)
 	missing := sandbox_path(dir, "absent.json")
-	h := host_make(.File, false)
+	h, h_err := host_make(.File, false)
+	assert(h_err == nil)
 	defer host_free(h)
 	testing.expect(t, !host_open_path(h, missing))
 	testing.expect(t, .Doc not_in h.up && h.lc.phase == .Destroyed, "no document and no save authority")
@@ -159,7 +183,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, write_new(bad, "not a document"))
 	defer sandbox_remove(dir, "bad.json")
 	for ro in ([?]bool{false, true}) {
-		hb := host_make(.File, ro)
+		hb, hb_err := host_make(.File, ro)
+		assert(hb_err == nil)
 		testing.expect(t, !host_open_path(hb, bad))
 		testing.expect_value(t, hb.io_calls, 1)
 		host_free(hb)
@@ -171,7 +196,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	body, _ := strings.replace(SMOKE_FIXTURE, `"zoom":1}`, `"zoom":1.0}`, 1, context.temp_allocator)
 	testing.expect(t, write_new(lossy, body))
 	defer sandbox_remove(dir, "lossy.json")
-	hw := host_make(.File, false)
+	hw, hw_err := host_make(.File, false)
+	assert(hw_err == nil)
 	testing.expect(t, !host_open_path(hw, lossy))
 	testing.expect(t, strings.contains(diag_text(hw), "--read-only"))
 	host_free(hw)
@@ -219,7 +245,8 @@ test_file_open_rejects_links_and_special_files :: proc(t: ^testing.T) {
 	data, err = file_open(&fs, path, context.allocator, true)
 	testing.expect_value(t, err, File_Error.Unsupported_Metadata)
 	file_state_destroy(&fs)
-	hh := host_make(.File, false)
+	hh, hh_err := host_make(.File, false)
+	assert(hh_err == nil)
 	testing.expect(t, !host_open_path(hh, path))
 	host_free(hh)
 	data, err = file_open(&fs, path, context.allocator, false)

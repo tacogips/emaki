@@ -205,7 +205,8 @@ test_host_cancel_paths_clear_capture :: proc(t: ^testing.T) {
 
 @(test)
 test_host_first_resize_coalescing_and_suspend :: proc(t: ^testing.T) {
-	h := host_make(.Demo, false)
+	h, h_err := host_make(.Demo, false)
+	assert(h_err == nil)
 	defer host_free(h)
 	testing.expect(t, host_open_demo(h))
 	testing.expect(t, !h.have_metrics && !h.layout.valid)

@@ -581,7 +581,8 @@ test_writable_open_refuses_bsd_file_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, File_Error.Unsupported_Metadata)
 	testing.expect(t, data == nil)
 	file_state_destroy(&fs)
-	hw := host_make(.File, false)
+	hw, hw_err := host_make(.File, false)
+	assert(hw_err == nil)
 	testing.expect(t, !host_open_path(hw, path))
 	host_free(hw)
 	// Read-only opening is unaffected, and so is a file without flags.

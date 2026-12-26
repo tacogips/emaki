@@ -128,7 +128,8 @@ destroy_is_idempotent_and_safe_on_a_never_opened_host :: proc(t: ^testing.T) {
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
 	context.allocator = mem.tracking_allocator(&track)
-	h := host_make(false) // nothing acquired
+	h, h_err := host_make(false) // nothing acquired
+	assert(h_err == nil)
 	host_destroy(h)
 	host_destroy(h)
 	free(h, h.allocator)
@@ -154,7 +155,8 @@ failed_opens_leave_nothing_whatever_allocation_fails :: proc(t: ^testing.T) {
 	// (the builtin catalog makes the full allocation count of an open large).
 	n := 0
 	for n < 20_000_000 {
-		h := host_make(false)
+		h, h_err := host_make(false)
+		assert(h_err == nil)
 		fa := Fail_Nth {
 			inner     = mem.tracking_allocator(&track),
 			countdown = n,

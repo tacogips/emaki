@@ -4,7 +4,7 @@ package emaki_window_commands
 // Production JSON command dispatch on the main thread for a live ^win.Host.
 //
 // One call: admit the host, freeze the request, decode it once for policy, authorize the
-// decoded kind, run the real borrowed bridge (cmd.execute_json_borrowed) on the window's own
+// decoded kind, run the real borrowed bridge (cmd.execute_decoded_borrowed) on the window's own
 // stable session, catalog and a staged camera, then reconcile the controller, the host
 // bookkeeping and the display request exactly once. See design.md for the invariants and
 // implementation.md for the mapping to this file.
@@ -294,7 +294,7 @@ run_admitted :: proc(
 	}
 	defer if len(frozen) > 0 {delete(frozen, scratch_allocator)}
 
-	// One decode for policy. The bridge decodes the identical bytes with the same decoder.
+	// The one decode: policy inspects this tree and the bridge executes the same one.
 	cmd.decode_command(frozen, &out.decoded, result_allocator)
 	switch out.decoded.status {
 	case .Ok:
@@ -308,8 +308,9 @@ run_admitted :: proc(
 		out.native = out.decoded.status
 		return
 	}
+	// Released when the call ends, on every path: only a failed decode stays in the reply.
+	defer cmd.decoded_destroy(&out.decoded)
 	out.kind = kind_of(out.decoded.command)
-	cmd.decoded_destroy(&out.decoded)
 	if out.kind == .None {
 		reject(out, .Unclassified)
 		return
@@ -325,7 +326,7 @@ run_admitted :: proc(
 
 	before := win.probe_of(h)
 	staged := before.cam
-	cmd.execute_json_borrowed(&h.sess, &staged, h.active_cat, frozen, &out.result, result_allocator, scratch_allocator)
+	cmd.execute_decoded_borrowed(&h.sess, &staged, h.active_cat, &out.decoded, &out.result, result_allocator, scratch_allocator)
 	if out.result.status != .Ok {
 		out.disposition = .Failed
 		if out.result.status == .Command_Error {

@@ -61,7 +61,8 @@ active_external_catalog_survives_command_and_reload :: proc(t: ^testing.T) {
 	defer delete(changed)
 	testing.expect(t, changed != line)
 	f := Library_Fixture{bytes = line, stamp = 1}
-	h := win.host_make(false)
+	h, h_err := win.host_make(false)
+	assert(h_err == nil)
 	defer win.host_free(h)
 	h.reader = watch.Reader{data = &f, read = library_read, stat = library_stat}
 	h.fake_clock = true
@@ -325,7 +326,8 @@ test_closed_failed_and_partial_hosts :: proc(t: ^testing.T) {
 	expect_refused(t, f, EXPORT, .Host_Failed)
 
 	// a host with no owners cannot be snapshotted: check the reply only
-	p := win.host_make(false)
+	p, p_err := win.host_make(false)
+	assert(p_err == nil)
 	defer win.host_free(p)
 	rep: Reply
 	defer reply_destroy(&rep)

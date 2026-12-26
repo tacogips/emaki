@@ -176,9 +176,10 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	if a.op != "init" || a.a < 0 || a.a > 3 {return false}
 	drop_host(s)
 	s^ = {op = "init", outcome = "none", picked = "none"}
+	h, err := win.host_make(false) // before the fake: a refusal leaves nothing to unwind
+	if err != nil {return false}
 	s.fake = fake_make()
 	s.fake.file = a.a
-	h := win.host_make(false)
 	h.recover = a.b
 	h.reader = watch.Reader{data = s.fake, read = fake_read, stat = fake_stat}
 	h.fake_clock = true

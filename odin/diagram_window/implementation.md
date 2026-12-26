@@ -13,10 +13,11 @@ result of dragging, undo and redo under Metal validation.
 | `translate.odin` | Native key and scroll translation to semantic plans, CLI-independent predicates (`finite64`, `metrics_ok`, `canvas_contains`). |
 | `host.odin` | `Host`: one `edit.Session`, `input.Controller`/`Binding`, `presenter.Source`/`Presenter`, builtin catalog, epochs, hooks (`resize`, `pointer`, `scroll`, `key`, `focus`), change observation (`host_after`), save. |
 | `draw.odin` | Compose/encode through `diagram_view`, completion slots (block created before encode, atomic state written last), reconcile against `gpu_snapshot.submitted`, bounded close drain, service timer, `host_init/close/draw`. |
-| `file.odin` | File safety (retained dirfd, `O_NOFOLLOW`, double identity guard, exclusive temp sibling, verify, dir sync, post-rename uncertainty), adapted from `odin/mac/file.odin`. |
+| `file.odin` | This host's file rules over `odin/document_file` (retained dirfd, `O_NOFOLLOW`, double identity guard, exclusive temp sibling, verify, dir sync, post-rename uncertainty). |
 | `smoke.odin` | In-memory `--smoke` fixture and verdict machine (x = 40, 160, 40, 160 with history flags; 32 draws; 10 s watchdog; no IO). |
 | `run.odin`, `app/main.odin` | `parse_cli`, `run_app` (exit 0, 1 or 2) and the executable. |
-| `testsupport.odin` | Headless host construction shared by tests and the replay. |
+| `headless.odin` | Checked headless host construction and release for the command driver, replays and tests. |
+| `testsupport.odin` | Fixture opener shared by tests and replays. |
 | `*_test.odin` | `lifecycle_test`, `translate_test`, `host_test` (headless callbacks), `file_test`, `gpu_test` (offscreen Metal readback at 1× and 2×), `fake_test` (Gekko fake backend, including close while busy). |
 | `Window.lean` | Proofs of the lifecycle and publication contract. |
 | `window.qnt` | Quint model, `safe` invariant and nine `_run` witnesses. |

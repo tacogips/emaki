@@ -81,7 +81,8 @@ open_binds_one_authority :: proc(t: ^testing.T) {
 
 @(test)
 malformed_jsonl_reports_the_line :: proc(t: ^testing.T) {
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	bad := `{"k":"doc","v":1,"id":"d","title":"t","libraries":["flowchart"]}` + "\n" + `{"k":"el",` + "\n"
 	testing.expect(t, !host_open_document(h, bad, "x.jsonl"))
@@ -94,7 +95,8 @@ valid_open_survives_freeing_the_parse_buffers :: proc(t: ^testing.T) {
 	// The source string is released right after opening; the session owns its copy.
 	buf, err := strings.clone(SMOKE_FIXTURE)
 	testing.expect(t, err == nil)
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	testing.expect(t, host_open_document(h, buf, "x"))
 	delete(buf)

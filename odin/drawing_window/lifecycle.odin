@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_drawing_window
 
+import slots "../frame_slots"
+
 // Lifecycle and publication state machine of the drawing window host.
 //
 // Pure data and procedures: no AppKit, no Metal, no allocation. The host calls these
@@ -24,7 +26,7 @@ package emaki_drawing_window
 //
 // Every procedure either performs one atomic transition or refuses and changes nothing.
 
-SLOT_COUNT :: 2
+SLOT_COUNT :: slots.SLOT_COUNT
 
 Phase :: enum u8 {
 	Destroyed, // zero value: nothing owned, no callback may mutate
@@ -33,20 +35,9 @@ Phase :: enum u8 {
 	Drained, // every slot free: teardown may proceed
 }
 
-Slot_State :: enum u8 {
-	Free,
-	Reserved, // claimed by a draw before encoding; no obligation yet
-	Encoded, // encoded in a draw; whether Gekko committed it is not yet known
-	Submitted, // reconciled as committed; its completion is outstanding
-}
-
-Slot :: struct {
-	state:   Slot_State,
-	inc:     u64, // unique incarnation while occupied
-	seq:     u32, // window submission sequence
-	serial:  u64, // damage serial the frame covers
-	has_sub: bool, // a nonzero view submission (one release obligation)
-}
+Slot_State :: slots.Slot_State
+Slot :: slots.Slot
+Complete_Result :: slots.Complete_Result
 
 Lifecycle :: struct {
 	phase:     Phase,
@@ -85,11 +76,6 @@ Draw_Decision :: enum u8 {
 	Defer, // no capacity: damage retained, wake later
 	Suspend, // zero extent: wait for a valid resize
 	Go, // a slot is reserved
-}
-
-Complete_Result :: enum u8 {
-	Ignored, // stale or duplicate report
-	Done,
 }
 
 Save_Result :: enum u8 {
@@ -363,23 +349,11 @@ lc_encoded :: proc(lc: ^Lifecycle, idx: int, has_sub: bool) -> bool {
 // `submitted` is the count of sequences Gekko committed. An Encoded slot whose sequence is
 // beyond it never reached the GPU: its obligation is retired and the damage retained.
 lc_reconcile :: proc(lc: ^Lifecycle, submitted: u32) -> (abandoned: int) {
-	for i in 0 ..< SLOT_COUNT {
-		s := &lc.slots[i]
-		if s.state != .Encoded {
-			continue
-		}
-		if s.seq <= submitted {
-			s.state = .Submitted
-			continue
-		}
-		if s.has_sub {
-			lc.released += 1
-		}
-		s^ = Slot{}
-		abandoned += 1
-		if lc.phase == .Live {
-			lc.deferred = true
-		}
+	released: int
+	abandoned, released = slots.reconcile(&lc.slots, submitted)
+	lc.released += u64(released)
+	if abandoned > 0 && lc.phase == .Live {
+		lc.deferred = true
 	}
 	return
 }
@@ -388,22 +362,14 @@ lc_reconcile :: proc(lc: ^Lifecycle, submitted: u32) -> (abandoned: int) {
 // incarnation are ignored. Success acknowledges at most the serial actually encoded and
 // never regresses a newer acknowledgement; an error is sticky.
 lc_complete :: proc(lc: ^Lifecycle, idx: int, inc: u64, ok: bool) -> Complete_Result {
-	if idx < 0 || idx >= SLOT_COUNT {
+	result, released, acked := slots.complete(&lc.slots, idx, inc, ok)
+	if result == .Ignored {
 		return .Ignored
 	}
-	s := &lc.slots[idx]
-	if (s.state != .Encoded && s.state != .Submitted) || s.inc != inc {
-		return .Ignored
+	lc.released += u64(released)
+	if acked > lc.ack {
+		lc.ack = acked
 	}
-	if s.has_sub {
-		lc.released += 1
-	}
-	if ok {
-		if s.serial > lc.ack {
-			lc.ack = s.serial
-		}
-	}
-	s^ = Slot{}
 	if !ok {
 		lc_fail(lc)
 	}

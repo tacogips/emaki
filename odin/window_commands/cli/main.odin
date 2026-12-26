@@ -131,18 +131,30 @@ run :: proc(args: []string) -> int {
 		return 2
 	}
 	_ = sys_signal(SIGPIPE, rawptr(uintptr(1))) // SIG_IGN: a closed pipe is a write error
-	h := win.host_make(opts.read_only)
-	defer win.host_free(h)
-	if !win.host_open_path(h, opts.path) {
-		fmt.eprintfln("window-commands: %s", win.diag_text(h))
+	h, herr := win.host_make(opts.read_only)
+	if herr != nil {
+		fmt.eprintln("window-commands: out of memory")
 		return 1
+	}
+	defer win.host_free(h)
+	if !start(h, opts.path) {
+		return 1
+	}
+	return serve(h)
+}
+
+// Opens the document into a fresh host and reports why it cannot serve.
+start :: proc(h: ^win.Host, path: string) -> bool {
+	if !win.host_open_path(h, path) {
+		fmt.eprintfln("window-commands: %s", win.diag_text(h))
+		return false
 	}
 	win.host_resize(nil, h, win.HEADLESS_METRICS)
 	if wc.host_fatal(h) {
 		fmt.eprintln("window-commands: the window host did not start")
-		return 1
+		return false
 	}
-	return serve(h)
+	return true
 }
 
 main :: proc() {

@@ -12,7 +12,7 @@ directory or git state was modified. Generated output belongs under `.raven`.
 | `native.odin` | typed Objective-C wrappers installed by `install_class`, pasteboard |
 | `commands.odin` | selector/shortcut mapping and the command dispatcher, copy, paste, save |
 | `frames.odin`, `geometry.odin` | demand-driven drawing and completion slots, measured geometry |
-| `file.odin`, `file_test.odin` | guarded open and atomic save, isolated file tests |
+| `file.odin`, `file_test.odin` | the editor's file rules over `odin/document_file` (guarded open and atomic save), isolated file tests |
 | `smoke.odin` | `--smoke` phases |
 | `sync/` | `offsets.odin`, `sync.odin`, `sync_test.odin`: UTF-16 to document-byte translation and input transactions |
 | `proofs/Offsets.lean` | Lean theorem for line-local UTF-16 to document-byte translation (72 theorems, audited earlier) |

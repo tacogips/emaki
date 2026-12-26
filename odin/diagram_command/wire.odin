@@ -789,6 +789,53 @@ execute_json_borrowed :: proc(
 	result_allocator: mem.Allocator,
 	scratch_allocator := context.allocator,
 ) {
+	scene: dg.Prepared_Scene
+	cx, ok := borrowed_open(ed, camera, catalog, out, &scene, result_allocator, scratch_allocator)
+	if !ok {return}
+	defer dg.scene_destroy(&scene)
+	execute_json_call(&cx, text, out, result_allocator, scratch_allocator)
+}
+
+// execute_json_borrowed for a request the caller has already decoded with decode_command,
+// so the authorized tree is the one that runs and the text is not decoded again. `decoded`
+// is only read and must stay alive until the call returns. Anything but a successfully
+// decoded command yields Invalid_Input. Atomicity, replies and ownership of `out` are the same.
+execute_decoded_borrowed :: proc(
+	ed: ^edit.Session,
+	camera: ^dg.Diagram_Camera,
+	catalog: ^cat.Catalog,
+	decoded: ^Decoded_Command,
+	out: ^Json_Result,
+	result_allocator: mem.Allocator,
+	scratch_allocator := context.allocator,
+) {
+	if out == nil {return}
+	out^ = Json_Result{}
+	if decoded == nil || decoded.status != .Ok || decoded.command == nil {
+		out.status = .Invalid_Input
+		return
+	}
+	scene: dg.Prepared_Scene
+	cx, ok := borrowed_open(ed, camera, catalog, out, &scene, result_allocator, scratch_allocator)
+	if !ok {return}
+	defer dg.scene_destroy(&scene)
+	execute_command(&cx, decoded.command, out, result_allocator, scratch_allocator)
+}
+
+// Validates the borrowed binding, starts `out` and prepares the scene of the current
+// revision into `scene`, which the caller destroys when ok.
+@(private = "file")
+borrowed_open :: proc(
+	ed: ^edit.Session,
+	camera: ^dg.Diagram_Camera,
+	catalog: ^cat.Catalog,
+	out: ^Json_Result,
+	scene: ^dg.Prepared_Scene,
+	result_allocator, scratch_allocator: mem.Allocator,
+) -> (
+	cx: Call,
+	ok: bool,
+) {
 	if out == nil {return}
 	out^ = Json_Result{}
 	if !borrowed_valid(ed, camera, catalog, result_allocator, scratch_allocator) {
@@ -798,20 +845,18 @@ execute_json_borrowed :: proc(
 	out.allocator = result_allocator
 	edit.region_init(&out.region, result_allocator)
 
-	scene: dg.Prepared_Scene
-	if st := build_scene(&scene, ed.current, cat.view(catalog), ed.allocator); st != .Ok {
+	if st := build_scene(scene, ed.current, cat.view(catalog), ed.allocator); st != .Ok {
 		json_fail_native(out, st)
 		return
 	}
-	defer dg.scene_destroy(&scene)
-	cx := Call {
+	cx = Call {
 		ed        = ed,
 		catalog   = catalog,
 		camera    = camera,
-		scene     = &scene,
+		scene     = scene,
 		allocator = ed.allocator,
 	}
-	execute_json_call(&cx, text, out, result_allocator, scratch_allocator)
+	return cx, true
 }
 
 @(private = "file")
@@ -835,7 +880,18 @@ execute_json_call :: proc(
 		json_fail_native(out, dst)
 		return
 	}
+	execute_command(s, cmd, out, result_allocator, scratch_allocator)
+}
 
+// Prepare, render the final reply and only then commit, for either entry.
+@(private = "file")
+execute_command :: proc(
+	s: ^Call,
+	cmd: Command,
+	out: ^Json_Result,
+	result_allocator: mem.Allocator,
+	scratch_allocator: mem.Allocator,
+) {
 	res: Result
 	result_begin(&res, scratch_allocator)
 	defer result_destroy(&res)

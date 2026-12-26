@@ -76,6 +76,18 @@ UTF-8 byte offsets. The external comparison CLI may depend on the
 formatter but must stay independent of Gekko. Use `mise run test:format-native`
 to check the library, external consumer and Rust reference.
 
+`odin/document_file` owns the one Darwin file transaction for an opened
+document: guard, staged sibling, publication, verification and rollback.
+The text editor, diagram window and drawing window keep their own baseline
+bytes and name their rules (size limit, no-follow parent walk, staged and
+directory-group checks, sync order, message) in a `Policy`. It imports no
+host, Gekko or UI package. `mise run test:mac` checks its tests and imports.
+
+`odin/frame_slots` owns the two completion slots of the diagram, drawing and
+strip windows: reconciliation against the committed sequence and completion by
+incarnation. It returns release counts and the acknowledged serial and imports
+nothing. Each host keeps its damage, failure, wake, close and release rules.
+
 Keep ordered columns, focus repair and integer viewport geometry together
 in `odin/strip`. The host translates pointer outcomes to commands. A drag
 can be cancelled or interrupted by a wheel event without editing the pane

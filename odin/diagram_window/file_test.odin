@@ -343,7 +343,8 @@ uncertain_replacement_disables_further_saves :: proc(t: ^testing.T) {
 JSONL_WITH_EXTRA :: `{"k":"doc","v":1,"id":"d","title":"図形","libraries":["flowchart"]}` + "\n" + `{"k":"el","id":"box","shape":"flowchart/rect","x":40,"y":40,"w":100,"h":100,"z":"a","style":{"fill":"#ff0000"},"extra":{"語":"検索"}}` + "\n"
 
 host_over_file :: proc(t: ^testing.T, path: string, read_only := false) -> ^Host {
-	h := host_make(read_only)
+	h, h_err := host_make(read_only)
+	assert(h_err == nil)
 	if !testing.expect(t, host_open_path(h, path), diag_text(h)) {
 		host_free(h)
 		return nil

@@ -513,7 +513,7 @@ sh_seed_history :: proc(t: ^testing.T, r: ^Sh_Rig) -> bool {
 	return testing.expect_value(t, st, Status.Ok) && r.ed.undo_len == 1 && r.ed.redo_len == 1
 }
 
-sh_sweep :: proc(t: ^testing.T, mode: Sweep_Mode, req: string, want: Status, loc := #caller_location) {
+sh_sweep :: proc(t: ^testing.T, mode: Sweep_Mode, req: string, want: Status, decoded := false, loc := #caller_location) {
 	failures := 0
 	for n in 1 ..< 4000 {
 		track: mem.Tracking_Allocator
@@ -534,14 +534,24 @@ sh_sweep :: proc(t: ^testing.T, mode: Sweep_Mode, req: string, want: Status, loc
 			return
 		}
 		before := sh_snap_take(&r)
+		// The decoded entry takes a command decoded before the fault is armed.
+		command: Decoded_Command
+		if decoded {
+			decode_command(req, &command, plain)
+		}
 		fault.count = 0
 		fault.hit = false
 		fault.fail_at = n
 		jr: Json_Result
-		execute_json_borrowed(&r.ed, &r.cam, &r.lr.catalog, req, &jr, result_a, scratch_a)
+		if decoded {
+			execute_decoded_borrowed(&r.ed, &r.cam, &r.lr.catalog, &command, &jr, result_a, scratch_a)
+		} else {
+			execute_json_borrowed(&r.ed, &r.cam, &r.lr.catalog, req, &jr, result_a, scratch_a)
+		}
 		status := jr.status
 		testing.expect(t, status == .Ok || len(jr.bytes) == 0, "no partial bytes", loc = loc)
 		json_result_destroy(&jr)
+		decoded_destroy(&command)
 		fault.fail_at = 0
 		natural := !fault.hit
 		if natural {
@@ -618,4 +628,52 @@ shared_owned_path_keeps_its_cached_scene :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.allocation_map), live)
 	testing.expect(t, raw_data(s.scene.elements) == cached && session_spatial(&s) == index_ptr, "cached scene identity")
 	index_matches(t, &s)
+}
+
+// The decoded entry publishes and replies exactly as the text entry, refuses anything that
+// was not decoded and survives every allocation failure, including while it renders.
+@(test)
+shared_decoded_entry_matches_text_entry :: proc(t: ^testing.T) {
+	text_rig, decoded_rig: Sh_Rig
+	if !sh_rig(t, &text_rig, context.allocator, false) {return}
+	defer sh_rig_destroy(&text_rig)
+	if !sh_rig(t, &decoded_rig, context.allocator, false) {return}
+	defer sh_rig_destroy(&decoded_rig)
+
+	for req in ([]string{SH_APPLY, SH_REDUCER_ERROR, `{"cmd":"undo"}`, `{"cmd":"redo"}`, `{"cmd":"export_jsonl"}`, `{"cmd":"set_camera","panX":1,"panY":2,"zoom":3}`}) {
+		a, b: Json_Result
+		command: Decoded_Command
+		defer json_result_destroy(&a)
+		defer json_result_destroy(&b)
+		defer decoded_destroy(&command)
+		execute_json_borrowed(&text_rig.ed, &text_rig.cam, &text_rig.lr.catalog, req, &a, context.allocator)
+		decode_command(req, &command, context.allocator)
+		execute_decoded_borrowed(&decoded_rig.ed, &decoded_rig.cam, &decoded_rig.lr.catalog, &command, &b, context.allocator)
+		testing.expect_value(t, b.status, a.status)
+		testing.expect_value(t, string(b.bytes), string(a.bytes))
+		if a.status == .Command_Error {
+			testing.expect_value(t, b.error.code, a.error.code)
+			testing.expect_value(t, b.error.message, a.error.message)
+		}
+		testing.expect(t, decoded_rig.cam == text_rig.cam)
+		testing.expect_value(t, decoded_rig.ed.generation, text_rig.ed.generation)
+	}
+
+	empty: Decoded_Command
+	for command in ([]^Decoded_Command{nil, &empty}) {
+		jr: Json_Result
+		execute_decoded_borrowed(&decoded_rig.ed, &decoded_rig.cam, &decoded_rig.lr.catalog, command, &jr, context.allocator)
+		testing.expect_value(t, jr.status, Status.Invalid_Input)
+		json_result_destroy(&jr)
+	}
+}
+
+@(test)
+shared_fault_sweep_decoded_entry :: proc(t: ^testing.T) {
+	for mode in Sweep_Mode {
+		sh_sweep(t, mode, SH_APPLY, .Ok, true)
+		sh_sweep(t, mode, SH_REDUCER_ERROR, .Command_Error, true)
+		sh_sweep(t, mode, `{"cmd":"undo"}`, .Ok, true)
+		sh_sweep(t, mode, `{"cmd":"set_camera","panX":1,"panY":2,"zoom":3}`, .Ok, true)
+	}
 }

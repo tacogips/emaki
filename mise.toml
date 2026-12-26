@@ -466,6 +466,8 @@ depends = ["prove:mac-offsets", "verify:mac-hop"]
 run = [
   "python -B .agents/skills/odin-package-design/scripts/deps.py odin/mac --forbid-tests-under odin --require vendor/gekko",
   "odin test odin/mac/vim_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-vim-route-tests",
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/document_file --forbid-tests-under odin --forbid odin/mac --forbid odin/diagram_window --forbid odin/drawing_window",
+  "odin test odin/document_file -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/document-file-tests",
   "odin test odin/mac/sync -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-sync-tests",
   "odin test odin/mac -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-tests",
   "odin test odin/mac/replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-replay-tests",
@@ -725,6 +727,7 @@ run = [
 depends = ["build:port-raven", "build:window-commands"]
 run = [
   "odin test odin/window_commands -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-command-tests",
+  "odin test odin/window_commands/cli -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-command-cli-tests",
   "python -B tests/diagram_edit_oracle/window_commands.py .raven/window-commands",
   ".raven/raven lean prove odin/window_commands/Commands.lean",
   ".raven/raven quint check odin/window_commands/commands.qnt",
@@ -1812,6 +1815,7 @@ mkdir -p .raven
 d="$RAVEN_RUN_DIR"
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
+  odin test odin/frame_slots -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/slots"
   for package in . consumer example; do
     odin test "odin/strip_window/$package" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/host"
   done

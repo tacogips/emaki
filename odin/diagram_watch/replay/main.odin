@@ -376,9 +376,16 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	drop_host(s)
+	h, err := win.host_make(a.b) // b: read-only. Before the fake: a refusal leaves nothing to unwind
+	if err != nil {
+		return false
+	}
 	f := new(Fake)
+	if f == nil {
+		win.host_free(h)
+		return false
+	}
 	f.paths = {"s0.jsonl", "s1.jsonl"}
-	h := win.host_make(a.b) // b: read-only
 	h.reader = watch.Reader {
 		data = f,
 		read = fake_read,

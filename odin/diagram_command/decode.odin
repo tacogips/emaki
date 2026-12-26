@@ -665,9 +665,18 @@ dec_ops :: proc(a: mem.Allocator, d: ^io.Dec, arr: io.Value) -> (cmd: Command, e
 // Commands
 // ---------------------------------------------------------------------------------------
 
+// Test builds count decodes, per thread, so a caller can show a request is decoded once.
+when ODIN_TEST {
+	@(thread_local)
+	decode_calls: int
+}
+
 // Decodes one command. On .Ok `cmd` is set; on .Command_Error `err` is set (strings static, in
 // `a` or borrowed from `text`); other statuses are native failures with nothing set.
 decode_text :: proc(text: string, a: mem.Allocator) -> (cmd: Command, err: Command_Error, st: Status) {
+	when ODIN_TEST {
+		decode_calls += 1
+	}
 	if _, valid := io.first_invalid_utf8(text); !valid {
 		return fail_static(.Invalid_Json, nil, nil, "request is not valid UTF-8")
 	}

@@ -65,20 +65,19 @@ diagnostic (`decoded`, only when decoding failed), the bridge result (`result`),
    `strings.clone` into scratch (it may alias the outgoing revision).
 4. `cmd.decode_command` once into `out.decoded` (result allocator). A decode error stays in the
    reply (`Failed / Decode_Error` or `Native_Failure`). Otherwise `kind_of` (exhaustive union
-   switch, `nil` is `Kind.None`) runs, the decoded value is destroyed, and `authorized(kind,
-   may_write)` decides. `may_write = !h.read_only && h.lc.editable && h.ctrl.editable`.
+   switch, `nil` is `Kind.None`) runs on the decoded value, which is kept until the call ends,
+   and `authorized(kind, may_write)` decides. `may_write = !h.read_only && h.lc.editable && h.ctrl.editable`.
    `class_of` makes queries, exports and navigation allowed and Apply_Ops/Undo/Redo
    write-only; `None` is always denied. No text scanning, no re-encoding, no executing to
-   discover the type. The bridge decodes the identical frozen bytes with the same
-   `decode_text`, so duplicate keys (last wins) and escaped keys cannot disagree with the
-   policy decision.
+   discover the type. The bridge executes that same tree, so the request is decoded once and
+   the policy decision and the execution cannot disagree.
 5. `overlay_blocked`: when the overlay revision counter is at its maximum, writers and
    navigation during an active gesture/draft are `Rejected / Overlay_Exhausted` before
    anything runs (the generation sync and the cancelling Escape would otherwise not be able to
    mark the overlay). Reads and exports stay available. This is conservative for a writer
    that would not have changed anything.
-6. `before = win.probe_of(h)`, `staged = before.cam`. `cmd.execute_json_borrowed(&h.sess,
-   &staged, &h.catalog_res.catalog, frozen, ...)` with the window's own session and catalog
+6. `before = win.probe_of(h)`, `staged = before.cam`. `cmd.execute_decoded_borrowed(&h.sess,
+   &staged, h.active_cat, &out.decoded, ...)` with the window's own session and catalog
    (never copied or rebound). A non-Ok bridge status is `Failed` (`Command_Error` or
    `Native_Failure`); the bridge renders before it commits, so the host is untouched and
    nothing else runs (no `host_after`, no sync, no display request).

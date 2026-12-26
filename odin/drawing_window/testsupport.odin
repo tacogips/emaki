@@ -5,6 +5,7 @@ package emaki_drawing_window
 // driver. A headless host runs the production hooks, lifecycle and document owners with no
 // AppKit window and no Metal resources.
 
+import "base:runtime"
 import window "../../vendor/gekko/window"
 
 HEADLESS_METRICS :: window.Metrics {
@@ -16,39 +17,50 @@ HEADLESS_METRICS :: window.Metrics {
 	revision = 1,
 }
 
-// A fresh Host with no owners. The caller opens a document and later calls host_free.
-host_make :: proc(kind: Kind, read_only: bool) -> ^Host {
-	h := new(Host)
-	h.ctx = context
-	h.allocator = context.allocator
-	h.kind = kind
-	h.headless = true
-	h.quiet = true
-	h.read_only = read_only
-	h.fs.dirfd = -1
-	return h
+// A fresh Host with no owners, or an error with nothing allocated. The caller owns the
+// result, opens a document into it and releases it with host_free.
+host_make :: proc(kind: Kind, read_only: bool, allocator := context.allocator) -> (h: ^Host, err: runtime.Allocator_Error) {
+	made := new(Host, allocator) or_return
+	if made == nil {
+		return nil, .Out_Of_Memory
+	}
+	made.ctx = context
+	made.ctx.allocator = allocator
+	made.allocator = allocator
+	made.kind = kind
+	made.headless = true
+	made.quiet = true
+	made.read_only = read_only
+	made.fs.dirfd = -1
+	return made, nil
 }
 
 // A headless demo host with valid metrics delivered through the resize hook.
 host_make_demo :: proc(read_only: bool) -> (h: ^Host, ok: bool) {
-	h = host_make(.Demo, read_only)
-	if !host_open_demo(h) {
-		host_free(h)
+	made, err := host_make(.Demo, read_only)
+	if err != nil {
 		return nil, false
 	}
-	host_resize(nil, h, HEADLESS_METRICS)
-	return h, true
+	if !host_open_demo(made) {
+		host_free(made)
+		return nil, false
+	}
+	host_resize(nil, made, HEADLESS_METRICS)
+	return made, true
 }
 
 // A headless file host over an existing path with valid metrics.
 host_make_file :: proc(path: string, read_only: bool) -> (h: ^Host, ok: bool) {
-	h = host_make(.File, read_only)
-	if !host_open_path(h, path) {
-		host_free(h)
+	made, err := host_make(.File, read_only)
+	if err != nil {
 		return nil, false
 	}
-	host_resize(nil, h, HEADLESS_METRICS)
-	return h, true
+	if !host_open_path(made, path) {
+		host_free(made)
+		return nil, false
+	}
+	host_resize(nil, made, HEADLESS_METRICS)
+	return made, true
 }
 
 host_free :: proc(h: ^Host) {

@@ -105,7 +105,9 @@ fake_one :: proc(f: ^Lib_Fake, content: string) {
 }
 
 lib_host :: proc(f: ^Lib_Fake, doc: string, read_only := false) -> (h: ^Host, ok: bool) {
-	h = host_make(read_only)
+	made, h_err := host_make(read_only)
+	assert(h_err == nil)
+	h = made
 	h.reader = watch.Reader {
 		data = f,
 		read = lib_read,
@@ -937,7 +939,8 @@ lifecycle_admits_exactly_the_next_generation :: proc(t: ^testing.T) {
 // ---- library smoke protocol ---------------------------------------------------------------------------
 
 smoke_lib_host :: proc(t: ^testing.T, f: ^Lib_Fake) -> ^Host {
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	h.mode = .Smoke
 	h.reader = watch.Reader {
 		data = f,

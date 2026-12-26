@@ -432,7 +432,10 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	drop_host(s)
-	h := win.host_make(.Demo, !a.b)
+	h, err := win.host_make(.Demo, !a.b)
+	if err != nil {
+		return false
+	}
 	if !win.host_open_demo(h) {
 		win.host_free(h)
 		return false

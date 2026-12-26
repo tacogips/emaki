@@ -29,7 +29,8 @@ labelled_doc :: proc(key: string) -> string {
 open_with_library :: proc(shape_line, doc: string) -> (opened: bool, text: string) {
 	f: Lib_Fake
 	fake_one(&f, shape_line)
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	h.reader = watch_reader(&f)
 	h.fake_clock = true
