@@ -502,6 +502,49 @@ watchdog :: proc() {
 	}
 }
 
+// The smoke's deadline worker: started before the window, then cancelled and joined.
+Watchdog :: struct {
+	start: proc() -> ^thread.Thread,
+	stop:  proc(wd: ^thread.Thread),
+}
+
+Run_Window :: proc(cfg: window.Config, hooks: window.Hooks, user: rawptr) -> window.Result
+
+start_watchdog :: proc() -> ^thread.Thread {
+	sync.atomic_store(&watchdog_cancel, 0)
+	return thread.create_and_start(watchdog)
+}
+
+stop_watchdog :: proc(wd: ^thread.Thread) {
+	sync.atomic_store(&watchdog_cancel, 1)
+	thread.join(wd)
+	thread.destroy(wd)
+}
+
+// Enters the window only under a started deadline worker and returns once that worker is
+// joined. A refused worker reports that nothing ran.
+run_window :: proc(dog: Watchdog, run: Run_Window, user: rawptr) -> (res: window.Result, ran: bool) {
+	wd := dog.start()
+	if wd == nil {return}
+	cfg := window.Config {
+		title = "document_host smoke", width = 320, height = 200, activate = false,
+		key_mode = .Text_Client, installer = native.client_installer,
+	}
+	hooks := window.Hooks {
+		init    = h_init,
+		resize  = h_resize,
+		pointer = h_pointer,
+		scroll  = h_scroll,
+		key     = h_key,
+		focus   = h_focus,
+		draw    = h_draw,
+		close   = h_close,
+	}
+	res = run(cfg, hooks, user)
+	dog.stop(wd)
+	return res, true
+}
+
 main :: proc() {
 	smoke := false
 	for arg in os.args[1:] {
@@ -521,28 +564,16 @@ main :: proc() {
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)
 	app.ctx = context
-	wd := thread.create_and_start(watchdog)
-	cfg := window.Config {
-		title = "document_host smoke", width = 320, height = 200, activate = false,
-		key_mode = .Text_Client, installer = native.client_installer,
+	res, ran := run_window({start_watchdog, stop_watchdog}, window.run, &app)
+	if !ran {
+		context.allocator = parent
+		mem.tracking_allocator_destroy(&track)
+		fmt.eprintln("document_host smoke: could not start the watchdog")
+		os.exit(1)
 	}
-	hooks := window.Hooks {
-		init    = h_init,
-		resize  = h_resize,
-		pointer = h_pointer,
-		scroll  = h_scroll,
-		key     = h_key,
-		focus   = h_focus,
-		draw    = h_draw,
-		close   = h_close,
-	}
-	res := window.run(cfg, hooks, &app)
 	if window.timer_release(&app.timer) != .None { // `app` is static storage
 		app.failed = true
 	}
-	sync.atomic_store(&watchdog_cancel, 1)
-	thread.join(wd)
-	thread.destroy(wd)
 	context.allocator = parent
 	leaks := len(track.allocation_map)
 	bad_frees := len(track.bad_free_array)

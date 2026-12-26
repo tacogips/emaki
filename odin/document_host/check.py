@@ -28,6 +28,7 @@ Groups not credited are listed in `pending`; any pending group makes the status 
 the process exits 1. With none pending the status is `complete` and the exit code is 0.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -167,6 +168,39 @@ def preflight():
         fail("missing .raven/raven; build Raven first")
     run(LEAN, "--version")
     log(f"output {OUT}")
+
+
+# A compiled test binary is reused only while it and the sources it was built from are
+# unchanged; tests are selected when it runs.
+SUITES = {}  # mode -> record of the complete package suite, reused by the allocation sweep
+CLEAN = {}  # package -> record of its one clean control binary
+
+
+def source_digest(directory):
+    h = hashlib.sha256()
+    for path in sorted(Path(directory).rglob("*.odin")):
+        h.update(str(path.relative_to(directory)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def binary_record(exe, sources):
+    if not Path(exe).is_file():
+        fail(f"{exe}: no test binary was produced")
+    return Path(exe), hashlib.sha256(Path(exe).read_bytes()).hexdigest(), Path(sources), source_digest(sources)
+
+
+def build_test(package, exe, sources, flags, label):
+    exe.unlink(missing_ok=True)
+    run("odin", "build", package, "-build-mode:test", *flags, f"-out:{exe}", label=label)
+    return binary_record(exe, sources)
+
+
+def run_test(record, test, label, expect=0, env=None):
+    exe, digest, sources, tree = record
+    if (not exe.is_file() or hashlib.sha256(exe.read_bytes()).hexdigest() != digest
+            or source_digest(sources) != tree):
+        fail(f"{label}: the test binary or its source drifted")
+    return run(exe, f"-tests:{test}", expect=expect, env=env, label=label)
 
 
 def test_names():
@@ -361,8 +395,8 @@ def odin_tests(vectors):
     run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
     run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
     for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/tests-{mode}",
-                   env={"DOCUMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
+        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, "-keep-executable",
+                   f"-out:{OUT}/tests-{mode}", env={"DOCUMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
         summaries = re.findall(r"document_host vectors: compared checked=(\d+) fit=(\d+) stack=(\d+) floor=(\d+)", proc.stdout)
         counts = re.findall(r"document_host vectors: compared count=(\d+) admission=(\d+) window=(\d+) inter=(\d+) stop=(\d+)", proc.stdout)
@@ -370,6 +404,7 @@ def odin_tests(vectors):
         if actual != expected or not all(expected):
             fail(f"tests -o:{mode}: vector counts do not match oracle {expected}: "
                  f"{actual}")
+        SUITES[mode] = binary_record(OUT / f"tests-{mode}", ROOT / PKG)
         log(f"tests -o:{mode}: {len(names)} tests; vectors {actual}")
     PASSED.extend(["vectors", "odin test"])
 
@@ -595,26 +630,28 @@ def mutation_failure(output, marker, test):
 
 
 def mutations_native(vectors):
+    env = {"DOCUMENT_HOST_VECTORS": str(vectors)}
+
+    def control(name, which, rel=None, text=None):
+        tree = OUT / "mutants" / name / which
+        shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
+                        ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
+        if rel is not None:
+            (tree / "odin/document_host" / rel).write_text(text)
+        flags = ("-vet", COLL.replace("=odin", f"={tree / 'odin'}"), "-o:none", "-debug", ONE, TRACK, FAIL_BAD)
+        return build_test(tree / PKG, tree / "t", tree / "odin", flags, f"build {name} {which}")
+
     for name, rel, old, new, want, test in MUTANTS:
         src = (ROOT / PKG / rel).read_text()
         if src.count(old) != 1:
             fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
-        results = {}
-        for which in ("clean", "mutant"):
-            tree = OUT / "mutants" / name / which
-            shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
-                            ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
-            if which == "mutant":
-                p = tree / "odin/document_host" / rel
-                p.write_text(src.replace(old, new))
-            proc = run("odin", "test", tree / PKG, "-vet", COLL.replace("=odin", f"={tree / 'odin'}"), "-o:none",
-                       "-debug", ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES=document_host.{test}",
-                       f"-out:{tree}/t", env={"DOCUMENT_HOST_VECTORS": str(vectors)},
-                       expect=0 if which == "clean" else None, label=f"mutant {name} {which}")
-            if which == "clean":
-                finished(proc.stdout, f"mutant {name} clean", 1)
-            results[which] = proc.stdout
-        if not mutation_failure(results["mutant"], want, test):
+        if "package" not in CLEAN:
+            CLEAN["package"] = control("package-clean", "clean")
+        proc = run_test(CLEAN["package"], f"document_host.{test}", f"mutant {name} clean", env=env)
+        finished(proc.stdout, f"mutant {name} clean", 1)
+        mutant = control(name, "mutant", rel, src.replace(old, new))
+        proc = run_test(mutant, f"document_host.{test}", f"mutant {name} mutant", expect=None, env=env)
+        if not mutation_failure(proc.stdout, want, test):
             fail(f"mutant {name}: failure did not name {want!r} and failed test {test!r}")
         log(f"mutation {name}: rejected with {want!r}")
 
@@ -806,36 +843,40 @@ def check_overlay_mutant(name, rel, old, new, diagnostic):
     traces, _ = DRAW_TRACES_CACHE
     env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     test = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
-    for which in ("clean", "mutant"):
-        tree = OUT / "mutants" / name / which
+    def control(tree_name, which, text=None):
+        tree = OUT / "mutants" / tree_name / which
         shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                         ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
         (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
         shutil.copytree(ROOT / "tests/render_frame", tree / "tests/render_frame", symlinks=True)
-        if which == "mutant":
-            (tree / PKG / rel).write_text(src.replace(old, new))
-        proc = run("odin", "test", tree / PKG / "native", "-vet", COLL.replace("=odin", "=" + str(tree / "odin")),
-                   "-o:none", "-debug", "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={test}",
-                   f"-out:{tree}/t", env=env, expect=0 if which == "clean" else None,
-                   label=f"native mutant {which}")
-        if which == "clean":
-            finished(proc.stdout, "native mutant clean", 1)
-        else:
-            if (proc.returncode == 0 or
-                    not re.search(r"^\[ERROR\].*\[render_test\.odin:\d+:" + re.escape(test.split(".")[1])
-                                  + r"\(\)\] " + diagnostic, proc.stdout, re.MULTILINE) or
-                    re.findall(r"^[ \t]*- (document_host_native\.\S+)", proc.stdout, re.MULTILINE) != [test] or
-                    not re.search(r"^Finished 1 test in [^\n]+\. (?:1 test failed|The test failed)\.$",
-                                  proc.stdout, re.MULTILINE)):
-                fail(f"{name}: failure did not name the expected readback probe")
-            log(f"mutation {name}: rejected with expected readback mismatch")
+        if text is not None:
+            (tree / PKG / rel).write_text(text)
+        flags = ("-vet", COLL.replace("=odin", "=" + str(tree / "odin")), "-o:none", "-debug",
+                 "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD)
+        return build_test(tree / PKG / "native", tree / "t", tree / "odin", flags, f"build {tree_name} {which}")
+
+    if "native" not in CLEAN:
+        CLEAN["native"] = control("native-clean", "clean")
+    proc = run_test(CLEAN["native"], test, f"native mutant {name} clean", env=env)
+    finished(proc.stdout, "native mutant clean", 1)
+    mutant = control(name, "mutant", src.replace(old, new))
+    proc = run_test(mutant, test, f"native mutant {name} mutant", expect=None, env=env)
+    if (proc.returncode == 0 or
+            not re.search(r"^\[ERROR\].*\[render_test\.odin:\d+:" + re.escape(test.split(".")[1])
+                          + r"\(\)\] " + diagnostic, proc.stdout, re.MULTILINE) or
+            re.findall(r"^[ \t]*- (document_host_native\.\S+)", proc.stdout, re.MULTILINE) != [test] or
+            not re.search(r"^Finished 1 test in [^\n]+\. (?:1 test failed|The test failed)\.$",
+                          proc.stdout, re.MULTILINE)):
+        fail(f"{name}: failure did not name the expected readback probe")
+    log(f"mutation {name}: rejected with expected readback mismatch")
 
 
 def allocation():
     name = "document_host.allocation_fault_sweep_every_ordinal"
-    for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={name}",
-                   f"-out:{OUT}/alloc-{mode}", label=f"allocation sweep {mode}")
+    for mode, _ in MODES:
+        if mode not in SUITES:
+            fail(f"allocation -o:{mode}: the package suite was not built")
+        proc = run_test(SUITES[mode], name, f"allocation sweep {mode}")
         finished(proc.stdout, f"allocation -o:{mode}", 1)
         summaries = re.findall(r"^document_host allocation: baseline=([0-9]+) reached=([0-9]+) surfaced=([0-9]+) oom=([0-9]+) leaks=0 bad_frees=0$",
                                proc.stdout, re.MULTILINE)

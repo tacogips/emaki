@@ -30,6 +30,13 @@ fixture_sandbox :: proc(t: ^testing.T) -> (dir, path: string, ok: bool) {
 	return
 }
 
+// The fixture bytes with `old` replaced in temporary storage. A missing token or refused
+// storage is a setup failure: nothing may be written from the result.
+substitute :: proc(t: ^testing.T, src, old, new: string) -> (string, bool) {
+	out, changed := strings.replace(src, old, new, 1, context.temp_allocator)
+	return out, testing.expect(t, changed, "setup: fixture substitution")
+}
+
 draw_one_rect :: proc(h: ^Host) {
 	press_ctl(h, .Rect)
 	drag_rect(h, 40, 48, 160, 112)
@@ -102,7 +109,8 @@ test_file_smoke_reopen_helper :: proc(t: ^testing.T) {
 	testing.expect(t, !smoke_reopen_ok(h), "a different rectangle is refused")
 	h.smoke.added_b = {160, 112}
 	got, _ := read_back(path)
-	changed, _ := strings.replace(got, "Keep", "Kept", 1, context.temp_allocator)
+	changed, made := substitute(t, got, "Keep", "Kept")
+	if !made {return}
 	testing.expect(t, overwrite(path, changed))
 	testing.expect(t, !smoke_reopen_ok(h), "a file that is not the saved identity is refused")
 }
@@ -120,7 +128,8 @@ test_file_save_conflict_keeps_edits_and_disk :: proc(t: ^testing.T) {
 	defer host_free(h)
 	draw_one_rect(h)
 	// A concurrent writer changes the file in place with identical size: same-size bytes.
-	changed, _ := strings.replace(SMOKE_FIXTURE, "Edit", "Edix", 1, context.temp_allocator)
+	changed, made := substitute(t, SMOKE_FIXTURE, "Edit", "Edix")
+	if !made {return}
 	testing.expect(t, overwrite(path, changed))
 	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ := read_back(path)
@@ -194,7 +203,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "not a document")
 	// A lossy writable open is refused with the read-only hint; read-only opens it.
 	lossy := sandbox_path(dir, "lossy.json")
-	body, _ := strings.replace(SMOKE_FIXTURE, `"zoom":1}`, `"zoom":1.0}`, 1, context.temp_allocator)
+	body, made := substitute(t, SMOKE_FIXTURE, `"zoom":1}`, `"zoom":1.0}`)
+	if !made {return}
 	testing.expect(t, write_new(lossy, body))
 	defer sandbox_remove(dir, "lossy.json")
 	hw, hw_err := host_make(.File, false)

@@ -540,7 +540,8 @@ run_refused_off_the_main_thread_releases_the_session :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	ws := new(Workspace)
+	ws, ws_err := new(Workspace)
+	if !testing.expect(t, ws_err == nil && ws != nil, "setup: workspace allocation") {return}
 	defer free(ws)
 	specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "x"}}
 	if !testing.expect_value(t, init(ws, {}, specs[:], mem.tracking_allocator(&track)), Error.None) {return}

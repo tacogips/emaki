@@ -69,7 +69,8 @@ test_hop_smoke_fixture_has_many_words_and_a_row_unique_char :: proc(t: ^testing.
 // alone absorbs a long title and no scalar is split.
 @(test)
 test_title_reserves_space_for_the_hop_segment :: proc(t: ^testing.T) {
-	h := new(Host)
+	h, h_err := new(Host)
+	if !testing.expect(t, h_err == nil && h != nil, "setup: host allocation") {return}
 	defer free(h)
 	// A 3-byte-scalar name far longer than the title buffer, a dirty marker, a modal
 	// segment and host feedback, with the Hop prompt in front.

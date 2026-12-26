@@ -15,7 +15,8 @@ import "core:strings"
 @(test)
 service_timer_parks_in_its_tick_and_restarts :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	h := new(Host)
+	h, h_err := new(Host)
+	if !testing.expect(t, h_err == nil && h != nil, "setup: host allocation") {return}
 	defer free(h)
 	w: window.Window
 	h.ctx, h.win = context, &w
@@ -48,7 +49,8 @@ load_refused_off_the_main_thread_frees_the_host :: proc(t: ^testing.T) {
 	if !testing.expect(t, derr == nil) {return}
 	defer delete(dir)
 	defer os.remove(dir)
-	path := strings.concatenate({dir, "/missing.txt"})
+	path, path_err := strings.concatenate({dir, "/missing.txt"})
+	if !testing.expect(t, path_err == nil, "setup: missing file path") {return}
 	defer delete(path)
 	r := Refused_Load{path = path}
 	mem.tracking_allocator_init(&r.track, context.allocator)

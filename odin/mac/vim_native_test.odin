@@ -75,10 +75,14 @@ t_mode :: proc(h: ^Host) -> vim.Mode {
 	return snap.mode
 }
 
-@(test)
-test_native_vim_key_ownership :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
+@(private = "file")
+vim_class: NS.Class
 
+@(private = "file")
+vim_test_class :: proc(t: ^testing.T) -> NS.Class {
+	if vim_class != nil {
+		return vim_class
+	}
 	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "EmakiVimNativeTestView", 0)
 	if cls == nil {
 		testing.fail_now(t, "cannot allocate the test class")
@@ -91,6 +95,18 @@ test_native_vim_key_ownership :: proc(t: ^testing.T) {
 		testing.fail_now(t, "cannot override interpretKeyEvents:")
 	}
 	ObjC.objc_registerClassPair(cls)
+	vim_class = cls
+	return cls
+}
+
+@(test)
+test_native_vim_key_ownership :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	h, h_err := new(Host)
+	if !testing.expect(t, h_err == nil && h != nil, "setup: host allocation") {return}
+	defer free(h)
+
+	cls := vim_test_class(t)
 
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
 	view := rawptr(intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {100, 20}}))
@@ -98,8 +114,6 @@ test_native_vim_key_ownership :: proc(t: ^testing.T) {
 	test_win := test_window(t, view)
 	defer test_window_close(test_win)
 
-	h := new(Host)
-	defer free(h)
 	h.ctx = context
 	h.allocator = context.allocator
 	h.mode = .Smoke // no file or pasteboard IO

@@ -254,6 +254,65 @@ def run_bounded(cmd, output, env, timeout):
         return 124
 
 
+TOOL_PROBES = (('mise', ['mise', '--version']), ('odin', ['mise', 'exec', '--', 'odin', 'version']),
+               ('lean', ['mise', 'exec', '--', 'lean', '--version']),
+               ('quint', ['mise', 'exec', '--', 'quint', '--version']))
+
+
+def finish_audit(out, metadata, failures, inputs, fingerprint):
+    """Probe the tool versions, write report.json and publish the manifest only without failures."""
+    metadata['failures'] = failures
+    metadata['tools'] = {'python': sys.version}
+    for name, command in TOOL_PROBES:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                    timeout=check_jobs.TIMEOUT)
+            metadata['tools'][name] = {'command': command, 'status': result.returncode, 'output': result.stdout + result.stderr}
+            if result.returncode:
+                failures.append(name + ': version command failed')
+        except subprocess.TimeoutExpired as exc:
+            # Partial output is bytes here even for a text run.
+            partial = ''.join(part.decode(errors='replace') if isinstance(part, bytes) else part
+                              for part in (exc.stdout, exc.stderr) if part)
+            diagnostic = 'command exceeded {} seconds and was terminated'.format(check_jobs.TIMEOUT)
+            metadata['tools'][name] = {'command': command, 'status': 124, 'output': partial + '\n' + diagnostic}
+            failures.append(name + ': version command timed out')
+        except OSError as exc:
+            metadata['tools'][name] = {'command': command, 'status': 127, 'output': str(exc)}
+            failures.append(name + ': version command failed')
+    final_inputs = fingerprint()
+    for name in sorted(inputs.keys() | final_inputs.keys()):
+        if inputs.get(name) != final_inputs.get(name):
+            failures.append('input changed during audit: ' + name)
+    stages = {stage: stage + '.log' for stage in STAGES}
+    try:
+        validate_stage_logs(out, stages)
+    except ValueError as exc:
+        failures.append(str(exc))
+    (out / 'report.json').write_text(json.dumps(metadata, indent=2) + '\n')
+    for failure in failures:
+        print('FAIL:', failure)
+    if failures:
+        print('Incomplete audit; no manifest published. Logs:', out)
+        return 1
+    # This process is run by the verify node. Publish only after all checks,
+    # freshness checks and tool probes have succeeded.
+    manifest = dict(metadata, complete=True, stages=stages)
+    fd, temporary = tempfile.mkstemp(prefix='.manifest-', dir=out)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(manifest, f, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, out / 'manifest.json')
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    print('Audit checks completed; manifest published:', out / 'manifest.json')
+    return 0
+
+
 def main():
     try:
         out = evidence_path()
@@ -441,50 +500,8 @@ def main():
             failures.append(stage + ': ' + MISSING[stage])
             status = 1
         metadata['statuses'][stage] = status
-    metadata['failures'] = failures
-    metadata['tools'] = {'python': sys.version}
-    for name, command in [('mise', ['mise', '--version']), ('odin', ['mise', 'exec', '--', 'odin', 'version']),
-                          ('lean', ['mise', 'exec', '--', 'lean', '--version']),
-                          ('quint', ['mise', 'exec', '--', 'quint', '--version'])]:
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
-            metadata['tools'][name] = {'command': command, 'status': result.returncode, 'output': result.stdout + result.stderr}
-            if result.returncode:
-                failures.append(name + ': version command failed')
-        except OSError as exc:
-            metadata['tools'][name] = {'command': command, 'status': 127, 'output': str(exc)}
-            failures.append(name + ': version command failed')
-    final_inputs = fingerprint()
-    for name in sorted(inputs.keys() | final_inputs.keys()):
-        if inputs.get(name) != final_inputs.get(name):
-            failures.append('input changed during audit: ' + name)
-    stages = {stage: stage + '.log' for stage in STAGES}
-    try:
-        validate_stage_logs(out, stages)
-    except ValueError as exc:
-        failures.append(str(exc))
-    (out / 'report.json').write_text(json.dumps(metadata, indent=2) + '\n')
-    for failure in failures:
-        print('FAIL:', failure)
-    if failures:
-        print('Incomplete audit; no manifest published. Logs:', out)
-        return 1
-    # This process is run by the verify node. Publish only after all checks,
-    # freshness checks and tool probes have succeeded.
-    manifest = dict(metadata, complete=True, stages=stages)
-    fd, temporary = tempfile.mkstemp(prefix='.manifest-', dir=out)
-    try:
-        with os.fdopen(fd, 'w') as f:
-            json.dump(manifest, f, indent=2)
-            f.write('\n')
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temporary, out / 'manifest.json')
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    print('Audit checks completed; manifest published:', out / 'manifest.json')
-    return 0
+    return finish_audit(out, metadata, failures, inputs, fingerprint)
+
 
 if __name__ == '__main__':
     sys.exit(main())

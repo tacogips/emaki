@@ -772,7 +772,8 @@ layer_run_refused_off_the_main_thread_unpins_the_panel :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	f := new(Fixture)
+	f, f_err := new(Fixture)
+	if !testing.expect(t, f_err == nil && f != nil, "setup: fixture allocation") {return}
 	defer free(f)
 	if !fixture_init(t, f, "x", allocator = mem.tracking_allocator(&track)) {return}
 	r := Refused_Layer{p = &f.p, track = &track}

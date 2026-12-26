@@ -406,6 +406,8 @@ depends = ["builds:prepare"]
 run = [
   "odin test tests/document_host_contracts -vet -debug -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-host-contracts-debug",
   "python3 -B scripts/check_modes.py --release-only odin test tests/document_host_contracts -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-host-contracts-speed",
+  "odin test odin/document_host/native/smoke -vet -collection:emaki=odin -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-host-smoke-tests",
+  "python3 -B odin/document_host/test_gate.py",
 ]
 
 [tasks."test:document"]
@@ -1796,13 +1798,9 @@ set -eu
 mkdir -p .raven
 d="$RAVEN_RUN_DIR"
 python3 -B scripts/test_quint_evaluator.py "$d/evaluator"
-modes=$(python3 -B scripts/check_modes.py)
-for mode in $modes; do
-  for package in . consumer replay; do
-    odin test "odin/sprite_cache/$package" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -out:"$d/tests"
-  done
-  odin test odin/sprite_cache -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -define:SPRITE_CACHE_INSTRUMENT=true -out:"$d/instrumented"
-done
+python3 -B odin/sprite_cache/test_check.py
+# The suites, then the reference and validated GPU selections from the same binaries.
+python3 -B odin/sprite_cache/check.py selections
 '''
 
 # The standalone checker also runs the full suite, which depends on test:sprite-cache.
@@ -2390,7 +2388,7 @@ run = "python -B tests/reading_media/check.py"
 description = "Verify interactive PDF embeds: dependencies, proof, model, memory-checked tests, public consumer and negative controls"
 depends = ["build:port-raven"]
 shell = ".raven/raven builds run -- sh -e -c"
-run = "python -B odin/pdf_embed/check.py"
+run = "python -B odin/pdf_embed/test_check.py && python -B odin/pdf_embed/check.py"
 
 [tasks."verify:ffmpeg-source"]
 description = "Verify the opt-in FFmpeg frame source with the local ffmpeg and ffprobe: proof, vectors, process and pixel tests, consumer, closures, model replay and controls"
@@ -2632,6 +2630,7 @@ for mode in $modes; do
     odin test "$package" -vet -o:$mode -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$name-$mode"
   done
 done
+python3 -B tests/code_editor/test_check.py
 python3 -B tests/code_editor/check.py "$d/check" "$d/traces"
 '''
 

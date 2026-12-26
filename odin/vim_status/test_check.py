@@ -378,6 +378,45 @@ class DeadlineTests(unittest.TestCase):
             with self.subTest(stage=stage, cmd=cmd):
                 self.assertGreaterEqual(check.command_timeout(stage, cmd), self.FLOOR)
 
+    def audit(self, results):
+        """Finish an otherwise passing audit with the four version probes stubbed."""
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            out = Path(directory)
+            for stage in check.STAGES:
+                (out / (stage + '.log')).write_text('completed\n')
+            metadata = {'statuses': {}}
+            with patch.object(check.subprocess, "run", side_effect=results) as run, patch("builtins.print"):
+                status = check.finish_audit(out, metadata, [], {}, dict)
+            report = json.loads((out / 'report.json').read_text())
+            return status, run.call_args_list, report, (out / 'manifest.json').exists()
+
+    def test_version_probes_are_bounded_and_fail_closed(self):
+        done = subprocess.CompletedProcess([], 0, "1.0\n", "")
+        status, calls, report, published = self.audit([done] * 4)
+        self.assertEqual((status, published, report['failures']), (0, True, []))
+        self.assertEqual([c.args[0] for c in calls], [command for _, command in check.TOOL_PROBES])
+        self.assertEqual(len(calls), 4)
+        for probe in calls:
+            self.assertGreaterEqual(probe.kwargs["timeout"], self.FLOOR)
+        expired = subprocess.TimeoutExpired(["tool"], self.FLOOR, output=b"partial \xff out", stderr=b"and err")
+        silent = subprocess.TimeoutExpired(["tool"], self.FLOOR)
+        cases = (("expiry", expired, 124, ("partial ", "and err", "exceeded")),
+                 ("silent expiry", silent, 124, ("exceeded",)),
+                 ("nonzero", subprocess.CompletedProcess([], 3, "seen\n", "why\n"), 3, ("seen", "why")),
+                 ("os error", OSError("no tool"), 127, ("no tool",)))
+        for index, (name, _) in enumerate(check.TOOL_PROBES):
+            for label, result, code, texts in cases:
+                with self.subTest(tool=name, case=label):
+                    results = [done] * 4
+                    results[index] = result
+                    status, calls, report, published = self.audit(results)
+                    self.assertEqual((status, published, len(calls)), (1, False, 4))
+                    self.assertEqual(report['tools'][name]['status'], code)
+                    for text in texts:
+                        self.assertIn(text, report['tools'][name]['output'])
+                    self.assertEqual(len(report['failures']), 1)
+                    self.assertTrue(report['failures'][0].startswith(name + ': version command'))
+
     def test_isolated_copies_import_their_drivers(self):
         program = ("import sys; sys.path.insert(0, 'odin/vim_status'); import check, mutation_check, check_jobs, "
                    "check_modes; print(check_jobs.__file__); print(check_modes.__file__)")

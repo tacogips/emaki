@@ -11,6 +11,7 @@ missing evidence (zero tests, missing banners, missing traces) and partial outpu
 are failures, never skips. Mutation controls pass only when the unmodified copy
 passes first and the single edited copy fails the one named test.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -149,9 +150,33 @@ def deps():
         raise SystemExit("tc_destroy must be @(private) in odin/strip_window/textcache.odin")
 
 
+# The complete suites built by odin_tests, one per configuration and mode. The reference and
+# GPU selections run from them while the binary and its sources are unchanged.
+BINARIES = {}
+
+
+def source_digest():
+    h = hashlib.sha256()
+    for base in (ROOT / "odin", ROOT / "vendor/gekko"):
+        for path in sorted(base.rglob("*.odin")):
+            h.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def run_selected(label, mode, names, **env):
+    """Run the named tests from one suite binary, in a process of their own."""
+    if (label, mode) not in BINARIES:
+        raise SystemExit(f"{label} -o:{mode}: the suite binary was not built")
+    exe, digest, sources = BINARIES[label, mode]
+    if not exe.is_file() or hashlib.sha256(exe.read_bytes()).hexdigest() != digest or source_digest() != sources:
+        raise SystemExit(f"{label} -o:{mode}: the suite binary or its source drifted")
+    return run(exe, f"-tests:{names}", **env)
+
+
 def odin_tests():
     for target in (package, strip):
         run("odin", "check", target, "-no-entry-point", "-vet")
+    sources = source_digest()
     for mode in check_modes.modes():
         o = f"-o:{mode}"
         for label, target, extra in (
@@ -166,9 +191,12 @@ def odin_tests():
             ("strip/example", strip / "example", ()),
         ):
             # Real Metal tests run in the dedicated validated pass below.
-            proc = run("odin", "test", target, "-vet", o, FAIL_BAD, ONE, *extra,
-                       f"-out:{out}/{label.replace('/', '-')}-{mode}")
+            exe = out / f"{label.replace('/', '-')}-{mode}"
+            proc = run("odin", "test", target, "-vet", o, FAIL_BAD, ONE, *extra, "-keep-executable", f"-out:{exe}")
             log(f"{label} {o}: {tests_run(proc.stdout, label)} tests")
+            if not exe.is_file():
+                raise SystemExit(f"{label} {o}: no test binary was kept")
+            BINARIES[label, mode] = (exe, hashlib.sha256(exe.read_bytes()).hexdigest(), sources)
 
 
 REFERENCE_TESTS = [
@@ -182,8 +210,7 @@ def reference_tests():
     """The independent reference-model tests must each run, in every selected mode."""
     names = ",".join(f"emaki_sprite_cache.{n}" for n in REFERENCE_TESTS)
     for mode in check_modes.modes():
-        proc = run("odin", "test", package, "-vet", f"-o:{mode}", FAIL_BAD, ONE,
-                   f"-define:ODIN_TEST_NAMES={names}", f"-out:{out}/reference-{mode}")
+        proc = run_selected("library", mode, names)
         if tests_run(proc.stdout, f"reference {mode}") != len(REFERENCE_TESTS):
             raise SystemExit(f"reference -o:{mode}: expected exactly {len(REFERENCE_TESTS)} selected tests")
         log(f"reference tests -o:{mode}: ran")
@@ -207,6 +234,7 @@ GPU_TESTS = {
     ],
 }
 GPU_PREFIX = {package: "emaki_sprite_cache.", package / "consumer": "main.", strip: "emaki_strip_window."}
+GPU_SUITES = {package: "library", package / "consumer": "consumer", strip: "strip"}
 BAD_GPU = re.compile(r"validation|MTLDebug|assert(ion)? failed|command buffer.*(fail|error)|"
                      r"no (metal )?device|skipp", re.I)
 
@@ -216,8 +244,7 @@ def gpu_tests():
         for target, names in GPU_TESTS.items():
             for name in names:
                 selected = f"{GPU_PREFIX[target]}{name}"
-                proc = run("odin", "test", target, "-vet", f"-o:{mode}", FAIL_BAD, ONE,
-                           f"-define:ODIN_TEST_NAMES={selected}", f"-out:{out}/gpu-{name}-{mode}", **GPU_ENV)
+                proc = run_selected(GPU_SUITES[target], mode, selected, **GPU_ENV)
                 if tests_run(proc.stdout, name) != 1:
                     raise SystemExit(f"{name}: expected exactly one selected test")
                 if "Metal API Validation Enabled" not in proc.stdout:
@@ -229,7 +256,7 @@ def gpu_tests():
 
 def run_consumer():
     for mode in check_modes.modes():
-        exe = out / f"consumer-{mode}"
+        exe = out / f"consumer-app-{mode}"  # consumer-{mode} is the retained test binary
         run("odin", "build", package / "consumer", "-vet", f"-o:{mode}", FAIL_BAD, f"-out:{exe}")
         proc = run(exe)
         want = "consumer: hits=5 admissions=7 evictions=3 live=4 bytes=300"
@@ -513,6 +540,18 @@ def bench():
     log("bench: timed uninstrumented, counted instrumented")
 
 
+def selections():
+    """The suites with their reference and GPU selections only (test:sprite-cache)."""
+    setup()
+    log(f"artifacts {out}")
+    try:
+        odin_tests()
+        reference_tests()
+        gpu_tests()
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
 def main():
     setup()
     log(f"artifacts {out}")
@@ -535,4 +574,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    selections() if sys.argv[1:] == ["selections"] else main()

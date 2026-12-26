@@ -11,7 +11,8 @@ import window "../../vendor/gekko/window"
 // The test runner of this package is not inline, so this is not the main thread.
 @(test)
 service_timer_refused_off_the_main_thread :: proc(t: ^testing.T) {
-	app := new(App)
+	app, app_err := new(App)
+	if !testing.expect(t, app_err == nil && app != nil, "setup: app allocation") {return}
 	defer free(app)
 	testing.expect(t, !timer_start(app))
 	testing.expect(t, app.timer == {})

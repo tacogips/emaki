@@ -46,8 +46,15 @@ launch_probe :: proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, 
 
 @(test)
 test_spawn_attributes :: proc(t: ^testing.T) {
+	// The first run refuses the fixture's storage, the retry covers the five fault cases.
+	expect_setup_refusal(t, "spawn_cases", size_of(Args), spawn_cases)
+}
+
+@(private = "file")
+spawn_cases :: proc(t: ^testing.T) {
 	seam := Spawn_Seam{init_double, borrow_double, destroy_double, launch_probe}
-	args := new(Args)
+	args, args_err := new(Args)
+	if !testing.expect(t, args_err == nil && args != nil, "setup: argument allocation") {return}
 	defer free(args)
 	args.ptrs[0] = "/bin/echo"
 	args.count = 1

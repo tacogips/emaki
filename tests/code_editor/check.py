@@ -2,6 +2,7 @@
 
 Usage: check.py OUT_DIR TRACE_DIR. Both directories are private to the run.
 """
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -91,12 +92,39 @@ def check_owned_imports():
     print("IMPORTS_OK", *OWNED)
 
 
-def replay(tree, out, trace, label):
+def build_replay(tree, out, label):
     binary = out / f"replay-{label}"
+    binary.unlink(missing_ok=True)
     subprocess.run(["odin", "build", str(tree / "odin/code_editor/replay"), "-vet", f"-out:{binary}"],
                    check=True, timeout=check_jobs.TIMEOUT, stdin=subprocess.DEVNULL)
+    return binary
+
+
+def replay(binary, trace):
     return subprocess.run([str(binary), str(trace)], stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
+
+
+def source_digest(tree):
+    h = hashlib.sha256()
+    for path in sorted(tree.rglob("*.odin")):
+        h.update(str(path.relative_to(tree)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+class CleanRunner:
+    """The one runner of the unedited tree, reused only while it and the tree are unchanged."""
+
+    def __init__(self, tree, out):
+        self.tree, self.binary = tree, build_replay(tree, out, "clean")
+        self.digest = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        self.sources = source_digest(tree)
+
+    def replay(self, trace):
+        if (not self.binary.is_file() or hashlib.sha256(self.binary.read_bytes()).hexdigest() != self.digest
+                or source_digest(self.tree) != self.sources):
+            raise AssertionError("the clean replay runner or its source drifted")
+        return replay(self.binary, trace)
 
 
 def require_mismatch(done, name, field):
@@ -112,8 +140,9 @@ def run_controls(out, traces):
     tree = out / "mutation-tree"
     for part in ("odin", "vendor/gekko", "vendor/raven/quint-odin"):
         shutil.copytree(part, tree / part, ignore=shutil.ignore_patterns(".git", ".raven"))
+    clean = CleanRunner(tree, out)
     for trace in TRACES:
-        done = replay(tree, out, traces / f"{trace}.itf.json", f"baseline-{trace}")
+        done = clean.replay(traces / f"{trace}.itf.json")
         if done.returncode:
             raise AssertionError(f"baseline {trace} failed: {done.stderr}")
     # A corrupted observable in a private trace copy must fail the unchanged runner.
@@ -123,7 +152,7 @@ def run_controls(out, traces):
     last["note"] = not last["note"]
     corrupted = out / "corrupted.itf.json"
     corrupted.write_text(json.dumps(data))
-    require_mismatch(replay(tree, out, corrupted, "corrupted"), "corrupted-trace", "note")
+    require_mismatch(clean.replay(corrupted), "corrupted-trace", "note")
     for name, trace, index, key, alter, field in ALTERED:
         data = json.loads((traces / f"{trace}.itf.json").read_text())
         state = data["states"][index]["st"]
@@ -133,7 +162,7 @@ def run_controls(out, traces):
         state[key] = altered
         path = out / f"altered-{name}.itf.json"
         path.write_text(json.dumps(data))
-        done = replay(tree, out, path, name)
+        done = clean.replay(path)
         require_mismatch(done, name, field)
         if f" step {index} " not in done.stderr:
             raise AssertionError(f"{name}: not rejected at step {index}: {done.stderr}")
@@ -144,7 +173,7 @@ def run_controls(out, traces):
             raise AssertionError(f"{name}: expected one match, found {original.count(old)}")
         path.write_text(original.replace(old, new))
         try:
-            done = replay(tree, out, traces / f"{trace}.itf.json", name)
+            done = replay(build_replay(tree, out, name), traces / f"{trace}.itf.json")
         finally:
             path.write_text(original)
         require_mismatch(done, name, field)

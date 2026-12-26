@@ -65,7 +65,11 @@ fixture_init :: proc(tt: ^testing.T, f: ^Fixture, text: string, scale := 1.0, fo
 		destroy(&f.p)
 		return false
 	}
-	return testing.expect_value(tt, layout(&f.p), Error.None)
+	if !testing.expect_value(tt, layout(&f.p), Error.None) {
+		destroy(&f.p)
+		return false
+	}
+	return true
 }
 
 fixture_destroy :: proc(tt: ^testing.T, f: ^Fixture) {

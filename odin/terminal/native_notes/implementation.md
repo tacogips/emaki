@@ -134,6 +134,5 @@ Formal artifacts (F4–F6), rewritten consistently:
   the retry counter remain declared mirrors. `retire` no longer keys off a ledger key that
   `release` cleared.
 
-Still open: italic slant, a worker-join timeout, the `start_dirs` exit-time leak (freeing
-could hit the static `"/"` fallback), offscreen Metal 1×/2× tests, and live-session
+Still open: italic slant, a worker-join timeout, offscreen Metal 1×/2× tests, and live-session
 View/IME/Hop tests beyond `retire_test.odin`.

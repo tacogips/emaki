@@ -54,6 +54,9 @@ class Stub:
         output = next(a for a in argv if a.startswith("-out:"))[5:]
         self.builds[output] = bool(self.changed()) if "mutation-tree" in argv[2] else False
         self.events.append((output, self.builds[output]))
+        # The editor driver hashes its runner, so each simulated replay build leaves its own bytes.
+        if argv[2].endswith("odin/code_editor/replay"):
+            Path(output).write_bytes(f"stub build {len(self.events)}\n".encode())
 
     def run(self, argv, **options):
         argv = [str(a) for a in argv]

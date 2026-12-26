@@ -386,7 +386,8 @@ stop_in_tick :: proc(timer: ^win.Service_Timer, user: rawptr) {
 @(test)
 service_timer_survives_a_stop_from_its_tick :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	s := new(Schedule)
+	s, s_err := new(Schedule)
+	if !testing.expect(t, s_err == nil && s != nil, "setup: schedule allocation") {return}
 	defer free(s)
 	p := Stop_Probe{s=s}
 	if !testing.expect_value(t,win.timer_start(&s.service,0.005,stop_in_tick,&p),win.Timer_Error.None) {return}
