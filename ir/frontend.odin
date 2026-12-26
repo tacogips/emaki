@@ -1335,8 +1335,7 @@ resolve_signature :: proc(c: ^Ctx, e: ^Entry) {
                         continue
                     }
                     // any other `^T`: an exclusive borrow; the local holds the pointee
-                    append(&pd.locals, Local{len(pd.locals), pname, elem_t, true, false})
-                    append(&pd.param_modes, Param_Mode.Mut_Ptr)
+                    ok &= add_param(c, &pd, pname, elem_t, .Mut_Ptr)
                     continue
                 }
                 if is_ptr {
@@ -1383,8 +1382,7 @@ resolve_signature :: proc(c: ^Ctx, e: ^Entry) {
                     ok = false
                     continue
                 }
-                append(&pd.locals, Local{len(pd.locals), pname, pt_, true, false})
-                append(&pd.param_modes, Param_Mode.Shared_Ptr if by_ptr else Param_Mode.Value)
+                ok &= add_param(c, &pd, pname, pt_, .Shared_Ptr if by_ptr else .Value)
             }
         }
     }
@@ -1409,5 +1407,24 @@ resolve_signature :: proc(c: ^Ctx, e: ^Entry) {
     pd.valid = ok
     e.failed = !ok
     e.proc_index = len(c.m.procs)
-    append(&c.m.procs, pd)
+    if _, err := append(&c.m.procs, pd); err != nil {
+        // no procedure to lower or call: fail the entry instead of naming a missing one
+        c.m.rejected = true
+        e.failed = true
+        e.proc_index = -1
+    }
+}
+
+// A parameter local and its mode are added together or not at all, so the two lists stay aligned.
+add_param :: proc(c: ^Ctx, pd: ^Proc_Decl, name: string, type: Type, mode: Param_Mode) -> bool {
+    if _, err := append(&pd.locals, Local{len(pd.locals), name, type, true, false}); err != nil {
+        c.m.rejected = true
+        return false
+    }
+    if _, err := append(&pd.param_modes, mode); err != nil {
+        pop(&pd.locals)
+        c.m.rejected = true
+        return false
+    }
+    return true
 }

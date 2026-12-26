@@ -7,6 +7,7 @@ package ffmpeg_source
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -20,9 +21,24 @@ Harness :: struct {
 	text:  rich.Text_Buffer,
 	id:    u64,
 	s:     mp.Session,
+	job:    Join,
+	joiner: ^thread.Thread,
 }
 
-harness_open :: proc(t: ^testing.T, h: ^Harness, src: mp.Source, out: mp.Output, path: string) {
+// The join worker is started before the session exists: join_destroy blocks, so it must not run
+// on the owner, and a refused start must not leave a session that nothing can destroy.
+// deny_start refuses the start in a test. False: nothing was acquired.
+harness_open :: proc(t: ^testing.T, h: ^Harness, src: mp.Source, out: mp.Output, path: string, deny_start := false) -> bool {
+	joiner: ^thread.Thread
+	if !deny_start {
+		// lifetime: h owns the job and the session; harness_finish joins the worker before h ends.
+		joiner = thread.create_and_start_with_poly_data(&h.job, join_proc)
+	}
+	h.joiner = joiner
+	if joiner == nil {
+		if !deny_start {testing.expect(t, false, "the join thread did not start")}
+		return false
+	}
 	rich.store_init(&h.store)
 	testing.expect(t, rich.buffer_init(&h.text, "clip") == .None, "buffer")
 	metrics := rich.clamp_metrics(320, 200, 200)
@@ -31,34 +47,50 @@ harness_open :: proc(t: ^testing.T, h: ^Harness, src: mp.Source, out: mp.Output,
 	h.id = id
 	testing.expect_value(t, mp.session_init(&h.s, src, out, context.allocator), mp.Error.None)
 	testing.expect_value(t, mp.bind(&h.s, &h.store, id), mp.Error.None)
+	return true
 }
 
 Join :: struct {
-	s:    ^mp.Session,
-	kind: mp.Status_Kind,
+	s:         ^mp.Session,
+	kind:      mp.Status_Kind,
+	go:        sync.Sema, // posted once by the owner after dispose
+	busy_seen: sync.Sema, // posted on the first Busy answer
+	busy:      int,
 }
 
-join_proc :: proc(data: rawptr) {
-	j := cast(^Join)data
+join_proc :: proc(j: ^Join) {
+	sync.sema_wait(&j.go)
 	for {
 		j.kind = mp.join_destroy(j.s).kind
 		if j.kind != .Busy {
 			return
 		}
+		j.busy += 1
+		if j.busy == 1 {
+			sync.sema_post(&j.busy_seen)
+		}
 		time.sleep(time.Millisecond)
 	}
 }
 
-harness_close :: proc(t: ^testing.T, h: ^Harness) {
+// Disposes on the owner and lets the waiting worker destroy the session.
+harness_dispose :: proc(h: ^Harness) {
 	mp.dispose(&h.s)
 	rich.buffer_destroy(&h.text)
 	rich.store_destroy(&h.store)
-	job := Join{s = &h.s}
-	th := thread.create_and_start_with_data(&job, join_proc)
-	testing.expect(t, th != nil, "join thread")
-	thread.join(th)
-	thread.destroy(th)
-	testing.expect_value(t, job.kind, mp.Status_Kind.OK)
+	h.job.s = &h.s
+	sync.sema_post(&h.job.go)
+}
+
+harness_finish :: proc(t: ^testing.T, h: ^Harness) {
+	thread.destroy(h.joiner)
+	h.joiner = nil
+	testing.expect_value(t, h.job.kind, mp.Status_Kind.OK)
+}
+
+harness_close :: proc(t: ^testing.T, h: ^Harness) {
+	harness_dispose(h)
+	harness_finish(t, h)
 }
 
 pump_idle :: proc(s: ^mp.Session) -> bool {
@@ -142,9 +174,14 @@ test_cfr_seek :: proc(t: ^testing.T) {
 		testing.expectf(t, same_bytes(f.bytes, nth(scaled, i, 256)), "scaled frame %d", i)
 	}
 
+	// A refused join thread acquires no session, so none is left behind.
+	refused: Harness
+	testing.expect(t, !harness_open(t, &refused, src, {rate = {true, 10}}, path, true))
+	testing.expect_value(t, mp.join_destroy(&refused.s).kind, mp.Status_Kind.Disposed)
+
 	// The public session pauses on slot 5 and ends on slot 9.
 	h: Harness
-	harness_open(t, &h, src, {rate = {true, 10}}, path)
+	if !harness_open(t, &h, src, {rate = {true, 10}}, path) {return}
 	testing.expect(t, pump_idle(&h.s), "probe")
 	testing.expect_value(t, mp.seek_ms(&h.s, 550).kind, mp.Status_Kind.OK)
 	testing.expect(t, pump_idle(&h.s), "seek")
@@ -157,7 +194,16 @@ test_cfr_seek :: proc(t: ^testing.T) {
 	testing.expect_value(t, view.position_slot, u64(9))
 	testing.expect_value(t, view.state, rich.Playback_State.Ended)
 	expect_display(t, &h.s, 9, 900, nth(ref, 9))
-	harness_close(t, &h)
+	// A held frame makes the worker answer Busy and retry; one destruction follows the release,
+	// while the provider's storage is still alive.
+	held, status := mp.acquire_frame(&h.s)
+	testing.expect_value(t, status.kind, mp.Status_Kind.OK)
+	harness_dispose(&h)
+	testing.expect(t, sync.sema_wait_with_timeout(&h.job.busy_seen, 10 * time.Second), "no Busy answer while a frame is held")
+	mp.release_frame(&held)
+	harness_finish(t, &h)
+	testing.expect(t, h.job.busy > 0)
+	testing.expect_value(t, mp.join_destroy(&h.s).kind, mp.Status_Kind.Disposed)
 	balanced(t, &p)
 }
 
@@ -259,7 +305,7 @@ test_resume_rate_three :: proc(t: ^testing.T) {
 
 	k := Counting{inner = src}
 	h: Harness
-	harness_open(t, &h, counting_source(&k), {rate = {true, 3}}, path)
+	if !harness_open(t, &h, counting_source(&k), {rate = {true, 3}}, path) {return}
 	testing.expect(t, pump_idle(&h.s), "probe")
 	testing.expect_value(t, mp.play(&h.s).kind, mp.Status_Kind.OK)
 	start := time.tick_now()
@@ -325,7 +371,7 @@ test_audio_tail :: proc(t: ^testing.T) {
 
 	k := Counting{inner = src, duration = 2200}
 	h: Harness
-	harness_open(t, &h, counting_source(&k), {rate = {true, 10}}, path)
+	if !harness_open(t, &h, counting_source(&k), {rate = {true, 10}}, path) {return}
 	testing.expect(t, pump_idle(&h.s), "probe")
 	fmt.printfln("audio tail probe duration %d ms, forwarded 2200 ms", k.actual)
 	for round in 0 ..< 2 {

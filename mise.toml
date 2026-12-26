@@ -270,6 +270,7 @@ set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python -B "$deps" odin/workspace_host/decision --require vendor/gekko/ui --forbid vendor/gekko/gpu --forbid vendor/gekko/metal --forbid vendor/gekko/window --forbid-tests-under odin
 python -B "$deps" odin/document_host/native --require vendor/gekko/ui --forbid vendor/gekko/gputest --forbid-tests-under odin
+python -B tests/check_jobs/test_pool.py
 python -B tests/gekko_geometry/check.py
 '''
 

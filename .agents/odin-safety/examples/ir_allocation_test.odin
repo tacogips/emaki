@@ -732,3 +732,267 @@ ir_refused_vector_arguments_are_not_a_success :: proc(t: ^testing.T) {
 		guard_done(t, &control)
 	}
 }
+
+// ---------------------------------------------------------------- SAFE-31
+
+// Scope stacks, switches, loops and parameters. Every growth of each is refused in turn.
+@(private = "file")
+SCOPE_PATHS := []string {
+	"push_scope", "push_breakable", "lower_proc_body", "lower_switch", "lower_for", "lower_range",
+	"parse_loop_header", "resolve_signature", "add_param", "declare_local",
+}
+
+@(private = "file")
+nested_source :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package t\nf :: proc(x: u32) -> u32 {\n\tr: u32 = 0\n")
+	for k in 0 ..< 12 {
+		strings.write_string(&b, "if x > ")
+		strings.write_int(&b, k)
+		strings.write_string(&b, " {\n\tv")
+		strings.write_int(&b, k)
+		strings.write_string(&b, ": u32 = 1\n\tr += v")
+		strings.write_int(&b, k)
+		strings.write_string(&b, "\n")
+	}
+	for _ in 0 ..< 12 {
+		strings.write_string(&b, "}\n")
+	}
+	strings.write_string(&b, "\treturn r\n}\n")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+switch_source :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package t\nE :: enum u8 { ")
+	for k in 0 ..< 20 {
+		strings.write_string(&b, "M")
+		strings.write_int(&b, k)
+		strings.write_string(&b, ", ")
+	}
+	strings.write_string(&b, "}\nf :: proc(e: E) -> u32 {\n\tr: u32 = 0\n\tswitch e {\n\tcase ")
+	for k in 0 ..< 10 {
+		strings.write_string(&b, k == 0 ? ".M" : ", .M")
+		strings.write_int(&b, k)
+	}
+	strings.write_string(&b, ":\n\t\tr = 1\n")
+	for k in 10 ..< 20 {
+		strings.write_string(&b, "\tcase .M")
+		strings.write_int(&b, k)
+		strings.write_string(&b, ":\n\t\tr = ")
+		strings.write_int(&b, k)
+		strings.write_string(&b, "\n")
+	}
+	strings.write_string(&b, "\t}\n\treturn r\n}\n")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+loop_source :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package t\nimport \"raven:spec\"\nf :: proc(n: u32) -> u32 {\n\tr: u32 = 0\n\tc: u32 = n % 3\n")
+	strings.write_string(&b, "\tfor c > 0 {\n\t\tspec.decreases(c)\n")
+	for k in 0 ..< 10 {
+		strings.write_string(&b, "\t\tspec.invariant(c <= ")
+		strings.write_int(&b, 10 + k)
+		strings.write_string(&b, ")\n")
+	}
+	strings.write_string(&b, "\t\tc -= 1\n\t}\n")
+	for k in 0 ..< 10 {
+		strings.write_string(&b, "for idx")
+		strings.write_int(&b, k)
+		strings.write_string(&b, " in u32(0)..<2 {\n")
+	}
+	strings.write_string(&b, "r += 1\n")
+	for _ in 0 ..< 10 {
+		strings.write_string(&b, "}\n")
+	}
+	strings.write_string(&b, "\treturn r\n}\n")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+param_source :: proc(pointers: bool) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package t\nS :: struct { n: u32 }\nf :: proc(s: ^S")
+	for k in 0 ..< 20 {
+		strings.write_string(&b, ", p")
+		strings.write_int(&b, k)
+		strings.write_string(&b, pointers ? ": ^u32" : ": u32")
+	}
+	strings.write_string(&b, ") {\n\ts.n += 1\n")
+	if pointers {
+		strings.write_string(&b, "\tp19^ += 1\n")
+	}
+	strings.write_string(&b, "}\n")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+params_aligned :: proc(m: ^ir.Module) -> bool {
+	for p in m.procs {
+		if len(p.param_modes) != p.param_count || p.param_count > len(p.locals) {
+			return false
+		}
+	}
+	return true
+}
+
+@(test)
+ir_refused_scopes_switches_and_parameters_reject_the_module :: proc(t: ^testing.T) {
+	sources := [?]string{nested_source(), switch_source(), loop_source(), param_source(false), param_source(true)}
+	for src, k in sources {
+		control := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced})
+		defer ir.destroy_module(control)
+		if !testing.expectf(t, ir.module_ok(control), "case %d: %v", k, control.diags[:]) {return}
+		refusals := 0
+		for nth in 1 ..= 400 {
+			m, fired := load_denied(src, {procs = SCOPE_PATHS, nth = nth})
+			ok := fired == 0 ? ir.module_ok(m) : !ir.module_ok(m) && indices_exist(m) && params_aligned(m)
+			count := len(m.diags) // readable
+			_ = count
+			ir.destroy_module(m)
+			if !testing.expectf(t, ok, "case %d request %d", k, nth) {return}
+			if fired == 0 {break}
+			refusals += 1
+		}
+		testing.expectf(t, refusals > 1, "case %d: %d refusals", k, refusals)
+		// The identical clean retry.
+		retry := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced})
+		defer ir.destroy_module(retry)
+		a, _, aok := ir.extract_lean(control, {module_name = "T"}, context.temp_allocator)
+		b, _, bok := ir.extract_lean(retry, {module_name = "T"}, context.temp_allocator)
+		testing.expectf(t, aok && bok && a == b, "case %d: retry differs (%v %v)", k, aok, bok)
+	}
+}
+
+// ---------------------------------------------------------------- SAFE-32, SAFE-34
+
+@(test)
+ir_refused_quint_vector_copy_is_not_a_success :: proc(t: ^testing.T) {
+	for src, k in ([2]string{VECTOR_CORE, VECTOR_ADVANCED}) {
+		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
+		defer ir.destroy_module(m)
+		if !testing.expectf(t, ir.module_ok(m), "%v", m.diags[:]) {return}
+		control: Guard
+		control_backing := guard_init(&control)
+		full, ok := ir.quint_vectors(m, "T", 7, 200, control_backing)
+		testing.expect(t, ok)
+		vectors := 300 if k == 1 else 200
+
+		g: Guard
+		backing := guard_init(&g)
+		g.deny = {procs = {"quint_vectors"}, size = len(full), nth = 1}
+		text, got := ir.quint_vectors(m, "T", 7, 200, backing)
+		testing.expect_value(t, g.deny.fired, 1)
+		testing.expectf(t, !got && text == "", "case %d: ok %v, %d bytes", k, got, len(text))
+		delete(text, backing)
+
+		g.deny = {}
+		again, retried := ir.quint_vectors(m, "T", 7, 200, backing)
+		testing.expect(t, retried)
+		testing.expectf(t, again == full, "case %d: %d bytes, want %d", k, len(again), len(full))
+		// The vectors are grouped by eight; the footer carries the totals.
+		testing.expect_value(t, strings.count(again, "run vec_"), (vectors + 7) / 8)
+		footer := "// 300 vectors, 0 expected faults\n}\n" if k == 1 else "// 200 vectors, 0 expected faults\n}\n"
+		testing.expect(t, strings.has_suffix(again, footer))
+		delete(again, backing)
+		guard_done(t, &g)
+		delete(full, control_backing)
+		guard_done(t, &control)
+	}
+}
+
+// Sizes chosen so that each kind of request is recognizable: 4 arguments, 2 struct fields, 3 array
+// elements and slices of up to 6.
+@(private = "file")
+SCRATCH_CORE :: `package t
+I :: struct { n: u32, b: bool }
+S :: struct { a: I, k: u16 }
+f :: proc(s: ^S, x: u32, v: I, y: u16, z: bool) -> u32 {
+	s.a.n += 1
+	return s.a.n + v.n
+}
+h :: proc() -> u32 {
+	return 7
+}
+`
+
+@(private = "file")
+SCRATCH_ADVANCED :: `package t
+I :: struct { n: u32, b: bool }
+S :: struct { k: u32 }
+f :: proc(s: ^S, xs: [3]u32, ys: []u16, v: I, i: u32) -> u32 {
+	s.k += 1
+	if i < u32(len(ys)) {
+		return u32(ys[i])
+	}
+	return xs[i % 3] + v.n
+}
+`
+
+@(private = "file")
+SCRATCH_PATHS := []string{"gen_value", "vec_clone", "lean_vectors", "lean_vectors_adv", "quint_vectors"}
+
+@(private = "file")
+scratch_text :: proc(m: ^ir.Module, quint: bool, allocator: runtime.Allocator) -> (string, bool) {
+	if quint {
+		return ir.quint_vectors(m, "T", 7, 24, allocator)
+	}
+	return ir.lean_vectors(m, "T", "T.Extract", 7, 24, allocator)
+}
+
+@(test)
+ir_refused_vector_scratch_storage_is_not_a_success :: proc(t: ^testing.T) {
+	for src, k in ([2]string{SCRATCH_CORE, SCRATCH_ADVANCED}) {
+		m := ir.load_source("t.odin", src, ir.Options{fragment = .Advanced if k == 1 else .Core})
+		defer ir.destroy_module(m)
+		if !testing.expectf(t, ir.module_ok(m), "%v", m.diags[:]) {return}
+		for quint in ([2]bool{false, true}) {
+			full, ok := scratch_text(m, quint, context.temp_allocator)
+			if !testing.expectf(t, ok, "case %d quint %v", k, quint) {return}
+
+			// Every request of the generators, one at a time.
+			refusals := 0
+			for nth in 1 ..= 2000 {
+				deny = {procs = SCRATCH_PATHS, nth = nth}
+				ir.test_deny_alloc = arena_deny
+				text, got := scratch_text(m, quint, context.temp_allocator)
+				ir.test_deny_alloc = nil
+				fired := deny.fired
+				deny = {}
+				if fired == 0 {
+					testing.expect(t, got && text == full)
+					break
+				}
+				refusals += 1
+				if !testing.expectf(t, !got && text == "", "case %d quint %v request %d: ok %v", k, quint, nth, got) {
+					return
+				}
+			}
+			testing.expectf(t, refusals > 6, "case %d quint %v: %d refusals", k, quint, refusals)
+
+			// One of each kind: arguments, struct fields, array elements and a nonempty slice.
+			V :: size_of(ir.Value)
+			kinds := [?]Deny {
+				{procs = {"lean_vectors", "lean_vectors_adv", "quint_vectors"}, size = 4 * V, nth = 1},
+				{procs = {"gen_value"}, size = 2 * V, nth = 1},
+				{procs = {"gen_value"}, size = 3 * V, nth = 1},
+				{procs = {"gen_value"}, size = 5 * V, nth = 1},
+			}
+			for d, i in kinds {
+				if k == 0 && i > 1 {continue} // Core has no arrays or slices
+				deny = d
+				ir.test_deny_alloc = arena_deny
+				text, got := scratch_text(m, quint, context.temp_allocator)
+				ir.test_deny_alloc = nil
+				testing.expectf(t, deny.fired == 1, "case %d quint %v kind %d did not fire", k, quint, i)
+				testing.expect(t, !got && text == "")
+				deny = {}
+			}
+			again, retried := scratch_text(m, quint, context.temp_allocator)
+			testing.expect(t, retried && again == full)
+		}
+	}
+}

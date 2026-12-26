@@ -160,7 +160,17 @@ host_load :: proc(h: ^Host, cli: Cli) -> bool {
 	text := ""
 	switch cli.mode {
 	case .Smoke:
-		fixture = hop_smoke_fixture(h.allocator) if cli.smoke_hop else smoke_fixture(h.allocator)
+		made: bool
+		if cli.smoke_hop {
+			fixture, made = hop_smoke_fixture(h.allocator)
+		} else {
+			fixture, made = smoke_fixture(h.allocator)
+		}
+		if !made {
+			fmt.eprintln("emaki: out of memory")
+			file_state_destroy(&h.fs)
+			return false
+		}
 		text = fixture
 	case .Edit:
 		if cli.path != "" {

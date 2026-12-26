@@ -15,6 +15,41 @@ import sc "emaki:sprite_cache"
 import sw "emaki:strip_window"
 import host "emaki:workspace_host"
 
+// What one offscreen case acquires, in order.
+Case_Resource :: enum {Fixture, App, Painter, Host, Book, Scans}
+
+when ODIN_TEST {
+	// Counts the releases of one case and can turn a step that succeeded into a failure.
+	Case_Probe :: struct {
+		fail:                      bit_set[Case_Resource],
+		acquired, released, fired: [Case_Resource]int,
+		// Full-size frames read back, and case bodies that returned success.
+		captured, completed:       int,
+	}
+	@(thread_local)
+	case_probe: ^Case_Probe
+}
+
+case_acquired :: proc(r: Case_Resource) {
+	when ODIN_TEST {
+		if case_probe != nil {case_probe.acquired[r] += 1}
+	}
+}
+
+// Records one release and returns whether it succeeded.
+case_released :: proc(r: Case_Resource, ok: bool) -> bool {
+	when ODIN_TEST {
+		if case_probe != nil {
+			case_probe.released[r] += 1
+			if r in case_probe.fail {
+				case_probe.fired[r] += 1
+				return false
+			}
+		}
+	}
+	return ok
+}
+
 capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, now: u64, hold: ^int = nil) -> (pixels: []u8, ok: bool) {
 	NS.scoped_autoreleasepool()
 	app := ws.app
@@ -74,6 +109,9 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 	if !sample {return nil, true}
 	px, result := gt.take_bgra(&k)
 	if result != .Ok {return nil, false}
+	when ODIN_TEST {
+		if case_probe != nil && len(px) > 0 && len(px) == m.pixel_w*m.pixel_h*4 {case_probe.captured += 1}
+	}
 	return px, true
 }
 
@@ -111,28 +149,90 @@ offscreen :: proc(specs: []host.Pane_Spec, title := "") -> bool {
 	return true
 }
 
-offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
+// What a case holds. The Fixture and the App must not move while GPU work can refer to them.
+Case_Held :: struct {
+	fixture:       gt.Fixture,
+	fixture_live:  bool,
+	app:           ^sw.App,
+	painter_live:  bool,
+	host_live:     bool,
+}
+
+// The part of a case that runs on the attached workspace.
+Case_Body :: proc(ws: ^host.Workspace, f: ^gt.Fixture, width, scale: int, now: u64) -> bool
+
+// Runs one case and releases what it acquired on every path. A teardown failure fails the case,
+// and it does not stop the releases that follow.
+offscreen_case :: proc(ws: ^host.Workspace, width, scale: int, body: Case_Body = case_journey) -> bool {
 	NS.scoped_autoreleasepool()
-	f: gt.Fixture
-	if gt.init(&f) != .Ok {return false}
-	defer if gt.destroy(&f) != .Ok {ok = false}
-	app := new(sw.App)
-	defer free(app)
-	app.renderer = gt.renderer(&f)
+	held: Case_Held
+	ran := case_run(ws, &held, width, scale, body)
+	released := case_release(ws, &held)
+	return ran && released
+}
+
+case_run :: proc(ws: ^host.Workspace, held: ^Case_Held, width, scale: int, body: Case_Body) -> bool {
+	if gt.init(&held.fixture) != .Ok {return false}
+	held.fixture_live = true
+	case_acquired(.Fixture)
+	app, aerr := new(sw.App)
+	if aerr != nil {return false}
+	held.app = app
+	case_acquired(.App)
+	app.renderer = gt.renderer(&held.fixture)
 	if text.painter_init(&app.tp,app.renderer) != .None {return false}
-	defer text.painter_destroy(&app.tp)
+	held.painter_live = true
+	case_acquired(.Painter)
 	app.sprites = sc.Native{painter=&app.tp, allocator=context.allocator}
 	h := &app.host
 	if sw.host_init(h,{text=sc.native_backend(&app.sprites)},host.strip_config()) != .Ok {return false}
-	defer {
+	held.host_live = true
+	case_acquired(.Host)
+	now := u64(1)
+	err := host.attach(ws,app,now)
+	// A failed attach can leave a book open, which the release closes.
+	if ws.book.live {case_acquired(.Book)}
+	if ws.scans.live {case_acquired(.Scans)}
+	if err != .None {fmt.eprintln("attach failed", err, ws.boxes[0].host_id);return false}
+	sw.host_focus(h,true,now)
+	ran := body(ws,&held.fixture,width,scale,now)
+	when ODIN_TEST {
+		if case_probe != nil && ran {case_probe.completed += 1}
+	}
+	return ran
+}
+
+// Newest first: host, books, painter, App, fixture.
+case_release :: proc(ws: ^host.Workspace, held: ^Case_Held) -> bool {
+	ok := true
+	app_free := true
+	if held.host_live {
+		h := &held.app.host
 		sw.host_close(h)
-		if !sw.host_destroy(h) || ws.destroys != ws.nboxes {ok = false}
-		if !host.book_close(&ws.book) || !host.book_close(&ws.scans) {ok = false}
+		destroyed := sw.host_destroy(h)
+		// A host that could not be destroyed may still be referred to: keep its App.
+		app_free = destroyed
+		if !case_released(.Host, destroyed && ws.destroys == ws.nboxes) {ok = false}
+		// Both books are closed, whatever the first one answers.
+		if ws.book.live && !case_released(.Book, host.book_close(&ws.book)) {ok = false}
+		if ws.scans.live && !case_released(.Scans, host.book_close(&ws.scans)) {ok = false}
 		ws.attached, ws.app = false,nil
 	}
-	now := u64(1)
-	if err := host.attach(ws,app,now); err != .None {fmt.eprintln("attach failed", err, ws.boxes[0].host_id);return false}
-	sw.host_focus(h,true,now)
+	if held.painter_live && app_free {
+		text.painter_destroy(&held.app.tp)
+		case_released(.Painter, true)
+	}
+	if held.app != nil && app_free {
+		free(held.app)
+		case_released(.App, true)
+	}
+	if held.fixture_live && !case_released(.Fixture, gt.destroy(&held.fixture) == .Ok) {ok = false}
+	return ok
+}
+
+case_journey :: proc(ws: ^host.Workspace, f: ^gt.Fixture, width, scale: int, start: u64) -> bool {
+	h := &ws.app.host
+	now := start
 	seq := u32(0)
 	{
 		m := win.Metrics{width=f64(width),height=640,pixel_w=width*scale,pixel_h=640*scale,scale=f64(scale),revision=u64(scale)}
@@ -140,12 +240,12 @@ offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 		if ws.scans.live {
 			// Frame time and sequence only move forward, so a PDF reader that follows the
 			// Scans pane continues from the clock the Scans steps ended on.
-			at, nth, scans_ok := scans_pixels(ws,&f,m)
+			at, nth, scans_ok := scans_pixels(ws,f,m)
 			if !scans_ok {return false}
 			if !ws.book.live {return true}
-			return book_pixels(ws,&f,m,at,nth)
+			return book_pixels(ws,f,m,at,nth)
 		}
-		if ws.book.live {return book_pixels(ws,&f,m)}
+		if ws.book.live {return book_pixels(ws,f,m)}
 		for b,i in ws.boxes[:ws.nboxes] {
 			if host.focus(ws,ws.dec_keys[i],now) != .None {return false}
 			px: []u8
@@ -153,7 +253,7 @@ offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 				now += 100
 				seq += 1
 				frame_ok: bool
-				px, frame_ok = capture(ws,&f,m,seq,now)
+				px, frame_ok = capture(ws,f,m,seq,now)
 				if !frame_ok {return false}
 				if px != nil {break}
 			}
@@ -162,7 +262,7 @@ offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 				fmt.eprintfln("failed pane=%v focused=%v body=%v",b.kind,b.focused,b.body_clip)
 				return false
 			}
-			if !exercise(ws,i,now) || !verify_edit(ws,&f,b,m,&seq,&now,region_frame(px,width,scale,i)) {
+			if !exercise(ws,i,now) || !verify_edit(ws,f,b,m,&seq,&now,region_frame(px,width,scale,i)) {
 				fmt.eprintfln("failed interaction %v",b.kind)
 				return false
 			}

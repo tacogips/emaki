@@ -67,16 +67,40 @@ Smoke :: struct {
 
 // In-memory fixture: "a😀b" (the emoji is 4 bytes, 2 UTF-16 units) then numbered lines,
 // enough to scroll.
-smoke_fixture :: proc(allocator := context.allocator) -> string {
-	sb := strings.builder_make(allocator)
-	strings.write_string(&sb, "a😀b\n")
+smoke_fixture :: proc(allocator := context.allocator) -> (string, bool) {
+	// The exact size first: one request, released with the size it was made with.
+	size := len(SMOKE_FIRST)
 	for i in 1 ..< SMOKE_LINES {
-		strings.write_string(&sb, "line ")
-		strings.write_int(&sb, i)
-		strings.write_string(&sb, " of the fixture\n")
+		digits := 1
+		for n := i; n >= 10; n /= 10 {
+			digits += 1
+		}
+		size += len(SMOKE_PREFIX) + digits + len(SMOKE_SUFFIX)
 	}
-	return strings.to_string(sb)
+	buffer, err := make([]u8, size, allocator)
+	if err != nil {
+		return "", false
+	}
+	sb := strings.builder_from_bytes(buffer)
+	strings.write_string(&sb, SMOKE_FIRST)
+	for i in 1 ..< SMOKE_LINES {
+		strings.write_string(&sb, SMOKE_PREFIX)
+		strings.write_int(&sb, i)
+		strings.write_string(&sb, SMOKE_SUFFIX)
+	}
+	if strings.builder_len(sb) != size {
+		delete(buffer, allocator)
+		return "", false
+	}
+	return string(buffer), true
 }
+
+@(private = "file")
+SMOKE_FIRST :: "a😀b\n"
+@(private = "file")
+SMOKE_PREFIX :: "line "
+@(private = "file")
+SMOKE_SUFFIX :: " of the fixture\n"
 
 smoke_begin :: proc(h: ^Host) {
 	h.smoke.deadline_ns = now_ns() + SMOKE_DEADLINE_NS

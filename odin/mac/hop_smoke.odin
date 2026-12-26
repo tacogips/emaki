@@ -70,12 +70,9 @@ Hop_Smoke :: struct {
 	height0:  f64,
 }
 
-hop_smoke_fixture :: proc(allocator := context.allocator) -> string {
-	sb := strings.builder_make(allocator)
-	for _ in 0 ..< HOP_SMOKE_LINES {
-		strings.write_string(&sb, HOP_SMOKE_ROW)
-	}
-	return strings.to_string(sb)
+hop_smoke_fixture :: proc(allocator := context.allocator) -> (string, bool) {
+	text, err := strings.repeat(HOP_SMOKE_ROW, HOP_SMOKE_LINES, allocator)
+	return text, err == nil
 }
 
 hop_smoke_destroy :: proc(h: ^Host) {
@@ -252,7 +249,12 @@ hop_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		if v.placement_replays == 0 {
-			v.text = strings.clone(editor.engine_text(&h.eng), h.allocator)
+			text, cerr := strings.clone(editor.engine_text(&h.eng), h.allocator)
+			if cerr != nil {
+				hop_smoke_fail(h, "out of memory for the document baseline")
+				return
+			}
+			v.text = text
 			v.rev = editor.engine_revision(&h.eng)
 		} else if !hop_unchanged(h) {
 			hop_smoke_fail(h, "the document changed during window placement")

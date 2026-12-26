@@ -248,12 +248,41 @@ lookup_local :: proc(fn: ^Fn, name: string) -> (id: int, found: bool) {
     return 0, false
 }
 
-push_scope :: proc(c: ^Ctx) {
-    append(&c.fn.scopes, make(map[string]int))
+// False: an allocation was refused, the module is rejected and the caller must neither lower into
+// the scope nor pop it. Only a successful push is paired with pop_scope.
+push_scope :: proc(c: ^Ctx) -> bool {
+    if _, err := append(&c.fn.scopes, make(map[string]int)); err != nil {
+        c.m.rejected = true
+        return false
+    }
+    return true
 }
 
 pop_scope :: proc(c: ^Ctx) {
     pop(&c.fn.scopes)
+}
+
+// The same contract as push_scope, for the stack of breakable statements.
+push_breakable :: proc(c: ^Ctx, loop: bool) -> bool {
+    if _, err := append(&c.fn.breakables, loop); err != nil {
+        c.m.rejected = true
+        return false
+    }
+    return true
+}
+
+// Lower the body of a loop (loop) or of a switch case in its own scope. False: refused.
+lower_breakable :: proc(c: ^Ctx, stmts: []^ast.Stmt, out: ^[dynamic]^Stmt, loop: bool) -> bool {
+    if !push_scope(c) {
+        return false
+    }
+    defer pop_scope(c)
+    if !push_breakable(c, loop) {
+        return false
+    }
+    defer pop(&c.fn.breakables)
+    lower_stmts(c, stmts, out)
+    return true
 }
 
 // Not ok: an allocation was refused, the module is rejected and nothing may refer to the local.
@@ -1104,23 +1133,43 @@ lower_comp_lit :: proc(c: ^Ctx, n: ^ast.Comp_Lit, hint: Type, sp: Source_Span) -
 lower_proc_body :: proc(c: ^Ctx, e: ^Entry) {
     pl := ast.unparen_expr(e.vd.values[0]).derived_expr.(^ast.Proc_Lit)
     pd := &c.m.procs[e.proc_index]
-    fn := new(Fn)
+    fn, ferr := new(Fn)
+    if ferr != nil {
+        c.m.rejected = true
+        return
+    }
     fn.pi = e.proc_index
     fn.mode = pd.mode
     fn.state_name = pd.state_name
-    append(&fn.scopes, make(map[string]int))
+    if _, err := append(&fn.scopes, make(map[string]int)); err != nil {
+        c.m.rejected = true
+        return
+    }
     fn.ptrs = make(map[int]bool)
+    // A lost name or pointer mark would change how the body resolves: check each insertion.
     for i in 0 ..< pd.param_count {
         l := pd.locals[i]
         if l.name != "_" {
             fn.scopes[0][l.name] = l.id
+            if l.name not_in fn.scopes[0] {
+                c.m.rejected = true
+                return
+            }
         }
         if i < len(pd.param_modes) && pd.param_modes[i] == .Mut_Ptr {
             fn.ptrs[i] = true
+            if i not_in fn.ptrs {
+                c.m.rejected = true
+                return
+            }
         }
     }
     if pd.kind == .State_Update {
         fn.scopes[0][pd.state_name] = STATE_SLOT
+        if pd.state_name not_in fn.scopes[0] {
+            c.m.rejected = true
+            return
+        }
     }
     c.fn = fn
     defer c.fn = nil
@@ -1158,7 +1207,9 @@ lower_stmts :: proc(c: ^Ctx, stmts: []^ast.Stmt, out: ^[dynamic]^Stmt) {
 
 lower_scoped :: proc(c: ^Ctx, s: ^ast.Stmt) -> []^Stmt {
     out: [dynamic]^Stmt
-    push_scope(c)
+    if !push_scope(c) {
+        return nil
+    }
     defer pop_scope(c)
     if blk, ok := s.derived_stmt.(^ast.Block_Stmt); ok {
         lower_stmts(c, blk.stmts, &out)
@@ -1802,21 +1853,32 @@ lower_switch :: proc(c: ^Ctx, n: ^ast.Switch_Stmt, out: ^[dynamic]^Stmt, sp: Sou
                 continue
             }
             seen[v] = true
-            append(&values, v)
+            if v not_in seen { // a lost mark would accept a duplicate case
+                c.m.rejected = true
+                return
+            }
+            if _, err := append(&values, v); err != nil {
+                c.m.rejected = true
+                return
+            }
             if el, is_enum := le.node.(Enum_Lit); is_enum {
-                append(&labels, el.member)
+                if _, err := append(&labels, el.member); err != nil {
+                    c.m.rejected = true
+                    return
+                }
             }
         }
-        push_scope(c)
         body_out: [dynamic]^Stmt
-        append(&c.fn.breakables, false)
-        lower_stmts(c, cc.body, &body_out)
-        pop(&c.fn.breakables)
-        pop_scope(c)
+        if !lower_breakable(c, cc.body, &body_out, false) {
+            return
+        }
         sc.values = values[:]
         sc.labels = labels[:]
         sc.body = body_out[:]
-        append(&cases, sc)
+        if _, err := append(&cases, sc); err != nil {
+            c.m.rejected = true
+            return
+        }
     }
     if !has_default {
         exhaustive := false

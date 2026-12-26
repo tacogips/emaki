@@ -84,12 +84,20 @@ lean_vectors_adv :: proc(m: ^Module, namespace, import_name: string, seed: u64, 
                 return "", false
             }
             for j in 0 ..< p.param_count {
-                args[j] = gen_value(m, p.locals[j].type, &r, i, j)
+                arg, made := gen_value(m, p.locals[j].type, &r, i, j)
+                if !made {
+                    return "", false
+                }
+                args[j] = arg
             }
             state: Value
             sp: ^Value
             if p.kind == .State_Update {
-                state = gen_value(m, Type{kind = .Struct, name = p.state_type}, &r, i, 3)
+                made: bool
+                state, made = gen_value(m, Type{kind = .Struct, name = p.state_type}, &r, i, 3)
+                if !made {
+                    return "", false
+                }
                 sp = &state
             }
             // the call text first: the evaluator writes through slice arguments
@@ -152,32 +160,6 @@ lean_vectors_adv :: proc(m: ^Module, namespace, import_name: string, seed: u64, 
     return strings.to_string(sb), true
 }
 
-@(private = "file")
-Watched_Arena :: struct {
-    arena:   ^mem.Dynamic_Arena,
-    refused: bool,
-}
-
-@(private = "file")
-watched_arena_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int,
-    loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
-    w := (^Watched_Arena)(data)
-    when ODIN_TEST {
-        #partial switch mode {
-        case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-            if test_deny_alloc != nil && test_deny_alloc(size, loc) {
-                w.refused = true
-                return nil, .Out_Of_Memory
-            }
-        }
-    }
-    out, err := mem.dynamic_arena_allocator_proc(w.arena, mode, size, alignment, old_memory, old_size, loc)
-    if err == .Out_Of_Memory {
-        w.refused = true
-    }
-    return out, err
-}
-
 // Lean text with `count` vectors per procedure, or ok = false when the module does not
 // load cleanly or cannot be extracted. `import_name` is the Lean module of the extraction.
 lean_vectors :: proc(m: ^Module, namespace, import_name: string, seed: u64, count: int, allocator := context.allocator, check_invariants := false, vec_native: ^Vec_Native = nil) -> (text: string, ok: bool) {
@@ -224,17 +206,29 @@ lean_vectors :: proc(m: ^Module, namespace, import_name: string, seed: u64, coun
                 return "", false
             }
             for j in 0 ..< p.param_count {
-                args[j] = gen_value(m, p.locals[j].type, &r, i, j)
+                arg, made := gen_value(m, p.locals[j].type, &r, i, j)
+                if !made {
+                    return "", false
+                }
+                args[j] = arg
             }
             state: Value
             sp: ^Value
             if p.kind == .State_Update {
-                state = gen_value(m, Type{kind = .Struct, name = p.state_type}, &r, i, 3)
+                made: bool
+                state, made = gen_value(m, Type{kind = .Struct, name = p.state_type}, &r, i, 3)
+                if !made {
+                    return "", false
+                }
                 sp = &state
             }
             before: Value
             if sp != nil {
-                before = clone_value(state, context.allocator)
+                cloned: bool
+                before, cloned = vec_clone(state, context.allocator)
+                if !cloned {
+                    return "", false
+                }
             }
             ret, f, called := call_proc(m, p.name, sp, args, context.allocator)
             if !called {

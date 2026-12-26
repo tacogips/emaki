@@ -228,7 +228,8 @@ Pair :: struct {
 	cache:    ^mc.Cache,
 	doc:      ^m.Document,
 	hooks:    Hooks,
-	up:       i32, // set by the leader hook once its child exists
+	up:       sync.Sema, // posted by the leader hook once its child exists
+	alone:    i32, // atomic: the follower could not start, so the leader must not wait for it
 	attached: bool, // the cache reported the follower inside the leader's flight
 	kill:     bool, // the leader hook kills its child before the follower joins
 	res:      m.Result,
@@ -236,17 +237,17 @@ Pair :: struct {
 	info:     Run_Info,
 }
 
-// The leader holds its flight until the cache reports one joined reader. The
-// deadline only bounds a broken run, which then fails on attached.
+// The leader holds its flight until the cache reports one joined reader, which it can only
+// poll. The deadline only bounds a broken run, which then fails on attached.
 hold_for_follower :: proc(data: rawptr, child: ^Child) {
 	p := (^Pair)(data)
 	if p.kill {
 		// a real signal death, delivered before the child can finish
 		c_killpg(child.pid, 9)
 	}
-	sync.atomic_store(&p.up, 1)
+	sync.sema_post(&p.up)
 	start := time.tick_now()
-	for time.duration_seconds(time.tick_since(start)) < 10 {
+	for sync.atomic_load(&p.alone) == 0 && time.duration_seconds(time.tick_since(start)) < 10 {
 		if mc.joined_readers(p.cache) == 1 {
 			p.attached = true
 			return
@@ -255,44 +256,56 @@ hold_for_follower :: proc(data: rawptr, child: ^Child) {
 	}
 }
 
-leader_proc :: proc(th: ^thread.Thread) {
-	p := (^Pair)(th.data)
+leader_proc :: proc(p: ^Pair) {
 	p.res, p.failure = render_cached_with(p.cfg, p.hooks, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info)
 }
 
 // Renders only after the leader hook ran, so it cannot lead.
-follower_proc :: proc(th: ^thread.Thread) {
-	p := (^Pair)(th.data)
-	start := time.tick_now()
-	for sync.atomic_load(&p.up) == 0 && time.duration_seconds(time.tick_since(start)) < 10 {
-		time.sleep(time.Millisecond)
-	}
+follower_proc :: proc(p: ^Pair) {
+	sync.sema_wait_with_timeout(&p.up, 10 * time.Second)
 	p.res, p.failure = render_cached_with(p.cfg, Hooks{}, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info)
 }
 
-// Runs a leader with the given hooks and one follower for the same request.
+// Runs a leader with the given hooks and one follower for the same request. False: a thread
+// could not be started (deny refuses the first or the second start in a test). Every thread that
+// started has been joined then, and neither Pair holds a result.
 run_pair :: proc(
+	t: ^testing.T,
 	leader, follower: ^Pair,
 	cfg: ^Config,
 	cache: ^mc.Cache,
 	doc: ^m.Document,
 	leader_hooks: Hooks,
 	kill := false,
-) {
+	deny := 0,
+) -> bool {
 	leader^ = Pair{cfg = cfg, cache = cache, doc = doc, hooks = leader_hooks}
 	follower^ = Pair{cfg = cfg, cache = cache, doc = doc, kill = kill}
 	leader.hooks.data = follower
 	leader.hooks.after_launch = hold_for_follower
-	t1 := thread.create(leader_proc)
-	t2 := thread.create(follower_proc)
-	t1.data, t2.data = leader, follower
-	thread.start(t1)
-	thread.start(t2)
-	thread.join(t1)
-	thread.join(t2)
+	defer leader.hooks = {}
+	// lifetime: the caller owns both Pairs; both threads are joined before run_pair returns.
+	t1, t2: ^thread.Thread
+	if deny != 1 {
+		t1 = thread.create_and_start_with_poly_data(leader, leader_proc)
+	}
+	if t1 == nil {
+		if deny == 0 {testing.expect(t, false, "the leader thread did not start")}
+		return false
+	}
+	if deny != 2 {
+		t2 = thread.create_and_start_with_poly_data(follower, follower_proc)
+	}
+	if t2 == nil {
+		if deny == 0 {testing.expect(t, false, "the follower thread did not start")}
+		sync.atomic_store(&follower.alone, 1)
+		thread.destroy(t1)
+		m.result_destroy(&leader.res)
+		return false
+	}
 	thread.destroy(t1)
 	thread.destroy(t2)
-	leader.hooks = {}
+	return true
 }
 
 @(test)
@@ -314,7 +327,7 @@ joined_follower_receives_the_cached_compiler_rejection :: proc(t: ^testing.T) {
 	before := stats_snapshot()
 	// a real compiler run that exits with an error is the controlled failing child
 	leader, follower: Pair
-	run_pair(&leader, &follower, &cfg, &cache, &doc, Hooks{source_override = "#rect("})
+	if !run_pair(t, &leader, &follower, &cfg, &cache, &doc, Hooks{source_override = "#rect("}) {return}
 	defer m.result_destroy(&leader.res)
 	defer m.result_destroy(&follower.res)
 	testing.expect(t, follower.attached, "the follower joined the flight")
@@ -370,7 +383,7 @@ joined_follower_is_released_after_a_temporary_leader_failure :: proc(t: ^testing
 	stalled := cfg
 	stalled.compiler = stall
 	leader, follower: Pair
-	run_pair(&leader, &follower, &stalled, &cache, &doc, Hooks{}, true)
+	if !run_pair(t, &leader, &follower, &stalled, &cache, &doc, Hooks{}, true) {return}
 	defer m.result_destroy(&leader.res)
 	defer m.result_destroy(&follower.res)
 	testing.expect(t, follower.attached, "the follower joined the flight")
@@ -409,7 +422,7 @@ joined_follower_shares_one_launch_once_attached :: proc(t: ^testing.T) {
 	defer m.destroy(&doc)
 	before := stats_snapshot()
 	leader, follower: Pair
-	run_pair(&leader, &follower, &cfg, &cache, &doc, Hooks{})
+	if !run_pair(t, &leader, &follower, &cfg, &cache, &doc, Hooks{}) {return}
 	defer m.result_destroy(&leader.res)
 	defer m.result_destroy(&follower.res)
 	testing.expect(t, follower.attached, "the follower joined the flight")

@@ -60,7 +60,8 @@ test_cli_rejects_before_io :: proc(t: ^testing.T) {
 
 @(test)
 test_smoke_fixture_has_scrollable_rows :: proc(t: ^testing.T) {
-	f := smoke_fixture()
+	f, made := smoke_fixture()
+	testing.expect(t, made)
 	defer delete(f)
 	rows := 0
 	for b in transmute([]u8)f {

@@ -122,16 +122,22 @@ def check_private_sources(stage_root: Path, deps: dict, label: str) -> None:
     """Check compiled packages and the actual shader chosen by Odin's #load."""
     # Only the root is canonicalized: the private children below it must not lead elsewhere.
     stage_root = stage_root.resolve()
-    sources = deps["source_files"] + deps["load_files"]
     shaders = {Path(f).resolve() for f in deps["load_files"] if Path(f).name == "atlas.metal"}
     if shaders != {stage_root / "vendor/gekko/atlas/atlas.metal"}:
         raise RuntimeError(f"Build {label}: unexpected atlas shader paths {shaders}")
     for directory in ("odin/rich_paint", "bench/rich_paint", "vendor/gekko/atlas"):
         package = stage_root / directory
-        files = {Path(s).resolve() for s in sources if Path(s).parent.name == package.name}
-        if package.name == "rich_paint":
-            files = {f for f in files if f.parent.parent.name == package.parent.name}
-        if not files or any(f.parent != package for f in files):
+        compiled, loaded = [], []
+        for found, key in ((compiled, "source_files"), (loaded, "load_files")):
+            for name in deps[key]:
+                if Path(name).parent.name != package.name:
+                    continue
+                path = Path(name).resolve()
+                if package.name != "rich_paint" or path.parent.parent.name == package.parent.name:
+                    found.append(path)
+        # Only a compiled source establishes the package; no file of either list may be foreign.
+        files = {*compiled, *loaded}
+        if not any(f.suffix == ".odin" for f in compiled) or any(f.parent != package for f in files):
             raise RuntimeError(f"Build {label}: expected private sources for {directory}, got {files}")
 
 

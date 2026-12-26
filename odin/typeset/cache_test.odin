@@ -9,6 +9,7 @@ package typeset
 import "base:runtime"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import m "../markup"
 import mc "../markup_cache"
 
@@ -215,9 +216,29 @@ an_attached_duplicate_joins_the_single_flight :: proc(t: ^testing.T) {
 		_ = mc.destroy(&cache)
 		return
 	}
+	// Each thread start refused in turn, on its own cache: the caller learns it, nothing stays
+	// blocked and no child is left. Only the leader that started launches.
+	for deny in 1 ..= 2 {
+		refused, rok := new_cache(t)
+		if !rok {
+			break
+		}
+		at := stats_snapshot()
+		a, b: Pair
+		start := time.tick_now()
+		testing.expect(t, !run_pair(t, &a, &b, &cfg, &refused, &doc, Hooks{}, deny = deny))
+		testing.expectf(t, time.duration_seconds(time.tick_since(start)) < 9, "start %d: the leader waited for an absent follower", deny)
+		testing.expect_value(t, stats_delta(at, stats_snapshot()).launches, u64(deny - 1))
+		expect_clean(t, &cfg, at)
+		testing.expect_value(t, mc.destroy(&refused), mc.Failure.None)
+	}
 	before := stats_snapshot()
 	leader, follower: Pair
-	run_pair(&leader, &follower, &cfg, &cache, &doc, Hooks{})
+	if !run_pair(t, &leader, &follower, &cfg, &cache, &doc, Hooks{}) {
+		m.destroy(&doc)
+		_ = mc.destroy(&cache)
+		return
+	}
 	testing.expect(t, follower.attached, "the follower joined the flight")
 	testing.expect_value(t, leader.failure, mc.Failure.None)
 	testing.expect_value(t, follower.failure, mc.Failure.None)

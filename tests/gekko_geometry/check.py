@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,13 +170,11 @@ def scan():
 
 def test(root, package, tests, mode, out, label):
     log = out / f"{label}.log"
-    argv = ["odin", "test", str(root / package), "-vet", f"-collection:emaki={root / 'odin'}", f"-o:{mode}",
-            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1",
-            "-define:ODIN_TEST_NAMES=" + ",".join(tests), f"-out:{out / label}"]
-    p = subprocess.run(argv, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, MTL_DEBUG_LAYER="1"), timeout=600)
-    log.write_text(p.stdout + f"\nexit {p.returncode}\n")
-    return p.returncode, p.stdout, log
+    flags = ["-vet", f"-collection:emaki={root / 'odin'}", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+    code, text = check_jobs.test_binary(root / package, out / label, tests, flags, cwd=ROOT,
+                                        env=dict(os.environ, MTL_DEBUG_LAYER="1", MISE_JOBS="1"))
+    log.write_text(text + f"\nexit {code}\n")
+    return code, text, log
 
 
 def clean(out, package, mode):
@@ -213,7 +212,7 @@ def main():
     (ROOT / ".raven").mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="gekko-geometry.", dir=ROOT / ".raven"))
     print("evidence", out, flush=True)
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
         jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
         jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
         errors = []

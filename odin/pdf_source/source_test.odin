@@ -244,8 +244,7 @@ Worker :: struct {
 	ok:     bool,
 }
 
-worker_main :: proc(th: ^thread.Thread) {
-	w := cast(^Worker)th.data
+worker_main :: proc(w: ^Worker) {
 	w.ok = true
 	view := page_source(w.source)
 	for _ in 0 ..< w.rounds {
@@ -272,25 +271,88 @@ worker_main :: proc(th: ^thread.Thread) {
 	}
 }
 
+Reader_Event :: enum {
+	Start,
+	Join,
+	Close,
+}
+
+Reader_Step :: struct {
+	event: Reader_Event,
+	index: int,
+}
+
+Reader_Log :: struct {
+	steps: [12]Reader_Step,
+	count: int,
+}
+
+reader_note :: proc(log: ^Reader_Log, event: Reader_Event, index := 0) {
+	log.steps[log.count] = {event, index}
+	log.count += 1
+}
+
+// Runs four readers over one source. False: a start was refused (deny refuses that one in a
+// test) and no later one was tried. Every started reader is joined before this returns, so the
+// caller may close the source.
+read_concurrently :: proc(s: Source, workers: ^[4]Worker, log: ^Reader_Log, deny := 0) -> bool {
+	// lifetime: the caller owns workers and the source; each thread is joined below.
+	threads: [4]^thread.Thread
+	all := true
+	for i in 0 ..< len(workers) {
+		workers[i] = Worker{source = s, index = 0, rounds = 3}
+		th: ^thread.Thread
+		if deny != i + 1 {
+			// lifetime: the worker is the caller's; it outlives the join below.
+			th = thread.create_and_start_with_poly_data(&workers[i], worker_main)
+		}
+		if th == nil {
+			all = false
+			break
+		}
+		threads[i] = th
+		reader_note(log, .Start, i)
+	}
+	for th, i in threads {
+		if th != nil {
+			thread.destroy(th)
+			reader_note(log, .Join, i)
+		}
+	}
+	return all
+}
+
 @(test)
 concurrent_calls_share_one_source :: proc(t: ^testing.T) {
 	data := fx.two_words(0, FULL_CROP, false)
 	defer delete(data)
+	// Each start refused in turn: the readers that started are joined, then the source closes.
+	for deny in 1 ..= 4 {
+		s := open_ok(t, data)
+		workers: [4]Worker
+		log: Reader_Log
+		testing.expect(t, !read_concurrently(s, &workers, &log, deny))
+		close(&s)
+		reader_note(&log, .Close)
+		want: Reader_Log
+		for i in 0 ..< deny - 1 {reader_note(&want, .Start, i)}
+		for i in 0 ..< deny - 1 {reader_note(&want, .Join, i)}
+		reader_note(&want, .Close)
+		testing.expectf(t, log == want, "start %d: %v", deny, log.steps[:log.count])
+		for w, i in workers[:deny - 1] {
+			testing.expectf(t, w.ok, "start %d: reader %d", deny, i)
+		}
+	}
+
 	s := open_ok(t, data)
 	defer close(&s)
 	workers: [4]Worker
-	threads: [4]^thread.Thread
-	for i in 0 ..< len(workers) {
-		workers[i] = Worker{source = s, index = 0, rounds = 3}
-		threads[i] = thread.create(worker_main)
-		threads[i].data = &workers[i]
-		thread.start(threads[i])
-	}
-	// Join every user before close (the deferred close runs after this loop).
-	for i in 0 ..< len(threads) {
-		thread.join(threads[i])
-		thread.destroy(threads[i])
-		testing.expect(t, workers[i].ok)
+	log: Reader_Log
+	// Join every user before close (the deferred close runs after this).
+	if !testing.expect(t, read_concurrently(s, &workers, &log), "a reader thread did not start") {return}
+	testing.expect_value(t, log.count, 8)
+	for w in workers {
+		testing.expect(t, w.ok)
 	}
 }
 

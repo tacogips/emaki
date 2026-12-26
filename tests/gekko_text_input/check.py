@@ -10,7 +10,7 @@
 3. Mutation controls: each edits one line of a private copy, must build, and must fail one
    named test with the listed text.
 
-Builds run at most four at a time, each with its own binary under .raven/gekko-text-input.*.
+Builds run at most two at a time, fewer when MISE_JOBS says so, each with its own binary under .raven/gekko-text-input.*.
 No checkout file is edited.
 """
 import concurrent.futures
@@ -22,6 +22,7 @@ import sys
 import tempfile
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -210,15 +211,13 @@ MUTANTS = {
 def test(root, package, names, mode, out, label):
     prefix = TESTS[package][0]
     log = out / f"{label}.log"
-    argv = ["odin", "test", str(root / package), "-vet", f"-collection:emaki={root / 'odin'}", f"-o:{mode}",
-            "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-            "-define:ODIN_TEST_RANDOM_SEED=12345",
-            "-define:ODIN_TEST_NAMES=" + ",".join(f"{prefix}.{n}" for n in names), f"-out:{out / label}"]
-    p = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, MTL_DEBUG_LAYER="1"), timeout=900)
-    output = p.stdout.decode(errors="replace")
-    log.write_text(output + f"\nexit {p.returncode}\n")
-    return p.returncode, output, log
+    flags = ["-vet", f"-collection:emaki={root / 'odin'}", f"-o:{mode}",
+             "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+             "-define:ODIN_TEST_RANDOM_SEED=12345"]
+    code, output = check_jobs.test_binary(root / package, out / label, [f"{prefix}.{n}" for n in names], flags, cwd=ROOT,
+                                          env=dict(os.environ, MTL_DEBUG_LAYER="1", MISE_JOBS="1"))
+    log.write_text(output + f"\nexit {code}\n")
+    return code, output, log
 
 
 def clean(out, package, mode):
@@ -251,7 +250,7 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="gekko-text-input.", dir=ROOT / ".raven"))
     print("evidence", out, flush=True)
     controls = planted(out)
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
         jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
         jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
         errors = []

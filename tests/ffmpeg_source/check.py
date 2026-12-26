@@ -53,7 +53,7 @@ test_cancel_before_and_between test_cancel_blocked_read test_cancel_blocked_prob
 test_close_blocked_producer test_frame_limit test_allocation_failures test_missing_tools
 test_session_retirement test_cfr_seek test_vfr_gap_suffix test_vfr_off_grid test_resume_rate_three
 test_audio_tail test_real_rejections test_path_metadata""".split()
-PLACEMENT_TESTS = """test_admits_alias_and_pinned_tools test_refuses_forged_placement
+PLACEMENT_TESTS = """test_admits_alias_and_pinned_tools test_looks_through_mise_shims test_refuses_forged_placement
 test_refuses_drift_under_private_home test_refuses_wrong_versions test_refuses_unresolved_tools
 test_refuses_bad_evaluator test_failed_stage_removes_scratch test_cleanup_failure_fails_gate""".split()
 # The release constant inside the installed Quint names its evaluator cache.
@@ -113,14 +113,31 @@ def admit(env):
     return admitted
 
 
+def real_program(name, mise, env):
+    """Return the first program on PATH, looking through mise shims.
+
+    A shim is a link to mise itself. It reads the user's trust settings, so it refuses to run
+    under the private HOME of this gate. Ask mise for the program behind it, or go on along PATH
+    when mise manages none here.
+    """
+    for folder in env.get("PATH", "").split(os.pathsep):
+        found = Path(os.path.abspath(folder or ".")) / name
+        if not executable(found):
+            continue
+        if not os.path.samefile(found, mise):
+            return str(found)
+        proc = subprocess.run([mise, "which", name], cwd=REPO, env=env, capture_output=True, text=True,
+                              check=False, timeout=120)
+        path = proc.stdout.strip()
+        if proc.returncode == 0 and os.path.isabs(path) and executable(Path(path)):
+            return path
+    raise Failed(f"{name} is not on PATH")
+
+
 def resolve_tools(env):
-    tools = {}
-    for name in ("ffmpeg", "ffprobe"):
-        found = shutil.which(name, path=env.get("PATH", ""))
-        need(found, f"{name} is not on PATH")
-        tools[name] = os.path.abspath(found)
     mise = shutil.which("mise", path=env.get("PATH", ""))
     need(mise, "mise is unavailable")
+    tools = {name: real_program(name, mise, env) for name in ("ffmpeg", "ffprobe")}
     for name in ("odin", "quint"):
         tools[name] = capture([mise, "which", name], env)
     tools["lean"] = str(Path(capture([mise, "where", "github:leanprover/lean4"], env)) / "bin" / "lean")

@@ -48,7 +48,8 @@ test_cli_smoke_hop_rejections_before_io :: proc(t: ^testing.T) {
 
 @(test)
 test_hop_smoke_fixture_has_many_words_and_a_row_unique_char :: proc(t: ^testing.T) {
-	f := hop_smoke_fixture()
+	f, made := hop_smoke_fixture()
+	testing.expect(t, made)
 	defer delete(f)
 	rows := strings.count(f, "\n")
 	testing.expect_value(t, rows, HOP_SMOKE_LINES)

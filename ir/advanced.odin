@@ -327,7 +327,9 @@ parse_loop_header :: proc(c: ^Ctx, stmts: []^ast.Stmt, allow_decreases: bool, al
                 continue
             }
             if spec_expr_ok(c, e, "spec.invariant") {
-                append(&h.invariants, e)
+                if _, err := append(&h.invariants, e); err != nil {
+                    c.m.rejected = true
+                }
             }
         case "decreases":
             if !allow_decreases || h.decreases != nil {
@@ -391,17 +393,17 @@ lower_for :: proc(c: ^Ctx, n: ^ast.For_Stmt, out: ^[dynamic]^Stmt, sp: Source_Sp
     if !is_invalid(cond) && cond.type.kind != .Bool {
         diag(c, .E_TYPE_MISMATCH, cond.span, "a `for` condition must be bool, found %s", type_string(cond.type))
     }
-    push_scope(c)
+    if !push_scope(c) {
+        return
+    }
+    defer pop_scope(c)
     errors_before := len(c.m.diags)
     rest, h := parse_loop_header(c, body_block.stmts, true)
     header_failed := len(c.m.diags) > errors_before // already reported; do not pile on
     body: [dynamic]^Stmt
-    push_scope(c)
-    append(&c.fn.breakables, true)
-    lower_stmts(c, rest, &body)
-    pop(&c.fn.breakables)
-    pop_scope(c)
-    pop_scope(c)
+    if !lower_breakable(c, rest, &body, true) {
+        return
+    }
     if header_failed {
         return
     }
@@ -683,7 +685,9 @@ lower_range :: proc(c: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt, sp: Sourc
     }
     kt := lo.type
     pd := &c.m.procs[c.fn.pi]
-    push_scope(c)
+    if !push_scope(c) {
+        return
+    }
     defer pop_scope(c)
     iname := intern(c, vid.name)
     idx, declared := declare_local(c, n.vals[0], iname, kt)
@@ -705,11 +709,9 @@ lower_range :: proc(c: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt, sp: Sourc
 
     rest, h := parse_loop_header(c, body_block.stmts, false)
     body: [dynamic]^Stmt
-    push_scope(c)
-    append(&c.fn.breakables, true)
-    lower_stmts(c, rest, &body)
-    pop(&c.fn.breakables)
-    pop_scope(c)
+    if !lower_breakable(c, rest, &body, true) {
+        return
+    }
     // the index is immutable in Odin (the real compiler rejects a write); the trip
     // count of a static range relies on it
     scan := Index_Write_Scan{local = idx}

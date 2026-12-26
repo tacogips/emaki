@@ -55,6 +55,39 @@ class StagePaths(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "expected private sources for vendor/gekko/atlas"):
             run_ab.check_private_sources(self.stage, self.deps(sources=sources), "A")
 
+    def test_shader_is_not_an_atlas_source(self):
+        # Without the atlas .odin entry only the loaded shader names that directory.
+        linked = [str(self.stage / name) for name in PRIVATE if "vendor" not in name]
+        resolved = [str(Path(s).resolve()) for s in linked]
+        shader = (self.stage / SHADER).resolve()
+        for label, sources, load in (("linked", linked, None), ("real", resolved, shader),
+                                     ("shader in source_files", [*linked, str(self.stage / SHADER)], None)):
+            with self.subTest(label), self.assertRaisesRegex(RuntimeError, "expected private sources for vendor/gekko/atlas"):
+                run_ab.check_private_sources(self.stage, self.deps(load, sources), "A")
+
+    def test_other_stage_dependency_is_refused_in_either_list(self):
+        # One extra file from the other stage at a time, beside a complete private manifest.
+        other = self.stage.parent / "stage-b"
+        for private in PRIVATE:
+            directory = Path(private).parent.as_posix()
+            for name in ("extra.odin", "probe.bin"):
+                extra = str(touch(other / directory / name))
+                for key in ("source_files", "load_files"):
+                    deps = self.deps()
+                    deps[key].append(extra)
+                    with self.subTest(directory=directory, name=name, list=key), \
+                            self.assertRaisesRegex(RuntimeError, "expected private sources for " + directory):
+                        run_ab.check_private_sources(self.stage, deps, "A")
+
+    def test_loaded_source_does_not_establish_presence(self):
+        for private in PRIVATE:
+            deps = self.deps(sources=[str(self.stage / name) for name in PRIVATE if name != private])
+            deps["load_files"].append(str(self.stage / private))
+            directory = Path(private).parent.as_posix()
+            with self.subTest(directory), \
+                    self.assertRaisesRegex(RuntimeError, "expected private sources for " + directory):
+                run_ab.check_private_sources(self.stage, deps, "A")
+
 
 if __name__ == "__main__":
     unittest.main()

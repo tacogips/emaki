@@ -175,6 +175,28 @@ class Placement(unittest.TestCase):
         self.assertFalse(scratch.exists())
         self.assertEqual(snapshot(self.home / ".quint"), before)
 
+    def test_looks_through_mise_shims(self):
+        # The shims come first on PATH, as in a shell activated by mise.
+        shims, managed = self.base / "shims", script(self.base / "managed" / "ffmpeg", "exit 0")
+        shims.mkdir()
+        for name in ("ffmpeg", "ffprobe"):
+            (shims / name).symlink_to(self.operator / "mise")
+        launcher = self.operator / "mise"
+        launcher.write_text(launcher.read_text(encoding="utf-8").replace(
+            "*) exit 2 ;;", f'"which ffmpeg") echo {shlex.quote(str(managed))} ;;\n*) exit 2 ;;'), encoding="utf-8")
+        env = self.env()
+        env["PATH"] = os.pathsep.join([str(shims), env["PATH"]])
+        code = (f"import json, os, sys\nsys.path.insert(0, {str(self.work / 'tests/ffmpeg_source')!r})\n"
+                "import check\nprint(json.dumps(check.resolve_tools(dict(os.environ))))\n")
+        proc = self.sh([sys.executable, "-I", "-B", "-c", code], env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        tools = json.loads(proc.stdout)
+        self.assertEqual(tools["ffmpeg"], str(managed))  # mise knows the program
+        self.assertEqual(tools["ffprobe"], str(self.operator / "ffprobe"))  # it does not: next on PATH
+        for name in ("ffmpeg", "ffprobe"):  # only shims are left
+            (self.operator / name).unlink()
+        self.refuse("ffprobe is not on PATH", env)
+
     def test_refuses_forged_placement(self):
         slot = self.work / ".raven"
         target = slot.resolve()

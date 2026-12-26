@@ -365,8 +365,7 @@ Read_Job :: struct {
 	item:   mp.Item,
 }
 
-read_proc :: proc(data: rawptr) {
-	j := cast(^Read_Job)data
+read_proc :: proc(j: ^Read_Job) {
 	j.item = j.stream.next(j.stream.ctx, j.c)
 }
 
@@ -380,8 +379,13 @@ test_cancel_blocked_read :: proc(t: ^testing.T) {
 		c := new_cancel(t)
 		stream := open_stream(t, src, path, small_info(16, 16))
 		job := Read_Job{stream = stream, c = c}
-		th := thread.create_and_start_with_data(&job, read_proc)
-		testing.expect(t, th != nil, "thread")
+		// lifetime: job lives until the thread is joined below.
+		th := thread.create_and_start_with_poly_data(&job, read_proc)
+		if !testing.expect(t, th != nil, "thread") {
+			stream.close(stream.ctx)
+			mp.cancel_free(c)
+			return
+		}
 		wait_file(t, fmt.tprintf("%s.ready", path))
 		time.sleep(50 * time.Millisecond)
 		start := time.tick_now()
@@ -410,8 +414,7 @@ Probe_Job :: struct {
 	err:  mp.Error,
 }
 
-probe_proc :: proc(data: rawptr) {
-	j := cast(^Probe_Job)data
+probe_proc :: proc(j: ^Probe_Job) {
 	_, j.err = j.src.probe(j.src.ctx, j.path, {}, j.c)
 }
 
@@ -423,8 +426,9 @@ test_cancel_blocked_probe :: proc(t: ^testing.T) {
 	c := new_cancel(t)
 	defer mp.cancel_free(c)
 	job := Probe_Job{src = src, path = path, c = c}
-	th := thread.create_and_start_with_data(&job, probe_proc)
-	testing.expect(t, th != nil, "thread")
+	// lifetime: job lives until the thread is joined below.
+	th := thread.create_and_start_with_poly_data(&job, probe_proc)
+	if !testing.expect(t, th != nil, "thread") {return}
 	wait_file(t, fmt.tprintf("%s.ready", path))
 	time.sleep(50 * time.Millisecond)
 	start := time.tick_now()
@@ -549,7 +553,7 @@ test_session_retirement :: proc(t: ^testing.T) {
 	src := child_source(t, &p)
 	path := script(t, "session-stall", "session\n")
 	h: Harness
-	harness_open(t, &h, src, {}, path)
+	if !harness_open(t, &h, src, {}, path) {return}
 	testing.expect(t, pump_idle(&h.s), "probe")
 	_ = os.remove(fmt.tprintf("%s.ready", path))
 	testing.expect_value(t, mp.seek_ms(&h.s, 0).kind, mp.Status_Kind.OK)

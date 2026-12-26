@@ -7,7 +7,7 @@ Run from the repository root: mise run verify:gekko-image-codec
    every image property as a float, and a program that links the image and PDF packages.
 3. Mutation controls: each edits one line of a private copy and must fail one named test.
 
-Builds run at most four at a time, each in its own directory under .raven. Nothing in the
+Builds run at most two at a time, fewer when MISE_JOBS says so, each in its own directory under .raven. Nothing in the
 checkout is edited.
 """
 
@@ -21,6 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -107,22 +108,29 @@ class Gate:
         if problem:
             self.failures.append(name)
 
-    def command(self, name, argv):
-        """One foreground child with a private scratch directory and a complete log."""
+    def scratch(self, name):
+        """A private scratch directory and the environment of one foreground child."""
         scratch = self.run / f"{name}.tmp"
         scratch.mkdir()
+        return dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), PAGE_IMAGES_TMP=str(scratch),
+                    MISE_JOBS="1")
+
+    def command(self, name, argv):
+        """One foreground child with a private scratch directory and a complete log."""
+        env = self.scratch(name)
         log = self.run / f"{name}.log"
-        env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), PAGE_IMAGES_TMP=str(scratch))
         with log.open("w") as out:
-            code = subprocess.run(argv, cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=600, check=False).returncode
+            code = subprocess.run(argv, cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT, check=False).returncode
         return code, log.read_text(errors="replace"), log
 
     def tests(self, name, root, mode="none", test=None, defines=()):
-        argv = ["odin", "test", str(root / PKG), "-vet", f"-o:{mode}", "-define:IMAGE_CODEC_TEST_HOOKS=true",
-                "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", *defines, f"-out:{self.run / name}"]
-        if test:
-            argv.append(f"-define:ODIN_TEST_NAMES=page_images.{test}")
-        return self.command(name, argv)
+        flags = ["-vet", f"-o:{mode}", "-define:IMAGE_CODEC_TEST_HOOKS=true",
+                 "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", *defines]
+        code, text = check_jobs.test_binary(root / PKG, self.run / name, [f"page_images.{test}"] if test else [], flags,
+                                            cwd=REPO, env=self.scratch(name))
+        log = self.run / f"{name}.log"
+        log.write_text(text + f"\nexit {code}\n")
+        return code, text, log
 
     def passing(self, name, count, **options):
         code, text, log = self.tests(name, **options)
@@ -138,7 +146,7 @@ class Gate:
     def coexist(self, mode):
         name = f"coexist-{mode}"
         binary = self.run / name
-        code, _, log = self.command(f"{name}-build", ["odin", "build", "tests/gekko_image_codec/coexist", "-collection:emaki=odin", f"-o:{mode}", f"-out:{binary}"])
+        code, _, log = self.command(f"{name}-build", ["odin", "build", "tests/gekko_image_codec/coexist", "-thread-count:1", "-collection:emaki=odin", f"-o:{mode}", f"-out:{binary}"])
         if code != 0:
             return name, f"build exit {code}, see {log}"
         code, text, log = self.command(name, [str(binary)])
@@ -179,7 +187,7 @@ class Gate:
         jobs = [lambda m=m: self.passing(f"tests-{m}", count, root=REPO, mode=m) for m in check_modes.modes()]
         jobs += [lambda m=m: self.coexist(m) for m in check_modes.modes()]
         jobs += [self.float_properties, *(lambda c=c: self.control(*c) for c in CONTROLS)]
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
             for future in [pool.submit(j) for j in jobs]:
                 try:
                     self.report(*future.result())
