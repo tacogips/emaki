@@ -11,7 +11,6 @@ import "base:intrinsics"
 import "core:mem"
 import "core:sync"
 import "core:testing"
-import "core:thread"
 import "core:time"
 import page "../page"
 
@@ -95,6 +94,7 @@ test_release_while_own_source_renders_still_cancels_and_waits :: proc(t: ^testin
 	src_a := new_fake(1, 8, 8)
 	src_b := new_fake(2, 8, 8)
 	src_a.block = true
+	src_a.keep_token = true
 	c: Page_Bitmap_Cache
 	cache_init(&c, small_config(), nil, a)
 	defer cache_shutdown(&c)
@@ -105,11 +105,13 @@ test_release_while_own_source_renders_still_cancels_and_waits :: proc(t: ^testin
 	cache_request(&c, ida, []Cache_Key{ka})
 	sync.sema_wait(&src_a.entered)
 	cache_request(&c, idb, []Cache_Key{kb})
-	helper := thread.create_and_start_with_data(&src_a, release_later, context)
+	defer page.cancel_token_release(&src_a.held)
+	unblock := Unblock{source = &src_a, entries = &c.drain_waits}
+	helper := start_unblock(t, &unblock)
 	cache_release_consumer(&c, ida) // returns only after A's blocked call finished
-	thread.join(helper)
-	thread.destroy(helper)
+	intrinsics.atomic_store(&src_a.closed, true) // the owner may now close the source
 	testing.expect_value(t, intrinsics.atomic_load(&src_a.returned), 1)
+	finish_unblock(t, &unblock, helper)
 	testing.expect(t, intrinsics.atomic_load(&src_a.cancel_seen), "A's own running job was cancelled")
 	// B was queued behind A and is unaffected.
 	testing.expect_value(t, settle(t, &c), page.Resource_Error.None)
@@ -118,6 +120,9 @@ test_release_while_own_source_renders_still_cancels_and_waits :: proc(t: ^testin
 	image_release(&lease)
 	look, _, _ = cache_get(&c, ka)
 	testing.expect(t, look != .Ready, "released source's page must not be resident")
+	// Neither B's job nor the lookups reached the closed source.
+	testing.expect_value(t, intrinsics.atomic_load(&src_a.render_calls), 1)
+	testing.expect_value(t, intrinsics.atomic_load(&src_a.late_calls), 0)
 }
 
 @(test)

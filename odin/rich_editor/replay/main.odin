@@ -15,8 +15,9 @@ package main
 // boundary comes from a probe panel holding the same committed text (so the live panel's
 // layout is never perturbed), the y from the line, the live scroll and the line height.
 //
-// Observables that are not exposed or not modelled are skipped, never faked: the selection
-// after undo/redo (`selk` false), the frame generation bookkeeping (`fg`) and the raw
+// The model knows the selection after every action, so `selk` must be true and the directed
+// endpoints and the ordered public selection are always compared. Observables that are not
+// exposed are skipped, never faked: the frame generation bookkeeping (`fg`) and the raw
 // generation counter (only whether it advanced, `bumped`).
 
 import "core:strings"
@@ -534,23 +535,20 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_list(diffs, "vt", e.vt, visible[:]) && ok
 	ok = q.check_field(diffs, "foc", e.foc, p.focused) && ok
 	ok = q.check_field(diffs, "comp", e.comp, p.comp.active) && ok
-	if e.selk {
-		sel := rc.selection(&p.cmds)
-		ok = q.check_field(diffs, "sa", e.sa, index_of_byte(committed[:], sel.anchor)) && ok
-		ok = q.check_field(diffs, "sh", e.sh, index_of_byte(committed[:], sel.head)) && ok
-		vsel := rc.selection(visible_owner)
-		ok = q.check_field(diffs, "vsa", e.vsa, index_of_byte(visible[:], vsel.anchor)) && ok
-		ok = q.check_field(diffs, "vsh", e.vsh, index_of_byte(visible[:], vsel.head)) && ok
-	}
+	ok = q.check_field(diffs, "selk", true, e.selk) && ok
+	sel := rc.selection(&p.cmds)
+	ok = q.check_field(diffs, "sa", e.sa, index_of_byte(committed[:], sel.anchor)) && ok
+	ok = q.check_field(diffs, "sh", e.sh, index_of_byte(committed[:], sel.head)) && ok
+	vsel := rc.selection(visible_owner)
+	ok = q.check_field(diffs, "vsa", e.vsa, index_of_byte(visible[:], vsel.anchor)) && ok
+	ok = q.check_field(diffs, "vsh", e.vsh, index_of_byte(visible[:], vsel.head)) && ok
 	// Public UTF-16 queries, checked against the model's expected tokens and never against
 	// Panel fields: the length, the ordered selection and the marked range.
 	exp_len := int(units_before(e.vt, len(e.vt)))
 	ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
-	if e.selk {
-		lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
-		want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
-		ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
-	}
+	lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
+	want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
+	ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
 	api_marked := re.marked_range(p)
 	ok = q.check_field(diffs, "api_marked", e.comp, api_marked.present) && ok
 	if e.comp && api_marked.present {
@@ -605,8 +603,8 @@ cleanup :: proc(s: ^State) {
 	s^ = {}
 }
 
-main :: proc() {
-	driver := q.Driver(State, Expected, Action) {
+editor_driver :: proc() -> q.Driver(State, Expected, Action) {
+	return {
 		name            = "rich_editor",
 		decode_action   = decode_action,
 		decode_expected = decode_expected,
@@ -616,5 +614,8 @@ main :: proc() {
 		action_name     = action_name,
 		cleanup         = cleanup,
 	}
-	os.exit(q.run_cli(driver))
+}
+
+main :: proc() {
+	os.exit(q.run_cli(editor_driver()))
 }

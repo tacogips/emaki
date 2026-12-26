@@ -372,6 +372,15 @@ outline_alone_leaves_lazy_text_untouched :: proc(t: ^testing.T) {
 	release_outline(&r)
 }
 
+// lifetime: the job lives in the test's frame, which joins the worker before it returns.
+outline_late_job :: proc(j: ^Outline_Job) {
+	time.sleep(200 * time.Millisecond) // a late start must not look like waiting
+	r, status := outline(j.source)
+	j.ok = status == .Ok && len(r.items) == 4 && r.items[1].title == fx.NESTED_TITLE
+	release_outline(&r)
+	intrinsics.atomic_store(&j.done, true)
+}
+
 @(test)
 outline_waits_for_the_cg_lock :: proc(t: ^testing.T) {
 	data := fx.outlined()
@@ -379,21 +388,28 @@ outline_waits_for_the_cg_lock :: proc(t: ^testing.T) {
 	s := open_ok(t, data)
 	defer close(&s)
 	st := state_of(s.state)
-	job := Outline_Job {
-		source = s,
-		rounds = 1,
-		mode   = 0,
-	}
+	job := Outline_Job{source = s}
 	lock_cg(st)
-	th := thread.create(outline_job_main)
-	th.data = &job
-	thread.start(th)
-	time.sleep(150 * time.Millisecond)
+	// lifetime: job is in this frame, which joins the worker below
+	th := thread.create_and_start_with_poly_data(&job, outline_late_job, context)
+	if !testing.expect(t, th != nil, "outline thread") {
+		unlock_cg(st)
+		return
+	}
+	// Either the contention on the held lock is observed or outline returns without it. The
+	// deadline only bounds a hang and is never a success.
+	start := time.tick_now()
+	for intrinsics.atomic_load(&st.outline_contended) == 0 && !intrinsics.atomic_load(&job.done) &&
+	    time.tick_since(start) < 10 * time.Second {
+		thread.yield()
+	}
+	testing.expect_value(t, intrinsics.atomic_load(&st.outline_contended), 1)
+	testing.expect_value(t, intrinsics.atomic_load(&st.outline_entered), 0)
 	testing.expect(t, !intrinsics.atomic_load(&job.done), "outline must wait for the CG lock")
 	unlock_cg(st)
-	thread.join(th)
-	thread.destroy(th)
+	thread.destroy(th) // joins
 	testing.expect(t, job.done && job.ok)
+	testing.expect_value(t, intrinsics.atomic_load(&st.outline_entered), 1)
 	// The lock is released on every exit: a following call does not deadlock, nor a failing one.
 	_, status := outline(s, 0)
 	testing.expect_value(t, status, Outline_Status.Work_Limit)

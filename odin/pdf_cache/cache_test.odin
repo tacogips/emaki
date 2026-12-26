@@ -44,6 +44,8 @@ Fake_Source :: struct {
 	temp_n:       int,
 	entered:      sync.Sema,
 	release:      sync.Sema,
+	keep_token:   bool, // retain the running job's token in the first blocked render
+	held:         page.Cancel_Token, // released by the test that set keep_token
 	// instrumentation, atomic
 	meta_calls:   int,
 	render_calls: int,
@@ -91,7 +93,7 @@ fake_render :: proc(state: rawptr, pg, width_px, height_px: u32, cancel: ^page.C
 	if intrinsics.atomic_load(&f.closed) {
 		intrinsics.atomic_add(&f.late_calls, 1)
 	}
-	intrinsics.atomic_add(&f.render_calls, 1)
+	previous := intrinsics.atomic_add(&f.render_calls, 1)
 	intrinsics.atomic_store(&f.last_page, pg)
 	intrinsics.atomic_store(&f.last_w, width_px)
 	intrinsics.atomic_store(&f.last_h, height_px)
@@ -106,7 +108,13 @@ fake_render :: proc(state: rawptr, pg, width_px, height_px: u32, cancel: ^page.C
 			f.temp_ptrs[n] = raw_data(scratch)
 		}
 	}
-	if f.block {
+	// A keep_token source blocks its first render only. The owner's helper posts one permit, which
+	// can be spent before the owner cancels, so a later render must not wait for another. Such an
+	// extra call is counted in render_calls and fails the test.
+	if f.block && (!f.keep_token || previous == 0) {
+		if f.keep_token && cancel != nil {
+			f.held = page.cancel_token_retain(cancel^)
+		}
 		sync.sema_post(&f.entered)
 		sync.sema_wait(&f.release) // deliberately ignores cancellation
 		if cancel != nil && page.cancel_token_is_cancelled(cancel^) {
@@ -433,10 +441,42 @@ test_withdrawn_result_is_rejected_before_upload :: proc(t: ^testing.T) {
 	testing.expect_value(t, look, Lookup.Missing)
 }
 
-release_later :: proc(data: rawptr) {
-	f := (^Fake_Source)(data)
-	time.sleep(40 * time.Millisecond)
-	sync.sema_post(&f.release)
+// Unblocks a render only after the owner is seen to cancel its job and to wait for it.
+Unblock :: struct {
+	source:   ^Fake_Source,
+	entries:  ^int, // the cache's counter of the wait the owner must be in
+	returned: int, // atomic: the owner's call came back
+	observed: bool, // read after the join
+}
+
+// lifetime: the job lives in the test's frame, which joins the helper before it returns.
+unblock_after_wait :: proc(u: ^Unblock) {
+	// The deadline only bounds a hang and is never a success.
+	start := time.tick_now()
+	seen := false
+	for !seen && intrinsics.atomic_load(&u.returned) == 0 && time.tick_since(start) < 10 * time.Second {
+		seen = page.cancel_token_is_cancelled(u.source.held) && intrinsics.atomic_load(u.entries) > 0
+		thread.yield()
+	}
+	u.observed = seen
+	sync.sema_post(&u.source.release)
+}
+
+start_unblock :: proc(t: ^testing.T, u: ^Unblock) -> ^thread.Thread {
+	helper := thread.create_and_start_with_poly_data(u, unblock_after_wait, context)
+	if !testing.expect(t, helper != nil, "helper thread") {
+		sync.sema_post(&u.source.release) // the owner's call must still end
+	}
+	time.sleep(100 * time.Millisecond) // a late owner must still be waited for
+	return helper
+}
+
+finish_unblock :: proc(t: ^testing.T, u: ^Unblock, helper: ^thread.Thread) {
+	intrinsics.atomic_store(&u.returned, 1)
+	if helper != nil {
+		thread.destroy(helper) // joins
+		testing.expect(t, u.observed, "the owner did not cancel and wait before the render was unblocked")
+	}
 }
 
 @(test)
@@ -446,19 +486,21 @@ test_release_barrier_waits_for_a_cancellation_ignoring_backend :: proc(t: ^testi
 	defer end_track(t, &tr)
 	src := new_fake()
 	src.block = true
+	src.keep_token = true
 	c: Page_Bitmap_Cache
 	cache_init(&c, small_config(), nil, a)
 	defer cache_shutdown(&c)
 	id, _ := cache_register(&c, fake_source(&src))
 	cache_request(&c, id, []Cache_Key{page_key(1), page_key(2)})
 	sync.sema_wait(&src.entered) // page 1 is inside the backend, page 2 is queued
-	helper := thread.create_and_start_with_data(&src, release_later, context)
+	defer page.cancel_token_release(&src.held)
+	unblock := Unblock{source = &src, entries = &c.drain_waits}
+	helper := start_unblock(t, &unblock)
 	cache_release_consumer(&c, id)
 	// The barrier returned only after the blocked call finished.
 	testing.expect_value(t, intrinsics.atomic_load(&src.returned), 1)
 	intrinsics.atomic_store(&src.closed, true) // the owner may now close the source
-	thread.join(helper)
-	thread.destroy(helper)
+	finish_unblock(t, &unblock, helper)
 	cache_poll(&c)
 	time.sleep(20 * time.Millisecond)
 	testing.expect_value(t, intrinsics.atomic_load(&src.render_calls), 1) // the queued borrow was removed
@@ -482,17 +524,19 @@ test_shutdown_waits_for_backend_and_is_idempotent :: proc(t: ^testing.T) {
 	defer end_track(t, &tr)
 	src := new_fake()
 	src.block = true
+	src.keep_token = true
 	c: Page_Bitmap_Cache
 	cache_init(&c, small_config(), nil, a)
 	id, _ := cache_register(&c, fake_source(&src))
 	cache_request(&c, id, []Cache_Key{page_key(1), page_key(2), page_key(3)})
 	sync.sema_wait(&src.entered)
-	helper := thread.create_and_start_with_data(&src, release_later, context)
+	defer page.cancel_token_release(&src.held)
+	unblock := Unblock{source = &src, entries = &c.join_waits}
+	helper := start_unblock(t, &unblock)
 	cache_shutdown(&c)
 	testing.expect_value(t, intrinsics.atomic_load(&src.returned), 1)
 	intrinsics.atomic_store(&src.closed, true)
-	thread.join(helper)
-	thread.destroy(helper)
+	finish_unblock(t, &unblock, helper)
 	cache_shutdown(&c) // repeated
 	time.sleep(10 * time.Millisecond)
 	testing.expect_value(t, intrinsics.atomic_load(&src.late_calls), 0)

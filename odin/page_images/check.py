@@ -383,7 +383,8 @@ class Gate:
                             "test_scaled_orientations_match_upright", "test_cancellation_beats_allocation_failure"],
         "helpers_test.odin": ["test_codec_hooks_are_enabled"],
         "threads_test.odin": ["test_cancellation_at_every_barrier", "test_cancellation_beats_native_failure",
-                              "test_alloc_failure_ocr_replacement", "test_concurrent_readers_and_writers"],
+                              "test_alloc_failure_ocr_replacement", "test_concurrent_readers_and_writers",
+                              "test_concurrency_refused_starts", "test_concurrency_refused_setup_allocations"],
         "malformed_test.odin": ["test_truncation_sweep_all_formats", "test_corrupted_headers_never_crash", "test_unicode_and_space_paths",
                                 "test_garbage_after_valid_image_is_safe"],
     }

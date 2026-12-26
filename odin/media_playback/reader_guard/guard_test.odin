@@ -332,17 +332,18 @@ test_latch_during_admitted_read_is_cooperative :: proc(t: ^testing.T) {
 Inflight_Case :: struct {
 	token: ^mp.Cancel,
 	intr:  mp.Interrupt,
-	done:  int,
+	delay: time.Duration, // the unregister worker starts this late
+	done:  int, // atomic
 }
 
-service_thread :: proc(data: rawptr) {
-	ic := cast(^Inflight_Case)data
+// lifetime: both workers borrow a case in the test's frame, which joins them before it returns.
+service_thread :: proc(ic: ^Inflight_Case) {
 	for mp.service_claim(ic.token) {}
 	intrinsics.atomic_store(&ic.done, 1)
 }
 
-unregister_thread :: proc(data: rawptr) {
-	ic := cast(^Inflight_Case)data
+unregister_thread :: proc(ic: ^Inflight_Case) {
+	time.sleep(ic.delay)
 	mp.unregister_interrupt(ic.token, ic.intr)
 	intrinsics.atomic_store(&ic.done, 1)
 }
@@ -351,16 +352,28 @@ unregister_thread :: proc(data: rawptr) {
 test_inflight_unregister_waits_and_register_rejected :: proc(t: ^testing.T) {
 	a := context.allocator
 	token, e1 := mp.cancel_new(a)
-	testing.expect_value(t, e1, mp.Error.None)
+	if !testing.expect_value(t, e1, mp.Error.None) {
+		return
+	}
 	defer mp.cancel_free(token)
 	cell, intr := new_test_cell(t, a)
+	defer cell_owner_unref(cell)
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	testing.expect(t, mp.cancel_latch(token), "registration claimed")
 	intrinsics.atomic_store(&cell.sig_pause, 1)
 	svc := Inflight_Case{token = token, intr = intr}
-	sth := thread.create_and_start_with_data(&svc, service_thread)
-	testing.expect(t, th_ok(sth), "service thread")
-	testing.expect(t, sync.sema_wait_with_timeout(&cell.entered, 10 * time.Second), "service must pause in signal")
+	// lifetime: svc is in this frame, which joins the service before it returns
+	sth := thread.create_and_start_with_poly_data(&svc, service_thread, context)
+	if !testing.expect(t, sth != nil, "service thread") {
+		intrinsics.atomic_store(&cell.sig_pause, 0)
+		mp.unregister_interrupt(token, intr) // services the claim on this thread
+		return
+	}
+	defer thread.destroy(sth) // joins
+	defer sync.sema_post(&cell.resume) // runs first: a paused signal always resumes before the join
+	if !testing.expect(t, sync.sema_wait_with_timeout(&cell.entered, 10 * time.Second), "service must pause in signal") {
+		return
+	}
 	testing.expect(t, cell_stop(cell), "stop published before the pause")
 	// While inflight, a fresh registration is rejected and its callback
 	// reference is dropped by register_interrupt itself.
@@ -370,22 +383,31 @@ test_inflight_unregister_waits_and_register_rejected :: proc(t: ^testing.T) {
 	testing.expect_value(t, intrinsics.atomic_load(&cell2.drops), 1)
 	cell_owner_unref(cell2)
 	// Unregister must wait for the in-flight service, not return early.
-	unr := Inflight_Case{token = token, intr = intr}
-	uth := thread.create_and_start_with_data(&unr, unregister_thread)
-	testing.expect(t, th_ok(uth), "unregister thread")
-	time.sleep(150 * time.Millisecond)
+	unr := Inflight_Case{token = token, intr = intr, delay = 200 * time.Millisecond}
+	// lifetime: unr is in this frame, which joins the worker below
+	uth := thread.create_and_start_with_poly_data(&unr, unregister_thread, context)
+	if !testing.expect(t, uth != nil, "unregister thread") {
+		return
+	}
+	// Either the wait itself is observed or unregister returns without it. The deadline
+	// only bounds a hang and is never a success.
+	start := time.tick_now()
+	for mp.cancel_drain_waits(token) == 0 && intrinsics.atomic_load(&unr.done) == 0 &&
+	    time.tick_since(start) < 10 * time.Second {
+		thread.yield()
+	}
+	testing.expect(t, mp.cancel_drain_waits(token) > 0, "unregister did not wait for the in-flight signal")
 	testing.expect_value(t, intrinsics.atomic_load(&unr.done), 0)
 	sync.sema_post(&cell.resume)
-	thread.join(sth)
-	thread.destroy(sth)
-	thread.join(uth)
-	thread.destroy(uth)
+	thread.destroy(uth) // joins
+	for start = time.tick_now(); intrinsics.atomic_load(&svc.done) == 0 && time.tick_since(start) < 10 * time.Second; {
+		thread.yield()
+	}
 	testing.expect_value(t, intrinsics.atomic_load(&svc.done), 1)
 	testing.expect_value(t, intrinsics.atomic_load(&unr.done), 1)
 	sig, rel := mp.cancel_counts(token)
 	testing.expect(t, sig == 1 && rel == 1, "inflight service counts exactly once")
 	testing.expect_value(t, intrinsics.atomic_load(&cell.drops), 1)
-	cell_owner_unref(cell)
 }
 
 th_ok :: proc(th: ^thread.Thread) -> bool {
@@ -886,8 +908,15 @@ test_paused_signal_lifecycle_and_fresh :: proc(t: ^testing.T) {
 	intrinsics.atomic_store(&cell.sig_pause, 1)
 	testing.expect(t, mp.cancel_latch(token), "registration claimed during admitted read")
 	svc := Inflight_Case{token = token, intr = intr}
-	sth := thread.create_and_start_with_data(&svc, service_thread)
-	testing.expect(t, th_ok(sth), "service thread")
+	// lifetime: the service borrows svc from this frame, which joins it below
+	sth := thread.create_and_start_with_poly_data(&svc, service_thread, context)
+	if sth == nil {
+		testing.expect(t, false, "service thread")
+		intrinsics.atomic_store(&cell.sig_pause, 0)
+		mp.unregister_interrupt(token, intr)
+		cell_owner_unref(cell)
+		return
+	}
 	testing.expect(t, sync.sema_wait_with_timeout(&cell.entered, 10 * time.Second),
 		"service must pause inside signal")
 	testing.expect(t, cell_stop(cell), "stop published before the pause")

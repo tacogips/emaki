@@ -143,6 +143,13 @@ sources := []Source_Case {
 	{"advanced", {{"a.odin", ADV_SRC}}, .Advanced},
 }
 
+// A comparison copy that was not made is a failure of the fixture, never an empty expectation.
+@(private = "file")
+fixture_clone :: proc(text: string, allocator: mem.Allocator) -> (string, bool) {
+	cloned, err := strings.clone(text, allocator)
+	return cloned, err == nil && len(cloned) == len(text)
+}
+
 @(private = "file")
 dump :: proc(m: ^ir.Module) -> string {
 	return ir.module_to_json(m, context.temp_allocator)
@@ -252,7 +259,10 @@ ir_every_refused_discovery_request_rejects_the_package :: proc(t: ^testing.T) {
 	if !testing.expectf(t, ir.module_ok(control) && len(control.files) == 2, "%v", control.diags[:]) {
 		return
 	}
-	want := strings.clone(dump(control), context.temp_allocator)
+	want, kept := fixture_clone(dump(control), context.temp_allocator)
+	if !testing.expect(t, kept, "fixture: no control copy") {
+		return
+	}
 	for persistent in ([2]bool{false, true}) {
 		for nth := 1; ; nth += 1 {
 			sweep = {nth = nth, persistent = persistent}
@@ -428,7 +438,10 @@ family_sweep :: proc(t: ^testing.T, family: Family) {
 		if !testing.expect(t, ir.module_ok(m)) {
 			continue
 		}
-		before := strings.clone(dump(m), context.temp_allocator)
+		before, kept := fixture_clone(dump(m), context.temp_allocator)
+		if !testing.expect(t, kept, "fixture: no copy of the module") {
+			continue
+		}
 		extract_sweep(t, m, sc, family, false)
 		extract_sweep(t, m, sc, family, true)
 		testing.expectf(t, dump(m) == before && ir.module_ok(m), "%s %v: extraction changed the module", sc.name, family)
@@ -777,7 +790,10 @@ ir_refused_discovery_parses_nothing :: proc(t: ^testing.T) {
 	if !testing.expectf(t, ir.module_ok(control) && len(control.files) == 2 && len(control.procs) == 2, "%v", control.diags[:]) {
 		return
 	}
-	want := strings.clone(dump(control), context.temp_allocator)
+	want, kept := fixture_clone(dump(control), context.temp_allocator)
+	if !testing.expect(t, kept, "fixture: no control copy") {
+		return
+	}
 	for persistent in ([2]bool{false, true}) {
 		refused_in_discovery := 0
 		for nth := 1; ; nth += 1 {
@@ -829,11 +845,42 @@ ir_unreadable_file_parses_nothing :: proc(t: ^testing.T) {
 
 // ---------------------------------------------------------------- published buffers
 
-// Checks that every release states the size that was allocated. Its own table is on the heap.
+// Checks that every release states the size that was allocated. The table and its requests are the
+// fixture's own: a record that could not be kept latches `broken`, outside the table.
 @(private = "file")
 Sizes :: struct {
 	live:       map[rawptr]int,
-	mismatched: int,
+	blocks:     int, // live blocks, counted without the table
+	mismatched: int, // releases of an unknown block or with another size
+	broken:     bool, // a record was lost, so the table proves nothing
+}
+
+// lifetime: `table` must outlive s, which deletes its map with it.
+@(private = "file")
+sizes_init :: proc(s: ^Sizes, table: mem.Allocator) -> bool {
+	live, err := make(map[rawptr]int, 1, table)
+	s^ = {live = live}
+	return err == nil
+}
+
+@(private = "file")
+sizes_record :: proc(s: ^Sizes, block: rawptr, size: int) {
+	if block == nil {
+		return
+	}
+	s.blocks += 1
+	s.live[block] = size
+	if got, ok := s.live[block]; !ok || got != size {
+		s.broken = true
+	}
+}
+
+@(private = "file")
+sizes_forget :: proc(s: ^Sizes, block: rawptr) {
+	if block != nil {
+		s.blocks -= 1
+		delete_key(&s.live, block)
+	}
 }
 
 @(private = "file")
@@ -848,23 +895,46 @@ sizes_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,
 	}
 	#partial switch mode {
 	case .Free, .Resize, .Resize_Non_Zeroed:
-		if old_memory != nil && s.live[old_memory] != old_size {
-			s.mismatched += 1
+		if old_memory != nil {
+			if got, ok := s.live[old_memory]; !ok || got != old_size {
+				s.mismatched += 1
+			}
 		}
 	}
 	out, err := runtime.heap_allocator_proc(nil, mode, size, alignment, old_memory, old_size, loc)
 	if err == nil {
 		#partial switch mode {
 		case .Free:
-			delete_key(&s.live, old_memory)
+			sizes_forget(s, old_memory)
 		case .Alloc, .Alloc_Non_Zeroed:
-			s.live[raw_data(out)] = size
+			sizes_record(s, raw_data(out), size)
 		case .Resize, .Resize_Non_Zeroed:
-			delete_key(&s.live, old_memory)
-			s.live[raw_data(out)] = size
+			sizes_forget(s, old_memory)
+			sizes_record(s, raw_data(out), size)
 		}
 	}
 	return out, err
+}
+
+// Refuses one request of the fixture's own bookkeeping: table, growth or comparison copy.
+@(private = "file")
+Denied_Table :: struct {
+	nth, seen, fired: int,
+}
+
+@(private = "file")
+denied_table_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int,
+	loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	d := (^Denied_Table)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		d.seen += 1
+		if d.seen == d.nth {
+			d.fired += 1
+			return nil, .Out_Of_Memory
+		}
+	}
+	return runtime.heap_allocator_proc(nil, mode, size, alignment, old_memory, old_size, loc)
 }
 
 @(private = "file")
@@ -875,13 +945,18 @@ update :: proc(xs: []u32) -> [2]u32 {
 }
 `
 
+// False when the fixture's own bookkeeping failed; product failures are reported on t.
 @(private = "file")
-publication_sweep :: proc(t: ^testing.T, m: ^ir.Module, native: ^ir.Vec_Native, persistent: bool) {
+publication_sweep :: proc(t: ^testing.T, m: ^ir.Module, native: ^ir.Vec_Native, persistent: bool,
+	table: mem.Allocator) -> bool {
 	want_a, want_b: string
-	defer delete(want_a, runtime.heap_allocator())
-	defer delete(want_b, runtime.heap_allocator())
+	defer delete(want_a, table)
+	defer delete(want_b, table)
 	for nth := 0; ; nth += 1 { // zero is the control
-		sizes := Sizes{live = make(map[rawptr]int, runtime.heap_allocator())}
+		sizes: Sizes
+		if !sizes_init(&sizes, table) {
+			return false
+		}
 		defer delete(sizes.live)
 		allocator := mem.Allocator{sizes_proc, &sizes}
 		sweep = {nth = nth, persistent = persistent} if nth > 0 else {nth = max(int)}
@@ -892,10 +967,13 @@ publication_sweep :: proc(t: ^testing.T, m: ^ir.Module, native: ^ir.Vec_Native, 
 			a = ir.module_to_json(m, allocator)
 		}
 		fired := sweep.fired
+		kept := true
 		if nth == 0 {
 			testing.expect(t, a != "" && (native == nil || b != ""))
-			want_a = strings.clone(a, runtime.heap_allocator())
-			want_b = strings.clone(b, runtime.heap_allocator())
+			kept_a, kept_b: bool
+			want_a, kept_a = fixture_clone(a, table)
+			want_b, kept_b = fixture_clone(b, table)
+			kept = kept_a && kept_b
 		} else if fired == 0 {
 			testing.expect(t, a == want_a && b == want_b, "the retry differs")
 		} else {
@@ -904,13 +982,18 @@ publication_sweep :: proc(t: ^testing.T, m: ^ir.Module, native: ^ir.Vec_Native, 
 		sweep = {}
 		delete(a, allocator)
 		delete(b, allocator)
+		testing.expectf(t, sizes.blocks == 0, "native %v request %d: %d blocks left", native != nil, nth, sizes.blocks)
+		if sizes.broken || !kept {
+			return false
+		}
 		testing.expectf(t, sizes.mismatched == 0 && len(sizes.live) == 0,
-			"native %v request %d (persistent %v): %d releases with a wrong size, %d blocks left", native != nil, nth, persistent,
+			"native %v request %d (persistent %v): %d releases with a wrong size, %d records left", native != nil, nth, persistent,
 			sizes.mismatched, len(sizes.live))
 		if nth > 0 && fired == 0 {
 			break
 		}
 	}
+	return true
 }
 
 @(test)
@@ -933,9 +1016,92 @@ ir_published_text_is_released_with_its_own_size :: proc(t: ^testing.T) {
 	driver, expected := ir.vec_native_texts(native, a)
 	testing.expect(t, strings.contains(driver, "v_0") && expected != "")
 	for persistent in ([2]bool{false, true}) {
-		publication_sweep(t, m, nil, persistent)
-		publication_sweep(t, m, native, persistent)
+		heap := runtime.heap_allocator()
+		testing.expect(t, publication_sweep(t, m, nil, persistent, heap), "fixture bookkeeping failed")
+		testing.expect(t, publication_sweep(t, m, native, persistent, heap), "fixture bookkeeping failed")
 	}
+}
+
+// Every bookkeeping request of the publication sweep refused in turn: an explicit fixture failure,
+// nothing left live, and a byte-identical retry.
+@(test)
+ir_refused_fixture_bookkeeping_fails_the_publication_sweep :: proc(t: ^testing.T) {
+	m := ir.load_source("src.odin", UPDATE_SRC, {fragment = .Advanced})
+	defer ir.destroy_module(m)
+	if !testing.expectf(t, ir.module_ok(m), "%v", m.diags[:]) {
+		return
+	}
+	for nth := 1; ; nth += 1 {
+		denied := Denied_Table{nth = nth}
+		kept := publication_sweep(t, m, nil, false, {denied_table_proc, &denied})
+		if !testing.expectf(t, kept == (denied.fired == 0), "bookkeeping request %d: fixture %v", nth, kept) {
+			break
+		}
+		if denied.fired == 0 {
+			testing.expect(t, nth > 1, "no bookkeeping request was refused")
+			break
+		}
+		testing.expect(t, publication_sweep(t, m, nil, false, runtime.heap_allocator()), "the retry failed")
+	}
+}
+
+// Table creation and each growth refused in turn, with enough blocks to grow the table twice.
+@(test)
+ir_size_table_latches_a_lost_record :: proc(t: ^testing.T) {
+	BLOCKS :: 40
+	sweep = {nth = max(int)}
+	for nth := 1; ; nth += 1 {
+		denied := Denied_Table{nth = nth}
+		sizes: Sizes
+		created := sizes_init(&sizes, {denied_table_proc, &denied})
+		defer delete(sizes.live)
+		if !created {
+			testing.expect(t, denied.fired == 1 && sizes.blocks == 0)
+			continue
+		}
+		allocator := mem.Allocator{sizes_proc, &sizes}
+		blocks: [BLOCKS][]u8
+		for &block in blocks {
+			err: mem.Allocator_Error
+			block, err = make([]u8, 16, allocator)
+			testing.expect(t, err == nil)
+		}
+		for block in blocks {
+			delete(block, allocator)
+		}
+		testing.expectf(t, sizes.broken == (denied.fired > 0), "request %d refused: broken %v", nth, sizes.broken)
+		testing.expectf(t, sizes.blocks == 0, "request %d: %d blocks left", nth, sizes.blocks)
+		if denied.fired == 0 {
+			testing.expect(t, sizes.mismatched == 0 && len(sizes.live) == 0)
+			testing.expectf(t, nth > 3, "the table did not grow: %d requests", nth - 1)
+			break
+		}
+	}
+}
+
+// A block the table never saw, released with a claimed size of zero, and a wrong size.
+@(test)
+ir_size_table_counts_a_release_it_never_recorded :: proc(t: ^testing.T) {
+	sizes: Sizes
+	if !testing.expect(t, sizes_init(&sizes, runtime.heap_allocator())) {
+		return
+	}
+	defer delete(sizes.live)
+	sweep = {nth = max(int)}
+	block, err := runtime.heap_allocator_proc(nil, .Alloc, 8, 8, nil, 0)
+	if !testing.expect(t, err == nil) {
+		return
+	}
+	_, _ = sizes_proc(&sizes, .Free, 0, 8, raw_data(block), 0)
+	testing.expect_value(t, sizes.mismatched, 1)
+	sizes.blocks = 0 // the unknown block was never counted
+	known, kerr := make([]u8, 16, mem.Allocator{sizes_proc, &sizes})
+	if !testing.expect(t, kerr == nil) {
+		return
+	}
+	_, _ = sizes_proc(&sizes, .Free, 0, 1, raw_data(known), 8)
+	testing.expect_value(t, sizes.mismatched, 2)
+	testing.expect_value(t, sizes.blocks, 0)
 }
 
 // The direct public path of the advanced Lean extraction, with every request refused in turn.
@@ -968,7 +1134,11 @@ ir_refused_advanced_lean_is_not_published :: proc(t: ^testing.T) {
 			if sweep.fired == 0 {
 				if want == "" {
 					testing.expectf(t, ok && len(text) == 1593, "control of %d bytes", len(text))
-					want = strings.clone(text, runtime.heap_allocator())
+					kept: bool
+					want, kept = fixture_clone(text, runtime.heap_allocator())
+					if !testing.expect(t, kept, "fixture: no control copy") {
+						return
+					}
 				}
 				testing.expect(t, ok && text == want, "the retry differs")
 				if nth > 0 {

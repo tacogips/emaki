@@ -13,7 +13,8 @@ SIZE = "persisted_sizes_round_trip"
 IME = "clipped_marker_ime"
 STYLE = "tab_span_precedence"
 STACK = "segmented_stack"
-CASES = (SIZE, IME, STACK, STYLE)
+LIFE = "publication_lifecycle_replays_the_action_table"
+CASES = (SIZE, IME, STACK, STYLE, LIFE)
 FAULTS = [
     (SIZE, "rich_codec/decode", "if out.color, ok = opt_color_field(r, vals[:], SPAN_KEYS[:], 8); !ok {",
      "if out.font_size.present {out.font_size.value = clamp(out.font_size.value,f32(1),f32(400))}\n\t"
@@ -26,8 +27,8 @@ FAULTS = [
     (STACK, "rich_layout/build", "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]",
      "if first+1 < len(window) && window[first+1].pos == window[first].pos {first += 1}\n\t"
      "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]", "expected result.media[0].id"),
-    (STYLE, "rich_layout/build", "return build_with(p, w, content(commands), options, cache)",
-     "result := build_with(p, w, content(commands), options, cache)\n"
+    (STYLE, "rich_layout/build", "return build_with(p, w, content(commands), options, cache, capture = true)",
+     "result := build_with(p, w, content(commands), options, cache, capture = true)\n"
      "\towned := c.spans(commands)\n"
      "\tif len(owned) > 0 { owned[0].bold.value = !owned[0].bold.value }\n"
      "\treturn result", "tab_span_precedence()] expected span to be Rich_Span"),
@@ -35,7 +36,11 @@ FAULTS = [
      "expected piece.style.weight"),
     (STYLE, "rich_layout/runs", "if span.underline.present {",
      "if span.underline.present && span.underline.value {", "expected !piece.style.underline.present"),
+    # A stale stamp accepted as the current publication.
+    (LIFE, "rich_layout/surface", "return is_current(p, live) && p.revision == revision",
+     "return is_current(p, live)", "publication_lifecycle_replays_the_action_table()] step 1 stamp 0"),
 ]
+CONTROLS = 9
 
 
 def check(tree, name, cases, mode="none", failure=None):
@@ -63,6 +68,8 @@ def check(tree, name, cases, mode="none", failure=None):
 
 
 def main():
+    if len(FAULTS) != CONTROLS or len({(f[1], f[2], f[3]) for f in FAULTS}) != CONTROLS:
+        raise SystemExit(f"Expected {CONTROLS} unique controls")
     tree = Path(tempfile.mkdtemp(dir=(ROOT / ".raven").resolve(), prefix="rich-controls."))
     print(tree, flush=True)
     shutil.copytree(ROOT / PKG, tree / PKG)

@@ -293,12 +293,16 @@ python -B tests/gekko_text_input/check.py
 description = "Reject checks that compile optimized code outside the release check"
 run = "python3 -B tests/check_modes/check.py"
 
+[tasks."verify:build-once"]
+description = "Overlap, replacement and failure controls of the shared Raven builds"
+run = "python3 -B tests/build_once/test_build_once.py"
+
 [tasks."test:release"]
 description = "Run the whole suite in the default and optimized builds before a release"
 run = "ODIN_CHECK_RELEASE=1 mise run test"
 
 [tasks.test]
-depends = ["verify:check-modes", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -356,12 +360,9 @@ run = "python cli/build_paths.py --migrate"
 [tasks."build:cli"]
 depends = ["builds:prepare"]
 description = "Build bin/raven and its alias links from cli/ (clean-checkout bootstrap)"
-sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/run_dir.py", "vendor/raven/cli/raven-builds.md", "cli/build_paths.py"]
+sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/run_dir.py", "vendor/raven/cli/raven-builds.md", "cli/build_paths.py", "scripts/build_once.py"]
 outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
-run = [
-  "odin build cli -out:.raven/raven-boot",
-  ".raven/raven-boot install bin",
-]
+run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input cli/run_dir.py --input cli/raven-builds.md --input cli/build_paths.py -- odin build cli -out:{out}"
 
 [tasks."build:ir"]
 description = "Build the IR worker .raven/raven-ir when ir/ changed (content fingerprint)"
@@ -380,10 +381,7 @@ run = [
 [tasks."build:port-raven"]
 depends = ["builds:prepare"]
 description = "Build the pinned verification CLI for the Odin port"
-run = [
-  "mkdir -p .raven",
-  "odin build vendor/raven/cli -out:.raven/raven",
-]
+run = "python3 -B scripts/build_once.py --out .raven/raven --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}"
 
 [tasks."test:document-host-contracts"]
 description = "Check IME publication order and rich block sizing through public APIs"
@@ -1234,6 +1232,8 @@ for mode in $modes; do
   odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=rich_editor.canvas_authority_replay -define:EMAKI_CANVAS_DIR="$out" -out:"$out/canvas-replay-$mode"
   odin test tests/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/canvas-consumer-$mode"
 done
+python -B tests/rich_editor/canvas_controls.py
+python -O -B tests/rich_editor/canvas_controls.py
 python -B tests/rich_editor/canvas_mutations.py
 ''',
 ]
@@ -2517,6 +2517,8 @@ for mode in $modes; do
   suite 1 "$work/editor-$mode.log" env MTL_DEBUG_LAYER=1 odin test tests/rich_editor -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_NAMES="$editor_tests" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/editor-$mode"
   suite 4 "$work/workspace-$mode.log" odin test tests/editable_lasso/workspace -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/workspace-$mode"
 done
+# A surviving control fails the task.
+python3 -B tests/rich_layout_integration/controls.py
 '''
 
 [tasks."verify:scan-reader"]
@@ -2596,8 +2598,9 @@ python3 -B "$deps" odin/composer/native --collection emaki=odin --require odin/c
 python3 -B "$deps" "$p" --require odin/composer --require odin/composer/native --require odin/document_host/native --forbid vendor/gekko/gputest
 .raven/raven lean prove odin/composer/Composer.lean
 suite() {
-  count=$1; log=$2; shift 2
-  if ! "$@" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  count=$1; log=$2; binary=$3; package=$4; tests=$5; shift 5
+  if ! odin build "$package" -build-mode:test "$@" -out:"$binary" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  if ! "$binary" -tests:"$tests" >>"$log" 2>&1; then cat "$log"; exit 1; fi
   cat "$log"
   grep -Eq "Finished $count tests? in" "$log"
 }
@@ -2607,11 +2610,11 @@ stage=main.stream_journey_at_1x,main.stream_journey_at_2x,main.stream_pane_close
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-  suite 5 "$d/embedded-$mode.log" odin test odin/composer/native "$@" -define:ODIN_TEST_NAMES=$embedded -out:"$d/embedded-$mode"
-  suite 3 "$d/windowless-$mode.log" odin test "$p" "$@" -define:ODIN_TEST_NAMES=$windowless -out:"$d/windowless-$mode"
-  suite 10 "$d/stage-$mode.log" odin test "$p/consumer" "$@" -define:ODIN_TEST_NAMES=$stage -out:"$d/stage-$mode"
+  suite 5 "$d/embedded-$mode.log" "$d/embedded-$mode" odin/composer/native "$embedded" "$@"
+  suite 3 "$d/windowless-$mode.log" "$d/windowless-$mode" "$p" "$windowless" "$@"
+  suite 10 "$d/stage-$mode.log" "$d/stage-$mode" "$p/consumer" "$stage" "$@"
 done
-python3 -B tests/stream_pane/check.py "$d/check"
+python3 -B tests/stream_pane/check.py "$d/check" "$d"
 '''
 
 [tasks."verify:viewer-blocks"]

@@ -47,6 +47,9 @@ State :: struct {
 	pages:    []Page_Info, // immutable after open
 	table:     page.Page_Source_Table,
 	cg_mu:     sync.Mutex,
+	// atomic, counted by test builds only: outline found cg_mu held, and outline got inside it.
+	outline_contended: int,
+	outline_entered:   int,
 	kit_mu:    sync.Mutex,
 	kit_state: u8, // 0 untried, 1 available, 2 unavailable
 }

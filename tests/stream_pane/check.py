@@ -1,6 +1,8 @@
 """Checked and speed Stream pane fixtures, then the mutation controls.
 
-Usage: check.py RUN_DIR. The directory is private to the run.
+Usage: check.py RUN_DIR SUITE_DIR. RUN_DIR is private to the run. SUITE_DIR holds
+the unmutated test binaries SUITE-MODE that verify:stream-pane built; each clean
+baseline selects its one test from them, so only the mutants are compiled here.
 """
 from pathlib import Path
 import re
@@ -11,6 +13,7 @@ import sys
 sys.path.insert(0, "tests")
 import workspace_silent as silent
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parent))
 import controls  # noqa: E402
@@ -71,6 +74,14 @@ EXPECTED = {
                        r"expected board\.writes to be 2, got 1", r"expected board\.writes to be 3, got 1",
                        r"expected board\.value to be Second revision\., got Second paragraph\.")),
 }
+# package -> the suite binary of verify:stream-pane that holds its tests.
+SUITES = {
+    "odin/composer/native": "embedded",
+    "odin/workspace_host": "windowless",
+    "odin/workspace_host/consumer": "stage",
+}
+# Every compiler start of this script, by output name.
+BUILDS = []
 RUNNER_STARTED = "Starting test runner"
 REPORT = re.compile(r"\[(?:ERROR|FATAL) *\] --- \[[^\]]*\] \[([^:\]]+):\d+:(\w*)\(\)\] (.*)")
 
@@ -116,11 +127,13 @@ def intended_failure(name, test, code, output):
 def run_fixtures(out):
     for mode in check_modes.modes():
         binary = out / f"stream-pane-{mode}"
+        BUILDS.append(binary.name)
         silent.build(["odin", "build", "tests/stream_pane", "-vet", "-collection:emaki=odin",
-                      "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"], 900)
+                      "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"],
+                     check_jobs.TIMEOUT)
         for case, expected in SCENARIOS.items():
             label = f"stream-pane {mode} {case}"
-            result = silent.run_direct([binary, case], 180)
+            result = silent.run_direct([binary, case], check_jobs.TIMEOUT)
             sys.stdout.write(result.stdout.decode(errors="replace"))
             sys.stderr.write(result.stderr.decode(errors="replace"))
             silent.require_inert(result, PHASES, label)
@@ -131,36 +144,54 @@ def run_fixtures(out):
                 raise AssertionError(f"{label}: scenarios {seen}")
 
 
-def run_test(tree, out, package, test, label):
-    """Returns the exit status and the complete output of the named test."""
-    done = subprocess.run(
-        ["odin", "test", package, "-collection:emaki=odin", "-vet",
-         "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_RANDOM_SEED=12345",
-         "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-define:ODIN_TEST_NAMES={test}",
-         f"-out:{out / label}"],
-        cwd=tree, stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
+def process(argv, tree):
+    """Returns the exit status and the complete output of one command."""
+    done = subprocess.run(argv, cwd=tree, stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=check_jobs.TIMEOUT)
     output = done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace")
     return done.returncode, output
 
 
-def run_mutations(out):
+def run_test(binary, tree, test):
+    """Selects one test from an already compiled test binary."""
+    return process([str(binary), f"-tests:{test}"], tree)
+
+
+def build_and_run(tree, binary, package, test):
+    """Compiles the package of the tree once and runs one test of it. A failed build does not run."""
+    BUILDS.append(binary.name)
+    code, output = process(
+        ["odin", "build", package, "-build-mode:test", "-collection:emaki=odin", "-vet",
+         f"-o:{check_modes.modes()[0]}", "-define:ODIN_TEST_INLINE=true",
+         "-define:ODIN_TEST_RANDOM_SEED=12345", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+         f"-out:{binary}"], tree)
+    if code:
+        return code, output
+    code, report = run_test(binary, tree, test)
+    return code, output + report
+
+
+def run_mutations(out, suites):
     tree = out / "mutation-tree"
+    out.mkdir(parents=True, exist_ok=True)
     # The packages import every vendored library, and their tests share helpers.
     for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
         # Links stay links, so that one package never has two paths.
         shutil.copytree(part, tree / part, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", ".raven"))
     for name, file, old, new, package, test in MUTATIONS:
-        code, output = run_test(tree, out, package, test, f"baseline-{name}")
+        # The clean baseline is the suite binary of the unmutated sources.
+        code, output = run_test(suites / f"{SUITES[package]}-{check_modes.modes()[0]}", None, test)
         if not clean_pass(code, output):
             raise AssertionError(f"baseline {test} is not clean:\n{output[-4000:]}")
+        print("BASELINE_CLEAN", name, test, flush=True)
         path = tree / file
         original = path.read_text()
         if original.count(old) != 1:
             raise AssertionError(f"{name}: expected one match, found {original.count(old)}")
         path.write_text(original.replace(old, new))
         try:
-            code, output = run_test(tree, out, package, test, f"mutant-{name}")
+            code, output = build_and_run(tree, out / f"mutant-{name}", package, test)
         finally:
             path.write_text(original)
         if path.read_text() != original:
@@ -173,10 +204,17 @@ def run_mutations(out):
 
 def main():
     out = Path(sys.argv[1]).resolve()
+    suites = Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     controls.run(sys.modules[__name__], out / "verdict-controls")
+    BUILDS.clear()  # the controls compile nothing
     run_fixtures(out)
-    run_mutations(out)
+    run_mutations(out, suites)
+    wanted = ([f"stream-pane-{mode}" for mode in check_modes.modes()] +
+              [f"mutant-{name}" for name, *_ in MUTATIONS])
+    if BUILDS != wanted:
+        raise AssertionError(f"builds {BUILDS}, expected {wanted}")
+    print("STREAM_PANE_BUILDS_OK", len(BUILDS), "compiles,", len(MUTATIONS), "clean baselines reused", flush=True)
 
 
 if __name__ == "__main__":

@@ -185,24 +185,30 @@ MUTATIONS = [
         "foreign-admission", "odin/media_playback/avfoundation/provider.odin",
         "\t// owner (caution: never read phase/failed/eof unsynchronized here).\n\tif int(sync.current_thread_id()) != st.owner_tid {",
         "\t// owner (caution: never read phase/failed/eof unsynchronized here).\n\tif false && int(sync.current_thread_id()) != st.owner_tid {",
-        "test_adapter_foreign_and_mismatched", "foreign next and close diagnosed",
+        "avfoundation.test_adapter_foreign_and_mismatched", "foreign next and close diagnosed",
     ),
     (
         "in-read-cancellation", "odin/media_playback/reader_guard.odin",
         "\tcase .Reading:\n\t\tif op == .Leave {",
         "\tcase .Reading:\n\t\tif op == .Close {return .Closing, .Drain}\n\t\tif op == .Leave {",
-        "test_adapter_active_read_exclusion", "active read excludes teardown",
+        "avfoundation.test_adapter_active_read_exclusion", "active read excludes teardown",
     ),
     (
         "missed-release", "odin/media_playback/avfoundation/provider.odin",
         "\t\t\tif drop {", "\t\t\tif drop && false {",
-        "test_adapter_signal_release", "callback releases its cell reference",
+        "avfoundation.test_adapter_signal_release", "callback releases its cell reference",
+    ),
+    (
+        "drain-wait-bypass", "odin/media_playback/cancel.odin",
+        "\t\tif !busy {\n\t\t\tbreak\n\t\t}", "\t\tif !busy || true {\n\t\t\tbreak\n\t\t}",
+        "reader_guard.test_inflight_unregister_waits_and_register_rejected",
+        "unregister did not wait for the in-flight signal",
     ),
 ]
 
-def odin_test(binary, qualified):
+def odin_test(binary, qualified, package):
     return [
-        "mise", "exec", "--", "odin", "test", "odin/media_playback/avfoundation",
+        "mise", "exec", "--", "odin", "test", package,
         "-vet", "-o:none",
         "-define:ODIN_TEST_RANDOM_SEED=12345",
         "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
@@ -234,19 +240,20 @@ def stage_mutations():
         expect(sha256(copied) == sha256(prod), f"{label}: mirror copy differs before mutation")
         text = original.decode("utf-8")
         expect(text.count(anchor) == 1, f"{label}: mutation anchor is not unique in {rel}")
-        qualified = f"avfoundation.{test}"
+        qualified = test
+        package = PKG if test.startswith("reader_guard.") else "odin/media_playback/avfoundation"
         binary = EVIDENCE / f"mut-{label}-test"
-        code, out = run(f"{label}-baseline", odin_test(binary, qualified), cwd=mirror, env=env)
+        code, out = run(f"{label}-baseline", odin_test(binary, qualified, package), cwd=mirror, env=env)
         check_test_run(code, out, True, f"{label} baseline")
         try:
             copied.write_text(text.replace(anchor, replacement), encoding="utf-8")
-            code, out = run(f"{label}-mutation", odin_test(binary, qualified), cwd=mirror, env=env)
+            code, out = run(f"{label}-mutation", odin_test(binary, qualified, package), cwd=mirror, env=env)
         finally:
             copied.write_bytes(original)
         check_test_run(code, out, False, f"{label} mutation")
         expect(qualified in out, f"{label}: mutated run did not name {qualified}")
         expect(diagnostic in out, f"{label}: intended diagnostic missing ({diagnostic!r}): {out[-2000:]}")
-        code, out = run(f"{label}-restored", odin_test(binary, qualified), cwd=mirror, env=env)
+        code, out = run(f"{label}-restored", odin_test(binary, qualified, package), cwd=mirror, env=env)
         check_test_run(code, out, True, f"{label} restored")
         expect(sha256(copied) == sha256(prod), f"{label}: restored copy differs from production")
 

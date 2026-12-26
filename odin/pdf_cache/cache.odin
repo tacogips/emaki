@@ -16,6 +16,7 @@
 // physical user, queued or running, has finished) or cache_shutdown returns.
 package pdf_cache
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:sync"
@@ -102,6 +103,9 @@ Page_Bitmap_Cache :: struct {
 	running_token:    page.Cancel_Token, // borrowed handle, valid only while running
 	running_rec:      ^Source_Rec, // owner of the running task, valid only while running
 	stop:             bool,
+	// atomic, counted by test builds only: entries into the two waits that end a borrow.
+	drain_waits:      int,
+	join_waits:       int,
 	// owner only
 	life:             Life,
 	flushing:         bool,
@@ -610,6 +614,7 @@ cache_release_consumer :: proc(c: ^Page_Bitmap_Cache, id: Consumer_Id) {
 			page.cancel_token_cancel(c.running_token)
 		}
 		for rec.users > 0 {
+			when ODIN_TEST {intrinsics.atomic_add(&c.drain_waits, 1)}
 			sync.cond_wait(&c.idle_cv, &c.mu)
 		}
 		// Discard the finished results of this source (and only this source).
@@ -654,6 +659,7 @@ cache_shutdown :: proc(c: ^Page_Bitmap_Cache) {
 	sync.cond_broadcast(&c.work_cv)
 	sync.mutex_unlock(&c.mu)
 	if c.thread != nil {
+		when ODIN_TEST {intrinsics.atomic_add(&c.join_waits, 1)}
 		thread.join(c.thread)
 		thread.destroy(c.thread)
 		c.thread = nil

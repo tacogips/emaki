@@ -27,6 +27,7 @@ package pdf_source
 
 import pdf "../../vendor/odin-pdf"
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:sync"
 import NS "core:sys/darwin/Foundation"
@@ -122,7 +123,15 @@ outline :: proc(source: Source, work_budget := OUTLINE_UNLIMITED, allocator := c
 	}
 	NS.scoped_autoreleasepool()
 	st := state_of(source.state)
-	sync.mutex_lock(&st.cg_mu)
+	when ODIN_TEST {
+		if !sync.mutex_try_lock(&st.cg_mu) {
+			intrinsics.atomic_add(&st.outline_contended, 1)
+			sync.mutex_lock(&st.cg_mu)
+		}
+		intrinsics.atomic_add(&st.outline_entered, 1)
+	} else {
+		sync.mutex_lock(&st.cg_mu)
+	}
 	defer sync.mutex_unlock(&st.cg_mu)
 	return outline_read(st.outline_doc, work_budget, allocator)
 }

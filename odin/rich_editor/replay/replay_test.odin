@@ -81,3 +81,92 @@ test_malformed_actions_are_rejected :: proc(t: ^testing.T) {
 	testing.expect(t, compare(&s, initial_expected(2), &diffs)) // rejected actions change nothing
 	free_all(context.temp_allocator)
 }
+
+// The trace of editor.qnt's ime_commit_undo_run (quint test, seed 12345).
+IME_UNDO_TRACE := #load("../tests/ime-commit-undo.json", []byte)
+
+Tamper :: enum {
+	Flag,
+	Flag_And_Endpoint,
+	Endpoint,
+}
+
+// Replays the trace's actions through the real panel up to the undo row and compares that
+// row's expected state, altered as asked.
+@(private = "file")
+undo_row :: proc(t: ^testing.T, trace: ^q.Trace, tamper: Maybe(Tamper), diffs: ^[dynamic]q.Field_Diff) -> (matched, reached: bool) {
+	s: State
+	defer cleanup(&s)
+	for value, i in trace.states {
+		record, is_record := value.(q.Record)
+		if !testing.expect(t, is_record) {
+			return
+		}
+		expected, err := decode_expected(record, context.temp_allocator)
+		if !testing.expect(t, err == nil) {
+			return
+		}
+		applied := apply_init(&s, expected.act) if i == 0 else apply_step(&s, expected.act)
+		if !testing.expectf(t, applied, "row %d", i) {
+			return
+		}
+		if expected.op != "undo" {
+			continue
+		}
+		testing.expect(t, expected.selk && expected.sa == expected.sh, "the undo row has a known selection")
+		if kind, altered := tamper.?; altered {
+			if kind != .Endpoint {
+				expected.selk = false
+			}
+			if kind != .Flag {
+				expected.sh += 1
+			}
+		}
+		return compare(&s, expected, diffs), true
+	}
+	testing.expect(t, false, "the trace has no undo row")
+	return
+}
+
+@(test)
+test_undo_row_selection_is_always_compared :: proc(t: ^testing.T) {
+	trace: q.Trace
+	if !testing.expect(t, q.parse_trace(&trace, IME_UNDO_TRACE, context.allocator) == nil) {
+		return
+	}
+	defer q.destroy_trace(&trace)
+	wanted := [Tamper][]string{
+		.Flag              = {"selk"},
+		.Flag_And_Endpoint = {"selk", "sh"},
+		.Endpoint          = {"sh"},
+	}
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	matched, reached := undo_row(t, &trace, nil, &diffs)
+	testing.expectf(t, reached && matched && len(diffs) == 0, "the original row: %v", diffs[:])
+	for fields, kind in wanted {
+		clear(&diffs)
+		matched, reached = undo_row(t, &trace, kind, &diffs)
+		testing.expectf(t, reached && !matched, "%v was accepted", kind)
+		if testing.expectf(t, len(diffs) == len(fields), "%v: %v", kind, diffs[:]) {
+			for field, i in fields {
+				testing.expect_value(t, diffs[i].field, field)
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+@(test)
+test_saved_traces_replay :: proc(t: ^testing.T) {
+	for data in ([2][]byte{IME_UNDO_TRACE, #load("../tests/ime-copy.json", []byte)}) {
+		trace: q.Trace
+		if !testing.expect(t, q.parse_trace(&trace, data, context.allocator) == nil) {
+			continue
+		}
+		defer q.destroy_trace(&trace)
+		failure: q.Failure
+		defer q.destroy_failure(&failure)
+		testing.expectf(t, q.replay_trace(editor_driver(), &trace, "saved", &failure), "%s", failure.detail)
+	}
+}

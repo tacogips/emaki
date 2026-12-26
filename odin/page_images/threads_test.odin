@@ -11,6 +11,7 @@ package page_images
 //     held across swaps and across close, released in varied orders on other threads.
 
 import "base:intrinsics"
+import "core:log"
 import "core:mem"
 import "core:sync"
 import "core:testing"
@@ -649,82 +650,187 @@ renderer_role :: proc(e: ^Env, id: int) {
 	}
 }
 
+// Started threads wait here until their whole group exists. A refused start aborts the group,
+// so no barrier is ever entered short of a thread. The fixture owns it and joins before it ends.
 @(private = "file")
-thread_main :: proc(th: ^thread.Thread) {
-	arg := (^Thread_Arg)(th.data)
-	switch arg.role {
+Start_Gate :: struct {
+	sema:  sync.Sema,
+	abort: bool, // atomic: written before the posts
+}
+
+@(private = "file")
+gate_wait :: proc(g: ^Start_Gate) -> (go: bool) {
+	sync.sema_wait(&g.sema)
+	return !intrinsics.atomic_load(&g.abort)
+}
+
+@(private = "file")
+gate_open :: proc(g: ^Start_Gate, started: int, abort: bool) {
+	intrinsics.atomic_store(&g.abort, abort)
+	sync.sema_post(&g.sema, started)
+}
+
+@(private = "file")
+Role_Job :: struct {
+	env:  ^Env,
+	gate: ^Start_Gate,
+	role: Role,
+	id:   int,
+}
+
+@(private = "file")
+role_main :: proc(job: Role_Job) {
+	if !gate_wait(job.gate) {
+		return
+	}
+	switch job.role {
 	case .Writer:
-		writer_role(arg.env, arg.id)
+		writer_role(job.env, job.id)
 	case .Failing_Writer:
-		failing_writer_role(arg.env)
+		failing_writer_role(job.env)
 	case .Reader:
-		reader_role(arg.env, arg.id)
+		reader_role(job.env, job.id)
 	case .Renderer:
-		renderer_role(arg.env, arg.id)
+		renderer_role(job.env, job.id)
 	}
 }
 
 // Post-close release: each thread verifies its leases, then drops them in its own order.
 @(private = "file")
-Release_Arg :: struct {
+Release_Job :: struct {
 	env:   ^Env,
-	order: []int,
+	gate:  ^Start_Gate,
 	start: ^Barrier,
+	order: [3]int,
+	count: int,
 }
 
 @(private = "file")
-release_main :: proc(th: ^thread.Thread) {
-	arg := (^Release_Arg)(th.data)
-	e := arg.env
-	barrier_wait(arg.start)
-	for i in arg.order {
-		check_lease(e, e.held[i], e.held_gen[i])
-		page.text_layer_lease_release(&e.held[i])
-		e.held_set[i] = false
+release_main :: proc(job: Release_Job) {
+	if !gate_wait(job.gate) {
+		return
+	}
+	barrier_wait(job.start)
+	order := job.order
+	for i in order[:job.count] {
+		check_lease(job.env, job.env.held[i], job.env.held_gen[i])
+		page.text_layer_lease_release(&job.env.held[i])
+		job.env.held_set[i] = false
 	}
 }
 
-@(test)
-test_concurrent_readers_and_writers :: proc(t: ^testing.T) {
-	tr: mem.Tracking_Allocator
-	a := begin_track(&tr, context.allocator)
-	defer end_track(t, &tr)
-	s: Scratch
-	scratch_init(&s, "race")
-	defer scratch_destroy(&s)
-	png := fx.png_solid(12, 16, 1, 2, 3, 255)
-	defer delete(png)
-	deck, derr := deck_open([]string{scratch_write(&s, "p.png", png)}, a)
-	testing.expect(t, error_is_ok(derr))
-	doc_a, _ := parse_ocr_sidecar(REPEATED_JSON)
-	doc_b, _ := parse_ocr_sidecar(JAPANESE_JSON)
-	defer ocr_destroy(&doc_a)
-	defer ocr_destroy(&doc_b)
-	testing.expect(t, error_is_ok(deck_attach_ocr(deck, 0, doc_a.view)))
+// What a run refuses. Starts are counted from one; zero refuses none.
+@(private = "file")
+Plan :: struct {
+	refuse_role:     int,
+	refuse_releaser: int,
+	setup:           ^Fail_Alloc, // armed for the setup only; nil denies nothing
+}
 
-	env := new(Env)
-	defer free(env)
-	env.deck = deck
+@(private = "file")
+Stage :: enum {
+	Complete,
+	Setup_Refused,
+	Role_Refused,
+	Releaser_Refused,
+}
+
+@(private = "file")
+Outcome :: struct {
+	stage:           Stage,
+	started:         int, // threads of the refused group that did start, all joined
+	bar_entries:     int, // arrivals and phases of the role barrier after a refused role
+	setup_requests:  int,
+}
+
+@(private = "file")
+ROLE_COUNT :: 7
+@(private = "file")
+RELEASER_COUNT :: 3
+
+// The held snapshots outlive the deck only if something besides the fixture is still live.
+@(private = "file")
+snapshots_survive :: proc(live, fixture: int) -> bool {
+	return live > fixture
+}
+
+// One whole run under the plan. Every exit joins what it started, releases every lease and
+// closes the deck, so the caller's tracking allocator must end empty.
+@(private = "file")
+concurrency :: proc(t: ^testing.T, a: mem.Allocator, tr: ^mem.Tracking_Allocator, path: string, plan: Plan) -> (out: Outcome) {
+	out.stage = .Setup_Refused
+	doc_a, aerr := parse_ocr_sidecar(REPEATED_JSON, a)
+	defer ocr_destroy(&doc_a)
+	if !error_is_ok(aerr) {
+		return
+	}
+	doc_b, berr := parse_ocr_sidecar(JAPANESE_JSON, a)
+	defer ocr_destroy(&doc_b)
+	if !error_is_ok(berr) {
+		return
+	}
+	// lifetime: env is freed here, after the threads of both groups are joined
+	env, eerr := new(Env, a)
+	if eerr != nil || env == nil {
+		return
+	}
+	defer free(env, a)
+	// Leases that no releaser took are dropped here, after the joins and before env is freed.
+	defer for i in 0 ..< len(env.held) {
+		if env.held_set[i] {
+			page.text_layer_lease_release(&env.held[i])
+		}
+	}
+	// The parsed documents and env share the tracker with the deck and stay until the return.
+	fixture_blocks := len(tr.allocation_map)
+	derr: Error
+	env.deck, derr = deck_open([]string{path}, a)
+	defer deck_destroy(&env.deck)
+	if !error_is_ok(derr) {
+		return
+	}
 	env.docs = {&doc_a, &doc_b}
-	roles := [?]Thread_Arg{
-		{env, .Writer, 0},
-		{env, .Writer, 1},
-		{env, .Failing_Writer, 0},
-		{env, .Reader, 0},
-		{env, .Reader, 1},
-		{env, .Renderer, 0},
-		{env, .Renderer, 1},
+	if !error_is_ok(deck_attach_ocr(env.deck, 0, doc_a.view)) {
+		return
+	}
+	if plan.setup != nil {
+		out.setup_requests = plan.setup.calls
+		plan.setup.fail_at = 0 // the threads allocate freely
+	}
+
+	roles := [ROLE_COUNT]Role_Job{
+		{role = .Writer, id = 0},
+		{role = .Writer, id = 1},
+		{role = .Failing_Writer},
+		{role = .Reader, id = 0},
+		{role = .Reader, id = 1},
+		{role = .Renderer, id = 0},
+		{role = .Renderer, id = 1},
 	}
 	env.bar.n = len(roles)
-	threads: [len(roles)]^thread.Thread
-	for i in 0 ..< len(roles) {
-		threads[i] = thread.create(thread_main)
-		threads[i].data = &roles[i]
-		thread.start(threads[i])
+	gate: Start_Gate
+	threads: [ROLE_COUNT]^thread.Thread
+	started := 0
+	for role, i in roles {
+		job := role
+		job.env, job.gate = env, &gate
+		if i + 1 != plan.refuse_role {
+			// lifetime: env and gate are in this frame, which joins every started thread below
+			threads[i] = thread.create_and_start_with_poly_data(job, role_main)
+		}
+		if threads[i] == nil {
+			break
+		}
+		started += 1
 	}
-	for th in threads {
-		thread.join(th)
-		thread.destroy(th)
+	gate_open(&gate, started, started != len(roles))
+	for th in threads[:started] {
+		thread.destroy(th) // joins
+	}
+	if started != len(roles) {
+		out.stage, out.started = .Role_Refused, started
+		out.bar_entries = intrinsics.atomic_load(&env.bar.arrived) + intrinsics.atomic_load(&env.bar.phase)
+		return
 	}
 	testing.expect_value(t, intrinsics.atomic_load(&env.failed), 0)
 	testing.expect_value(t, intrinsics.atomic_load(&env.renders), 2 * EPOCHS * (ITERS / 2))
@@ -751,38 +857,128 @@ test_concurrent_readers_and_writers :: proc(t: ^testing.T) {
 	// close while 8 leases are still held: each snapshot stays whole and alive
 	deck_destroy(&env.deck)
 	live_after_close := len(tr.allocation_map)
-	testing.expect(t, live_after_close > 0)
+	log.infof("blocks: fixture %d, after close %d", fixture_blocks, live_after_close)
+	// Equality must fail: a count of the fixture alone says no snapshot survived.
+	testing.expect(t, !snapshots_survive(fixture_blocks, fixture_blocks), "the fixture alone counted as a snapshot")
+	if !testing.expectf(t, snapshots_survive(live_after_close, fixture_blocks), "no snapshot outlived the deck: %d blocks, fixture %d", live_after_close, fixture_blocks) {
+		return // the leases are not read
+	}
 
-	// release from three threads in varied orders (forward, reverse, interleaved)
-	n := len(env.held)
-	orders: [3][]int
-	orders[0] = make([]int, 3)
-	orders[1] = make([]int, 3)
-	orders[2] = make([]int, 2)
-	defer for o in orders {delete(o)}
+	// release from three threads in varied orders (forward, reverse, interleaved):
 	// slots 0..3 are the first reader's leases (oldest epoch first), 4..7 the second's;
 	// each thread drops an interleaving of old and new leases in its own order
-	orders[0][0], orders[0][1], orders[0][2] = 0, 3, 6
-	orders[1][0], orders[1][1], orders[1][2] = 7, 4, 1
-	orders[2][0], orders[2][1] = 5, 2
-	testing.expect_value(t, len(orders[0]) + len(orders[1]) + len(orders[2]), n)
+	releases := [RELEASER_COUNT]Release_Job{
+		{order = {0, 3, 6}, count = 3},
+		{order = {7, 4, 1}, count = 3},
+		{order = {5, 2, 0}, count = 2},
+	}
+	testing.expect_value(t, releases[0].count + releases[1].count + releases[2].count, len(env.held))
+	release_gate: Start_Gate
 	start := Barrier {
-		n = 3,
+		n = RELEASER_COUNT,
 	}
-	rargs: [3]Release_Arg
-	rthreads: [3]^thread.Thread
-	for i in 0 ..< 3 {
-		rargs[i] = Release_Arg{env, orders[i], &start}
-		rthreads[i] = thread.create(release_main)
-		rthreads[i].data = &rargs[i]
-		thread.start(rthreads[i])
+	releasers: [RELEASER_COUNT]^thread.Thread
+	started = 0
+	for release, i in releases {
+		job := release
+		job.env, job.gate, job.start = env, &release_gate, &start
+		if i + 1 != plan.refuse_releaser {
+			// lifetime: env, the gate and the barrier are in this frame, which joins below
+			releasers[i] = thread.create_and_start_with_poly_data(job, release_main)
+		}
+		if releasers[i] == nil {
+			break
+		}
+		started += 1
 	}
-	for th in rthreads {
-		thread.join(th)
-		thread.destroy(th)
+	gate_open(&release_gate, started, started != len(releases))
+	for th in releasers[:started] {
+		thread.destroy(th) // joins
+	}
+	if started != len(releases) {
+		out.stage, out.started = .Releaser_Refused, started
+		return
 	}
 	testing.expect_value(t, intrinsics.atomic_load(&env.failed), 0)
+	// Every releaser joined: the snapshots are gone and only the fixture is left.
+	log.infof("blocks: fixture %d, after release %d", fixture_blocks, len(tr.allocation_map))
+	testing.expect_value(t, len(tr.allocation_map), fixture_blocks)
+	out.stage = .Complete
+	return
+}
+
+// The deck image for a concurrency run; the caller removes it with the scratch directory.
+@(private = "file")
+concurrency_page :: proc(s: ^Scratch) -> string {
+	png := fx.png_solid(12, 16, 1, 2, 3, 255)
+	defer delete(png)
+	return scratch_write(s, "p.png", png)
+}
+
+@(test)
+test_concurrent_readers_and_writers :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr, context.allocator)
+	defer end_track(t, &tr)
+	s: Scratch
+	scratch_init(&s, "race")
+	defer scratch_destroy(&s)
+	out := concurrency(t, a, &tr, concurrency_page(&s), {})
+	testing.expect_value(t, out.stage, Stage.Complete)
 	// every generation reclaimed; end_track also requires zero bad (double or unknown) frees
+	log.infof("blocks after cleanup: %d, bad frees: %d", len(tr.allocation_map), len(tr.bad_free_array))
 	testing.expect_value(t, len(tr.allocation_map), 0)
 	testing.expect_value(t, len(tr.bad_free_array), 0)
+}
+
+// Each of the seven role starts and three releaser starts refused in turn.
+@(test)
+test_concurrency_refused_starts :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr, context.allocator)
+	defer end_track(t, &tr)
+	s: Scratch
+	scratch_init(&s, "race-refused")
+	defer scratch_destroy(&s)
+	path := concurrency_page(&s)
+	for k in 1 ..= ROLE_COUNT {
+		out := concurrency(t, a, &tr, path, {refuse_role = k})
+		testing.expectf(t, out.stage == .Role_Refused && out.started == k - 1 && out.bar_entries == 0,
+			"role %d refused: %v", k, out)
+		testing.expectf(t, len(tr.allocation_map) == 0, "role %d refused: %d blocks live", k, len(tr.allocation_map))
+		log.infof("role %d refused: %v, %d blocks live", k, out.stage, len(tr.allocation_map))
+	}
+	for k in 1 ..= RELEASER_COUNT {
+		out := concurrency(t, a, &tr, path, {refuse_releaser = k})
+		testing.expectf(t, out.stage == .Releaser_Refused && out.started == k - 1, "releaser %d refused: %v", k, out)
+		testing.expectf(t, len(tr.allocation_map) == 0, "releaser %d refused: %d blocks live", k, len(tr.allocation_map))
+		log.infof("releaser %d refused: %v, %d blocks live", k, out.stage, len(tr.allocation_map))
+	}
+}
+
+// Each allocation request of the setup refused in turn: no thread starts and nothing stays.
+@(test)
+test_concurrency_refused_setup_allocations :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	f: Fail_Alloc
+	a := begin_track(&tr, fail_alloc_make(&f, context.allocator))
+	defer end_track(t, &tr)
+	s: Scratch
+	scratch_init(&s, "race-oom")
+	defer scratch_destroy(&s)
+	path := concurrency_page(&s)
+	arm(&f, 0)
+	// A refused first role stops the control right after the setup, whose requests it counts.
+	control := concurrency(t, a, &tr, path, {refuse_role = 1, setup = &f})
+	testing.expect_value(t, control.stage, Stage.Role_Refused)
+	if !testing.expect(t, control.setup_requests > 0) {
+		return
+	}
+	for k in 1 ..= control.setup_requests {
+		arm(&f, k)
+		out := concurrency(t, a, &tr, path, {refuse_role = 1, setup = &f})
+		testing.expectf(t, f.failed, "setup request %d never happened", k)
+		testing.expectf(t, out.stage == .Setup_Refused, "setup request %d refused: %v", k, out)
+		testing.expectf(t, len(tr.allocation_map) == 0, "setup request %d refused: %d blocks live", k, len(tr.allocation_map))
+	}
 }

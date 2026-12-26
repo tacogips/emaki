@@ -97,8 +97,24 @@ def run(check, scratch):
                     source.parent.mkdir(parents=True, exist_ok=True)
                     source.write_text(old)
 
-                def process(argv, source=source, baseline=baseline, mutant=mutant, **_):
-                    code, text = mutant if source.read_text() == new else baseline
+                builds = []
+
+                def process(argv, source=source, baseline=baseline, mutant=mutant, builds=builds,
+                            name=name, test=test, package=package, **_):
+                    mutated = source.read_text() == new
+                    code, text = mutant if mutated else baseline
+                    if argv[:2] == ["odin", "build"]:
+                        builds.append((argv[2], mutated))
+                        if START not in text:
+                            return SimpleNamespace(returncode=code, stdout=b"", stderr=text.encode())
+                        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                    # A test is selected when the binary runs: the suite binary for
+                    # the clean baseline, the compiled mutant otherwise.
+                    binary = (f"mutant-{name}" if mutated else
+                              f"{check.SUITES[package]}-{check.check_modes.modes()[0]}")
+                    if Path(argv[0]).name != binary or argv[1:] != [f"-tests:{test}"]:
+                        code, text = 2, f"unexpected command {argv}\n"
+                        wrong.append(text)
                     return SimpleNamespace(returncode=code, stdout=b"", stderr=text.encode())
 
                 check.MUTATIONS = [mutation]
@@ -106,10 +122,13 @@ def run(check, scratch):
                 check.subprocess = SimpleNamespace(run=process, DEVNULL=None)
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):
-                        check.run_mutations(out)
+                        check.run_mutations(out, out / "suites")
                     accepted = True
                 except AssertionError:
                     accepted = False
+                # Never a clean compile: one build, of the mutant, at most.
+                if builds not in ([(package, True)], []) or (accepted and not builds):
+                    wrong.append(f"{name}: {label} compiled {builds}")
                 if accepted != expected:
                     wrong.append(f"{name}: {label} {'accepted' if accepted else 'rejected'}")
                 if source.read_text() != old:

@@ -7,6 +7,7 @@ package media_playback
 // token already latched is moved straight to the claim slot and rejected with
 // Cancelled, so the handle is still signalled and released exactly once.
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:sync"
 import "core:thread"
@@ -22,6 +23,8 @@ Cancel_State :: struct {
 	// Counters for tests: handles registered, signalled and released.
 	signals:   int,
 	releases:  int,
+	// atomic, counted by test builds only: times unregister found a signal in flight and waited.
+	drain_waits: int,
 	allocator: runtime.Allocator,
 }
 
@@ -181,7 +184,19 @@ unregister_interrupt :: proc(c: ^Cancel, h: Interrupt) {
 		if !busy {
 			break
 		}
+		when ODIN_TEST {intrinsics.atomic_add(&st.drain_waits, 1)} // observed outside the lock
 		thread.yield()
+	}
+}
+
+when ODIN_TEST {
+	// cancel_drain_waits reports, for tests, how often unregister waited for an in-flight signal.
+	cancel_drain_waits :: proc(c: ^Cancel) -> int {
+		st := state_of(c)
+		if st == nil {
+			return 0
+		}
+		return intrinsics.atomic_load(&st.drain_waits)
 	}
 }
 
