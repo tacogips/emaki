@@ -8,22 +8,26 @@ from io import StringIO
 import os
 from pathlib import Path
 import re
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 import tempfile
+import threading
+import time
 import tomllib
 import unittest
 from unittest import mock
 
 os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
+os.environ["MISE_JOBS"] = "1"  # call order; the concurrency cases choose their own workers
 import check  # noqa: E402
 import native_check  # noqa: E402
+import check_jobs  # noqa: E402
 import source_set
 
 REPO = Path(__file__).resolve().parents[2]
 COMMON = 'test:rich-layout-native'
 PARENTS = ('verify:font-catalog', 'test:rich-layout')
 # Symbolic view of the reviewed inventory, for synthetic scenarios.
-EXPECTED = {package: expected for _, package, expected in native_check.PACKAGES}
+EXPECTED = {cell.args[2]: cell.expected for cell in native_check.plan(Path('run'))}
 LAYOUT = EXPECTED['odin/rich_layout']
 INTEGRATION = EXPECTED['tests/rich_layout_integration']
 TEST_ATTRIBUTE = re.compile(r'^[ \t]*@(?:test\b|\([^)\n]*\btest\b)', re.M)
@@ -146,16 +150,49 @@ class Cells(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
-    def test_reviewed_counts_are_explicit_and_positive(self):
+    def test_required_names_are_explicit_and_declared(self):
         self.assertEqual([package for _, package, _ in native_check.PACKAGES],
                          ['odin/rich_layout', 'tests/rich_layout_integration'])
-        for expected in EXPECTED.values():
-            self.assertIs(type(expected), int)
-            self.assertGreater(expected, 0)
+        for _, package, required in native_check.PACKAGES:
+            self.assertTrue(required)
+            self.assertLessEqual(set(required), set(native_check.inventory(REPO / package)))
 
-    def test_reviewed_counts_match_the_source_declarations(self):
+    def test_derived_counts_match_the_source_declarations(self):
         for package, expected in EXPECTED.items():
+            self.assertGreater(expected, 0)
             self.assertEqual(declarations(REPO / package), expected, package)
+
+    def synthetic(self, root):
+        for name, package, required in native_check.PACKAGES:
+            (root / package).mkdir(parents=True)
+            (root / package / 'a_test.odin').write_text(
+                ''.join(f'@(test)\n{need} :: proc(t: ^testing.T) {{}}\n' for need in required))
+
+    def test_an_extra_declaration_raises_the_expected_count(self):
+        with scratch() as tmp:
+            root = Path(tmp)
+            self.synthetic(root)
+            before = [c.expected for c in native_check.plan(root, root)]
+            (root / 'odin/rich_layout/extra_test.odin').write_text('@(test)\n// why\nextra :: proc() {}\n')
+            after = [c.expected for c in native_check.plan(root, root)]
+            modes = len(native_check.MODES)
+            self.assertEqual(after[:modes], [n + 1 for n in before[:modes]])
+            self.assertEqual(after[modes:], before[modes:])
+
+    def test_lost_required_empty_duplicate_and_unnamed_inventories_fail(self):
+        _, package, required = native_check.PACKAGES[0]
+        for text, message in (
+            (''.join(f'@(test)\n{n} :: proc() {{}}\n' for n in required[1:]), 'missing required'),
+            ('', 'no tests'),
+            ('@(test)\na :: proc() {}\n@(test)\na :: proc() {}\n', 'duplicate'),
+            ('@(test)\n\n\nx := 1\n', 'unnamed'),
+        ):
+            with self.subTest(message=message), scratch() as tmp:
+                root = Path(tmp)
+                self.synthetic(root)
+                (root / package / 'a_test.odin').write_text(text)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    native_check.plan(root, root)
 
     def test_added_or_removed_declarations_change_the_source_count(self):
         with scratch() as tmp:
@@ -166,6 +203,77 @@ class Inventory(unittest.TestCase):
             self.assertEqual(declarations(tmp), 2)
             first.unlink()
             self.assertEqual(declarations(tmp), 1)
+
+
+class Concurrency(unittest.TestCase):
+    def run_with(self, jobs, tmp, execute):
+        with mock.patch.dict(os.environ, {'MISE_JOBS': str(jobs)}), redirect_stdout(StringIO()):
+            return native_check.run_cells(Path(tmp), execute=execute, snapshot=lambda: {})
+
+    def assert_complete_logs(self, cells):
+        for cell in cells:
+            log = cell.log.read_text()
+            self.assertTrue(log.startswith('+ ' + ' '.join(cell.args) + '\n'), log)
+            self.assertTrue(log.endswith('exit 0\n'), log)
+
+    def test_one_and_two_workers_bound_the_jobs_in_flight(self):
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), scratch() as tmp:
+                barrier = threading.Barrier(jobs, timeout=30)
+                lock = threading.Lock()
+                live, peak = [0], [0]
+
+                def execute(args):
+                    with lock:
+                        live[0] += 1
+                        peak[0] = max(peak[0], live[0])
+                    barrier.wait()  # breaks, and fails the run, unless `jobs` cells overlap
+                    with lock:
+                        live[0] -= 1
+                    return 0, summary(EXPECTED[args[2]])
+
+                counts = self.run_with(jobs, tmp, execute)
+                cells = native_check.plan(Path(tmp))
+                self.assertEqual(list(counts), [c.label for c in cells])
+                self.assertEqual(peak[0], jobs)
+                self.assert_complete_logs(cells)
+
+    def test_a_failure_joins_the_running_job_and_starts_no_other(self):
+        with scratch() as tmp:
+            cells = native_check.plan(Path(tmp))
+            started, finished = threading.Event(), threading.Event()
+            calls = []
+
+            def execute(args):
+                calls.append(args)
+                if args == cells[0].args:
+                    started.wait(30)
+                    return 3, 'boom\n'
+                started.set()
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:  # until the failing job has published its log
+                    if cells[0].log.exists() and cells[0].log.read_text().endswith('exit 3\n'):
+                        break
+                    time.sleep(0.01)
+                finished.set()
+                return 0, summary(EXPECTED[args[2]])
+
+            with self.assertRaisesRegex(RuntimeError, 'exit 3'):
+                self.run_with(2, tmp, execute)
+            self.assertTrue(finished.is_set())
+            self.assertEqual(len(calls), 2)
+            self.assert_complete_logs([cells[1]])
+            self.assertFalse(cells[2].log.exists() or cells[3].log.exists())
+
+    def test_every_command_has_a_deadline(self):
+        def expire(args, **options):
+            self.assertEqual(options['timeout'], check_jobs.TIMEOUT)
+            raise TimeoutExpired(args, options['timeout'], output=b'partial\n')
+
+        with mock.patch.object(native_check.subprocess, 'run', expire):
+            code, output = native_check.execute(['odin', 'test'])
+        self.assertNotEqual(code, 0)
+        self.assertIn('partial', output)
 
 
 class Sources(unittest.TestCase):

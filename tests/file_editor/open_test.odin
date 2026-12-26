@@ -335,3 +335,57 @@ sparse_titles_publish_every_change_in_order :: proc(t: ^testing.T) {
 	testing.expect(t, fe.session_title_failed(&w.s))
 	testing.expect(t, fe.session_dirty(&w.s))
 }
+
+// A working directory that ends in a slash, including the filesystem root, must join
+// a relative argument with exactly one separator. Confinement stays strict.
+@(test)
+relative_names_join_the_working_directory_with_one_separator :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.mkdir(w.root, "rel")
+	fx.put(w.root, "rel/x.txt", "hello\nworld\n")
+	want := path_of(&w, "rel/x.txt")
+	slashed := strings.concatenate({w.root, "/"}, context.temp_allocator)
+	from_top := strings.concatenate({w.root[1:], "/rel/x.txt"}, context.temp_allocator)
+	cases := []struct {cwd, arg: string} {{w.root, "rel/x.txt"}, {slashed, "rel/x.txt"}, {"/", from_top}}
+	for c in cases {
+		for named in ([]bool{false, true}) {
+			cfg := fe.Config {root = w.root, cwd = c.cwd, host = fx.host_of(&w.f)}
+			if !named {cfg.argv = {"bin", c.arg}}
+			if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return}
+			w.up = true
+			if named {
+				expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open_Named{path = c.arg}), .Done)
+			} else {
+				testing.expect_value(t, fe.session_startup_error(&w.s), fe.Error.None)
+				testing.expect_value(t, fe.session_initial_path(&w.s), want)
+			}
+			rel, bound := fe.session_path(&w.s)
+			testing.expectf(t, bound && rel == "rel/x.txt", "cwd %q named %v bound %v %q", c.cwd, named, bound, rel)
+			testing.expect_value(t, text_of(&w), "hello\nworld\n")
+			fe.session_destroy(&w.s)
+			w.up = false
+		}
+	}
+	doubled := strings.concatenate({w.root[1:], "/rel//x.txt"}, context.temp_allocator)
+	rejected := []struct {cwd, arg: string, err: fe.Error} {
+		{w.root, "rel//x.txt", .Invalid_Path},
+		{slashed, "/rel/x.txt", .Not_Permitted},
+		{slashed, "rel/../rel/x.txt", .Invalid_Path},
+		{slashed, "./rel/x.txt", .Invalid_Path},
+		{"/", doubled, .Invalid_Path},
+		{"/", "etc/hosts", .Not_Permitted},
+	}
+	for c in rejected {
+		cfg := fe.Config {root = w.root, cwd = c.cwd, host = fx.host_of(&w.f)}
+		if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return}
+		w.up = true
+		out := fe.dispatch(&w.s, fe.Cmd_Open_Named{path = c.arg})
+		testing.expectf(t, out.kind == .Failed && out.err == c.err, "cwd %q arg %q: %v %v", c.cwd, c.arg, out.kind, out.err)
+		_, bound := fe.session_path(&w.s)
+		testing.expect(t, !bound)
+		fe.session_destroy(&w.s)
+		w.up = false
+	}
+}

@@ -23,9 +23,16 @@ viewport :: proc(_: rawptr, metrics: window.Metrics, active: bool) -> editor.Vie
 	return v
 }
 
+// Writes at most len(data) bytes; a negative result leaves the reason in errno.
+Writer :: #type proc(fd: p.FD, data: string) -> int
+
+file_write :: proc(fd: p.FD, data: string) -> int {
+	return int(p.write(fd, raw_data(data), uint(len(data))))
+}
+
 // Stage privately in the selected directory. The final name is published
 // only after a complete write. link refuses to replace an existing snapshot.
-publish :: proc(directory, data: string) -> (path: string, ok: bool) {
+publish :: proc(directory, data: string, write: Writer = file_write) -> (path: string, ok: bool) {
 	pattern := fmt.tprintf("%s/.emaki-XXXXXX", directory)
 	name, err := strings.clone_to_cstring(pattern, context.temp_allocator)
 	if err != nil {return}
@@ -34,9 +41,10 @@ publish :: proc(directory, data: string) -> (path: string, ok: bool) {
 	defer _ = p.unlink(name)
 	defer if fd >= 0 {_ = p.close(fd)}
 	for bytes := data; len(bytes) > 0; {
-		n := p.write(fd, raw_data(bytes), uint(len(bytes)))
+		n := write(fd, bytes)
+		if n < 0 && p.errno() == .EINTR {continue}
 		if n <= 0 {return}
-		bytes = bytes[int(n):]
+		bytes = bytes[n:]
 	}
 	if p.fsync(fd) != .OK {return}
 	closed := p.close(fd)

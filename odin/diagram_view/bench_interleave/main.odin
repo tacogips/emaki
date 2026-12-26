@@ -1023,9 +1023,13 @@ parse_args :: proc(cfg: ^Config) -> bool {
 	return true
 }
 
-write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pair_Record) {
-	if len(dir) == 0 {return}
-	_ = os.make_directory(dir)
+// An omitted directory is optional. A requested export that cannot be written is a failure.
+write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pair_Record) -> bool {
+	if len(dir) == 0 {return true}
+	if err := os.make_directory(dir); err != nil && !os.is_dir(dir) {
+		fmt.eprintfln("FAIL: cannot create raw CSV directory %s: %v", dir, err)
+		return false
+	}
 	path := fmt.tprintf("%s/%s-%dx.csv", dir, cname, scale_factor)
 	sb := strings.builder_make()
 	defer strings.builder_destroy(&sb)
@@ -1033,7 +1037,11 @@ write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pai
 	for r in recs {
 		fmt.sbprintfln(&sb, "%d,%s,%.6f,%.6f,%.4f,%.6f,%.6f,%.4f", r.idx, r.order, r.a.cpu_ms, r.b.cpu_ms, r.cpu_dp, r.a.gpu_ms, r.b.gpu_ms, r.gpu_dp)
 	}
-	_ = os.write_entire_file_from_string(path, strings.to_string(sb))
+	if err := os.write_entire_file_from_string(path, strings.to_string(sb)); err != nil {
+		fmt.eprintfln("FAIL: cannot write raw CSV %s: %v", path, err)
+		return false
+	}
+	return true
 }
 
 // Releases a color on every path; a refused release turns the exit code nonzero.
@@ -1285,7 +1293,7 @@ run :: proc() -> (code: int) {
 				return 1
 			}
 
-			write_raw_csv(cfg.raw_dir, factor, cname, recs[:])
+			if !write_raw_csv(cfg.raw_dir, factor, cname, recs[:]) {return 1}
 
 			c_a_med := median_of(cpu_a[:])
 			c_a_p95 := p95_of(cpu_a[:])

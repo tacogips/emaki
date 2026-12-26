@@ -312,7 +312,11 @@ run = "python3 -B tests/check_modes/check.py"
 
 [tasks."verify:build-once"]
 description = "Overlap, replacement and failure controls of the shared Raven builds"
-run = "python3 -B tests/build_once/test_build_once.py"
+run = [
+  "python3 -B tests/build_once/test_build_once.py",
+  "python3 -B tests/build_once/test_hop_graph.py",
+  "python3 -B tests/catalog-view/test_control_builds.py",
+]
 
 [tasks."test:release"]
 description = "Run the whole suite in the default and optimized builds before a release"
@@ -543,6 +547,7 @@ run = [
 depends = ["build:port-raven"]
 run = [
   "odin test odin/diagram_view -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-view-tests",
+  "odin test odin/diagram_view/bench_interleave -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-interleave-tests",
   ".raven/raven lean prove odin/diagram_view/Paint.lean",
   ".raven/raven lean prove odin/diagram_view/Interleave.lean",
 ]
@@ -1288,26 +1293,39 @@ for mode in $modes; do
 done
 '''
 
-[tasks."verify:hop"]
-depends = ["build:port-raven", "parity:hop"]
+[tasks."prove:hop"]
+depends = ["build:port-raven"]
+run = ".raven/raven lean prove odin/hop/proofs/Verified.lean"
+
+# Shared by verify:hop and verify:emcore-parity: one export and one seeded replay per task plan.
+[tasks."replay:hop"]
+depends = ["build:port-raven", "prove:hop"]
 run = '''
 set -eu
-work=$(mktemp -d .raven/hop.XXXXXXXX)
-.raven/raven lean prove odin/hop/proofs/Verified.lean
+work=$(mktemp -d .raven/hop-replay.XXXXXXXX)
 .raven/raven quint check odin/hop/session.qnt
 odin build odin/hop/replay -vet -vet-packages:main -out:"$work/replay"
+odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
 quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*Test.itf.json
-test "$#" -ge 22
+test "$#" -ge 42
+for scenario in rustAbcLabels rustAbcNarrow rustAbcShortA rustAbcShortB rustAbcCa rustAbcCb rustAbcCcMiss rustAbcUnknownMiss; do
+  test -s "$work/${scenario}Test.itf.json"
+done
 "$work/replay" "$@"
-odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
-"$work/replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json
+"$work/replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json odin/hop/tests/rust-27-ja.itf.json
 code=0
 "$work/replay" odin/hop/tests/altered-selection.itf.json >"$work/mismatch.log" 2>&1 || code=$?
 test "$code" = 1
 grep -Fq 'field s.sel: expected 4 actual 3' "$work/mismatch.log"
-
 RAVEN_RUNNER=odin/hop/replay .raven/raven quint test odin/hop/session.qnt safe 100 60 12345
+'''
+
+[tasks."verify:hop"]
+depends = ["build:port-raven", "parity:hop", "replay:hop"]
+run = '''
+set -eu
+work=$(mktemp -d .raven/hop.XXXXXXXX)
 quint run odin/hop/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
@@ -2397,7 +2415,7 @@ run = "python -B tests/ffmpeg_source/check.py"
 
 [tasks."verify:emcore-parity"]
 description = "Check custom Hop Rust alphabets, lasso predicate filtering and the seeded Lean oracle rows"
-depends = ["builds:prepare", "build:port-raven", "parity:hop", "parity:lasso", "test:core-oracle"]
+depends = ["builds:prepare", "build:port-raven", "parity:hop", "parity:lasso", "test:core-oracle", "replay:hop"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
@@ -2407,24 +2425,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 work="$RAVEN_RUN_DIR"
 python -B .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
-.raven/raven lean prove odin/hop/proofs/Verified.lean
 .raven/raven lean prove odin/lasso/proofs/Lasso.lean
-
-.raven/raven quint check odin/hop/session.qnt
-odin build odin/hop/replay -vet -vet-packages:main -out:"$work/hop-replay"
-odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/hop-replay-tests"
-mkdir "$work/hop"
-quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$work/hop/{test}.itf.json"
-for scenario in rustAbcLabels rustAbcNarrow rustAbcShortA rustAbcShortB rustAbcCa rustAbcCb rustAbcCcMiss rustAbcUnknownMiss; do
-  test -s "$work/hop/${scenario}Test.itf.json"
-done
-"$work/hop-replay" "$work"/hop/*Test.itf.json
-"$work/hop-replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json odin/hop/tests/rust-27-ja.itf.json
-code=0
-"$work/hop-replay" odin/hop/tests/altered-selection.itf.json >"$work/mismatch.log" 2>&1 || code=$?
-test "$code" = 1
-grep -Fq 'field s.sel: expected 4 actual 3' "$work/mismatch.log"
-RAVEN_RUNNER=odin/hop/replay .raven/raven quint test odin/hop/session.qnt safe 100 60 12345
 
 .raven/raven quint check odin/lasso/session.qnt
 odin test odin/lasso/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/lasso-replay-tests"
@@ -2601,7 +2602,7 @@ python3 -B tests/code_ime/check.py "$d/host" "$d/traces"
 
 [tasks."verify:code-editor"]
 description = "Verify the shared code keymap and editor, its Hop badges, replay controls and pixel readback"
-depends = ["build:port-raven", "verify:code-ime"]
+depends = ["build:port-raven", "verify:code-ime", "prove:hop"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
@@ -2617,7 +2618,6 @@ done
 python3 -B "$skill/deps.py" odin/code_input --forbid vendor/gekko "$@"
 .raven/raven lean prove odin/code_input/proofs/Keymap.lean
 .raven/raven lean prove odin/workspace_host/proofs/CodeIme.lean
-.raven/raven lean prove odin/hop/proofs/Verified.lean
 mkdir -p "$d/traces"
 .raven/raven quint check "$q"
 quint test "$q" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"

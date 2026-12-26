@@ -1,4 +1,5 @@
 """Exercise real catalog draws with one isolated renderer edit per control."""
+from collections import namedtuple
 import hashlib
 import json
 from pathlib import Path
@@ -41,9 +42,60 @@ def inventory(root, report, compiler, expected):
     return {str(p): hashlib.sha256(expected[p]).hexdigest() for p in sorted(local)}
 
 
-def exercise(g, root, validate):
-    _, compiler, _ = g.run("pixel-compiler", ["odin", "root"])
-    compiler = Path(compiler.strip()).resolve(strict=True)
+FLAGS = ("-build-mode:test", "-vet", "-debug", "-o:none",
+         "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true")
+Build = namedtuple("Build", "binary digest sources root expected")
+
+
+class Binaries:
+    """Control test binaries. A clean root is compiled once, tests are selected when it runs,
+    and each reuse first checks that neither the binary nor the root's sources changed."""
+
+    def __init__(self, g):
+        self.g, self.clean = g, {}
+        _, compiler, _ = g.run("controls-compiler", ["odin", "root"])
+        self.compiler = Path(compiler.strip()).resolve(strict=True)
+
+    def compile(self, label, root, expected):
+        """One compilation with its own compiler report. A label is never built twice."""
+        report = self.g.evidence / (label + "-sources.json")
+        binary = self.g.evidence / (label + ".test")
+        if report.exists() or binary.exists():
+            raise ValueError(f"duplicate control build {label}")
+        self.g.run(label + "-build", [
+            "odin", "build", "odin/catalog_view", *FLAGS,
+            "-export-dependencies:json", f"-export-dependencies-file:{report}",
+            f"-out:{binary}"], cwd=root)
+        if sources(root) != expected:
+            raise ValueError("catalog control source drift")
+        digests = inventory(root, report, self.compiler, expected)
+        return Build(binary, hashlib.sha256(binary.read_bytes()).hexdigest(), digests, root, expected)
+
+    def reuse(self, root, expected):
+        key = Path(root).resolve()
+        if key not in self.clean:
+            self.clean[key] = self.compile(f"controls-clean-{key.name}", root, expected)
+        build = self.clean[key]
+        if build.expected != expected:
+            raise ValueError("catalog control source drift")
+        self.check(build)
+        return build
+
+    def check(self, build):
+        if (not build.binary.is_file() or
+                hashlib.sha256(build.binary.read_bytes()).hexdigest() != build.digest or
+                sources(build.root) != build.expected):
+            raise ValueError("catalog control binary or source drift")
+
+    def run(self, name, build, tests, **options):
+        self.check(build)
+        result = self.g.run(name, [str(build.binary), "-tests:" + ",".join(tests)],
+                            cwd=build.root, **options)
+        self.check(build)
+        return result
+
+
+def exercise(g, root, validate, binaries):
     staged = g.evidence / "pixel-control"
     staged.mkdir()
     original = sources(root)
@@ -56,18 +108,14 @@ def exercise(g, root, validate):
     def capture(label, expected, control=False, cwd=staged):
         folder = g.evidence / ("pixels-" + label)
         folder.mkdir()
-        report = g.evidence / (label + "-sources.json")
-        rc, out, err = g.run("pixels-" + label, [
-            "odin", "test", "odin/catalog_view", "-vet", "-debug", "-o:none",
-            "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-            "-define:ODIN_TEST_NAMES=catalog_view.test_gpu_pixels_1x,catalog_view.test_gpu_pixels_2x",
-            "-export-dependencies:json", f"-export-dependencies-file:{report}",
-            f"-out:{g.evidence / 'pixel-tests'}"], cwd=cwd,
+        build = (binaries.compile("pixels-" + label, cwd, expected) if control
+                 else binaries.reuse(cwd, expected))
+        rc, out, err = binaries.run(
+            "pixels-" + label, build,
+            ["catalog_view.test_gpu_pixels_1x", "catalog_view.test_gpu_pixels_2x"],
             extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder)}, ok=(0, 1) if control else (0,))
         text = out + err
-        if sources(cwd) != expected:
-            raise ValueError("catalog control source drift")
-        digests = inventory(cwd, report, compiler, expected)
+        digests = build.sources
         if label in ("order", "hover") and rc != 1:
             raise ValueError(f"native {label} regression escaped")
         if rc == 0:

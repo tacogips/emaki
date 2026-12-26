@@ -3,25 +3,43 @@
 `mise run test:rich-layout-native` and `odin/font_catalog/check.py` both run
 this through `.raven/raven builds run`, which supplies a private
 RAVEN_RUN_DIR. Every invocation runs every cell; nothing is remembered
-between runs.
+between runs. At most check_jobs.workers() cells run at once.
 """
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 
 from source_set import require_unchanged, snapshot
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-# The single reviewed test inventory. Expected counts are reviewed values: update
-# them when adding or removing a test. test_native_check.py compares them with the
-# source declarations, and check_output compares them with each real run.
-PACKAGES = (('rich_layout', 'odin/rich_layout', 135),
-            ('rich_layout_integration', 'tests/rich_layout_integration', 40))
+REPO = HERE.parents[1]
+# Expected counts come from the source declarations, and check_output compares them
+# with each real run. The reviewed names are behaviour that must not disappear.
+PACKAGES = (
+    ('rich_layout', 'odin/rich_layout', (
+        'corpus_every_frame_matches_the_uncached_oracle',
+        'every_store_allocation_failure_recovers_with_identical_output',
+        'cf_creates_retains_and_releases_balance_on_every_lifecycle_path',
+        'failed_build_preserves_previous_plan',
+        'frame_allocation_failures_leave_nothing_behind',
+        'publication_stamps_stop_at_the_limit',
+    )),
+    ('rich_layout_integration', 'tests/rich_layout_integration', (
+        'clamped_sizes_match_coretext_across_saves',
+        'mixed_fallback_bidi_matches_coretext_line',
+        'persisted_sizes_round_trip',
+        'publication_lifecycle_replays_the_action_table',
+        'cached_builds_keep_weights_apart',
+    )),
+)
 MODES = check_modes.select(('debug', '-debug'), ('speed', '-o:speed'))
 
 Cell = namedtuple('Cell', 'label args binary log expected')
@@ -32,11 +50,38 @@ SUCCESS_SUMMARY = re.compile(
     r'^Finished (\d+) tests? in [^\n]+?\. (?:All tests were successful|The test was successful)\.[ \t]*$',
     re.M)
 DIAGNOSTIC = re.compile(r'^\s*\[(?:ERROR|FATAL)\]|\+\+\+ (?:leak|bad free)', re.M)
+ATTRIBUTE = re.compile(r'^[ \t]*@(?:test\b|\([^)\n]*\btest\b)', re.M)
+DECLARATION = re.compile(ATTRIBUTE.pattern + r'[^\n]*\n(?:[ \t]*(?:@[^\n]*|//[^\n]*)\n)*[ \t]*(\w+)\s*::', re.M)
 
 
-def plan(run_dir):
+def inventory(directory):
+    """The test names declared by one Odin package directory."""
+    names, attributes = [], 0
+    for path in sorted(Path(directory).glob('*.odin')):
+        text = path.read_text()
+        attributes += len(ATTRIBUTE.findall(text))
+        names += DECLARATION.findall(text)
+    if len(names) != attributes:
+        raise RuntimeError(f'{directory}: unnamed test declaration')
+    if len(set(names)) != len(names):
+        raise RuntimeError(f'{directory}: duplicate test names')
+    if not names:
+        raise RuntimeError(f'{directory}: no tests declared')
+    return names
+
+
+def expected_count(directory, required):
+    names = inventory(directory)
+    missing = sorted(set(required) - set(names))
+    if missing:
+        raise RuntimeError(f'{directory}: missing required tests: {", ".join(missing)}')
+    return len(names)
+
+
+def plan(run_dir, root=REPO):
     cells = []
-    for name, package, expected in PACKAGES:
+    for name, package, required in PACKAGES:
+        expected = expected_count(root / package, required)
         for tag, mode in MODES:
             binary = run_dir / f'{name}-{tag}'
             args = ['odin', 'test', package, '-collection:emaki=odin', '-vet', mode,
@@ -71,24 +116,57 @@ def check_output(cell, returncode, output):
 
 
 def execute(args):
-    result = subprocess.run(args, text=True, errors='replace',
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        result = subprocess.run(args, text=True, errors='replace', stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT)
+    except subprocess.TimeoutExpired as expired:
+        partial = expired.output or ''
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors='replace')
+        return 124, f'{partial}timed out after {check_jobs.TIMEOUT} s\n'
     return result.returncode, result.stdout
 
 
 def run_cells(run_dir, execute=execute, snapshot=snapshot):
+    """Run every cell. After a failure no further cell starts, running ones are joined."""
+    before = snapshot()
     cells = plan(run_dir)
     require_unowned(cells)
-    before = snapshot()
-    counts = {}
-    for cell in cells:
-        shown = '+ ' + ' '.join(cell.args)
-        print(shown, flush=True)
-        returncode, output = execute(cell.args)
-        with cell.log.open('x') as log:
-            log.write(f'{shown}\n{output}exit {returncode}\n')
-        print(output, end='', flush=True)
-        counts[cell.label] = check_output(cell, returncode, output)
+    stop, printing = threading.Event(), threading.Lock()
+
+    def run_one(cell):
+        if stop.is_set():
+            return None
+        try:
+            shown = '+ ' + ' '.join(cell.args)
+            with printing:
+                print(shown, flush=True)
+            returncode, output = execute(cell.args)
+            count, failure = None, None
+            try:
+                count = check_output(cell, returncode, output)
+            except RuntimeError as error:
+                failure = error
+                stop.set()
+            with cell.log.open('x') as log:
+                log.write(f'{shown}\n{output}exit {returncode}\n')
+            with printing:
+                print(output, end='', flush=True)
+            if failure:
+                raise failure
+            return count
+        except BaseException:
+            stop.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
+        jobs = [pool.submit(run_one, cell) for cell in cells]
+    failures = [job.exception() for job in jobs if job.exception()]
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        raise RuntimeError('; '.join(str(failure) for failure in failures)) from failures[0]
+    counts = {cell.label: job.result() for cell, job in zip(cells, jobs)}
     require_unchanged(before, snapshot())
     return counts
 

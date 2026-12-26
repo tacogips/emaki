@@ -908,8 +908,10 @@ def stage_native(g, lean):
         g.facts[f"window_work_{mode}"] = check_window_work(out + err)
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)
-    pixel_controls.exercise(g, ROOT, validate_native_output)
-    lifecycle_controls.exercise(g, ROOT)
+    binaries = pixel_controls.Binaries(g)
+    pixel_controls.exercise(g, ROOT, validate_native_output, binaries)
+    lifecycle_controls.exercise(g, ROOT, binaries)
+    return binaries
 
 
 # Rerun a fixed set from the original checkout after mutation controls.
@@ -933,12 +935,13 @@ PRESSURE_CASES = (
 )
 
 
-def stage_pressure(g):
-    names = ",".join("catalog_view." + name for name in PRESSURE_CASES)
-    _, out, err = g.run("pressure-after-controls", [
-        "odin", "test", PKG, "-vet", "-debug", "-o:none",
-        "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-        "-define:ODIN_TEST_NAMES=" + names, f"-out:{g.evidence / 'pressure.test'}"],
+def stage_pressure(g, binaries):
+    import pixel_controls
+
+    # The controls' verified checkout binary has the pressure group's flags.
+    build = binaries.reuse(ROOT, pixel_controls.sources(ROOT))
+    _, out, err = binaries.run(
+        "pressure-after-controls", build, ["catalog_view." + name for name in PRESSURE_CASES],
         extra_env={"MTL_DEBUG_LAYER": "1"})
     validate_native_output(out + err, len(PRESSURE_CASES), "pressure-after-controls")
     g.facts["pressure_cases"] = PRESSURE_CASES
@@ -2361,8 +2364,7 @@ def main():
         # A control must not accidentally alter the checkout or its clean oracle.
         clean_after_controls = stage_oracle(g, cases_path)
         require_same(cases, expected, clean_after_controls, "odin-oracle-after-controls")
-        stage_native(g, lean)
-        stage_pressure(g)
+        stage_pressure(g, stage_native(g, lean))
         stage_consumer(g)
         stage_deps(g)
         stage_replay(g)
