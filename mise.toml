@@ -126,14 +126,24 @@ trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 python -B - <<'PY'
 import json, subprocess, sys
-# Both validators first, on synthetic manifests for the default and the release inventories.
+from pathlib import Path
+# The shared setup's budgets and process cleanup first.
+subprocess.run([sys.executable, "-B", "scripts/test_raven_workflow.py"], check=True, timeout=1800)
+# Both validators next, on synthetic manifests for the default and the release inventories.
 for name in ("video-region", "video-source"):
     subprocess.run([sys.executable, "-B", f".riela/workflows/{name}/test_verify.py"], check=True, timeout=1800)
 result = subprocess.run([sys.executable, "-B", ".riela/workflows/video-region/verify.py"],
                         stdout=subprocess.PIPE, text=True, check=True)
 report = json.loads(result.stdout)
-print(report["log"])
-sys.exit(0 if report["passed"] is True else 1)
+# A setup refusal or expiry has no log yet; success needs one.
+log = report.get("log")
+if log:
+    print(log)
+for key in ("incomplete", "error"):
+    if key in report:
+        print(f"{key}: {report[key]}", file=sys.stderr)
+passed = report["passed"] is True and "incomplete" not in report
+sys.exit(0 if passed and log and Path(log).is_file() else 1)
 PY
 '''
 

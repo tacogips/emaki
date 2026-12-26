@@ -305,6 +305,46 @@ Read_Case :: struct {
 	leave_eff:  mp.Reader_Effect,
 	leave_phase: mp.Reader_Phase,
 	native:     int,
+	// Forced-handoff barrier: a held reader waits for gate before it publishes its admission.
+	hold:       bool,
+	gate:       sync.Sema,
+	handed_off: int, // atomic; set by the reader after the admission fields
+}
+
+// Bounded wait: the limit only stops a hang.
+reader_wait :: proc(s: ^sync.Sema) {
+	for _ in 0 ..< 2000 {
+		if sync.sema_wait_with_timeout(s, 10 * time.Millisecond) {break}
+	}
+}
+
+// What the owner saw of one run of the latch-during-read scenario.
+Handoff_Probe :: struct {
+	missed:        bool, // force the reader to miss the handoff
+	premature:     int,  // admission reads made before the reader handed off
+	joins:         int,
+	unregistered:  bool,
+}
+
+Read_Outcome :: enum {
+	Refused,
+	Missed_Handoff,
+	Completed,
+}
+
+// The only way the owner reads the reader's admission.
+read_admission :: proc(rc: ^Read_Case, probe: ^Handoff_Probe) -> (mp.Reader_Phase, mp.Reader_Effect) {
+	if intrinsics.atomic_load(&rc.handed_off) == 0 {
+		probe.premature += 1
+		return .Ready, .Reject
+	}
+	return rc.phase, rc.enter_eff
+}
+
+join_reader :: proc(th: ^thread.Thread, probe: ^Handoff_Probe) {
+	thread.join(th)
+	probe.joins += 1
+	thread.destroy(th)
 }
 
 reader_thread :: proc(rc: ^Read_Case) {
@@ -312,10 +352,10 @@ reader_thread :: proc(rc: ^Read_Case) {
 	np, eff := mp.reader_decide(.Ready, .Enter, true, stopped, false, false)
 	rc.phase = np
 	rc.enter_eff = eff
+	if rc.hold {reader_wait(&rc.gate)}
+	intrinsics.atomic_store(&rc.handed_off, 1)
 	sync.sema_post(&rc.entered)
-	for _ in 0 ..< 2000 {
-		if sync.sema_wait_with_timeout(&rc.proceed, 10 * time.Millisecond) {break}
-	}
+	reader_wait(&rc.proceed)
 	// The simulated copy finishes here; no native cancel may have run.
 	stopped_after := mp.cancelled(rc.token) || cell_stop(rc.cell)
 	np2, eff2 := mp.reader_decide(rc.phase, .Leave, true, stopped_after, false, false)
@@ -329,33 +369,65 @@ test_latch_during_admitted_read_is_cooperative :: proc(t: ^testing.T) {
 }
 
 scenario_latch_during_admitted_read_is_cooperative :: proc(t: ^testing.T, a: runtime.Allocator) -> bool {
+	probe: Handoff_Probe
+	outcome := latch_during_read(t, a, &probe)
+	testing.expect(t, outcome != .Missed_Handoff, "reader handoff timed out")
+	return outcome != .Refused
+}
+
+// A reader that never hands off is released, joined and cleaned up without the owner reading it.
+@(test)
+test_missed_handoff_reads_nothing_and_cleans_up :: proc(t: ^testing.T) {
+	cs := Count_State{backing = context.allocator}
+	probe := Handoff_Probe{missed = true}
+	outcome := latch_during_read(t, runtime.Allocator{procedure = count_proc, data = &cs}, &probe)
+	testing.expect_value(t, outcome, Read_Outcome.Missed_Handoff)
+	testing.expect_value(t, probe.premature, 0)
+	testing.expect_value(t, probe.joins, 1)
+	testing.expect(t, probe.unregistered, "the registration was left behind")
+	testing.expect_value(t, intrinsics.atomic_load(&cs.live), 0)
+}
+
+latch_during_read :: proc(t: ^testing.T, a: runtime.Allocator, probe: ^Handoff_Probe) -> Read_Outcome {
 	token, e1 := mp.cancel_new(a)
-	if e1 != .None {return false}
+	if e1 != .None {return .Refused}
 	defer mp.cancel_free(token)
 	cell, intr, ok := new_test_cell(a)
-	if !ok {return false}
+	if !ok {return .Refused}
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	rc: Read_Case
 	rc.token = token
 	rc.cell = cell
+	rc.hold = probe.missed
 	// lifetime: rc is in this frame, which joins the reader before it returns
 	th := thread.create_and_start_with_poly_data(&rc, reader_thread)
 	if th == nil {
 		mp.unregister_interrupt(token, intr)
 		cell_owner_unref(cell)
-		return false
+		return .Refused
 	}
-	testing.expect(t, sync.sema_wait_with_timeout(&rc.entered, 10 * time.Second), "reader must admit")
-	testing.expect_value(t, rc.enter_eff, mp.Reader_Effect.Read)
-	testing.expect_value(t, rc.phase, mp.Reader_Phase.Reading)
+	// A held reader cannot hand off, so the short limit of the forced miss always expires.
+	limit := 50 * time.Millisecond if probe.missed else 10 * time.Second
+	if !sync.sema_wait_with_timeout(&rc.entered, limit) {
+		// Nothing of the reader's is read: release it, join it, then give back both references.
+		sync.sema_post(&rc.gate)
+		sync.sema_post(&rc.proceed)
+		join_reader(th, probe)
+		mp.unregister_interrupt(token, intr)
+		probe.unregistered = true
+		cell_owner_unref(cell)
+		return .Missed_Handoff
+	}
+	phase, enter_eff := read_admission(&rc, probe)
+	testing.expect_value(t, enter_eff, mp.Reader_Effect.Read)
+	testing.expect_value(t, phase, mp.Reader_Phase.Reading)
 	// Latch and service while the read interval is active.
 	testing.expect(t, mp.cancel_latch(token), "registration claimed during read")
 	testing.expect(t, mp.service_claim(token), "claim serviced during read")
 	testing.expect(t, cell_stop(cell), "service publishes stop during read")
 	testing.expect_value(t, rc.native, 0)
 	sync.sema_post(&rc.proceed)
-	thread.join(th)
-	thread.destroy(th)
+	join_reader(th, probe)
 	testing.expect_value(t, rc.leave_eff, mp.Reader_Effect.Discard)
 	testing.expect_value(t, rc.leave_phase, mp.Reader_Phase.Ready)
 	// Serialized owner close: drain (already drained), then destroy exactly
@@ -363,12 +435,13 @@ scenario_latch_during_admitted_read_is_cooperative :: proc(t: ^testing.T, a: run
 	np, eff := mp.reader_decide(rc.leave_phase, .Close, true, false, false, false)
 	testing.expect(t, np == .Closing && eff == .Drain, "owner close must drain")
 	mp.unregister_interrupt(token, intr)
+	probe.unregistered = true
 	np2, eff2 := mp.reader_decide(np, .Destroy, true, false, true, true)
 	testing.expect(t, np2 == .Dead && eff2 == .Cancel_Release, "running destroy must cancel-release once")
 	rc.native += 1
 	testing.expect_value(t, rc.native, 1)
 	cell_owner_unref(cell)
-	return true
+	return .Completed
 }
 
 // ---------------------------------------------------------------------------

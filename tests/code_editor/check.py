@@ -22,7 +22,7 @@ FORBIDDEN_IMPORT = re.compile(r'^\s*(?:foreign\s+)?import\b[^"\n]*"[^"\n]*gekko/
 REQUIRED = ("odin/code_input", "odin/code_editor", "odin/workspace_host/code_ime")
 ENTRIES = ("odin/code_editor", "tests/code_editor")
 TRACES = [
-    "formatDiagnosticPreservesTextTest", "hopLifecycleAndStaleClearTest",
+    "formatDiagnosticPreservesTextTest", "historyOrderAndRedoClearTest", "hopLifecycleAndStaleClearTest",
     "printableDeferNoDoubleInsertTest", "readOnlyBlocksEditTest",
 ]
 # Every Code pane input and Hop test, and the offscreen underline and badge readbacks.
@@ -49,6 +49,20 @@ MUTATIONS = [
     ("stale-badges", "odin/code_editor/hop.odin",
      "\t\ts.generation == ed.engine_revision(e) &&\n", "",
      "hopLifecycleAndStaleClearTest", "hop"),
+    ("plain-json", "odin/code_editor/editor.odin",
+     "engine_cfg.language = cfg.language", "engine_cfg.language = .PlainText",
+     "formatDiagnosticPreservesTextTest", "lang"),
+    ("stale-redo", "odin/document/history.odin",
+     "\tdestroy_entries(&h.undone)\n\tclear(&h.undone)\n\th.undone_head = 0\n\th.total = sat_add",
+     "\th.total = sat_add",
+     "historyOrderAndRedoClearTest", "redo"),
+]
+# name, trace, state, field to alter, alteration, first diverging field
+ALTERED = [
+    ("language", "historyOrderAndRedoClearTest", 0, "lang", lambda value: {"#bigint": "1"}, "lang"),
+    ("interior-undo-head", "historyOrderAndRedoClearTest", 2, "undoStack",
+     lambda stack: [dict(stack[0], beforeHead={"#bigint": "1"}), *stack[1:]], "undo"),
+    ("missing-redo", "historyOrderAndRedoClearTest", 3, "redoStack", lambda stack: [], "redo"),
 ]
 
 
@@ -109,6 +123,19 @@ def run_controls(out, traces):
     corrupted = out / "corrupted.itf.json"
     corrupted.write_text(json.dumps(data))
     require_mismatch(replay(tree, out, corrupted, "corrupted"), "corrupted-trace", "note")
+    for name, trace, index, key, alter, field in ALTERED:
+        data = json.loads((traces / f"{trace}.itf.json").read_text())
+        state = data["states"][index]["st"]
+        altered = alter(state[key])
+        if altered == state[key]:
+            raise AssertionError(f"{name}: the alteration changes nothing")
+        state[key] = altered
+        path = out / f"altered-{name}.itf.json"
+        path.write_text(json.dumps(data))
+        done = replay(tree, out, path, name)
+        require_mismatch(done, name, field)
+        if f" step {index} " not in done.stderr:
+            raise AssertionError(f"{name}: not rejected at step {index}: {done.stderr}")
     for name, file, old, new, trace, field in MUTATIONS:
         path = tree / file
         original = path.read_text()

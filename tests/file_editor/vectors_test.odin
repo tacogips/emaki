@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import ed "../../odin/editor"
 import fe "../../odin/file_editor"
 import fx "fixture"
 
@@ -37,6 +38,59 @@ read_abs :: proc(path: string) -> (data: string, ok: bool) {
 	return string(out[:]), true
 }
 
+// One real finish_save for a `finish` vector: result dest blocked edited, then the Lean outcome
+// pending blocked base live path.
+finish_case_matches :: proc(t: ^testing.T, v: []int) -> bool {
+	result, dest, blocked, edited := v[0], v[1], v[2] == 1, v[3] == 1
+	w: World
+	if !world_begin(t, &w) {return false}
+	defer world_end(&w)
+	if !fx.put(w.root, "a.txt", "base\n") {return false}
+	if !start(t, &w, {"bin", "a.txt"}) {return false}
+	faults := fe.session_faults(&w.s)
+	if blocked {
+		append_text(t, &w, "first\n")
+		faults.fail_verify = true
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+		faults.fail_verify = false
+	}
+	append_text(t, &w, "snapshot\n")
+	e := fe.session_engine(&w.s)
+	before := strings.clone(ed.engine_clean_baseline(e), context.temp_allocator)
+	snapshot := strings.clone(text_of(&w), context.temp_allocator)
+	kind := fe.Save_Kind.Save
+	if dest != 0 {
+		kind = .Save_As
+		w.f.save_pick = fx.pick(path_of(&w, "a.txt" if dest == 1 else "other.txt"))
+	}
+	ticket, begun := fe.begin_save(&w.s, kind)
+	if !testing.expect_value(t, begun.kind, fe.Outcome_Kind.Pending) {return false}
+	if edited {append_text(t, &w, "newer\n")}
+	live := strings.clone(text_of(&w), context.temp_allocator)
+	want := fe.Error.None
+	switch result {
+	case 0:
+		ticket.gen += 1
+		want = .Stale
+	case 1:
+		faults.fail_rename = true
+		want = .Write
+	case 2:
+		faults.fail_verify = true
+		want = .Post_Publish
+	}
+	out := fe.finish_save(&w.s, ticket)
+	rel, _ := fe.session_path(&w.s)
+	e = fe.session_engine(&w.s)
+	ok := out.err == want
+	ok &&= fe.session_pending(&w.s) == (v[4] == 1)
+	ok &&= fe.session_save_blocked(&w.s) == (v[5] == 1)
+	ok &&= ed.engine_clean_baseline(e) == (snapshot if v[6] == 1 else before)
+	ok &&= text_of(&w) == (live if v[7] == 2 else snapshot) && (v[7] == 2) == edited
+	ok &&= rel == ("other.txt" if v[8] == 2 else "a.txt")
+	return ok
+}
+
 // Lean's Oracle.lean prints one line per vector from the audited definitions. Production
 // decisions must agree with every line. FILE_EDITOR_VECTORS names the output file.
 @(test)
@@ -45,7 +99,7 @@ lean_vectors_match_production_decisions :: proc(t: ^testing.T) {
 	if !testing.expect(t, env != nil, "FILE_EDITOR_VECTORS is not set; run the file-editor gate") {return}
 	text, ok := read_abs(string(env))
 	if !testing.expect(t, ok, "cannot read the vector file") {return}
-	discard, auth, ticket, dirty := 0, 0, 0, 0
+	discard, auth, ticket, dirty, finishes := 0, 0, 0, 0, 0
 	for line in strings.split_lines(text, context.temp_allocator) {
 		if len(line) == 0 {
 			continue
@@ -76,11 +130,14 @@ lean_vectors_match_production_decisions :: proc(t: ^testing.T) {
 		case "dirty":
 			matched = len(nums) == 3 && fe.is_dirty(BYTE_CODES[nums[0]], BYTE_CODES[nums[1]]) == (nums[2] == 1)
 			dirty += 1
+		case "finish":
+			matched = len(nums) == 9 && finish_case_matches(t, nums)
+			finishes += 1
 		}
 		testing.expectf(t, matched, "vector mismatch: %s", line)
 	}
-	testing.expect(t, discard == 12 && auth == 64 && ticket == 96 && dirty == 16, "vector families are incomplete")
-	fmt.printfln("file_editor vectors: compared discard=%d auth=%d ticket=%d dirty=%d", discard, auth, ticket, dirty)
+	testing.expect(t, discard == 12 && auth == 64 && ticket == 96 && dirty == 16 && finishes == 32, "vector families are incomplete")
+	fmt.printfln("file_editor vectors: compared discard=%d auth=%d ticket=%d dirty=%d finish=%d", discard, auth, ticket, dirty, finishes)
 }
 
 // Literal expectations written from the design, not from the code or from Lean.

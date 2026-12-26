@@ -12,7 +12,9 @@
   * `isDirty`          - `is_dirty`: byte inequality with the clean snapshot (bytes are Nat
     lists here);
   * `complete`         - the publication step of `finish_inner`: a verified success installs the
-    captured snapshot as baseline and the destination as binding, a failure changes nothing.
+    captured snapshot as baseline and the destination as binding, a failure changes nothing;
+  * `finishSave`       - one `finish_save` call: ticket consumption and the save block that an
+    unverified publication puts on the bound file.
 
   NOT proved here: any filesystem, allocator, compiler or Darwin behavior, path confinement,
   identity comparison, UTF-8 validity, the editor engine or Vim. Those are covered by native
@@ -141,5 +143,59 @@ theorem success_installs_binding (snap : List Nat) (p : Nat) (d : Doc) :
     (complete true snap p d).base = snap ∧ (complete true snap p d).path = p ∧
       (complete true snap p d).bound = true := by
   simp [complete]
+
+/-- How one `finish_save` call ends. `refused` is any failure before publication, `uncertain`
+a publication that could not be verified. Which bytes the disk then holds is not modelled. -/
+inductive Result where
+  | stale
+  | refused
+  | uncertain
+  | verified
+  deriving DecidableEq, Repr
+
+structure Saving where
+  pending : Bool
+  blocked : Bool
+  doc : Doc
+
+/-- The completion step of `finish_save`. `affects` says that the destination is the bound file,
+decided before publication. -/
+def finishSave (r : Result) (affects : Bool) (snap : List Nat) (newPath : Nat) (s : Saving) : Saving :=
+  match r with
+  | .stale => s
+  | .refused => { s with pending := false }
+  | .uncertain => { s with pending := false, blocked := s.blocked || affects }
+  | .verified => { pending := false, blocked := false, doc := complete true snap newPath s.doc }
+
+/-- A rejected ticket has no effect at all. -/
+theorem stale_ticket_inert (a : Bool) (snap : List Nat) (p : Nat) (s : Saving) :
+    finishSave .stale a snap p s = s := rfl
+
+/-- Every ticket that reaches the disk step is consumed. -/
+theorem valid_ticket_consumed (r : Result) (a : Bool) (snap : List Nat) (p : Nat) (s : Saving)
+    (h : r ≠ .stale) : (finishSave r a snap p s).pending = false := by
+  cases r <;> simp_all [finishSave]
+
+/-- No outcome touches the live text. -/
+theorem finish_live_unchanged (r : Result) (a : Bool) (snap : List Nat) (p : Nat) (s : Saving) :
+    (finishSave r a snap p s).doc.live = s.doc.live := by
+  cases r <;> simp [finishSave, complete]
+
+/-- Only a verified save moves the baseline or the binding. -/
+theorem unverified_preserves_doc (r : Result) (a : Bool) (snap : List Nat) (p : Nat) (s : Saving)
+    (h : r ≠ .verified) : (finishSave r a snap p s).doc = s.doc := by
+  cases r <;> simp_all [finishSave]
+
+/-- Uncertainty blocks exactly the affected binding, whatever the live text is by then. -/
+theorem uncertain_blocks_affected (a : Bool) (snap : List Nat) (p : Nat) (s : Saving) :
+    (finishSave .uncertain a snap p s).blocked = (s.blocked || a) := rfl
+
+/-- A failure before publication never changes the block. -/
+theorem refused_keeps_block (a : Bool) (snap : List Nat) (p : Nat) (s : Saving) :
+    (finishSave .refused a snap p s).blocked = s.blocked := rfl
+
+/-- A verified save leaves a usable binding. -/
+theorem verified_unblocks (a : Bool) (snap : List Nat) (p : Nat) (s : Saving) :
+    (finishSave .verified a snap p s).blocked = false := rfl
 
 end Emaki.FileEditor

@@ -70,12 +70,15 @@ Expected :: struct {
 	fs:                                 []int,
 	cr, rel:                            int,
 	dfd:                                bool,
+	fq, fi:                             []int,
+	sq, ni, rd:                         int,
+	cf, ab:                             re.Slot_Set,
 }
 
 VARS := []string {
 	"op", "i1", "i2", "f1", "f2", "res", "err", "bumped", "resolvedIme", "text", "vt", "sa", "sh", "vsa", "vsh",
 	"selk", "foc", "comp", "ofr", "oto", "mk", "us", "rs", "clip", "drag", "sc", "rv", "fresh",
-	"gen", "dirty", "sx", "fs", "fg", "cr", "rel", "dfd",
+	"gen", "dirty", "sx", "fs", "fg", "cr", "rel", "dfd", "fq", "fi", "sq", "ni", "cf", "ab", "rd",
 }
 
 decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_Error) {
@@ -83,6 +86,19 @@ decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_
 	out = q.alloc_slice(int, len(list), a) or_return
 	for item, i in list {
 		out[i] = q.expect_int(item, int) or_return
+	}
+	return out, nil
+}
+
+decode_slots :: proc(v: q.Value) -> (out: re.Slot_Set, err: q.Decode_Error) {
+	set := q.expect_set(v) or_return
+	for item in set {
+		i := q.expect_int(item, int) or_return
+		// A slot outside the machine cannot be named: it never equals a production set.
+		if i < 0 || i >= re.SLOT_COUNT {
+			_ = q.expect_bool(item) or_return
+		}
+		out += {i}
 	}
 	return out, nil
 }
@@ -128,6 +144,13 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.cr = q.expect_int(q.field_value(row, "cr"), int) or_return
 	r.rel = q.expect_int(q.field_value(row, "rel"), int) or_return
 	r.dfd = q.expect_bool(q.field_value(row, "dfd")) or_return
+	r.fq = decode_ints(q.field_value(row, "fq"), a) or_return
+	r.fi = decode_ints(q.field_value(row, "fi"), a) or_return
+	r.sq = q.expect_int(q.field_value(row, "sq"), int) or_return
+	r.ni = q.expect_int(q.field_value(row, "ni"), int) or_return
+	r.rd = q.expect_int(q.field_value(row, "rd"), int) or_return
+	r.cf = decode_slots(q.field_value(row, "cf")) or_return
+	r.ab = decode_slots(q.field_value(row, "ab")) or_return
 	return r, nil
 }
 
@@ -172,6 +195,9 @@ State :: struct {
 	err:    bool,
 	bumped: bool,
 	resolved_ime: bool,
+	// What the step's reconcile reported and how many obligations the step ended.
+	confirmed, abandoned: re.Slot_Set,
+	retired:              int,
 }
 
 make_style :: proc() -> (re.Style, bool) {
@@ -353,6 +379,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	before_hist := rc.history(&p.cmds)
 	tokens := tokens_of(rc.text(&p.cmds), context.temp_allocator)
 	res, failed := false, false
+	s.confirmed, s.abandoned = {}, {}
+	released := s.frames.released
 	r: re.Result
 	clipboard := re.Clipboard{user = &s.clip, read = clip_read, write = clip_write}
 
@@ -480,38 +508,60 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			res = false
 		}
 	case "reconcile":
-		submitted := max(u32) if a.f1 else u32(0)
-		confirmed, abandoned := re.frames_reconcile(&s.frames, submitted)
-		res = confirmed != {} || abandoned != {}
-	case "complete":
-		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT {
+		if a.i1 < 0 || u64(a.i1) > u64(max(u32)) {
 			return false
 		}
-		slot := s.frames.slots[a.i1]
-		done := re.frames_complete(&s.frames, a.i1, slot.inc)
+		s.confirmed, s.abandoned = re.frames_reconcile(&s.frames, u32(a.i1))
+		res = s.confirmed != {} || s.abandoned != {}
+	case "complete":
+		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT || a.i2 < 0 {
+			return false
+		}
+		// The callback names its own incarnation; the window drain confirms, then completes.
+		inc := u64(a.i2)
+		gen := s.frames.slots[a.i1].gen
+		done := re.Complete_Result.Ignored
+		if re.frames_confirm(&s.frames, a.i1, inc) {
+			done = re.frames_complete(&s.frames, a.i1, inc)
+		}
 		res = done == .Done
 		if res {
 			// The public acknowledgement must distinguish an older generation (Stale), the
 			// live one (None) and one that never existed (Invalid).
 			live := re.state(p).generation
 			want: re.Error = .None
-			if slot.gen < live {
+			if gen < live {
 				want = .Stale
-			} else if slot.gen > live {
+			} else if gen > live {
 				want = .Invalid
 			}
-			got := re.frame_finished(p, slot.gen, a.f1)
+			got := re.frame_finished(p, gen, a.f1)
 			failed = got == .Invalid || got != want
 		}
 	case:
 		return false
 	}
+	s.retired = int(s.frames.released - released)
 	s.act = a
 	s.res = res
 	s.err = r.err != .None || failed
 	s.resolved_ime = was_composing && !p.comp.active && preview == rc.text(&p.cmds) && rc.history(&p.cmds).undo == undo_before + 1
 	s.bumped = generation(s) != before_gen
 	return true
+}
+
+// The public marked range: presence, then both UTF-16 endpoints taken from the expected visible
+// tokens at ofr and ofr + the mark's length. A mark outside those tokens is rejected.
+compare_marked :: proc(e: Expected, got: rc.Optional_Range, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	ok := q.check_field(diffs, "api_marked", e.comp, got.present)
+	if !e.comp || !got.present {return ok}
+	in_tokens := e.ofr >= 0 && e.ofr + len(e.mk) <= len(e.vt)
+	for t in e.vt {
+		in_tokens &&= t >= 0 && t < len(TOKEN_UNITS)
+	}
+	if !q.check_field(diffs, "api_marked_tokens", true, in_tokens) {return false}
+	want := rc.UTF16_Range{units_before(e.vt, e.ofr), units_before(e.vt, e.ofr + len(e.mk))}
+	return q.check_field(diffs, "api_marked_range", want, got.value) && ok
 }
 
 compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
@@ -549,17 +599,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
 	want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
 	ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
-	api_marked := re.marked_range(p)
-	ok = q.check_field(diffs, "api_marked", e.comp, api_marked.present) && ok
-	if e.comp && api_marked.present {
-		want_units := 0
-		for t in e.mk {
-			want_units += TOKEN_UNITS[t]
-		}
-		got_units := int(api_marked.value.to) - int(api_marked.value.from)
-		ok = q.check_field(diffs, "api_marked_len", want_units, got_units) && ok
-		ok = q.check_field(diffs, "api_marked_in_text", true, int(api_marked.value.to) <= exp_len) && ok
-	}
+	ok = compare_marked(e, re.marked_range(p), diffs) && ok
 	if e.comp && p.comp.active {
 		ok = q.check_field(diffs, "ofr", e.ofr, index_of_byte(committed[:], p.comp.orig.from)) && ok
 		ok = q.check_field(diffs, "oto", e.oto, index_of_byte(committed[:], p.comp.orig.to)) && ok
@@ -588,6 +628,20 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "cr", e.cr, int(s.frames.created)) && ok
 	ok = q.check_field(diffs, "rel", e.rel, int(s.frames.released)) && ok
 	ok = q.check_field(diffs, "dfd", e.dfd, s.frames.deferred) && ok
+	seqs := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
+	incs := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
+	for slot in s.frames.slots {
+		append(&seqs, int(slot.seq))
+		append(&incs, int(slot.inc))
+	}
+	ok = q.check_list(diffs, "fq", e.fq, seqs[:]) && ok
+	ok = q.check_list(diffs, "fi", e.fi, incs[:]) && ok
+	ok = q.check_field(diffs, "sq", e.sq, int(s.seq)) && ok
+	ok = q.check_field(diffs, "ni", e.ni, int(s.frames.next_inc)) && ok
+	ok = q.check_field(diffs, "cf", e.cf, s.confirmed) && ok
+	ok = q.check_field(diffs, "ab", e.ab, s.abandoned) && ok
+	ok = q.check_field(diffs, "rd", e.rd, s.retired) && ok
+	ok = q.check_field(diffs, "outstanding", e.cr - e.rel, int(re.frames_outstanding(&s.frames))) && ok
 	return ok
 }
 

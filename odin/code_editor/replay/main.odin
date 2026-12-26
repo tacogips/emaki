@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import ce ".."
 import ci "../../code_input"
+import dc "../../document"
 import ed "../../editor"
 import hp "../../hop"
 import code_ime "../../workspace_host/code_ime"
@@ -146,12 +147,34 @@ encode :: proc(value: json.Value) -> string {
 	return strings.to_string(b)
 }
 
+// One live stack, oldest first and back = next, against the model's list: both texts and
+// both endpoints of both cursors of every entry.
+same_stack :: proc(h: ^dc.History, undo: bool, value: json.Value) -> bool {
+	want, ok := value.(json.Array)
+	depth := dc.history_undo_depth(h) if undo else dc.history_redo_depth(h)
+	if !ok || uint(len(want)) != depth {return false}
+	for item, i in want {
+		entry := item.(q.Row) or_return
+		at := dc.history_undo_at if undo else dc.history_redo_at
+		got := at(h, uint(i)) or_return
+		if got.before_doc != encode(entry["before"]) || got.after_doc != encode(entry["after"]) {return false}
+		before, after := number(entry, "beforeHead"), number(entry, "afterHead")
+		if int(got.before_sel.anchor) != before || int(got.before_sel.head) != before {return false}
+		if int(got.after_sel.anchor) != after || int(got.after_sel.head) != after {return false}
+	}
+	return true
+}
+
 // Name the first field that diverges so mutation controls can require it.
 difference :: proc(s: ^Run, row: q.Row) -> string {
 	want := row["st"].(q.Row)
 	placed, placed_ok := badges(s)
 	e := &s.editor.engine
 	if ed.engine_text(e) != encode(want["doc"]) {return "doc"}
+	language := ed.engine_language(e)
+	if number(want, "lang") != (0 if language == .PlainText else 1 if language == .Json else -1) {return "lang"}
+	if !same_stack(ed.engine_history(e), true, want["undoStack"]) {return "undo"}
+	if !same_stack(ed.engine_history(e), false, want["redoStack"]) {return "redo"}
 	sel := ed.engine_selection(e)
 	head := number(want, "head")
 	if int(sel.anchor) != head || int(sel.head) != head {return "selection"}

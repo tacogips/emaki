@@ -10,11 +10,15 @@ root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
 sys.path.insert(0, str(root / "scripts"))
-from raven_workflow import prepare_raven
+from raven_workflow import prepare_raven, run_bounded
+import check_jobs
 import check_modes
 
 try:
     base, build_output = prepare_raven(6500)
+except subprocess.TimeoutExpired as error:
+    print(json.dumps(dict(passed=False, incomplete=str(error))))
+    raise SystemExit(0)
 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
     print(json.dumps(dict(passed=False, error=str(error))))
     raise SystemExit(0)
@@ -27,6 +31,7 @@ groups = {
     "native", "mutations", *(("benchmark",) if check_modes.release() else ()),
 }
 passed = False
+incomplete = {}
 with log.open("w") as out:
     print("mise run build:port-raven", build_output, "exit 0", sep="\n", file=out)
     try:
@@ -37,7 +42,7 @@ with log.open("w") as out:
                 env["RIELA_VIDEO_EVIDENCE"] = str(evidence)
                 print("evidence", evidence, file=out)
             print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
+            status = run_bounded(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=5700).returncode
             print("exit", status, file=out, flush=True)
             if status:
                 break
@@ -62,10 +67,13 @@ with log.open("w") as out:
                 seen.add(info.st_ino)
             # Do not spend a full native regression run on incomplete feature work.
             print(regression, file=out, flush=True)
-            status = subprocess.run(regression, env=dict(os.environ, MISE_JOBS="1"),
-                                    stdout=out, stderr=subprocess.STDOUT).returncode
+            status = run_bounded(regression, env=dict(os.environ, MISE_JOBS="1"),
+                                 stdout=out, stderr=subprocess.STDOUT, timeout=7800).returncode
             print("exit", status, file=out, flush=True)
             passed = status == 0
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except subprocess.TimeoutExpired as error:
+        print("incomplete:", error, file=out)
+        incomplete = dict(incomplete=str(error))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(error, file=out)
-print(json.dumps(dict(passed=passed, log=str(log))))
+print(json.dumps(dict(passed=passed, log=str(log), **incomplete)))

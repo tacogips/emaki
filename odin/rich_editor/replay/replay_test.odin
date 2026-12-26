@@ -7,6 +7,8 @@ package main
 // implementation.
 
 import "core:testing"
+import rc "../../rich_commands"
+import re ".."
 import q "../../../vendor/raven/quint-odin"
 
 initial_expected :: proc(n: int) -> Expected {
@@ -20,6 +22,8 @@ initial_expected :: proc(n: int) -> Expected {
 		dirty = true,
 		sx = 1,
 		fs = make([]int, 2, context.temp_allocator),
+		fq = make([]int, 2, context.temp_allocator),
+		fi = make([]int, 2, context.temp_allocator),
 	}
 }
 
@@ -157,9 +161,61 @@ test_undo_row_selection_is_always_compared :: proc(t: ^testing.T) {
 	}
 }
 
+// The first composing row of the saved undo trace marks tokens [1,2). A public range shifted to
+// [0,1) has the same length and lies inside the text; only the endpoints tell it apart.
+@(test)
+test_marked_range_endpoints_are_compared :: proc(t: ^testing.T) {
+	trace: q.Trace
+	if !testing.expect(t, q.parse_trace(&trace, IME_UNDO_TRACE, context.allocator) == nil) {
+		return
+	}
+	defer q.destroy_trace(&trace)
+	s: State
+	defer cleanup(&s)
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	for value, i in trace.states {
+		record, is_record := value.(q.Record)
+		if !testing.expect(t, is_record) {return}
+		expected, err := decode_expected(record, context.temp_allocator)
+		if !testing.expect(t, err == nil) {return}
+		applied := apply_init(&s, expected.act) if i == 0 else apply_step(&s, expected.act)
+		if !testing.expectf(t, applied, "row %d", i) {return}
+		if !expected.comp {continue}
+		got := re.marked_range(&s.p)
+		testing.expect_value(t, got, rc.Optional_Range{true, {1, 2}})
+		testing.expectf(t, compare_marked(expected, got, &diffs), "true range: %v", diffs[:])
+		testing.expect(t, !compare_marked(expected, {true, {0, 1}}, &diffs), "a shifted range was accepted")
+		if testing.expect_value(t, len(diffs), 1) {
+			testing.expect_value(t, diffs[0].field, "api_marked_range")
+		}
+		free_all(context.temp_allocator)
+		return
+	}
+	testing.expect(t, false, "the trace has no composing row")
+}
+
+// A mark behind U+1F600 starts after its two UTF-16 units.
+@(test)
+test_marked_range_after_a_supplementary_scalar :: proc(t: ^testing.T) {
+	s: State
+	defer cleanup(&s)
+	if !testing.expect(t, apply_init(&s, Action{op = "init", i1 = 2})) {return}
+	if !testing.expect(t, apply_step(&s, Action{op = "select", i1 = 3, i2 = 3})) {return}
+	if !testing.expect(t, apply_step(&s, Action{op = "mark", i1 = 0})) {return}
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	// "日\n😀" then the marked "a": units 1 + 1 + 2 precede it.
+	expected := Expected{comp = true, ofr = 3, mk = {0}, vt = {1, 3, 2, 0}}
+	testing.expect_value(t, re.marked_range(&s.p), rc.Optional_Range{true, {4, 5}})
+	testing.expectf(t, compare_marked(expected, re.marked_range(&s.p), &diffs), "%v", diffs[:])
+	free_all(context.temp_allocator)
+}
+
 @(test)
 test_saved_traces_replay :: proc(t: ^testing.T) {
-	for data in ([2][]byte{IME_UNDO_TRACE, #load("../tests/ime-copy.json", []byte)}) {
+	// The two IME regressions and editor.qnt's frame_reuse_run.
+	for data in ([3][]byte{IME_UNDO_TRACE, #load("../tests/ime-copy.json", []byte), #load("../tests/frame-reuse.json", []byte)}) {
 		trace: q.Trace
 		if !testing.expect(t, q.parse_trace(&trace, data, context.allocator) == nil) {
 			continue

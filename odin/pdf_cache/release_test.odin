@@ -69,6 +69,8 @@ test_release_of_one_source_leaves_the_other_sources_running_job_alone :: proc(t:
 
 	// Releasing A's last consumer must not touch B's running job.
 	cache_release_consumer(&c, ida)
+	// The owner may close A at once, while B is still inside the backend.
+	intrinsics.atomic_store(&src_a.closed, true)
 	sync.mutex_lock(&c.mu)
 	testing.expect(t, c.running && c.running_rec != nil && c.running_rec.id == 2, "B is still the running record")
 	testing.expect(t, !page.cancel_token_is_cancelled(c.running_token), "B's token was cancelled by A's release")
@@ -83,6 +85,8 @@ test_release_of_one_source_leaves_the_other_sources_running_job_alone :: proc(t:
 	image_release(&lease)
 	// B was not deferred by a spurious cancellation: nothing is pending retry.
 	testing.expect_value(t, len(c.core.deferred), 0)
+	testing.expect_value(t, intrinsics.atomic_load(&src_b.render_calls), 1)
+	testing.expect_value(t, intrinsics.atomic_load(&src_a.render_calls), 0)
 	testing.expect_value(t, intrinsics.atomic_load(&src_a.late_calls), 0)
 }
 

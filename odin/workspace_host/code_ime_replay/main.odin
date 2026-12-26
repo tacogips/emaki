@@ -25,7 +25,7 @@ Run :: struct {
 	panes: [2]dec.Pane,
 	state: dec.State,
 	scope: code_ime.Scope,
-	refused, closed: bool,
+	refused: bool,
 	row_from, row_to: uint, // the observed row in document bytes
 }
 
@@ -163,9 +163,17 @@ rebind :: proc(s: ^Run, row: q.Row) -> bool {
 }
 
 close_code :: proc(s: ^Run, row: q.Row) -> bool {
-	s.refused, s.closed = false, true
+	s.refused = false
 	_ = dec.apply(&s.state, .close, CODE_KEY, 0, 0, 0)
 	return revoke(s)
+}
+
+set_budget :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = false
+	budget := number(row["input"].(q.Row), "budget")
+	if budget < 0 {return false}
+	ed.engine_history(&s.engine).budget = uint(budget)
+	return true
 }
 
 toggle_lock :: proc(s: ^Run, row: q.Row) -> bool {
@@ -233,6 +241,10 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	want := row["st"].(q.Row)
 	shown, committed := scalars(want["shown"]), scalars(want["committed"])
 	visible := code_ime.visible(&s.binding, &s.engine)
+	// The captured publication, the Code pane's life and the engine's own lock.
+	if u64(number(want, "captured")) != s.scope.publication {return "capture"}
+	if want["closed"].(bool) == dec.live(&s.state, CODE_KEY) {return "liveness"}
+	if want["locked"].(bool) != ed.engine_is_read_only(&s.engine) {return "lock"}
 	if want["refused"].(bool) != s.refused {return "refused"}
 	if u64(number(want, "focusKey")) != dec.focus(&s.state) || want["bound"].(bool) != s.binding.attached ||
 	   u64(number(want, "publication")) != s.binding.publication || want["pinned"].(bool) != pinned(s) ||
@@ -271,6 +283,10 @@ stop :: proc(s: ^Run) -> bool {
 
 main :: proc() {
 	if len(os.args) < 2 {os.exit(2)}
+	if os.args[1] == "--vectors" {
+		if len(os.args) != 3 {os.exit(2)}
+		os.exit(0 if run_vectors(os.args[2]) else 1)
+	}
 	m := q.Model(Run){selector="actionName", matches=matches}
 	m.actions = make(type_of(m.actions))
 	defer delete(m.actions)
@@ -281,6 +297,7 @@ main :: proc() {
 	m.actions["handoff"], m.actions["returnFocus"], m.actions["rebind"] = handoff, return_focus, rebind
 	m.actions["closeCode"], m.actions["toggleLock"] = close_code, toggle_lock
 	m.actions["showRow"] = show_row
+	m.actions["setBudget"] = set_budget
 	for file in os.args[1:] {
 		s: Run
 		ok := q.replay(m, &s, file)

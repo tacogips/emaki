@@ -10,6 +10,12 @@ import Verified
     ticket  pending pid pgen id gen owner result
     dirty   a b result                         a and b are small byte-string codes:
                                                0 "", 1 "a", 2 "ab", 3 "b"
+    finish  result dest blocked edited pending' blocked' base' live' path'
+                                               result: 0 stale, 1 refused, 2 uncertain,
+                                               3 verified; dest: 0 current save, 1 Save As onto
+                                               the bound file, 2 distinct Save As; base' 1 is the
+                                               captured snapshot; live' 1 the snapshot, 2 the
+                                               newer edit; path' 1 the old file, 2 the other one
 
   The Odin test compares each result with the public production decision.
 -/
@@ -70,8 +76,31 @@ def dirtyVectors : List String := Id.run do
       out := out ++ [s!"dirty {a} {b} {bit (isDirty (bytesOf a) (bytesOf b))}"]
   return out
 
+def resultOf : Nat → Result
+  | 0 => .stale
+  | 1 => .refused
+  | 2 => .uncertain
+  | _ => .verified
+
+/- Only a distinct destination can be saved to while the binding is blocked. -/
+def finishVectors : List String := Id.run do
+  let mut out : List String := []
+  for r in [0, 1, 2, 3] do
+    for dest in [0, 1, 2] do
+      for blocked in (if dest = 2 then [false, true] else [false]) do
+        for edited in [false, true] do
+          let start : Saving :=
+            { pending := true, blocked := blocked,
+              doc := { live := if edited then [2] else [1], base := [0], path := 1, bound := true } }
+          let after := finishSave (resultOf r) (dest != 2) [1] (if dest = 2 then 2 else 1) start
+          let base := if after.doc.base = [1] then 1 else 0
+          let live := if after.doc.live = [1] then 1 else 2
+          out := out ++ [s!"finish {r} {dest} {bit blocked} {bit edited} {bit after.pending} {bit after.blocked} {base} {live} {after.doc.path}"]
+  return out
+
 def main : IO Unit := do
   for l in discardVectors do IO.println l
   for l in authVectors do IO.println l
   for l in ticketVectors do IO.println l
   for l in dirtyVectors do IO.println l
+  for l in finishVectors do IO.println l

@@ -20,7 +20,9 @@ def main():
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
         (root / "scripts").mkdir()
-        shutil.copyfile("scripts/raven_workflow.py", root / "scripts/raven_workflow.py")
+        # The helper and what it imports; nothing else of the checkout is visible to the fixture.
+        for helper in ("raven_workflow.py", "check_jobs.py"):
+            shutil.copyfile(Path("scripts") / helper, root / "scripts" / helper)
         external = root / "external builds"
         external.mkdir()
         (root / ".raven").symlink_to(external, target_is_directory=True)

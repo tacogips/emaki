@@ -76,6 +76,16 @@ replacement_stays_on_scalar_starts :: proc(t: ^testing.T) {
 	testing.expect_value(t, text, "ん")
 	from, to, text = replacement("same", "same")
 	testing.expect(t, from == to && text == "")
+	// The cent sign and G with cedilla differ in their first byte and end in the same one.
+	from, to, text = replacement("¢", "Ģ")
+	testing.expect(t, from == 0 && to == 2 && text == "Ģ", "a cut fell inside the suffix scalar")
+	// Adjacent emoji share three leading bytes.
+	from, to, text = replacement("A\U0001F600Z", "A\U0001F601Z")
+	testing.expect(t, from == 1 && to == 5 && text == "\U0001F601")
+	from, to, text = replacement("", "")
+	testing.expect(t, from == 0 && to == 0 && text == "")
+	from, to, text = replacement("", "¢")
+	testing.expect(t, from == 0 && to == 0 && text == "¢")
 	// Prefix and suffix may not overlap on repeated text.
 	from, to, text = replacement("aaa", "aaaa")
 	testing.expect(t, from == 3 && to == 3 && text == "a")
