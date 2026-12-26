@@ -1,11 +1,14 @@
 """The two Raven build tasks under overlap, replacement and failure.
 
 The run lines come from mise.toml and run in a disposable project against a fake
-compiler, which writes its output in place and slowly, as a linker may.
+compiler, which writes its output in place and slowly, as a linker may. Overlap is
+observed, not timed: the first compiler holds its half-written image until the second
+build has found the lock held.
 """
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -14,8 +17,10 @@ import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+from check_jobs import TIMEOUT  # noqa: E402
+
 TASKS = {"build:cli": "bin/raven", "build:port-raven": ".raven/raven"}
-LIMIT = 60
 
 # The fake compiler logs each call, writes half an image, waits for the gate and
 # writes the rest. The image is a script that can install and link itself.
@@ -43,13 +48,31 @@ with open(out, "w") as stream:
     stream.write(image[:40])
     stream.flush()
     (state / "half").touch()
-    deadline = time.time() + 60
-    while (state / "hold").exists() and time.time() < deadline:
+    deadline = time.time() + {timeout}
+    while (state / "hold").exists():
+        if time.time() > deadline:
+            sys.exit("fake compiler: the hold was never released")
         time.sleep(0.02)
     if os.environ.get("FAKE_FAIL"):
         sys.exit(3)
     stream.write(image[40:])
 os.chmod(out, 0o755)
+'''
+
+# Loaded by the Python of every build: it reports a lock that another process holds
+# and then waits for it as the caller asked.
+OBSERVE_LOCK = r'''
+import fcntl, os
+from pathlib import Path
+_flock = fcntl.flock
+def flock(file, operation):
+    if operation == fcntl.LOCK_EX:
+        try:
+            return _flock(file, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            (Path(os.environ["FAKE_STATE"]) / "contended").touch()
+    return _flock(file, operation)
+fcntl.flock = flock
 '''
 
 
@@ -69,9 +92,10 @@ class BuildOnce(unittest.TestCase):
                 (self.project / part / name).write_text(f"{part.split('/')[0]}-v1\n")
         (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
         tool = self.project / "tools/odin"
-        tool.write_text(FAKE_ODIN.replace("{python}", sys.executable))
+        tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
         tool.chmod(0o755)
-        self.env = dict(os.environ, FAKE_STATE=str(self.state),
+        (self.project / "tools/sitecustomize.py").write_text(OBSERVE_LOCK)
+        self.env = dict(os.environ, FAKE_STATE=str(self.state), PYTHONPATH=str(tool.parent),
                         PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
         self.env.pop("FAKE_FAIL", None)
         self.tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
@@ -79,25 +103,26 @@ class BuildOnce(unittest.TestCase):
         self.addCleanup(self.reap)
 
     def reap(self):
-        (self.state / "hold").unlink(missing_ok=True)
+        """End what a failed case left running: the whole group, build and compiler too."""
         for process in self.started:
-            try:
-                process.communicate(timeout=LIMIT)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.communicate(timeout=TIMEOUT)
 
     def start(self, task, **env):
         run = self.tasks[task]["run"]
         script = "\n".join(["set -e", *([run] if isinstance(run, str) else run)])
         process = subprocess.Popen(["sh", "-c", script], cwd=self.project, env=dict(self.env, **env),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True)
+                                   stderr=subprocess.STDOUT, text=True, start_new_session=True)
         self.started.append(process)
         return process
 
     def finish(self, process):
-        output, _ = process.communicate(timeout=LIMIT)
+        output, _ = process.communicate(timeout=TIMEOUT)
         return process.returncode, output
 
     def build(self, task, **env):
@@ -109,16 +134,25 @@ class BuildOnce(unittest.TestCase):
         return len(log.read_text().splitlines()) if log.exists() else 0
 
     def launch(self, dest):
-        return subprocess.check_output([str(self.project / dest)], text=True, timeout=LIMIT).strip()
+        return subprocess.check_output([str(self.project / dest)], text=True, timeout=TIMEOUT).strip()
 
     def change(self, task, version):
         part = "cli" if task == "build:cli" else "vendor/raven/cli"
         (self.project / part / "main.odin").write_text(version + "\n")
 
     def wait_for(self, path):
-        deadline = time.time() + LIMIT
+        deadline = time.time() + TIMEOUT
         while not path.exists():
             self.assertLess(time.time(), deadline, f"{path} never appeared")
+            time.sleep(0.02)
+
+    def wait_for_contention(self, second, before):
+        """Until the second build finds the lock held. Passing it by or never reaching it fails."""
+        deadline = time.time() + TIMEOUT
+        while not (self.state / "contended").exists():
+            self.assertEqual(self.calls() - before, 1, "the second build reached the compiler beside the first")
+            self.assertIsNone(second.poll(), "the second build ended without meeting the held lock")
+            self.assertLess(time.time(), deadline, "the second build never met the held lock")
             time.sleep(0.02)
 
     def test_overlapping_first_builds_compile_once(self):
@@ -131,8 +165,10 @@ class BuildOnce(unittest.TestCase):
                 self.wait_for(self.state / "half")
                 # The image is half written: nothing may be published yet.
                 self.assertFalse((self.project / dest).exists())
+                (self.state / "contended").unlink(missing_ok=True)
                 second = self.start(task)
-                time.sleep(0.5)  # lets an unserialized second build reach the compiler
+                self.wait_for_contention(second, before)
+                self.assertFalse((self.project / dest).exists())
                 (self.state / "hold").unlink()
                 for process in (first, second):
                     code, output = self.finish(process)
@@ -147,7 +183,8 @@ class BuildOnce(unittest.TestCase):
                 path = self.project / dest
                 old_bytes, old_inode = path.read_bytes(), path.stat().st_ino
                 gate = self.state / f"release-{path.parent.name}"
-                running = subprocess.Popen([str(path), "wait", str(gate)], stdout=subprocess.PIPE, text=True)
+                running = subprocess.Popen([str(path), "wait", str(gate)], stdout=subprocess.PIPE, text=True,
+                                           start_new_session=True)
                 self.started.append(running)
                 self.wait_for(Path(f"{gate}.ready"))  # the old image is open and running
                 with open(path, "rb") as held:
@@ -162,7 +199,7 @@ class BuildOnce(unittest.TestCase):
                     self.assertEqual(code, 0, output)
                     self.assertEqual((os.fstat(held.fileno()).st_ino, held.read()), (old_inode, old_bytes))
                 gate.touch()
-                self.assertTrue(running.communicate(timeout=LIMIT)[0].strip().endswith("v1"))
+                self.assertTrue(running.communicate(timeout=TIMEOUT)[0].strip().endswith("v1"))
                 self.assertEqual(self.launch(dest), "next-v2")
                 before, inode = self.calls(), path.stat().st_ino
                 self.build(task)

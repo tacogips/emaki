@@ -299,8 +299,8 @@ Outline_Job :: struct {
 	mode:   int, // 0 outline, 1 render, 2 first text access
 }
 
-outline_job_main :: proc(th: ^thread.Thread) {
-	j := cast(^Outline_Job)th.data
+// lifetime: the job belongs to the caller of outline_concurrent, which joins the worker before it returns.
+outline_job_main :: proc(j: ^Outline_Job) {
 	j.ok = true
 	for _ in 0 ..< j.rounds {
 		switch j.mode {
@@ -323,7 +323,30 @@ outline_job_main :: proc(th: ^thread.Thread) {
 			}
 		}
 	}
-	intrinsics.atomic_store(&j.done, true)
+}
+
+// Runs one worker per job over one source, two of each mode, four rounds each. Start number
+// `deny` (from 1, 0 for none) is refused and ends the starts. Every started worker is joined
+// before this returns.
+outline_concurrent :: proc(source: Source, jobs: []Outline_Job, deny: int) -> (started, joined: int) {
+	threads: [6]^thread.Thread
+	for i in 0 ..< len(jobs) {
+		jobs[i] = Outline_Job{source = source, rounds = 4, mode = i % 3}
+		th: ^thread.Thread
+		if deny != i + 1 {
+			// lifetime: the worker borrows jobs[i] from the caller's frame and is joined below.
+			th = thread.create_and_start_with_poly_data(&jobs[i], outline_job_main)
+		}
+		if th == nil {break}
+		threads[i] = th
+		started += 1
+	}
+	// Join every user before the caller closes the source.
+	for th in threads[:started] {
+		thread.destroy(th) // joins
+		joined += 1
+	}
+	return
 }
 
 @(test)
@@ -333,18 +356,29 @@ outline_concurrent_with_render_and_text :: proc(t: ^testing.T) {
 	s := open_ok(t, data)
 	defer close(&s)
 	jobs: [6]Outline_Job
-	threads: [6]^thread.Thread
-	for i in 0 ..< len(jobs) {
-		jobs[i] = Outline_Job{source = s, rounds = 4, mode = i % 3}
-		threads[i] = thread.create(outline_job_main)
-		threads[i].data = &jobs[i]
-		thread.start(threads[i])
+	started, joined := outline_concurrent(s, jobs[:], 0)
+	testing.expect_value(t, started, 6)
+	testing.expect_value(t, joined, 6)
+	for job in jobs {
+		testing.expect(t, job.ok)
 	}
-	// Join every user before close (the deferred close runs after this loop).
-	for i in 0 ..< len(threads) {
-		thread.join(threads[i])
-		thread.destroy(threads[i])
-		testing.expect(t, jobs[i].ok)
+}
+
+@(test)
+outline_concurrent_refused_start_joins_the_started_workers :: proc(t: ^testing.T) {
+	data := fx.outlined()
+	defer delete(data)
+	for deny in 1 ..= 6 {
+		s := open_ok(t, data)
+		defer close(&s)
+		jobs: [6]Outline_Job
+		started, joined := outline_concurrent(s, jobs[:], deny)
+		testing.expect_value(t, started, deny - 1)
+		testing.expect_value(t, joined, deny - 1)
+		for job, i in jobs {
+			// A started worker completed; a refused or later one never ran.
+			testing.expect_value(t, job.ok, i < deny - 1)
+		}
 	}
 }
 

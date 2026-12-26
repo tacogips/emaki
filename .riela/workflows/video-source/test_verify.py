@@ -10,6 +10,13 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
+# Written out here, not taken from the validator under test.
+DEFAULT_STAGES = "lean vectors quint replay debug deps native mutations".split()
+RELEASE_STAGES = DEFAULT_STAGES + ["speed", "benchmark"]
+# The release manifests are synthetic: no optimized stage runs for this test.
+RELEASE_CASES = ("release", "release_no_speed", "release_no_benchmark", "release_default")
+PASSING = ("valid", "linked", "release")
+
 
 def main():
     source = Path(__file__).resolve()
@@ -24,7 +31,8 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside"):
+            for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "extra", "substitute", "hardlink",
+                         "default_release", *RELEASE_CASES):
                 if case == "linked":
                     target = root / "external builds"
                     (root / ".raven").rename(target)
@@ -42,8 +50,10 @@ def main():
                     calls.append(command)
                     if "RIELA_VIDEO_EVIDENCE" in env and case != "stale":
                         base = Path(env["RIELA_VIDEO_EVIDENCE"])
-                        groups = "lean vectors quint replay debug speed deps native mutations benchmark"
-                        stages = {g: g + ".log" for g in groups.split()}
+                        groups = RELEASE_STAGES if case.startswith("release") or case == "default_release" else DEFAULT_STAGES
+                        if case == "release_default":
+                            groups = DEFAULT_STAGES
+                        stages = {g: g + ".log" for g in groups}
                         for log in stages.values():
                             (base / log).write_text("finished")
                         if case == "outside":
@@ -55,6 +65,18 @@ def main():
                             stages["lean"] = stages["native"]
                         if case == "missing":
                             del stages["lean"]
+                        if case == "release_no_speed":
+                            del stages["speed"]
+                        if case == "release_no_benchmark":
+                            del stages["benchmark"]
+                        if case in ("extra", "substitute"):
+                            (base / "other.log").write_text("finished")
+                            stages["other"] = "other.log"
+                        if case == "substitute":
+                            del stages["deps"]
+                        if case == "hardlink":
+                            (base / "lean.log").unlink()
+                            os.link(base / "native.log", base / "lean.log")
                         (base / "manifest.json").write_text(json.dumps({
                             "complete": True, "failures": [], "stages": stages,
                             "skipped": ["native"] if case == "skip" else [],
@@ -63,7 +85,8 @@ def main():
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                with patch("subprocess.run", run), contextlib.redirect_stdout(output):
+                environment = {"ODIN_CHECK_RELEASE": "1" if case in RELEASE_CASES else ""}
+                with patch.dict(os.environ, environment), patch("subprocess.run", run), contextlib.redirect_stdout(output):
                     try:
                         runpy.run_path(str(verify), run_name="__main__")
                     except SystemExit as exc:
@@ -71,8 +94,8 @@ def main():
                             raise
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_source/check.py'], ['mise', 'run', 'verify:media-playback']]
-                limit = 1 if case in ("build", "bad_home") else 3 if case in ("valid", "linked", "regression") else 2
-                if gate["passed"] is not (case in ("valid", "linked")) or calls != expected[:limit]:
+                limit = 1 if case in ("build", "bad_home") else 3 if case in (*PASSING, "regression") else 2
+                if gate["passed"] is not (case in PASSING) or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

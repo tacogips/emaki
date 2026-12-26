@@ -126,6 +126,9 @@ trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 python -B - <<'PY'
 import json, subprocess, sys
+# Both validators first, on synthetic manifests for the default and the release inventories.
+for name in ("video-region", "video-source"):
+    subprocess.run([sys.executable, "-B", f".riela/workflows/{name}/test_verify.py"], check=True, timeout=1800)
 result = subprocess.run([sys.executable, "-B", ".riela/workflows/video-region/verify.py"],
                         stdout=subprocess.PIPE, text=True, check=True)
 report = json.loads(result.stdout)
@@ -258,7 +261,7 @@ run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space
 
 [tasks."verify:reader-guard"]
 description = "Verify AVFoundation cancellation, seek and playback regressions"
-run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
+run = ["python3 -B tests/clean_sources/test_clean_sources.py", "python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks."verify:gekko-geometry"]
 description = "Keep rectangle, panel and key code in Gekko, with mutation controls"
@@ -738,6 +741,16 @@ run = [
   "odin build odin/mac/vim_replay -vet -vet-packages:main -out:.raven/vim-route-replay",
   ".raven/vim-route-replay tests/regression/mac-vim-mark-blur.itf.json .raven/vim-route-finishMarkOnceTest.itf.json",
   "RAVEN_RUNNER=odin/mac/vim_replay .raven/raven quint test odin/mac/vim_route.qnt safe 100 60 12345",
+  # The observer reads the live history only; the traces never evict, so this test does.
+  # Exactly that one test must run and pass.
+  '''
+log=.raven/vim-route-replay-tests.log
+status=0
+odin test odin/mac/vim_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/vim-route-replay-tests >"$log" 2>&1 || status=$?
+cat "$log"
+test "$status" -eq 0
+grep -q 'Finished 1 test in .*The test was successful' "$log"
+''',
 ]
 
 [tasks."test:metal-styles"]
@@ -1200,7 +1213,7 @@ run = [
   "odin test examples/rich_editor -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-documents",
   ".raven/raven quint check odin/rich_editor/editor.qnt",
   "quint test odin/rich_editor/editor.qnt --match '_run$' --backend rust --seed=12345",
-  "odin test odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-replay-tests",
+  "odin test odin/rich_editor/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-replay-tests",
   "odin run odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-ime-regression -- odin/rich_editor/tests/ime-copy.json",
   "RAVEN_RUNNER=odin/rich_editor/replay .raven/raven quint test odin/rich_editor/editor.qnt safe 100 60 12345",
   "quint run odin/rich_editor/editor.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
@@ -1265,7 +1278,7 @@ quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --ou
 set -- "$work"/*Test.itf.json
 test "$#" -ge 22
 "$work/replay" "$@"
-odin test odin/hop/replay -vet -vet-packages:main -out:"$work/replay-tests"
+odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
 "$work/replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json
 code=0
 "$work/replay" odin/hop/tests/altered-selection.itf.json >"$work/mismatch.log" 2>&1 || code=$?
@@ -1404,7 +1417,7 @@ work="$RAVEN_RUN_DIR"
 python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
 .raven/raven lean prove odin/lasso/proofs/Lasso.lean
 .raven/raven quint check odin/lasso/session.qnt
-odin test odin/lasso/replay -vet -vet-packages:main -out:"$work/replay-tests"
+odin test odin/lasso/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
 odin build odin/lasso/replay -vet -vet-packages:main -out:"$work/replay"
 otool -L "$work/replay" >"$work/libraries"
 if grep -E '/(Metal|MetalKit|AppKit)\.framework/' "$work/libraries"; then
@@ -2478,7 +2491,7 @@ for mode in $modes; do
 done
 python -B "$deps" tests/editable_lasso/workspace --collection emaki=odin --require odin/workspace_host --require odin/editable_lasso --require vendor/gekko/gputest
 for mode in $modes; do
-  odin test tests/editable_lasso/workspace -vet -collection:emaki=odin -o:"$mode" -out:"$work/workspace-$mode"
+  odin test tests/editable_lasso/workspace -vet -collection:emaki=odin -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/workspace-$mode"
 done
 '''
 
@@ -2490,6 +2503,7 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 work="$RAVEN_RUN_DIR"
+python3 -B tests/clean_sources/test_clean_sources.py
 python -B "$deps" odin/rich_layout --forbid-tests-under odin
 python -B "$deps" odin/rich_editor --require odin/rich_layout
 python -B "$deps" odin/workspace_host --require odin/rich_layout --require odin/rich_editor --require odin/editable_lasso --require odin/lasso

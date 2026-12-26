@@ -11,6 +11,7 @@ os.chdir(root)
 name = Path(__file__).parent.name
 sys.path.insert(0, str(root / "scripts"))
 from raven_workflow import prepare_raven
+import check_modes
 
 try:
     base, build_output = prepare_raven(6500)
@@ -20,7 +21,11 @@ except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
 log = base / (name + "-workflow.log")
 commands = [['mise', 'exec', '--', 'python', '-B', 'odin/video_source/check.py']]
 regression = ['mise', 'run', 'verify:media-playback']
-groups = set("lean vectors quint replay debug speed deps native mutations benchmark".split())
+# The stages the producer records: the optimized build and the benchmark only in the release check.
+groups = {
+    "lean", "vectors", "quint", "replay", "debug", *(("speed",) if check_modes.release() else ()), "deps",
+    "native", "mutations", *(("benchmark",) if check_modes.release() else ()),
+}
 passed = False
 with log.open("w") as out:
     print("mise run build:port-raven", build_output, "exit 0", sep="\n", file=out)

@@ -95,7 +95,11 @@ test_reregister_after_drain_latched_sticky :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell_a, intr_a := new_test_cell(t, a)
+	cells: [2]^Cell
+	intrs: [2]mp.Interrupt
+	if !testing.expect(t, new_test_cells(a, cells[:], intrs[:]), "cell allocation") {return}
+	cell_a, intr_a := cells[0], intrs[0]
+	cell_b, intr_b := cells[1], intrs[1]
 	testing.expect_value(t, mp.register_interrupt(token, intr_a), mp.Error.None)
 	testing.expect(t, mp.cancel_latch(token), "first registration must be claimed")
 	testing.expect(t, mp.cancelled(token), "latch must make the token sticky")
@@ -107,7 +111,6 @@ test_reregister_after_drain_latched_sticky :: proc(t: ^testing.T) {
 	sig2, rel2 := mp.cancel_counts(token)
 	testing.expect(t, sig2 == 1 && rel2 == 1, "drain after service must change nothing")
 
-	cell_b, intr_b := new_test_cell(t, a)
 	testing.expect_value(t, mp.register_interrupt(token, intr_b), mp.Error.Cancelled)
 	testing.expect_value(t, cell_handle_of(cell_b), mp.Reader_Handle.Live)
 	testing.expect(t, !cell_stop(cell_b), "claimed fresh handle must not be signalled yet")
@@ -135,10 +138,14 @@ test_register_rejected_while_registered_and_claimed :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell_a, intr_a := new_test_cell(t, a)
+	cells: [3]^Cell
+	intrs: [3]mp.Interrupt
+	if !testing.expect(t, new_test_cells(a, cells[:], intrs[:]), "cell allocation") {return}
+	cell_a, intr_a := cells[0], intrs[0]
+	cell_b, intr_b := cells[1], intrs[1]
+	cell_c, intr_c := cells[2], intrs[2]
 	testing.expect_value(t, mp.register_interrupt(token, intr_a), mp.Error.None)
 
-	cell_b, intr_b := new_test_cell(t, a)
 	testing.expect_value(t, mp.register_interrupt(token, intr_b), mp.Error.Protocol)
 	testing.expect_value(t, cell_handle_of(cell_b), mp.Reader_Handle.Released)
 	testing.expect_value(t, intrinsics.atomic_load(&cell_b.drops), 1)
@@ -149,7 +156,6 @@ test_register_rejected_while_registered_and_claimed :: proc(t: ^testing.T) {
 
 	testing.expect(t, mp.cancel_latch(token), "registration must move to claim")
 	testing.expect(t, mp.cancel_latch(token), "second latch must still report the waiting claim")
-	cell_c, intr_c := new_test_cell(t, a)
 	testing.expect_value(t, mp.register_interrupt(token, intr_c), mp.Error.Protocol)
 	testing.expect_value(t, cell_handle_of(cell_c), mp.Reader_Handle.Released)
 	testing.expect_value(t, intrinsics.atomic_load(&cell_c.drops), 1)
@@ -174,9 +180,12 @@ test_unregister_mismatched_handle_is_noop :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell_a, intr_a := new_test_cell(t, a)
+	cells: [2]^Cell
+	intrs: [2]mp.Interrupt
+	if !testing.expect(t, new_test_cells(a, cells[:], intrs[:]), "cell allocation") {return}
+	cell_a, intr_a := cells[0], intrs[0]
+	cell_f, intr_f := cells[1], intrs[1]
 	testing.expect_value(t, mp.register_interrupt(token, intr_a), mp.Error.None)
-	cell_f, intr_f := new_test_cell(t, a)
 
 	mp.unregister_interrupt(token, intr_f)
 	testing.expect_value(t, cell_handle_of(cell_a), mp.Reader_Handle.Live)
@@ -212,7 +221,8 @@ test_nil_token_operations :: proc(t: ^testing.T) {
 	testing.expect(t, sig == 0 && rel == 0, "cancel_counts(nil) must be 0/0")
 	mp.cancel_free(nil)
 
-	cell, intr := new_test_cell(t, a)
+	cell, intr, allocated := new_test_cell(a)
+	if !testing.expect(t, allocated, "cell allocation") {return}
 	mp.unregister_interrupt(nil, intr)
 	testing.expect_value(t, cell_handle_of(cell), mp.Reader_Handle.Live)
 	testing.expect_value(t, intrinsics.atomic_load(&cell.drops), 0)
@@ -231,7 +241,8 @@ test_signal_after_release_publishes_nothing :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell, intr := new_test_cell(t, a)
+	cell, intr, allocated := new_test_cell(a)
+	if !testing.expect(t, allocated, "cell allocation") {return}
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	mp.unregister_interrupt(token, intr)
 	testing.expect_value(t, cell_handle_of(cell), mp.Reader_Handle.Released)
@@ -393,7 +404,8 @@ test_service_before_latch_is_noop_then_services :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell, intr := new_test_cell(t, a)
+	cell, intr, allocated := new_test_cell(a)
+	if !testing.expect(t, allocated, "cell allocation") {return}
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	testing.expect(t, !mp.service_claim(token), "unlatched registration must not service")
 	testing.expect_value(t, cell_handle_of(cell), mp.Reader_Handle.Live)
@@ -417,7 +429,8 @@ test_double_unregister_unlatched_no_double_count :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell, intr := new_test_cell(t, a)
+	cell, intr, allocated := new_test_cell(a)
+	if !testing.expect(t, allocated, "cell allocation") {return}
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	mp.unregister_interrupt(token, intr)
 	testing.expect_value(t, intrinsics.atomic_load(&cell.drops), 1)

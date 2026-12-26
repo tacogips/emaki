@@ -689,6 +689,7 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 	expected := saved_json(t, &f)
 	state := Fail_State{backing = context.allocator}
 	failures := 0
+	succeeded := false
 	for n in 1 ..< 500 {
 		state.count, state.fail_at = 0, n
 		dst: codec.Encoded
@@ -697,6 +698,7 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 		if e == .None {
 			testing.expect_value(t, string(dst.bytes), expected)
 			codec.encoded_destroy(&dst)
+			succeeded = true
 			break
 		}
 		failures += 1
@@ -704,6 +706,7 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 		if !testing.expect_value(t, e, Error.Allocation) {break}
 	}
 	testing.expect(t, failures > 0)
+	testing.expect(t, succeeded, "the sweep stopped before a success")
 	testing.expect_value(t, saved_json(t, &f), expected)
 }
 
@@ -775,12 +778,10 @@ measure_save :: proc(t: ^testing.T, n, drawings: int) {
 	if !setup(t, &f, &b, {}, media[:]) {return}
 	defer teardown(t, &f)
 	for i in 0 ..< n + 2 {
-		cv: d.Canvas_Doc
-		id := u64(1000 + i) if i < n else 2
-		testing.expect(t, d.canvas_init(&cv, id, "unused" if i < n else "pooled") == .None)
-		testing.expect(t, rc.append_canvas(&f.p.cmds, &cv) == .None)
-		d.canvas_destroy(&cv)
+		id, title := pooled_row(i, n)
+		if !testing.expectf(t, add_pooled(&f.p, id, title), "pool row %d was not added", i) {return}
 	}
+	if !testing.expect(t, pool_matches(&f.p, n), "the pool was not built") {return}
 	if !testing.expect_value(t, len(b.canvases), drawings) {return}
 	// First changes in the reverse of the block order.
 	#reverse for c in b.canvases {
@@ -795,27 +796,88 @@ measure_save :: proc(t: ^testing.T, n, drawings: int) {
 	testing.expectf(t, work <= 4 * total, "n %d, %d drawings: %d visits for %d rows, elements and canvases", n, drawings, work, total)
 	testing.expectf(t, got == expected, "n %d: the encoding changed", n)
 
-	// Every refused allocation leaves the destination and the pool alone.
-	pool := len(rc.canvases(&f.p.cmds))
-	state := Fail_State{backing = context.allocator}
-	refused := 0
-	for k in 1 ..< 2000 {
-		state.count, state.fail_at = 0, k
+	// Every refused allocation, the canvas index among them, leaves a zero or a live destination
+	// and the pool alone, until the save succeeds.
+	stale: codec.Encoded
+	defer codec.encoded_destroy(&stale)
+	if !testing.expect_value(t, codec.encode(&stale, codec.Doc_View{doc_format = "rich"}).code, codec.Error.None) {return}
+	refusing := Fail_State{backing = context.allocator, fail_at = 1}
+	_, kept := copied(string(stale.bytes), fail_allocator(&refusing))
+	testing.expect(t, !kept, "a refused copy was reported as kept")
+	old_bytes, copy_ok := copied(string(stale.bytes), context.temp_allocator)
+	if !testing.expect(t, copy_ok) {return}
+	for live in ([2]bool{false, true}) {
+		state := Fail_State{backing = context.allocator}
+		refused := 0
+		succeeded, index_refused := false, false
 		dst: codec.Encoded
-		e := save_document(&f.p, &dst, fail_allocator(&state))
-		state.fail_at = 0
-		if e == .None {
-			testing.expect_value(t, string(dst.bytes), expected)
-			codec.encoded_destroy(&dst)
-			break
+		if live {dst, stale = stale, {}}
+		defer codec.encoded_destroy(&dst)
+		old_data := raw_data(dst.bytes)
+		for k in 1 ..< 2000 {
+			state.count, state.fail_at, state.refused = 0, k, {}
+			e := save_document(&f.p, &dst, fail_allocator(&state))
+			state.fail_at = 0
+			if e == .None {
+				succeeded = true
+				testing.expect_value(t, string(dst.bytes), expected)
+				break
+			}
+			refused += 1
+			index_refused ||= state.refused.procedure == "referenced_canvases"
+			if !testing.expect_value(t, e, Error.Allocation) {break}
+			if live {
+				testing.expect(t, raw_data(dst.bytes) == old_data && string(dst.bytes) == old_bytes)
+			} else {
+				testing.expect(t, !dst.ready && len(dst.bytes) == 0)
+			}
+			testing.expect(t, pool_matches(&f.p, n), "the pool changed")
+			retry: codec.Encoded
+			testing.expect_value(t, save_document(&f.p, &retry, fail_allocator(&state)), Error.None)
+			testing.expect_value(t, string(retry.bytes), expected)
+			codec.encoded_destroy(&retry)
 		}
-		refused += 1
-		testing.expect_value(t, len(dst.bytes), 0)
-		if !testing.expect_value(t, e, Error.Allocation) {break}
+		testing.expect(t, refused > 3)
+		testing.expectf(t, succeeded, "live=%v: the sweep stopped before a success", live)
+		testing.expectf(t, index_refused, "live=%v: no refusal reached the canvas index", live)
 	}
-	testing.expect(t, refused > 3)
-	testing.expect_value(t, len(rc.canvases(&f.p.cmds)), pool)
+	testing.expect(t, pool_matches(&f.p, n), "the pool changed")
 	testing.expect_value(t, saved_json(t, &f), expected)
+}
+
+// Pool row i of measure_save: n unreferenced rows, then id 2 twice.
+@(private = "file")
+pooled_row :: proc(i, n: int) -> (id: u64, title: string) {
+	if i < n {return u64(1000 + i), "unused"}
+	return 2, "pooled-first" if i == n else "pooled-second"
+}
+
+@(private = "file")
+add_pooled :: proc(p: ^Panel, id: u64, title: string) -> bool {
+	cv: d.Canvas_Doc
+	if d.canvas_init(&cv, id, title) != .None {return false}
+	defer d.canvas_destroy(&cv)
+	return rc.append_canvas(&p.cmds, &cv) == .None
+}
+
+// The whole pool in order, compared without copying it.
+@(private = "file")
+pool_matches :: proc(p: ^Panel, n: int) -> bool {
+	rows := rc.canvases(&p.cmds)
+	if len(rows) != n + 2 {return false}
+	for &row, i in rows {
+		id, title := pooled_row(i, n)
+		if row.id != id || row.title != title {return false}
+		if row.camera != (d.Canvas_Camera{0, 0, 1}) || len(d.shapes(&row)) != 0 {return false}
+	}
+	return true
+}
+
+@(private = "file")
+copied :: proc(value: string, allocator: runtime.Allocator) -> (string, bool) {
+	out, err := strings.clone(value, allocator)
+	if err != nil {return "", false}
+	return out, true
 }
 
 @(test)

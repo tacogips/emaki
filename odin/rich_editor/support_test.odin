@@ -125,6 +125,7 @@ Fail_State :: struct {
 	backing: runtime.Allocator,
 	count:   int,
 	fail_at: int, // 0 = never fail; else the allocation ordinal that fails
+	refused: runtime.Source_Code_Location, // the caller of the last refused allocation
 	// Calls and requested bytes of allocations and resizes, by mode.
 	calls:   [runtime.Allocator_Mode]int,
 	bytes:   [runtime.Allocator_Mode]int,
@@ -148,6 +149,7 @@ fail_proc :: proc(
 		state.calls[mode] += 1
 		state.bytes[mode] += size
 		if state.fail_at != 0 && state.count == state.fail_at {
+			state.refused = loc
 			return nil, .Out_Of_Memory
 		}
 	}

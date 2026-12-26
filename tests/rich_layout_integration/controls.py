@@ -1,14 +1,19 @@
 """Run with mise exec -- python -B tests/rich_layout_integration/controls.py."""
 from pathlib import Path
+import hashlib
 import shutil
 import subprocess
 import tempfile
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
+import clean_sources  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("tests/rich_layout_integration")
+# The mirrored source trees.
+TREES = ("odin", PKG.as_posix())
 SIZE = "persisted_sizes_round_trip"
 IME = "clipped_marker_ime"
 STYLE = "tab_span_precedence"
@@ -43,11 +48,63 @@ FAULTS = [
 CONTROLS = 9
 
 
-def check(tree, name, cases, mode="none", failure=None):
-    args = ["odin", "test", str(PKG), "-vet", "-o:" + mode, "-define:ODIN_TEST_THREADS=1",
-            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:" + str(tree / "cases"),
-            "-define:ODIN_TEST_NAMES=" + ",".join("rich_layout_integration." + c for c in cases)]
-    result = subprocess.run(args, cwd=tree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+FLAGS = ["-vet", "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run(args, tree):
+    return subprocess.run(args, cwd=tree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          stdin=subprocess.DEVNULL, timeout=check_jobs.TIMEOUT)
+
+
+def snapshot(tree):
+    try:
+        return clean_sources.capture(tree, ROOT, TREES)
+    except clean_sources.SourcesDiffer as error:
+        raise SystemExit(f"Damaged first copy: {error}") from error
+
+
+def build_clean(tree, mode, sources):
+    """Compile the unmutated test binary of one mode once; returns path, digest and sources."""
+    check_sources(tree, sources)
+    binary = tree / ("clean-" + mode)
+    result = run(["odin", "build", str(PKG), "-build-mode:test", "-o:" + mode, *FLAGS, "-out:" + str(binary)], tree)
+    (tree / ("build-" + mode + ".log")).write_text(result.stdout)
+    if result.returncode:
+        raise SystemExit(f"Failed clean build in {tree / ('build-' + mode + '.log')}\n{result.stdout[:1200]}")
+    return binary, digest(binary), sources
+
+
+def check_sources(tree, sources):
+    try:
+        clean_sources.verify(tree, ROOT, TREES, sources)
+    except clean_sources.SourcesDiffer as error:
+        raise SystemExit(f"Damaged restoration: {error}") from error
+
+
+def check_clean(tree, clean):
+    """A clean binary may run again only for the sources and bytes it was built from."""
+    binary, built, sources = clean
+    check_sources(tree, sources)
+    if digest(binary) != built:
+        raise SystemExit(f"The clean binary {binary} changed")
+    return binary
+
+
+def names(cases):
+    return ",".join("rich_layout_integration." + c for c in cases)
+
+
+def check(tree, name, cases, clean=None, failure=None):
+    """Select cases on a clean binary, or build and run them as their own mutant binary."""
+    if clean:
+        result = run([str(check_clean(tree, clean)), "-tests:" + names(cases)], tree)
+    else:
+        result = run(["odin", "test", str(PKG), "-o:none", *FLAGS, "-out:" + str(tree / name),
+                      "-define:ODIN_TEST_NAMES=" + names(cases)], tree)
     log = tree / (name + ".log")
     log.write_text(result.stdout)
     if failure:
@@ -75,8 +132,11 @@ def main():
     shutil.copytree(ROOT / PKG, tree / PKG)
     shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)
     (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    sources = snapshot(tree)
+    clean = {}
     for mode in check_modes.modes():
-        check(tree, "baseline-" + mode, CASES, mode)
+        clean[mode] = build_clean(tree, mode, sources)
+        check(tree, "baseline-" + mode, CASES, clean[mode])
     for i, (case, target, before, after, observation) in enumerate(FAULTS):
         path = tree / "odin" / (target + ".odin")
         if not path.resolve().is_relative_to(tree):
@@ -89,7 +149,7 @@ def main():
             check(tree, f"fault-{i}", [case], failure=observation)
         finally:
             path.write_text(source)
-        check(tree, f"restored-{i}", [case])
+        check(tree, f"restored-{i}", [case], clean["none"])
 
 
 if __name__ == "__main__":
