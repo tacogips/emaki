@@ -7,6 +7,7 @@ package main
 // implementation.
 
 import "base:runtime"
+import "core:strings"
 import "core:testing"
 import rc "../../rich_commands"
 import re ".."
@@ -280,5 +281,171 @@ test_slot_observations_need_no_storage :: proc(t: ^testing.T) {
 	testing.expect_value(t, lengths, [3]int{re.SLOT_COUNT, re.SLOT_COUNT, re.SLOT_COUNT})
 	testing.expect(t, matched && count == 0, "the true slots were not observed")
 	testing.expect_value(t, rejected, 3)
+	free_all(context.temp_allocator)
+}
+
+// A token outside the tables, or a mark offset past the text, is a named difference and never an
+// index into TOKEN_UNITS.
+@(test)
+test_invalid_visible_tokens_are_named_differences :: proc(t: ^testing.T) {
+	trace: q.Trace
+	if !testing.expect(t, q.parse_trace(&trace, IME_UNDO_TRACE, context.allocator) == nil) {
+		return
+	}
+	defer q.destroy_trace(&trace)
+	s: State
+	defer cleanup(&s)
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	for value, i in trace.states {
+		record, is_record := value.(q.Record)
+		if !testing.expect(t, is_record) {return}
+		expected, err := decode_expected(record, context.temp_allocator)
+		if !testing.expect(t, err == nil) {return}
+		applied := apply_init(&s, expected.act) if i == 0 else apply_step(&s, expected.act)
+		if !testing.expectf(t, applied, "row %d", i) {return}
+		if !expected.comp {continue}
+		testing.expect(t, compare(&s, expected, &diffs), "the saved row")
+		if !testing.expect_value(t, len(expected.vt), 2) {return}
+		for bad in ([2]int{-1, 4}) {
+			clear(&diffs)
+			altered := expected
+			// lifetime: this iteration owns vt; the synchronous compare only borrows it.
+			vt := [2]int{expected.vt[0], expected.vt[1]}
+			vt[0] = bad
+			altered.vt = vt[:]
+			testing.expect(t, !compare(&s, altered, &diffs))
+			testing.expectf(t, has_field(diffs[:], "vt_tokens"), "token %d: %v", bad, diffs[:])
+		}
+		for ofr in ([3]int{-1, len(expected.vt) + 1, max(int)}) {
+			clear(&diffs)
+			altered := expected
+			altered.ofr = ofr
+			testing.expect(t, !compare_marked(altered, re.marked_range(&s.p), &diffs))
+			testing.expectf(t, has_field(diffs[:], "api_marked_tokens"), "offset %d: %v", ofr, diffs[:])
+		}
+		free_all(context.temp_allocator)
+		return
+	}
+	testing.expect(t, false, "the trace has no composing row")
+}
+
+@(private = "file")
+has_field :: proc(diffs: []q.Field_Diff, field: string) -> bool {
+	for d in diffs {
+		if d.field == field {return true}
+	}
+	return false
+}
+
+// Grants `left` allocations and refuses every later one.
+@(private = "file")
+Budget :: struct {
+	backing:       runtime.Allocator,
+	left, refused: int,
+}
+
+@(private = "file")
+budget_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	b := (^Budget)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+		if b.left == 0 {
+			b.refused += 1
+			return nil, .Out_Of_Memory
+		}
+		b.left -= 1
+	}
+	return b.backing.procedure(b.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
+@(test)
+test_refused_initial_text_fails_the_setup :: proc(t: ^testing.T) {
+	s: State
+	defer cleanup(&s)
+	// lifetime: budget outlives the calls made while it is the temporary allocator.
+	budget := Budget{context.temp_allocator, 0, 0}
+	kept := context.temp_allocator
+	context.temp_allocator = {budget_proc, &budget}
+	applied := apply_init(&s, Action{op = "init", i1 = 2})
+	context.temp_allocator = kept
+	testing.expectf(t, !applied && !s.ready && budget.refused > 0, "%v after %d refusals", applied, budget.refused)
+	testing.expect(t, apply_init(&s, Action{op = "init", i1 = 2}) && rc.text(&s.p.cmds) == "日\n😀")
+	// An empty initial text needs no storage and stays valid.
+	e: State
+	defer cleanup(&e)
+	testing.expect(t, apply_init(&e, Action{op = "init", i1 = 0}) && rc.text(&e.p.cmds) == "")
+	free_all(context.temp_allocator)
+}
+
+// Committed, visible and clipboard text are each refused in turn against an empty expectation,
+// which a silently shortened conversion would satisfy.
+@(test)
+test_refused_comparison_storage_is_a_named_failure :: proc(t: ^testing.T) {
+	s: State
+	defer cleanup(&s)
+	if !testing.expect(t, apply_init(&s, Action{op = "init", i1 = 2})) {return}
+	written, clone_err := strings.clone("日")
+	if !testing.expectf(t, clone_err == nil, "clipboard fixture: %v", clone_err) {return}
+	s.clip.written = written // owned by s; cleanup deletes it
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	kept := context.temp_allocator
+	fs, fq, fi: [re.SLOT_COUNT]int
+	clip := [1]int{1}
+	for n in 0 ..< 3 {
+		clear(&diffs)
+		// lifetime: this iteration owns budget; kept is restored before it ends.
+		budget := Budget{kept, n, 0}
+		context.temp_allocator = {budget_proc, &budget}
+		matched := compare(&s, Expected{act = s.act, selk = true}, &diffs)
+		context.temp_allocator = kept
+		testing.expectf(t, !matched && budget.refused > 0, "allocation %d: %v after %d refusals", n, matched, budget.refused)
+		testing.expectf(t, len(diffs) == 1 && diffs[0].field == "replay_storage", "allocation %d: %v", n, diffs[:])
+		// The refusal left the state whole: with storage it matches, clipboard included.
+		clear(&diffs)
+		whole := initial_expected(2, fs[:], fq[:], fi[:])
+		whole.clip = clip[:]
+		testing.expectf(t, compare(&s, whole, &diffs) && len(diffs) == 0, "retry %d: %v", n, diffs[:])
+		free_all(context.temp_allocator)
+	}
+}
+
+// The composing preview copy, the committed tokens and the probe's tokens are needed before an
+// action may reach the panel.
+@(test)
+test_refused_step_storage_applies_nothing :: proc(t: ^testing.T) {
+	s: State
+	defer cleanup(&s)
+	if !testing.expect(t, apply_init(&s, Action{op = "init", i1 = 2})) {return}
+	if !testing.expect(t, apply_step(&s, Action{op = "select", i1 = 3, i2 = 3})) {return}
+	if !testing.expect(t, apply_step(&s, Action{op = "mark", i1 = 1})) {return}
+	before := generation(&s)
+	kept := context.temp_allocator
+	for n in 0 ..< 2 {
+		// lifetime: this iteration owns budget; kept is restored before it ends.
+		budget := Budget{kept, n, 0}
+		context.temp_allocator = {budget_proc, &budget}
+		applied := apply_step(&s, Action{op = "cancel"})
+		context.temp_allocator = kept
+		testing.expectf(t, !applied && budget.refused > 0, "allocation %d: %v after %d refusals", n, applied, budget.refused)
+		testing.expect(t, s.p.comp.active && generation(&s) == before && s.act.op == "mark")
+		free_all(context.temp_allocator)
+	}
+	testing.expect(t, apply_step(&s, Action{op = "cancel"}) && !s.p.comp.active)
+	// lifetime: this test owns budget; kept is restored before the next statement uses it.
+	budget := Budget{kept, 0, 0}
+	context.temp_allocator = {budget_proc, &budget}
+	_, _, found := hit_point(&s, 1)
+	context.temp_allocator = kept
+	testing.expect(t, !found && budget.refused > 0, "a probe without its tokens found a point")
+	_, _, found = hit_point(&s, 1)
+	testing.expect(t, found)
 	free_all(context.temp_allocator)
 }

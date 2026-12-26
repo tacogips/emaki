@@ -242,20 +242,32 @@ token_of :: proc(r: rune) -> int {
 	return -1
 }
 
-tokens_of :: proc(value: string, allocator: mem.Allocator) -> [dynamic]int {
-	out := make([dynamic]int, 0, len(value), allocator)
+// Both conversions report a refused allocation: a shortened result would compare equal to a
+// shortened expectation.
+tokens_of :: proc(value: string, allocator: mem.Allocator) -> ([dynamic]int, bool) {
+	out, err := make([dynamic]int, 0, len(value), allocator)
+	if err != nil {return nil, false}
 	for r in value {
-		append(&out, token_of(r))
+		if _, push := append(&out, token_of(r)); push != nil {
+			delete(out)
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }
 
-text_of_tokens :: proc(tokens: []int) -> string {
-	b := make([dynamic]u8, 0, 16, context.temp_allocator)
+text_of_tokens :: proc(tokens: []int) -> (string, bool) {
+	size := 0
 	for t in tokens {
-		append(&b, ..transmute([]u8)TOKEN_STR[t])
+		size += TOKEN_BYTES[t]
 	}
-	return string(b[:])
+	b, err := make([]u8, size, context.temp_allocator)
+	if err != nil {return "", false}
+	at := 0
+	for t in tokens {
+		at += copy(b[at:], TOKEN_STR[t])
+	}
+	return string(b), true
 }
 
 // Token index of a byte offset, or -1 when it is not a boundary of the tokens.
@@ -320,7 +332,10 @@ create :: proc(s: ^State, text: string) -> bool {
 
 // A pointer position over the committed document boundary `index`, from a probe panel.
 hit_point :: proc(s: ^State, index: int) -> (x, y: f64, ok: bool) {
-	tokens := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	tokens, converted := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	if !converted {
+		return
+	}
 	probe: re.Panel
 	if re.init(&probe, rc.text(&s.p.cmds), nil, s.style) != .None {
 		return
@@ -352,7 +367,8 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	if a.op != "init" || a.i1 < 0 || a.i1 >= len(INIT_TEXTS) || a.i2 != 0 || a.f1 || a.f2 {
 		return false
 	}
-	if !create(s, text_of_tokens(INIT_TEXTS[a.i1])) {
+	initial, converted := text_of_tokens(INIT_TEXTS[a.i1])
+	if !converted || !create(s, initial) {
 		return false
 	}
 	s.act = a
@@ -375,9 +391,15 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	was_composing := p.comp.active
 	undo_before := rc.history(&p.cmds).undo
 	preview := ""
-	if was_composing {preview = strings.clone(rc.text(active_owner(p)), context.temp_allocator)}
+	if was_composing {
+		copied, err := strings.clone(rc.text(active_owner(p)), context.temp_allocator)
+		if err != nil {return false}
+		preview = copied
+	}
 	before_hist := rc.history(&p.cmds)
-	tokens := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	// Both copies precede every dispatch: a refusal leaves the panel untouched.
+	tokens, converted := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	if !converted {return false}
 	res, failed := false, false
 	s.confirmed, s.abandoned = {}, {}
 	released := s.frames.released
@@ -550,15 +572,20 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	return true
 }
 
+tokens_valid :: proc(tokens: []int) -> bool {
+	for t in tokens {
+		if t < 0 || t >= len(TOKEN_UNITS) {return false}
+	}
+	return true
+}
+
 // The public marked range: presence, then both UTF-16 endpoints taken from the expected visible
 // tokens at ofr and ofr + the mark's length. A mark outside those tokens is rejected.
 compare_marked :: proc(e: Expected, got: rc.Optional_Range, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok := q.check_field(diffs, "api_marked", e.comp, got.present)
 	if !e.comp || !got.present {return ok}
-	in_tokens := e.ofr >= 0 && e.ofr + len(e.mk) <= len(e.vt)
-	for t in e.vt {
-		in_tokens &&= t >= 0 && t < len(TOKEN_UNITS)
-	}
+	// ofr is bounded before the subtraction, so an extreme offset cannot wrap the sum.
+	in_tokens := tokens_valid(e.vt) && e.ofr >= 0 && e.ofr <= len(e.vt) && len(e.mk) <= len(e.vt) - e.ofr
 	if !q.check_field(diffs, "api_marked_tokens", true, in_tokens) {return false}
 	want := rc.UTF16_Range{units_before(e.vt, e.ofr), units_before(e.vt, e.ofr + len(e.mk))}
 	return q.check_field(diffs, "api_marked_range", want, got.value) && ok
@@ -578,9 +605,14 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "resolvedIme", e.resolved_ime, s.resolved_ime) && ok
 	ok = q.check_field(diffs, "bumped", e.bumped, s.bumped) && ok
 
-	committed := tokens_of(rc.text(&p.cmds), context.temp_allocator)
 	visible_owner := active_owner(p)
-	visible := tokens_of(rc.text(visible_owner), context.temp_allocator)
+	// All three observations exist before any of them is compared.
+	committed, committed_ok := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	visible, visible_ok := tokens_of(rc.text(visible_owner), context.temp_allocator)
+	written, written_ok := tokens_of(s.clip.written, context.temp_allocator)
+	if !q.check_field(diffs, "replay_storage", true, committed_ok && visible_ok && written_ok) {
+		return false
+	}
 	ok = q.check_list(diffs, "text", e.text, committed[:]) && ok
 	ok = q.check_list(diffs, "vt", e.vt, visible[:]) && ok
 	ok = q.check_field(diffs, "foc", e.foc, p.focused) && ok
@@ -594,12 +626,17 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "vsh", e.vsh, index_of_byte(visible[:], vsel.head)) && ok
 	// Public UTF-16 queries, checked against the model's expected tokens and never against
 	// Panel fields: the length, the ordered selection and the marked range.
-	exp_len := int(units_before(e.vt, len(e.vt)))
-	ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
-	lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
-	want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
-	ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
-	ok = compare_marked(e, re.marked_range(p), diffs) && ok
+	// Every expected token is validated before the first UTF-16 sum over them.
+	if q.check_field(diffs, "vt_tokens", true, tokens_valid(e.vt)) {
+		exp_len := int(units_before(e.vt, len(e.vt)))
+		ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
+		lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
+		want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
+		ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
+		ok = compare_marked(e, re.marked_range(p), diffs) && ok
+	} else {
+		ok = false
+	}
 	if e.comp && p.comp.active {
 		ok = q.check_field(diffs, "ofr", e.ofr, index_of_byte(committed[:], p.comp.orig.from)) && ok
 		ok = q.check_field(diffs, "oto", e.oto, index_of_byte(committed[:], p.comp.orig.to)) && ok
@@ -611,7 +648,6 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	h := rc.history(&p.cmds)
 	ok = q.check_field(diffs, "us", e.us_len, h.undo) && ok
 	ok = q.check_field(diffs, "rs", e.rs_len, h.redo) && ok
-	written := tokens_of(s.clip.written, context.temp_allocator)
 	ok = q.check_list(diffs, "clip", e.clip, written[:]) && ok
 	ok = q.check_field(diffs, "drag", e.drag, p.dragging) && ok
 	ok = q.check_field(diffs, "sc", e.sc, int(p.scroll_y / LINE_HEIGHT + 0.5)) && ok

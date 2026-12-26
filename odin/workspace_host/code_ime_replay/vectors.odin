@@ -29,17 +29,32 @@ unhex :: proc(s: string) -> (string, bool) {
 	return string(out), true
 }
 
+// Rebuild_Refused is the one outcome that a comparison of the joined text cannot report.
+@(private)
+Splice_Outcome :: enum {
+	Mismatch,
+	Match,
+	Rebuild_Refused,
+}
+
 splice_vector :: proc(f: []string) -> bool {
-	if len(f) != 7 {return false}
-	a := unhex(f[1]) or_return
-	z := unhex(f[2]) or_return
-	insert := unhex(f[5]) or_return
-	rebuilt := unhex(f[6]) or_return
+	return splice_outcome(f) == .Match
+}
+
+@(private)
+splice_outcome :: proc(f: []string) -> Splice_Outcome {
+	if len(f) != 7 {return .Mismatch}
+	a, a_ok := unhex(f[1])
+	z, z_ok := unhex(f[2])
+	insert, insert_ok := unhex(f[5])
+	rebuilt, rebuilt_ok := unhex(f[6])
+	if !a_ok || !z_ok || !insert_ok || !rebuilt_ok {return .Mismatch}
 	from, to, text := code_ime.replacement(a, z)
 	if from != uint(strconv.parse_int(f[3]) or_else -1) || to != uint(strconv.parse_int(f[4]) or_else -1) ||
-	   text != insert {return false}
+	   text != insert {return .Mismatch}
 	joined, err := strings.concatenate({a[:from], text, a[to:]}, context.temp_allocator)
-	return err == nil && joined == rebuilt && rebuilt == z
+	if err != nil {return .Rebuild_Refused}
+	return .Match if joined == rebuilt && rebuilt == z else .Mismatch
 }
 
 Settle :: struct {

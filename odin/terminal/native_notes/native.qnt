@@ -43,6 +43,7 @@ module native {
     applied: int, key_applied: bool, retired: int, key_retired: bool, retries: int,
     held: bool, polls: int, failed: bool, close_intent: bool,
     out: List[int], err: List[int], out_trunc: bool, err_trunc: bool,
+    out_omitted: int, err_omitted: int,
     refs: int, gpu: int, closed: bool, destroyed: bool,
     owner: str, failures: int
   }
@@ -84,6 +85,8 @@ module native {
   var err: List[int]      // and from its stderr, each with its own CAP
   var out_trunc: bool
   var err_trunc: bool
+  var out_omitted: int    // bytes delivered past CAP, per stream
+  var err_omitted: int
   var refs: int
   var gpu: int
   var closed: bool
@@ -102,6 +105,7 @@ module native {
     applied: applied, key_applied: key_applied, retired: retired,
     key_retired: key_retired, retries: retries, held: held, polls: polls, failed: failed,
     close_intent: close_intent, out: out, err: err, out_trunc: out_trunc, err_trunc: err_trunc,
+    out_omitted: out_omitted, err_omitted: err_omitted,
     refs: refs, gpu: gpu, closed: closed, destroyed: destroyed, owner: owner,
     failures: failures
   }
@@ -119,6 +123,7 @@ module native {
     key_retired' = n.key_retired, retries' = n.retries,
     held' = n.held, polls' = n.polls, failed' = n.failed, close_intent' = n.close_intent,
     out' = n.out, err' = n.err, out_trunc' = n.out_trunc, err_trunc' = n.err_trunc,
+    out_omitted' = n.out_omitted, err_omitted' = n.err_omitted,
     refs' = n.refs, gpu' = n.gpu, closed' = n.closed, destroyed' = n.destroyed,
     owner' = n.owner, failures' = n.failures,
   }
@@ -130,7 +135,7 @@ module native {
     minted: 0, credit: 0, withdrawn: 0, rejects: 0, started: 0, released: 0,
     child: 0, signals: 0, applied: 0, key_applied: false, retired: 0, key_retired: false,
     retries: 0, held: false, polls: 0, failed: false, close_intent: false,
-    out: [], err: [], out_trunc: false, err_trunc: false, refs: 0, gpu: 0, closed: false, destroyed: false,
+    out: [], err: [], out_trunc: false, err_trunc: false, out_omitted: 0, err_omitted: 0, refs: 0, gpu: 0, closed: false, destroyed: false,
     owner: "ordinary", failures: 0
   })
 
@@ -156,7 +161,7 @@ module native {
         stage: 1, credit: 0, started: s.started + 1, key_gen: s.gen,
         key_serial: s.next_serial, key_kind: kind, next_serial: s.next_serial + 1,
         stopped: false, cancelling: false, key_applied: false, key_retired: false,
-        retries: 0, out: [], err: [], out_trunc: false, err_trunc: false }
+        retries: 0, out: [], err: [], out_trunc: false, err_trunc: false, out_omitted: 0, err_omitted: 0 }
     else refuse(s, "start", s.gen, s.next_serial, kind, 0)
 
   // Runner.start refused: the credit is spent, the session is Running, no ledger job.
@@ -204,8 +209,9 @@ module native {
       val more = kept.concat(c.slice(0, fits(kept, c)))
       val cut = fits(kept, c) < c.length()
       val r = rec(s, "capture", s.key_gen, s.key_serial, stream, n)
-      if (stream == "out") { ...r, out: more, out_trunc: s.out_trunc or cut }
-      else { ...r, err: more, err_trunc: s.err_trunc or cut }
+      val lost = c.length() - fits(kept, c)
+      if (stream == "out") { ...r, out: more, out_trunc: s.out_trunc or cut, out_omitted: s.out_omitted + lost }
+      else { ...r, err: more, err_trunc: s.err_trunc or cut, err_omitted: s.err_omitted + lost }
 
   // Publication requires the child reaped (or never spawned).
   pure def t_publish(s: St): St =
@@ -693,6 +699,16 @@ module native {
       .expect(out == [97, 98, 99] and err == [88, 89, 90] and not(out_trunc) and not(err_trunc))
       .then(capture("out", 3))
       .expect(out == [97, 98, 99, 100] and err == [88, 89, 90] and out_trunc and not(err_trunc))
+  }
+
+  // Nine bytes of stdout at cap 4: the third chunk arrives whole on a full stream.
+  run capture_full_Test = {
+    init.then(mint).then(start("run")).then(take).then(spawn)
+      .then(capture("out", 1)).then(capture("out", 1))
+      .expect(out == [97, 98, 99, 97] and out_trunc and out_omitted == 2)
+      .then(capture("out", 1))
+      .expect(out == [97, 98, 99, 97] and out_trunc and out_omitted == 5
+              and err == [] and not(err_trunc) and err_omitted == 0)
   }
 
   run held_exhaust_Test = {

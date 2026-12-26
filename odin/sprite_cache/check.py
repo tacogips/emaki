@@ -22,6 +22,7 @@ import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
 
 ROOT = Path.cwd()
 package = Path("odin/sprite_cache")
@@ -34,18 +35,27 @@ FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 ONE = "-define:ODIN_TEST_THREADS=1"
 GPU_ENV = {"MTL_DEBUG_LAYER": "1", "MTL_DEBUG_LAYER_ERROR_MODE": "assert"}
 
-build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
-                            stdout=subprocess.PIPE).stdout.strip()
-Path(build_root).mkdir(parents=True, exist_ok=True)
-run_dir = Path(tempfile.mkdtemp(prefix="run.", dir=build_root))
-(ROOT / ".raven").mkdir(exist_ok=True)
-out = Path(tempfile.mkdtemp(prefix="sprite-cache.", dir=ROOT / ".raven"))
-BASE_ENV = {**os.environ, "TMPDIR": str(run_dir), "TMP": str(run_dir), "TEMP": str(run_dir)}
-LOG = out / "commands.log"
+QUINT_ENV = {}  # preflight points the Quint children of run() at the staged evaluator
+run_dir = out = LOG = BASE_ENV = None  # set by setup()
+
+
+def setup():
+    """Private run directory and evidence directory, made only when the check runs."""
+    global run_dir, out, LOG, BASE_ENV
+    build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
+                                stdout=subprocess.PIPE).stdout.strip()
+    Path(build_root).mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix="run.", dir=build_root))
+    (ROOT / ".raven").mkdir(exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix="sprite-cache.", dir=ROOT / ".raven"))
+    BASE_ENV = {**os.environ, "TMPDIR": str(run_dir), "TMP": str(run_dir), "TEMP": str(run_dir)}
+    LOG = out / "commands.log"
 
 
 def log(text):
     print(text, flush=True)
+    if LOG is None:
+        return
     with LOG.open("a") as f:
         f.write(text + "\n")
 
@@ -53,7 +63,7 @@ def log(text):
 def run(*args, expect_fail=False, **env):
     args = [str(a) for a in args]
     log("$ " + " ".join(args))
-    proc = subprocess.run(args, env={**BASE_ENV, **env}, text=True, stdout=subprocess.PIPE,
+    proc = subprocess.run(args, env={**BASE_ENV, **QUINT_ENV, **env}, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
     log(proc.stdout)
     log(f"exit {proc.returncode}")
@@ -78,8 +88,11 @@ def preflight():
     lv = run("mise", "x", "--", "lean", "--version").stdout
     if "4.36.0" not in lv:
         raise SystemExit(f"Lean 4.36.0 via mise is required for the vector generator, found: {lv.strip()}")
-    if not any((Path.home() / ".quint").glob("rust-evaluator-*/quint_evaluator*")):
-        raise SystemExit("Quint Rust evaluator is not cached under ~/.quint; install it outside this check")
+    try:
+        quint_home = quint_evaluator.stage(quint_evaluator.pinned_quint(ROOT), BASE_ENV, run_dir / "quint-home")
+    except quint_evaluator.EvaluatorError as err:
+        raise SystemExit(str(err))
+    QUINT_ENV["QUINT_HOME"] = str(quint_home)
     if not shutil.which("odin", path=path):
         raise SystemExit("odin missing")
 
@@ -501,6 +514,7 @@ def bench():
 
 
 def main():
+    setup()
     log(f"artifacts {out}")
     log(f"run dir {run_dir}")
     try:

@@ -204,6 +204,9 @@ root=$(python3 -B scripts/odin_paths.py)
 scratch=$(mktemp -d "$root/run.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+# One offline evaluator for this run; assignment and export are split so a refusal stops the task.
+QUINT_HOME=$(python3 -B scripts/quint_evaluator.py "$scratch/quint-home")
+export QUINT_HOME
 raven_dir=$(.raven/raven home)
 evidence=$(mktemp -d "$raven_dir/video-source.XXXXXXXX")
 echo "Video evidence $evidence"
@@ -1782,6 +1785,7 @@ run = '''
 set -eu
 mkdir -p .raven
 d="$RAVEN_RUN_DIR"
+python3 -B scripts/test_quint_evaluator.py "$d/evaluator"
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   for package in . consumer replay; do
@@ -2042,7 +2046,7 @@ d="$RAVEN_RUN_DIR"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 quint test "$p/native.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap held_exhaust rej_exhaust retry_recover rej_cancel_recover; do
+for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap capture_full held_exhaust rej_exhaust retry_recover rej_cancel_recover; do
   test -s "$d/${name}_Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
@@ -2582,6 +2586,7 @@ for mode in $modes; do
   odin test "$p/code_ime_replay" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-test-$mode"
   odin test "$p/code_ime" -vet -o:$mode -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode"
 done
+python3 -B tests/code_ime/test_check.py "$d/drivers"
 python3 -B tests/code_ime/check.py "$d/host" "$d/traces"
 '''
 

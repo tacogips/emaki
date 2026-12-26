@@ -18,9 +18,10 @@ CHECK = Path(__file__).with_name("check.py")
 
 
 def copy_helper(checkout):
-    target = checkout / "scripts/check_modes.py"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes((CHECK.parents[2] / "scripts/check_modes.py").read_bytes())
+    for name in ("check_modes.py", "quint_evaluator.py"):
+        target = checkout / "scripts" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((CHECK.parents[2] / "scripts" / name).read_bytes())
 
 
 class PreflightNegativeControls(unittest.TestCase):

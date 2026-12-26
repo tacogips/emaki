@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd().resolve()
@@ -72,7 +73,7 @@ def check_closure(out, entry):
     subprocess.run(["odin", "build", entry, "-vet", "-build-mode:obj", "-no-entry-point",
                     f"-out:{out / name}.o", "-export-dependencies:json",
                     f"-export-dependencies-file:{report}"],
-                   check=True, timeout=900, stdin=subprocess.DEVNULL)
+                   check=True, timeout=check_jobs.TIMEOUT, stdin=subprocess.DEVNULL)
     packages = {Path(f).resolve().parent for f in json.loads(report.read_text())["source_files"]}
     missing = [r for r in (entry, *REQUIRED) if ROOT / r not in packages]
     forbidden = [p for p in packages
@@ -93,9 +94,9 @@ def check_owned_imports():
 def replay(tree, out, trace, label):
     binary = out / f"replay-{label}"
     subprocess.run(["odin", "build", str(tree / "odin/code_editor/replay"), "-vet", f"-out:{binary}"],
-                   check=True, timeout=900, stdin=subprocess.DEVNULL)
+                   check=True, timeout=check_jobs.TIMEOUT, stdin=subprocess.DEVNULL)
     return subprocess.run([str(binary), str(trace)], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=180)
+                          capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
 
 
 def require_mismatch(done, name, field):
@@ -156,7 +157,7 @@ def run_counted(out, package, names, label):
              "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_RANDOM_SEED=12345",
              "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
              f"-define:ODIN_TEST_NAMES={','.join(names)}", f"-out:{out / (label + '-' + mode)}"],
-            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+            capture_output=True, text=True, timeout=check_jobs.TIMEOUT, stdin=subprocess.DEVNULL)
         output = done.stdout + done.stderr
         sys.stdout.write(output)
         done.check_returncode()

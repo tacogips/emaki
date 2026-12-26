@@ -51,10 +51,20 @@ refused_splice_storage_fails_the_vector :: proc(t: ^testing.T) {
 		refuser := Refuser{context.temp_allocator, n, 0}
 		kept := context.temp_allocator
 		context.temp_allocator = {refuser_proc, &refuser}
-		ok := splice_vector(fields[:])
+		got := splice_outcome(fields[:])
 		context.temp_allocator = kept
-		testing.expectf(t, !ok && refuser.refused > 0, "allocation %d: %v after %d refusals", n, ok, refuser.refused)
+		// The fifth allocation is the reconstruction: an empty join would also differ from "ab".
+		want := Splice_Outcome.Rebuild_Refused if n == 4 else Splice_Outcome.Mismatch
+		testing.expectf(t, got == want && refuser.refused > 0, "allocation %d: %v after %d refusals", n, got, refuser.refused)
 		testing.expect(t, splice_vector(fields[:]))
 		free_all(context.temp_allocator)
 	}
+}
+
+@(test)
+unequal_reconstruction_is_a_mismatch_not_a_refusal :: proc(t: ^testing.T) {
+	fields := [7]string{"splice", "61", "6162", "1", "1", "62", "6163"}
+	testing.expect_value(t, splice_outcome(fields[:]), Splice_Outcome.Mismatch)
+	testing.expect(t, !splice_vector(fields[:]))
+	free_all(context.temp_allocator)
 }

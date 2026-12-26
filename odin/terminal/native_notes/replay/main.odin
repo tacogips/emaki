@@ -47,7 +47,8 @@ VARS := []string {
 	"key_gen", "key_serial", "key_kind", "stopped", "cancelling", "rej", "minted", "credit",
 	"withdrawn", "rejects", "started", "released", "child", "signals", "applied",
 	"key_applied", "retired", "key_retired", "retries", "held", "polls", "failed",
-	"close_intent", "out", "err", "out_trunc", "err_trunc", "refs", "gpu",
+	"close_intent", "out", "err", "out_trunc", "err_trunc", "out_omitted", "err_omitted",
+	"refs", "gpu",
 	"closed", "destroyed", "owner", "failures",
 }
 
@@ -92,6 +93,8 @@ Expected :: struct {
 	err:         []int,
 	out_trunc:   bool,
 	err_trunc:   bool,
+	out_omitted: int,
+	err_omitted: int,
 	refs:        int,
 	gpu:         int,
 	closed:      bool,
@@ -158,6 +161,8 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.err = decode_ints(f(row, "err"), a) or_return
 	r.out_trunc = q.expect_bool(f(row, "out_trunc")) or_return
 	r.err_trunc = q.expect_bool(f(row, "err_trunc")) or_return
+	r.out_omitted = i(row, "out_omitted") or_return
+	r.err_omitted = i(row, "err_omitted") or_return
 	r.refs = i(row, "refs") or_return
 	r.gpu = i(row, "gpu") or_return
 	r.closed = q.expect_bool(f(row, "closed")) or_return
@@ -196,12 +201,15 @@ State :: struct {
 	failed:      bool,
 	close_intent: bool,
 	// The live job's deliveries and what production run_exec retained from them.
+	// lifetime: State owns chunks; run_capture lends a slice to one synchronous run_exec.
 	chunks:      [MAX_CHUNKS]Chunk,
 	nchunks:     int,
 	out, err:    [CAP * 4]int,
 	nout, nerr:  int,
 	out_trunc:   bool,
 	err_trunc:   bool,
+	out_omitted: int,
+	err_omitted: int,
 	alloc_failed: bool,
 	refs:        int,
 	gpu:         int,
@@ -216,9 +224,12 @@ Chunk :: struct {
 }
 
 // run_exec's operating system: the recorded chunks arrive one read at a time, in order.
+// lifetime: run_capture owns the Feed on its stack and run_exec returns before it ends;
+// chunks borrows State.chunks, which no step changes while run_exec reads it.
 Feed :: struct {
-	chunks: []Chunk,
-	next:   int,
+	chunks:              []Chunk,
+	next:                int,
+	out_bytes, err_bytes: int, // bytes handed to run_exec, per stream
 }
 
 FEED_OUT :: 10
@@ -237,7 +248,9 @@ feed_ops :: proc(f: ^Feed) -> tp.Ops {
 			c := f.chunks[f.next]
 			if c.err != (fd == FEED_ERR) {return 0, .Would_Block}
 			f.next += 1
-			return copy(buf, CHUNKS[c.text]), .Data
+			n := copy(buf, CHUNKS[c.text])
+			if c.err {f.err_bytes += n} else {f.out_bytes += n}
+			return n, .Data
 		},
 		wait = proc(ctx: rawptr, out_fd, err_fd: i32, timeout_ms: i32) -> tp.Wait_Result {return {}},
 		peek_exit = proc(ctx: rawptr, pid: i32) -> (bool, bool) {
@@ -264,6 +277,9 @@ run_capture :: proc(s: ^State) -> bool {
 	for b, i in res.stdout {s.out[i] = int(b)}
 	for b, i in res.stderr {s.err[i] = int(b)}
 	s.out_trunc, s.err_trunc, s.alloc_failed = res.stdout_truncated, res.stderr_truncated, res.alloc_failed
+	// Delivered minus retained: only a run_exec that drains past the cap matches the model.
+	s.out_omitted = feed.out_bytes - len(res.stdout)
+	s.err_omitted = feed.err_bytes - len(res.stderr)
 	return true
 }
 
@@ -418,6 +434,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 					s.retries = 0
 					s.nchunks, s.nout, s.nerr = 0, 0, 0
 					s.out_trunc, s.err_trunc, s.alloc_failed = false, false, false
+					s.out_omitted, s.err_omitted = 0, 0
 					s.ok = true
 				}
 			}
@@ -681,6 +698,8 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_list(diffs, "err", e.err, s.err[:s.nerr]) && ok
 	ok = c(diffs, "out_trunc", e.out_trunc, s.out_trunc) && ok
 	ok = c(diffs, "err_trunc", e.err_trunc, s.err_trunc) && ok
+	ok = c(diffs, "out_omitted", e.out_omitted, s.out_omitted) && ok
+	ok = c(diffs, "err_omitted", e.err_omitted, s.err_omitted) && ok
 	ok = c(diffs, "alloc_failed", false, s.alloc_failed) && ok
 	ok = c(diffs, "refs", e.refs, s.refs) && ok
 	ok = c(diffs, "gpu", e.gpu, s.gpu) && ok

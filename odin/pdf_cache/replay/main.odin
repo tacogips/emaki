@@ -435,14 +435,24 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	case "withdraw_demand":
 		pc.withdraw_demand(&s.core, s.users[a.c])
 	case "start":
+		// Both records have room before the core hands out jobs and their tokens.
+		if reserve(&s.batches, len(s.batches) + 1) != nil || reserve(&s.out_jobs, 2 * UNIVERSE) != nil {
+			return false
+		}
 		jobs, res := pc.jobs_to_start(&s.core)
 		if res != .None {
 			return false
 		}
-		for j in jobs {
-			append(&s.out_jobs, key_code(j.key), int(j.generation))
+		// Retained first, so cleanup owns the batch whatever happens next.
+		if _, err := append(&s.batches, jobs); err != nil {
+			pc.jobs_destroy(&s.core, &jobs)
+			return false
 		}
-		append(&s.batches, jobs)
+		for j in jobs {
+			if n, err := append(&s.out_jobs, key_code(j.key), int(j.generation)); err != nil || n != 2 {
+				return false
+			}
+		}
 	case "complete":
 		adm, res := pc.complete(&s.core, a.key, a.gen, a.bytes)
 		if res != .None {
@@ -676,7 +686,65 @@ negative_control :: proc() -> bool {
 	return true
 }
 
+// An allocator that refuses growth while `on`; releases always reach the backing allocator.
+Deny :: struct {
+	backing: mem.Allocator,
+	on:      bool,
+	refused: int,
+}
+
+deny_proc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, mem.Allocator_Error) {
+	d := (^Deny)(data)
+	if d.on && (mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed) {
+		d.refused += 1
+		return nil, .Out_Of_Memory
+	}
+	return d.backing.procedure(d.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
+// With demand pending, refuses the growth of the retained batches and then of the started-job
+// observation: the step must fail without starting work it cannot keep, a retry must record
+// the whole key and generation, and cleanup must release every job and token.
+ownership_control :: proc() -> bool {
+	for target in ([2]string{"batches", "out_jobs"}) {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		context.allocator = mem.tracking_allocator(&track)
+		// lifetime: deny outlives s, whose refused array releases through it in cleanup.
+		deny := Deny{backing = context.allocator, on = true}
+		s: State
+		held := apply_init(&s, Action{op = "init", n = 2, bb = 4, srcs = {1, 1}}) &&
+			apply_step(&s, Action{op = "set_demand", keys = []pc.Cache_Key{key_from_code(0)}})
+		if target == "batches" {
+			s.batches.allocator = {deny_proc, &deny}
+		} else {
+			s.out_jobs.allocator = {deny_proc, &deny}
+		}
+		held = held && !apply_step(&s, Action{op = "start"}) && deny.refused > 0 && pc.job_count(&s.core) == 0
+		deny.on = false
+		held = held && apply_step(&s, Action{op = "start"}) && len(s.batches) == 1 && len(s.batches[0]) == 1 &&
+			len(s.out_jobs) == 2 && s.out_jobs[0] == 0 && s.out_jobs[1] == int(s.batches[0][0].generation)
+		cleanup(&s)
+		if !held || len(track.allocation_map) != 0 || len(track.bad_free_array) != 0 {
+			fmt.eprintln("pdf_cache replay: refused", target, "growth: held", held, "leaks", len(track.allocation_map), "bad frees", len(track.bad_free_array))
+			return false
+		}
+	}
+	return true
+}
+
 main :: proc() {
+	if !ownership_control() {
+		os.exit(2)
+	}
 	if !negative_control() {
 		fmt.eprintln("pdf_cache replay: negative control failed to detect a tampered expected field")
 		os.exit(2)

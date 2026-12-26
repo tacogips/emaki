@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -103,10 +104,9 @@ def environment(run, resolver=None):
     for tool in tools:
         require(tool.is_absolute() and tool.is_file(), f"missing pinned tool {tool}")
     home = run / "home"
-    evaluator = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
-    (home / evaluator).parent.mkdir(parents=True)
-    shutil.copy2(Path.home() / evaluator, home / evaluator)
-    env = dict(os.environ, HOME=str(home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
+    home.mkdir()
+    quint_home = quint_evaluator.stage(tools[1], os.environ, home / ".quint")
+    env = dict(os.environ, HOME=str(home), QUINT_HOME=str(quint_home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
                RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
                PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))

@@ -37,6 +37,7 @@ from collections import Counter
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/media_playback"
@@ -388,21 +389,21 @@ class Gate:
         home = self.scratch / "home"
         (home / ".cache").mkdir(parents=True)
         (home / ".config").mkdir()
-        # Quint 0.35.0 looks up this exact Rust evaluator in HOME. Reject a
-        # missing or stale cache before invoking it. Keep the real cache isolated.
-        rel = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
-        evaluator = Path.home() / rel
-        if not evaluator.is_file() or not os.access(evaluator, os.X_OK):
-            return self.fail(name, f"missing executable Rust evaluator: {evaluator}")
-        (home / rel).parent.mkdir(parents=True)
-        shutil.copy2(evaluator, home / rel)
-        self.facts["quint_evaluators"] = [str(evaluator)]
+        # Stage the one evaluator the pinned Quint runs from the configured cache, before
+        # HOME changes. A missing or unusable one fails before Quint is invoked.
+        try:
+            source = quint_evaluator.find(quint, self.env)
+            quint_home = quint_evaluator.stage_found(source, home / ".quint")
+            self.facts["quint_evaluators"] = [str(source)]
+        except quint_evaluator.EvaluatorError as err:
+            return self.fail(name, str(err))
         # The placement was admitted before this gate wrote anything; carry it into the
         # sterile HOME (root pin, or a private config for a custom leaf) and recheck it.
         try:
             self.env = sterile_env(REPO, self.home, self.env, home, self.scratch)
         except PlacementError as err:
             return self.fail(name, str(err))
+        self.env["QUINT_HOME"] = str(quint_home)
         self.env["RAVEN_TOOL_LEAN"] = lean
         self.env["PATH"] = os.pathsep.join(
             [str(Path(odin).parent), str(Path(quint).parent), str(Path(lean).parent), self.env.get("PATH", "")]
