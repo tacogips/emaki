@@ -146,7 +146,10 @@ lower_len :: proc(c: ^Ctx, target: Type, arg: ^ast.Expr, sp: Source_Span) -> ^Ex
 }
 
 lower_array_lit :: proc(c: ^Ctx, n: ^ast.Comp_Lit, t: Type, sp: Source_Span) -> ^Expr {
-    elems := make([]^Expr, t.array_len)
+    elems, elems_err := make([]^Expr, t.array_len)
+    if elems_err != nil {
+        return refused_expr(c, sp)
+    }
     ok := true
     if len(n.elems) > t.array_len {
         diag(c, .E_ARITY, sp, "%d values for an array of length %d", len(n.elems), t.array_len)
@@ -789,7 +792,10 @@ collect_call_stmt :: proc(s: ^Stmt, data: rawptr) {
         append(cc.out, Call_Info{n.callee, n.args, s.span})
     case Borrow_Call:
         // value arguments by parameter position; a borrowed position is nil
-        args := make([]^Expr, len(n.args), context.temp_allocator)
+        args, err := make([]^Expr, len(n.args), context.temp_allocator)
+        if err != nil {
+            return // the gate has rejected the module
+        }
         for a, i in n.args {
             if !a.is_borrow {
                 args[i] = a.value
@@ -861,8 +867,23 @@ view_root_local :: proc(e: ^Expr) -> int {
 // The locals of one procedure whose storage is (conservatively) written, for the slice classification.
 @(private = "file")
 Mut_Scan :: struct {
-    p: ^Proc_Decl,
-    w: map[int]bool,
+    p:       ^Proc_Decl,
+    w:       map[int]bool,
+    refused: bool, // the write set could not grow: the analysis must stop, not repeat
+}
+
+// Add `local` to the write set; true only when it is new. A refused insertion is not progress.
+@(private = "file")
+mark_written :: proc(sc: ^Mut_Scan, local: int) -> bool {
+    if sc.refused || sc.w[local] {
+        return false
+    }
+    sc.w[local] = true
+    if !sc.w[local] {
+        sc.refused = true
+        return false
+    }
+    return true
 }
 
 // A write to `pl`: a slice local only changes through an index step, any other local changes as a whole.
@@ -874,11 +895,7 @@ note_written :: proc(sc: ^Mut_Scan, pl: Place) -> bool {
     if sc.p.locals[pl.local].type.kind == .Slice && !(len(pl.path) > 0 && pl.path[0].kind == .Index) {
         return false
     }
-    if sc.w[pl.local] {
-        return false
-    }
-    sc.w[pl.local] = true
-    return true
+    return mark_written(sc, pl.local)
 }
 
 @(private = "file")
@@ -935,7 +952,7 @@ classify_slice_mutation :: proc(c: ^Ctx) {
                         continue
                     }
                     if root := view_root_local(a); root >= 0 {
-                        sc.w[root] = true
+                        mark_written(&sc, root)
                     }
                 }
             }
@@ -947,9 +964,13 @@ classify_slice_mutation :: proc(c: ^Ctx) {
                         grew = true
                     }
                 }
-                if !grew {
+                if !grew || sc.refused {
                     break
                 }
+            }
+            if sc.refused || m.refused {
+                m.refused, m.rejected = true, true
+                return
             }
             for i in 0 ..< p.param_count {
                 if p.locals[i].type.kind == .Slice && sc.w[i] && mark_mutates(&p, i) {

@@ -76,6 +76,14 @@ runner_valid :: proc(r: Runner) -> bool {
 	return r.start != nil && r.poll != nil && r.cancel != nil && r.release != nil && r.shutdown != nil
 }
 
+// A polled or refused result that cannot be applied is retried MAX_HELD_FAILS times.
+MAX_HELD_FAILS :: 64
+
+// held_fails_exhausted decides from one result's failure count whether to give up on it.
+held_fails_exhausted :: proc(fails: int) -> bool {
+	return fails > MAX_HELD_FAILS
+}
+
 // Static diagnostics that need no allocation, so even exhaustion can terminate a job.
 DIAG_OOM :: "[out of memory]"
 DIAG_SPAWN :: "[could not start the command]"

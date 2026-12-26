@@ -318,3 +318,85 @@ refused_completion_exhausts_only_after_64_failures :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.fake.releases, 0)
 	a.fail = false
 }
+
+@(test)
+retry_budget_is_one_shared_decision :: proc(t: ^testing.T) {
+	testing.expect(t, !tp.held_fails_exhausted(63))
+	testing.expect(t, !tp.held_fails_exhausted(64))
+	testing.expect(t, tp.held_fails_exhausted(65))
+}
+
+@(private = "file")
+answer :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_Response {
+	return tp.Fake_Response{stdout = "out"}
+}
+
+// Counts every release the host makes, including the one at teardown.
+@(private = "file")
+counted_release :: proc(ctx: rawptr, env: ^tp.Envelope) {
+	(^int)(context.user_ptr)^ += 1
+	tp.fake_release(ctx, env)
+}
+
+@(test)
+polled_result_exhausts_only_after_64_failures :: proc(t: ^testing.T) {
+	for failures in ([?]int{63, 64, 65}) {
+		releases := 0
+		context.user_ptr = &releases
+		a := Retry_Allocator{backing = context.allocator}
+		allocator := runtime.Allocator{procedure = retry_allocator_proc, data = &a}
+		h: Host
+		if !testing.expect(t, host_init(&h, .Smoke, "/work/proj", "/work", 1, allocator)) {return}
+		host_use_fake(&h, answer)
+		h.runner.release = counted_release
+		term.session_set_focus(&h.sess, true)
+		jobs := 0
+		submit :: proc(t: ^testing.T, h: ^Host, a: ^Retry_Allocator, jobs: ^int) {
+			jobs^ += 1
+			term.session_insert_text(&h.sess, "echo hi")
+			req, st, _ := term.session_submit(&h.sess, u64(jobs^))
+			testing.expect_value(t, st, term.Submit_Status.Dispatched)
+			host_dispatch(h, &req)
+			term.request_destroy(&req)
+			a.fail = true // only applying the polled result is refused
+		}
+		submit(t, &h, &a, &jobs)
+		for _ in 0 ..< failures {host_service(&h)}
+		testing.expect_value(t, h.held_fails, failures)
+		testing.expect_value(t, h.stats.retries, failures)
+		testing.expect_value(t, h.failed, failures == 65)
+		testing.expect(t, h.has_held)
+		testing.expect_value(t, releases, 0)
+		if failures < 65 {
+			if failures == 64 {
+				stop, changed := term.session_cancel(&h.sess)
+				testing.expect(t, changed)
+				testing.expect_value(t, stop.generation, h.held.generation)
+				testing.expect_value(t, stop.serial, h.held.serial)
+				host_forward_stop(&h, stop)
+			}
+			a.fail = false
+			host_service(&h)
+			testing.expect(t, !h.has_held && !h.failed)
+			testing.expect_value(t, h.held_fails, 0)
+			testing.expect_value(t, h.stats.retired, 1 if failures == 64 else 0)
+			testing.expect_value(t, h.stats.applied, 0 if failures == 64 else 1)
+			testing.expect_value(t, term.session_phase(&h.sess), term.Phase.Ready)
+			testing.expect_value(t, releases, 1)
+			// The next result starts its own count; the total keeps growing.
+			submit(t, &h, &a, &jobs)
+			host_service(&h)
+			testing.expect_value(t, h.held_fails, 1)
+			testing.expect_value(t, h.stats.retries, failures + 1)
+			testing.expect(t, !h.failed)
+			a.fail = false
+			host_service(&h)
+			testing.expect_value(t, releases, 2)
+		}
+		a.fail = false
+		testing.expect_value(t, h.stats.dispatched, jobs) // no redispatch
+		testing.expect_value(t, h.fake.starts, jobs)
+		testing.expect(t, host_teardown(&h))
+		testing.expect_value(t, releases, jobs)
+	}
+}

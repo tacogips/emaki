@@ -37,7 +37,11 @@ Handshake :: struct {
 	reached:       int, // atomic: the rendering thread is parked at the barrier
 	released:      int, // atomic: the canceller has cancelled
 	fired:         int, // atomic: only the first matching barrier parks
-	timed_out:     bool,
+	// One writer each, read only after the canceller is joined.
+	render_timed_out:    bool, // written by the rendering thread
+	canceller_timed_out: bool, // written by the canceller
+	limit:         time.Duration, // zero: HANDSHAKE_TIMEOUT
+	hold:          ^sync.Sema, // when set, the canceller waits for it before it cancels
 	canceller_tid: int,
 	render_tid:    int,
 	token:         page.Cancel_Token, // the canceller's own retained handle
@@ -48,6 +52,11 @@ current_handshake: ^Handshake
 
 @(private = "file")
 HANDSHAKE_TIMEOUT :: 10 * time.Second
+
+@(private = "file")
+handshake_expired :: proc(h: ^Handshake, start: time.Tick) -> bool {
+	return time.tick_since(start) > (h.limit if h.limit > 0 else HANDSHAKE_TIMEOUT)
+}
 
 // Rendering thread: announce the barrier and park until the other thread has cancelled.
 @(private = "file")
@@ -60,8 +69,8 @@ park_here :: proc(h: ^Handshake) {
 	intrinsics.atomic_store(&h.reached, 1)
 	start := time.tick_now()
 	for intrinsics.atomic_load(&h.released) == 0 {
-		if time.tick_since(start) > HANDSHAKE_TIMEOUT {
-			h.timed_out = true
+		if handshake_expired(h, start) {
+			h.render_timed_out = true
 			return
 		}
 		sync.cpu_relax()
@@ -93,32 +102,93 @@ fault_hook :: proc() {
 }
 
 @(private = "file")
-canceller_main :: proc(th: ^thread.Thread) {
-	h := (^Handshake)(th.data)
+canceller_main :: proc(h: ^Handshake) {
 	h.canceller_tid = sync.current_thread_id()
 	start := time.tick_now()
 	for intrinsics.atomic_load(&h.reached) == 0 {
-		if time.tick_since(start) > HANDSHAKE_TIMEOUT {
-			h.timed_out = true
+		if handshake_expired(h, start) {
+			h.canceller_timed_out = true
 			intrinsics.atomic_store(&h.released, 1)
 			page.cancel_token_release(&h.token)
 			return
 		}
 		sync.cpu_relax()
 	}
+	if h.hold != nil {
+		sync.sema_wait(h.hold)
+	}
 	page.cancel_token_cancel(h.token)
 	page.cancel_token_release(&h.token)
 	intrinsics.atomic_store(&h.released, 1)
 }
 
-// Start a canceller that owns a retained copy of tok.
 @(private = "file")
-start_canceller :: proc(h: ^Handshake, tok: page.Cancel_Token) -> ^thread.Thread {
+Start_Thread :: proc(h: ^Handshake) -> ^thread.Thread
+
+@(private = "file")
+start_canceller_thread :: proc(h: ^Handshake) -> ^thread.Thread {
+	// lifetime: h is in the frame of the test, which joins the canceller before it returns
+	return thread.create_and_start_with_poly_data(h, canceller_main, context)
+}
+
+// Start a canceller that owns a retained copy of tok. Nil, with nothing retained, when there is no
+// token or no thread: the caller must then install no hook, since nobody would release a barrier.
+@(private = "file")
+start_canceller :: proc(h: ^Handshake, tok: page.Cancel_Token, start: Start_Thread = start_canceller_thread) -> ^thread.Thread {
+	if tok.cell == nil {
+		return nil
+	}
 	h.token = page.cancel_token_retain(tok)
-	th := thread.create(canceller_main)
-	th.data = h
-	thread.start(th)
+	th := start(h)
+	if th == nil {
+		page.cancel_token_release(&h.token)
+	}
 	return th
+}
+
+// Both deadlines, forced by events and not by scheduling, and both refused startups.
+@(test)
+test_handshake_timeouts_and_refused_start :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr, context.allocator)
+	defer end_track(t, &tr)
+	tok, res := page.cancel_token_create(a)
+	if !testing.expect_value(t, res, page.Resource_Error.None) {
+		return
+	}
+	defer page.cancel_token_release(&tok)
+
+	// The rendering side: the canceller is held until the renderer has given up.
+	hold: sync.Sema
+	render := Handshake{limit = time.Nanosecond, hold = &hold}
+	// its own deadline for the barrier stays the long one until it has seen the renderer arrive
+	canceller_view := render
+	canceller_view.limit = 0
+	canceller_view.reached = 1
+	held := start_canceller(&canceller_view, tok)
+	if !testing.expect(t, held != nil) {
+		return
+	}
+	park_here(&render)
+	testing.expect(t, render.render_timed_out)
+	sync.sema_post(&hold)
+	thread.destroy(held)
+	testing.expect(t, !canceller_view.canceller_timed_out && page.cancel_token_is_cancelled(tok))
+
+	// The cancelling side: nothing ever reaches the barrier.
+	missed := Handshake{limit = time.Nanosecond}
+	gave_up := start_canceller(&missed, tok)
+	if !testing.expect(t, gave_up != nil) {
+		return
+	}
+	thread.destroy(gave_up)
+	testing.expect(t, missed.canceller_timed_out && !missed.render_timed_out && missed.released == 1 && missed.token.cell == nil)
+
+	// Refused startup: no thread, or no token, retains nothing.
+	refused := Handshake{}
+	no_thread: Start_Thread = proc(h: ^Handshake) -> ^thread.Thread {return nil}
+	testing.expect(t, start_canceller(&refused, tok, no_thread) == nil && refused.token.cell == nil)
+	testing.expect(t, start_canceller(&refused, {}) == nil && refused.token.cell == nil)
 }
 
 @(test)
@@ -154,23 +224,29 @@ test_cancellation_at_every_barrier :: proc(t: ^testing.T) {
 			if stage != Checkpoint(Render_Stage.Row) && row != 0 {
 				continue
 			}
-			tok, _ := page.cancel_token_create(a)
-			worker := page.cancel_token_retain(tok) // the renderer's own handle
+			tok, tres := page.cancel_token_create(a)
+			if !testing.expect_value(t, tres, page.Resource_Error.None) {
+				return
+			}
 			h := Handshake {
 				stage = stage,
 				row   = row,
 			}
+			canceller := start_canceller(&h, tok)
+			if !testing.expect(t, canceller != nil, "no canceller thread") {
+				page.cancel_token_release(&tok)
+				return
+			}
+			worker := page.cancel_token_retain(tok) // the renderer's own handle
 			current_handshake = &h
 			render_barrier = barrier_hook
 			native_reset()
 			native_barrier(codec_barrier_hook)
-			canceller := start_canceller(&h, tok)
 			bm, rerr, res := page.page_source_render(src, 0, 8, 8, &worker, a)
 			render_barrier = nil
 			current_handshake = nil
-			thread.join(canceller)
-			thread.destroy(canceller)
-			testing.expectf(t, !h.timed_out && intrinsics.atomic_load(&h.reached) == 1, "stage %v row %d: barrier never reached or canceller timed out", stage, row)
+			thread.destroy(canceller) // joins
+			testing.expectf(t, !h.render_timed_out && !h.canceller_timed_out && intrinsics.atomic_load(&h.reached) == 1, "stage %v row %d: barrier never reached or canceller timed out", stage, row)
 			testing.expectf(t, h.canceller_tid != 0 && h.canceller_tid != h.render_tid, "stage %v: cancelled on the rendering thread (%d vs %d)", stage, h.canceller_tid, h.render_tid)
 			testing.expectf(t, rerr.kind == .Cancelled && res == .None && bm.pixels == nil && len(rerr.message) == 0, "stage %v row %d: kind=%v res=%v", stage, row, rerr.kind, res)
 			testing.expect(t, page.cancel_token_is_cancelled(worker))
@@ -220,20 +296,26 @@ test_cancellation_beats_native_failure :: proc(t: ^testing.T) {
 		page.render_error_destroy(&plain)
 
 		// the cancel arrives, from another thread, at the moment the failure is reported
-		tok, _ := page.cancel_token_create(a)
-		worker := page.cancel_token_retain(tok)
+		tok, tres := page.cancel_token_create(a)
+		if !testing.expect_value(t, tres, page.Resource_Error.None) {
+			return
+		}
 		h := Handshake{}
+		canceller := start_canceller(&h, tok)
+		if !testing.expect(t, canceller != nil, "no canceller thread") {
+			page.cancel_token_release(&tok)
+			return
+		}
+		worker := page.cancel_token_retain(tok)
 		current_handshake = &h
 		poll_hook = fault_hook
-		canceller := start_canceller(&h, tok)
 		native_reset()
 		native_arm(site)
 		bm, rerr, res := page.page_source_render(src, 0, 3, 3, &worker, a)
 		poll_hook = nil
 		current_handshake = nil
-		thread.join(canceller)
-		thread.destroy(canceller)
-		testing.expectf(t, !h.timed_out && h.reached == 1, "%v: the failure was never reached", site)
+		thread.destroy(canceller) // joins
+		testing.expectf(t, !h.render_timed_out && !h.canceller_timed_out && h.reached == 1, "%v: the failure was never reached", site)
 		testing.expectf(t, rerr.kind == .Cancelled && res == .None && bm.pixels == nil && len(rerr.message) == 0, "%v: kind=%v res=%v (cancellation must beat the native failure)", site, rerr.kind, res)
 		page.cancel_token_release(&worker)
 		page.cancel_token_release(&tok)

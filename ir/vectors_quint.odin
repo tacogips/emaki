@@ -28,32 +28,6 @@ Vec_Rng :: struct {
     small_only: bool,
 }
 
-// The scratch arena of one vector generation. A refused request is remembered, because a lost
-// append or insertion would otherwise only shorten the text.
-Watched_Arena :: struct {
-    arena:   ^mem.Dynamic_Arena,
-    refused: bool,
-}
-
-watched_arena_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int,
-    loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
-    w := (^Watched_Arena)(data)
-    when ODIN_TEST {
-        #partial switch mode {
-        case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-            if test_deny_alloc != nil && test_deny_alloc(size, loc) {
-                w.refused = true
-                return nil, .Out_Of_Memory
-            }
-        }
-    }
-    out, err := mem.dynamic_arena_allocator_proc(w.arena, mode, size, alignment, old_memory, old_size, loc)
-    if err == .Out_Of_Memory {
-        w.refused = true
-    }
-    return out, err
-}
-
 vec_rng_next :: proc(r: ^Vec_Rng) -> u64 {
     // xorshift64*
     r.s ~= r.s >> 12
@@ -227,13 +201,26 @@ quint_vectors :: proc(m: ^Module, module_name: string, seed: u64, count: int, al
     if !module_ok(m) || count < 1 || quint_module_name_problem(module_name) != "" || len(backend_gate(m, "Quint")) > 0 {
         return "", false
     }
-    adv := module_is_advanced(m)
+    adv, probed := probe_advanced(m)
+    if !probed {
+        return "", false
+    }
     // everything but the result lives in a scratch arena
     scratch: mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch, allocator, allocator)
     defer mem.dynamic_arena_destroy(&scratch)
-    watch := Watched_Arena{arena = &scratch}
-    context.allocator = {watched_arena_proc, &watch}
+    // A refused growth of the text under construction would otherwise only shorten it.
+    refused := false
+    watch := Alloc_Gate{mem.dynamic_arena_allocator(&scratch), &refused}
+    temp := Alloc_Gate{context.temp_allocator, &refused}
+    context.allocator, context.temp_allocator = gate_allocator(&watch), gate_allocator(&temp)
+    if vec_native != nil && vec_native.unusable {
+        return "", false
+    }
+    mark := vec_native_mark(vec_native)
+    defer if !ok {
+        vec_native_rollback(vec_native, mark)
+    }
     sb: strings.Builder
     fmt.sbprintf(&sb, "// raven-ir quint-vectors: expected values computed by the IR reference evaluator\n")
     fmt.sbprintf(&sb, "// seed %d, %d vectors per procedure\n", seed, count)
@@ -371,7 +358,7 @@ quint_vectors :: proc(m: ^Module, module_name: string, seed: u64, count: int, al
         }
     }
     fmt.sbprintf(&sb, "  // %d vectors, %d expected faults\n}}\n", total, faults)
-    if watch.refused {
+    if refused {
         return "", false
     }
     out, cerr := strings.clone(strings.to_string(sb), allocator)

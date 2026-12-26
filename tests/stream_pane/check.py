@@ -12,6 +12,8 @@ sys.path.insert(0, "tests")
 import workspace_silent as silent
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))
+import controls  # noqa: E402
 
 PHASES = ("Init", "Service", "Draw", "Close")
 SCENARIOS = {
@@ -45,6 +47,72 @@ MUTATIONS = [
 ]
 
 
+# mutant -> the source and procedure that assert it, and every message the mutant
+# must produce there. Line numbers and elapsed times are not compared.
+EXPECTED = {
+    "origin": ("embedded_test.odin", "embedded_panes_follow_body_origin",
+               (r"expected input\.y to be 150\.5, got 100\.5", r"got 106\.5 want 156\.5",
+                r"got 100 want 150", r"got 100\.5 want 150\.5")),
+    # The scroll extents depend on text layout, so their values are not pinned.
+    "follow": ("embedded_test.odin", "embedded_follow_and_anchor",
+               (r"got 0 want [0-9.]+", r"expected changed && hit && !r\.a\.follow to be true",
+                r"got [0-9.]+ want [0-9.]+")),
+    "late-append": ("stream_pane_test.odin", "stream_api_admission",
+                    (r"expected serr to be Stale, got None", r"expected aerr to be Stale, got None",
+                     r"expected ferr to be Stale, got None")),
+    "service-demand": ("stream_pane_test.odin", "stream_service_arming",
+                       (r"expected probe\.calls to be 3, got 6",
+                        r"expected !stream_demand\(&ws\) to be true")),
+    "document-inset": ("lasso_document_test.odin", "document_lasso_case",
+                       (r"expected first to be Point\{x = 2, y = 46\}, got Point\{x = 12, y = 46\}",)),
+    "document-copy": ("lasso_document_test.odin", "document_lasso_copy_and_reload",
+                      (r"expected board\.writes to be 1, got 0",
+                       r"expected board\.value to be Second paragraph\., got ",
+                       r"expected board\.writes to be 2, got 1", r"expected board\.writes to be 3, got 1",
+                       r"expected board\.value to be Second revision\., got Second paragraph\.")),
+}
+RUNNER_STARTED = "Starting test runner"
+REPORT = re.compile(r"\[(?:ERROR|FATAL) *\] --- \[[^\]]*\] \[([^:\]]+):\d+:(\w*)\(\)\] (.*)")
+
+
+def test_report(output):
+    """The runner's output and its error lines. A build or setup failure has no runner."""
+    _, started, report = output.partition(RUNNER_STARTED)
+    lines = report.splitlines()
+    errors = [line for line in lines if line.startswith(("[ERROR", "[FATAL"))]
+    memory = any(line.lstrip().startswith("+++ ") or "Memory failure" in line for line in lines)
+    return bool(started), report, errors, memory
+
+
+def one_test(report, result):
+    return re.search(rf"^Finished 1 test in [^\n]*\. The test {result}\.$", report, re.M) is not None
+
+
+def clean_pass(code, output):
+    started, report, errors, memory = test_report(output)
+    return code == 0 and started and one_test(report, "was successful") and not errors and not memory
+
+
+def intended_failure(name, test, code, output):
+    """Only the mutant's own assertions, all of them, in its own test."""
+    source, procedure, patterns = EXPECTED[name]
+    started, report, errors, memory = test_report(output)
+    if code != 1 or not started or memory or not one_test(report, "failed"):
+        return False
+    if not re.search(rf"^ - {re.escape(test)}\s", report, re.M):
+        return False
+    missing = set(patterns)
+    for line in errors:
+        found = REPORT.fullmatch(line)
+        if not found or found.group(1, 2) != (source, procedure):
+            return False
+        pattern = next((p for p in patterns if re.fullmatch(p, found[3])), None)
+        if pattern is None:
+            return False
+        missing.discard(pattern)
+    return not missing
+
+
 def run_fixtures(out):
     for mode in check_modes.modes():
         binary = out / f"stream-pane-{mode}"
@@ -64,7 +132,7 @@ def run_fixtures(out):
 
 
 def run_test(tree, out, package, test, label):
-    """Returns the exit status and whether exactly the named test ran."""
+    """Returns the exit status and the complete output of the named test."""
     done = subprocess.run(
         ["odin", "test", package, "-collection:emaki=odin", "-vet",
          "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_RANDOM_SEED=12345",
@@ -72,7 +140,7 @@ def run_test(tree, out, package, test, label):
          f"-out:{out / label}"],
         cwd=tree, stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
     output = done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace")
-    return done.returncode, re.search(r"Finished 1 test in", output) is not None, output
+    return done.returncode, output
 
 
 def run_mutations(out):
@@ -83,27 +151,30 @@ def run_mutations(out):
         shutil.copytree(part, tree / part, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", ".raven"))
     for name, file, old, new, package, test in MUTATIONS:
-        code, ran, output = run_test(tree, out, package, test, f"baseline-{name}")
-        if code != 0 or not ran:
-            raise AssertionError(f"baseline {test} failed:\n{output[-4000:]}")
+        code, output = run_test(tree, out, package, test, f"baseline-{name}")
+        if not clean_pass(code, output):
+            raise AssertionError(f"baseline {test} is not clean:\n{output[-4000:]}")
         path = tree / file
         original = path.read_text()
         if original.count(old) != 1:
             raise AssertionError(f"{name}: expected one match, found {original.count(old)}")
         path.write_text(original.replace(old, new))
         try:
-            code, ran, output = run_test(tree, out, package, test, f"mutant-{name}")
+            code, output = run_test(tree, out, package, test, f"mutant-{name}")
         finally:
             path.write_text(original)
-        # A mutant that does not compile proves nothing: the test must run.
-        if code == 0 or not ran:
-            raise AssertionError(f"{name}: {test} did not run and fail:\n{output[-4000:]}")
+        if path.read_text() != original:
+            raise AssertionError(f"{name}: {file} was not restored")
+        # A build failure, a survivor or any other failure proves nothing.
+        if not intended_failure(name, test, code, output):
+            raise AssertionError(f"{name}: {test} did not fail on its own assertion:\n{output[-4000:]}")
         print("MUTATION_REJECTED", name, test, flush=True)
 
 
 def main():
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    controls.run(sys.modules[__name__], out / "verdict-controls")
     run_fixtures(out)
     run_mutations(out)
 

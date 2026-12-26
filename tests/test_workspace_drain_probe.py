@@ -193,6 +193,95 @@ class BacktraceOwnerEvidenceTest(unittest.TestCase):
             validate_backtrace_evidence(reversed_traces, resolve)
 
 
+class SlidImageTest(unittest.TestCase):
+    """A loaded image is symbolized at its sampled load address, never by PID."""
+    # The load address and receipts of the replayed case in direction-53-replay.log.
+    LOAD = 0x100020000
+    LINKED = 0x100000000
+    TIMING = ["0x1000980d0", "0x100093c5c", "0x100094030"]
+    FIRST = ["0x100044CF8", "0x10002AAD4", "0x100093C9C", "0x100098130", "0x1000975D4"]
+    SECOND = ["0x100044CF8", "0x10002AB3C", "0x100093C9C", "0x100098130", "0x1000975D4"]
+    NAMES = {0x1000980d0: "window::window_drain_blocking", 0x100093c5c: "window::window_drain_done",
+             0x100094030: "window::window_drain_timeout", 0x100044CF8: "main::capture_backtrace",
+             0x10002AAD4: "main::instrumentation_enter", 0x10002AB3C: "main::instrumentation_enter",
+             0x100093C9C: "window::window_drain_done", 0x100098130: "window::window_drain_blocking",
+             0x1000975D4: "window::window_run_session"}
+
+    def atos(self, argv, **kwargs):
+        from types import SimpleNamespace
+        self.argv.append(argv)
+        self.assertEqual(argv[:3], ["/usr/bin/atos", "-o", "/private/drain"])
+        self.assertEqual(argv[3], "-l")
+        slide = int(argv[4], 16) - self.LINKED
+        table = {address - (self.LOAD - self.LINKED): name for address, name in self.NAMES.items()}
+        rows = []
+        for text in argv[5:]:
+            name = table.get(int(text, 16) - slide)
+            rows.append(f"{name} (in drain) (x.odin:1)" if name else "time::unrelated (in drain) + 4")
+        return SimpleNamespace(stdout="".join(row + "\n" for row in rows))
+
+    def record(self):
+        base = 1_000_000_000
+        return dict(main_owner=42, detach_clocks=dict(mach_ns=base, realtime_ns=base),
+                    samples=[dict(end=dict(mach_ns=base, realtime_ns=base))],
+                    backtrace_request=dict(mach_ns=base + 5_300_000_000, realtime_ns=base + 5_300_000_000),
+                    timing=dict(owner=42, addresses=[int(a, 16) for a in self.TIMING], entry=base,
+                                first_poll_mach_ns=base + 100, first_poll_realtime_ns=base + 100,
+                                timeout_mach_ns=base + 5_000_000_000,
+                                timeout_realtime_ns=base + 5_000_000_000),
+                    backtraces={1: dict(owner=42, mach_ns=(base + 200, base + 300),
+                                        realtime_ns=(base + 200, base + 300), pcs=self.FIRST),
+                                2: dict(owner=42, mach_ns=(base + 5_400_000_000, base + 5_400_000_001),
+                                        realtime_ns=(base + 5_400_000_000, base + 5_400_000_001),
+                                        pcs=self.SECOND)})
+
+    def validate(self, record, load):
+        from unittest.mock import patch
+        from workspace_drain import resolver, validate_backtrace_evidence
+        self.argv = []
+        with patch("workspace_drain.subprocess.run", side_effect=self.atos):
+            validate_backtrace_evidence(record, resolver("/private/drain", load, lambda: 5))
+
+    def test_nonzero_slide_resolves_timing_and_both_traces_at_the_load_address(self):
+        self.validate(self.record(), self.LOAD)
+        self.assertEqual(len(self.argv), 3)
+        for argv in self.argv:
+            self.assertNotIn("-p", argv)
+            self.assertEqual(argv[4], hex(self.LOAD))
+
+    def test_wrong_load_owner_timing_and_displaced_edge_are_refused(self):
+        with self.assertRaises(ValueError):
+            self.validate(self.record(), self.LINKED)
+        owner = self.record()
+        owner["backtraces"][2]["owner"] = 43
+        late = self.record()
+        late["backtraces"][1]["mach_ns"] = (6_100_000_000, 6_100_000_001)
+        displaced = self.record()
+        displaced["backtraces"][2]["pcs"] = self.SECOND[:3] + ["0x1000975D4", "0x100098130"]
+        for bad in (owner, late, displaced):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.validate(bad, self.LOAD)
+
+    def test_samples_must_agree_on_image_identity_and_range(self):
+        from workspace_drain import check_stack, same_image
+        sample = ('Process:         drain [123]\nCall graph:\n'
+                  '    175 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)\n'
+                  '    +       175 window::window_run_session  (in drain) + 404  [0x100021000]\n'
+                  '    +         175 window::window_drain_blocking  (in drain) + 172  [0x100022000]\n'
+                  'Total number in stack\nBinary Images:\n'
+                  '       0x100020000 - 0x10009ffff +drain (1) <ABC> /private/drain\n')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stack"
+            path.write_text(sample)
+            first = check_stack(path, 123, "abc")
+            self.assertEqual(first, ("ABC", self.LOAD, 0x10009ffff))
+            self.assertEqual(same_image(first, check_stack(path, 123, "ABC")), first)
+        for second in (("DEF", first[1], first[2]), (first[0], self.LINKED, first[2]),
+                       (first[0], first[1], first[2] + 1)):
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                same_image(first, second)
+
+
 class CaseBudgetTest(unittest.TestCase):
     def test_budget_reserves_cleanup_and_caps_calls(self):
         from unittest.mock import patch

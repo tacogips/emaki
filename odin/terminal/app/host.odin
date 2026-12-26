@@ -140,8 +140,6 @@ Host :: struct {
 	smoke:        Smoke,
 }
 
-MAX_HELD_FAILS :: 64
-
 host_fail :: proc(h: ^Host, msg: string) {
 	if !h.failed {
 		n := min(len(msg), len(h.diag))
@@ -393,7 +391,7 @@ host_service :: proc(h: ^Host) {
 host_note_retry :: proc(h: ^Host) {
 	h.stats.retries += 1
 	h.held_fails += 1
-	if h.held_fails > MAX_HELD_FAILS {
+	if tp.held_fails_exhausted(h.held_fails) {
 		host_fail(h, "could not apply a command result") // permanent failure: close safely
 	}
 }

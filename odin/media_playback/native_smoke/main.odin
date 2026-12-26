@@ -12,8 +12,6 @@ import "../fixture_gen"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
-import "core:thread"
 import "core:time"
 
 checks := 0
@@ -229,77 +227,6 @@ make_clip :: proc(path: string, spec: fixture_gen.Spec) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Cancellation with a barrier after reader registration
-
-Cancel_Case :: struct {
-	src:        mp.Source,
-	path:       string,
-	info:       mp.Info,
-	token:      ^mp.Cancel,
-	registered: sync.Sema,
-	go:         sync.Sema,
-	open_err:   mp.Error,
-	result:     mp.Item_Kind,
-	closed:     bool,
-}
-
-cancel_worker :: proc(data: rawptr) {
-	cc := cast(^Cancel_Case)data
-	stream, e := cc.src.open(cc.src.ctx, cc.path, cc.info, 0, cc.token)
-	cc.open_err = e
-	sync.sema_post(&cc.registered)
-	if e != .None {
-		return
-	}
-	sync.sema_wait(&cc.go)
-	it := stream.next(stream.ctx, cc.token)
-	cc.result = it.kind
-	if it.kind == .Frame {
-		mp.release_frame(&it.frame)
-	}
-	stream.close(stream.ctx)
-	cc.closed = true
-}
-
-test_cancel_barrier :: proc(src: mp.Source, path: string, info: mp.Info) {
-	token, _ := mp.cancel_new(context.allocator)
-	cc := Cancel_Case {
-		src   = src,
-		path  = path,
-		info  = info,
-		token = token,
-	}
-	th := thread.create_and_start_with_data(&cc, cancel_worker)
-	sync.sema_wait(&cc.registered) // the reader is registered once open returned
-	claimed := mp.cancel_latch(token)
-	check(claimed, "cancel: registered interrupt claimed")
-	check(mp.service_claim(token), "cancel: interrupt serviced once")
-	sync.sema_post(&cc.go)
-	thread.join(th)
-	thread.destroy(th)
-	check(cc.open_err == .None, "cancel: open succeeded")
-	check(cc.result == .Cancelled, "cancel: next reports cancellation")
-	check(cc.closed, "cancel: stream closed")
-	signals, releases := mp.cancel_counts(token)
-	check(signals == 1 && releases == 1, "cancel: interrupt signalled and released exactly once")
-	mp.cancel_free(token)
-
-	// Cancellation latched before open still opens, then signals and closes.
-	token2, _ := mp.cancel_new(context.allocator)
-	mp.cancel_latch(token2)
-	stream, e := src.open(src.ctx, path, info, 0, token2)
-	check(e == .None, "cancel: open racing cancellation succeeds")
-	if e == .None {
-		it := stream.next(stream.ctx, token2)
-		check(it.kind == .Cancelled, "cancel: latched token cancels the first read")
-		stream.close(stream.ctx)
-		s2, r2 := mp.cancel_counts(token2)
-		check(s2 == 1 && r2 == 1, "cancel: latched registration signalled and released once")
-	}
-	mp.cancel_free(token2)
-}
-
-// ---------------------------------------------------------------------------
 // Session end-to-end smoke through a real rich.Video row
 
 session_smoke :: proc(path: string) {
@@ -497,12 +424,11 @@ main :: proc() {
 	_, url2 := probe(src, "file:///tmp/a.mov", mp.Output{})
 	_, url3 := probe(src, "relative.mov", mp.Output{})
 	check(url1 == .Path && url2 == .Path && url3 == .Path, "URLs and relative paths are rejected")
-	utoken, _ := mp.cancel_new(context.allocator)
-	_, open_url := src.open(src.ctx, "http://example.invalid/a.mov", a_info, 0, utoken)
-	check(open_url == .Path, "open rejects URLs")
-	mp.cancel_free(utoken)
+	url_status, open_url := test_url_open(src, a_info, BARRIER_ACQUIRE, context.allocator)
+	check(url_status == .Done && open_url == .Path, "open rejects URLs")
 
 	// Real cancellation, then fresh playback.
+	test_cancel_denials(src, a_path, a_info)
 	test_cancel_barrier(src, a_path, a_info)
 	expect_run("fresh playback after cancel", run_stream(src, a_path, a_info, 0, ident10, PERM_R0), 0, 10)
 

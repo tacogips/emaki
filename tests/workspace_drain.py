@@ -142,6 +142,21 @@ def check_stack(path, pid, image_uuid):
         else:
             parent = None
     require(found, f"main thread outside blocking drain in {path}")
+    return image.group(3).upper(), low, high
+
+
+def same_image(first, second):
+    """Both samples must name the image that was loaded: its UUID and address range."""
+    require(first == second, f"samples disagree about the drain image: {first} {second}")
+    return first
+
+
+def resolver(binary, load, timeout):
+    """Symbolize at the sampled load address. `atos -p` can misplace the frames of a slid image."""
+    def resolve(addresses):
+        return subprocess.run(["/usr/bin/atos", "-o", str(binary), "-l", hex(load), *addresses],
+                              capture_output=True, text=True, timeout=timeout(), check=True).stdout
+    return resolve
 
 
 def check_unwind(symbols):
@@ -310,6 +325,7 @@ def supervise(base, mode):
                                                       text=True, timeout=work_budget(deadline, 5))
                 uuids = re.findall(r"UUID: ([0-9A-Fa-f-]+)", uuid_output)
                 require(len(uuids) == 1, "expected one child image UUID")
+                image = None
                 for i in (1, 2):
                     if i == 2:
                         time.sleep(min(5.4, work_budget(deadline)))
@@ -339,7 +355,8 @@ def supervise(base, mode):
                     status, observation, end = sample_case(case, child.pid, i, work_budget(deadline, 15))
                     meta.update(end=end, observation=observation, status=status)
                     require(status == 0, f"sampling failed at {path}")
-                    check_stack(path, child.pid, uuids[0])
+                    observed_image = check_stack(path, child.pid, uuids[0])
+                    image = same_image(image, observed_image) if i == 2 else observed_image
                 first, second = record["samples"]
                 record["intervals"] = {}
                 for clock in ("mach_ns", "realtime_ns"):
@@ -352,11 +369,8 @@ def supervise(base, mode):
                     record["intervals"][clock] = {"detach_to_first_observation": observed - detach,
                                                   "between_samples": c - b}
                 journal(case, record, live=True)
-                def resolve(addresses):
-                    return subprocess.run(["/usr/bin/atos", "-o", str(base / "drain"), "-p", str(child.pid),
-                                           *addresses], capture_output=True, text=True,
-                                          timeout=work_budget(deadline, 15), check=True).stdout
-
+                record["image"] = dict(uuid=image[0], load=hex(image[1]), end=hex(image[2]))
+                resolve = resolver(base / "drain", image[1], lambda: work_budget(deadline, 15))
                 validate_backtrace_evidence(record, resolve, case)
                 timing = record["timing"]
                 traces = record["backtraces"]

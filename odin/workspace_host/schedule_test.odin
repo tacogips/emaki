@@ -2,6 +2,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import win "../../vendor/gekko/window"
@@ -254,7 +255,7 @@ unattended_service_adapter :: proc(t: ^testing.T) {
 	h.env.arm_wake, h.env.cancel_wake = wheel_arm, wheel_cancel
 	ws.unattended, s.started = true, true
 	ws.inert.opened = true
-	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> dec.Inert_Sample {return {accessory = true}}
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> Inert_Observation {return {sample = {accessory = true}}}
 	input := sw.Wheel_In{pos={10,100},dx= -100,precise=true}
 	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
 	timerless := proc(s: ^Schedule, app: ^sw.App) -> bool {
@@ -297,8 +298,59 @@ unattended_service_adapter :: proc(t: ^testing.T) {
 	// An unsafe observation latches, fails the workspace and does no work.
 	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
 	app.t0 -= 300_000_000
-	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> dec.Inert_Sample {return {accessory = true, active = true}}
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> Inert_Observation {return {sample = {accessory = true, active = true}}}
 	service_bound(&app,&w)
 	testing.expect(t,ws.failed && ws.inert.log.violated && !dec.inert_accepts(ws.inert.log,{.Service}))
 	testing.expect(t,h.cnt.timer_services == start+2 && w.depth == 0)
+}
+
+// A refusal names what was missing or measured, from the one reading that was
+// judged, and a later quiet sample neither clears nor replaces it.
+@(test)
+inert_refusal_reason :: proc(t: ^testing.T) {
+	quiet := win.Unattended_Process_Facts{exists = true, policy = win.UNATTENDED_POLICY_ACCESSORY}
+	ok := inert_observation(quiet, true, true, 0, {})
+	testing.expect(t, dec.inert_ok(ok.sample) && !ok.no_window && !ok.no_native)
+	Case :: struct {
+		facts: win.Unattended_Process_Facts,
+		window, native: bool,
+		text: string,
+	}
+	unknown := quiet
+	unknown.policy = -1
+	regular := quiet
+	regular.policy = 0
+	cases := [?]Case{
+		{{}, true, true, "window=present native=present exists=false policy=0"},
+		{quiet, false, true, "window=missing native=present exists=true policy=1"},
+		{quiet, true, false, "window=present native=missing exists=true policy=1"},
+		{unknown, true, true, "window=present native=present exists=true policy=-1"},
+		{regular, true, true, "window=present native=present exists=true policy=0"},
+	}
+	for c in cases {
+		o := inert_observation(c.facts, c.window, c.native, 0, {})
+		buf: [INERT_REASON]u8
+		reason := inert_reason(buf[:], o)
+		testing.expectf(t, !dec.inert_ok(o.sample) && strings.has_prefix(reason, c.text), "%s: %v %s", c.text, o.sample, reason)
+	}
+	// Window facts keep their own guards, including the application main window.
+	for window in ([?]Inert_Window{{main_app = true}, {key = true}, {main = true}, {visible = true}, {listed = true}}) {
+		testing.expect(t, !dec.inert_ok(inert_observation(quiet, true, true, 0, window).sample))
+	}
+	testing.expect(t, !dec.inert_ok(inert_observation(quiet, true, true, 1, {}).sample))
+
+	ws := Workspace{unattended = true}
+	ws.inert.opened = true
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> Inert_Observation {
+		return inert_observation({exists = true, policy = -1}, true, true, 0, {})
+	}
+	testing.expect(t, !observe_inert(&ws, nil, {}, .Draw))
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> Inert_Observation {
+		return inert_observation({exists = true, policy = win.UNATTENDED_POLICY_ACCESSORY}, true, true, 0, {})
+	}
+	testing.expect(t, !observe_inert(&ws, nil, {}, .Service))
+	buf: [INERT_LINE]u8
+	line := inert_violation_line(buf[:], &ws.inert, .Close, ws.inert.probe(nil, {}).sample)
+	testing.expect(t, strings.has_prefix(line, "WORKSPACE_INERT_VIOLATION phase=Close "))
+	testing.expectf(t, strings.contains(line, "first=Draw window=present native=present exists=true policy=-1 "), "%s", line)
 }

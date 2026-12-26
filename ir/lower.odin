@@ -8,6 +8,7 @@ package ir
 // Any error yields an expression of type Invalid whose uses stay silent, so
 // one mistake produces one diagnostic.
 
+import "base:runtime"
 import "core:odin/ast"
 import "core:odin/tokenizer"
 
@@ -342,6 +343,9 @@ typed_or :: proc(t: Type, fallback: Type) -> Type {
 lower_expr :: proc(c: ^Ctx, e: ^ast.Expr, hint: Type) -> ^Expr {
     x := ast.unparen_expr(e)
     sp := node_span(c, x)
+    if c.m.refused {
+        return refused_expr(c, sp)
+    }
     switch n in x.derived_expr {
     case ^ast.Ident:
         return lower_ident(c, n, sp)
@@ -931,7 +935,12 @@ lower_args :: proc(c: ^Ctx, args: []^ast.Expr, pd: ^Proc_Decl, call: ^ast.Node) 
         diag_node(c, .E_ARITY, call, "'%s' takes %d value argument(s), found %d", pd.name, pd.param_count, len(args))
         return nil, false
     }
-    out = make([]^Expr, len(args))
+    err: runtime.Allocator_Error
+    out, err = make([]^Expr, len(args))
+    if err != nil {
+        c.m.rejected = true
+        return nil, false
+    }
     ok = true
     for a, i in args {
         if _, named := a.derived_expr.(^ast.Field_Value); named {
@@ -987,7 +996,10 @@ lower_builtin :: proc(c: ^Ctx, ce: ^ast.Call_Expr, which: Builtin, arity: int, h
         diag(c, .E_ARITY, sp, "this builtin takes exactly %d arguments", arity)
         return invalid_expr(c, sp)
     }
-    vals := make([]^Expr, arity)
+    vals, vals_err := make([]^Expr, arity)
+    if vals_err != nil {
+        return refused_expr(c, sp)
+    }
     t := Type{}
     for a, i in ce.args {
         vals[i] = lower_expr(c, a, hint)
@@ -1057,8 +1069,11 @@ lower_comp_lit :: proc(c: ^Ctx, n: ^ast.Comp_Lit, hint: Type, sp: Source_Span) -
         return invalid_expr(c, sp)
     }
     sd := find_struct(c.m, t.name)
-    vals := make([]^Expr, len(sd.fields))
-    src_order := make([dynamic]int, 0, len(sd.fields))
+    vals, vals_err := make([]^Expr, len(sd.fields))
+    src_order, order_err := make([dynamic]int, 0, len(sd.fields))
+    if vals_err != nil || order_err != nil {
+        return refused_expr(c, sp)
+    }
     ok := true
     for el, i in n.elems {
         idx := i
@@ -1114,7 +1129,10 @@ lower_comp_lit :: proc(c: ^Ctx, n: ^ast.Comp_Lit, hint: Type, sp: Source_Span) -
         }
         order = ord[:]
     }
-    fields := make([]Field_Init, len(sd.fields))
+    fields, fields_err := make([]Field_Init, len(sd.fields))
+    if fields_err != nil {
+        return refused_expr(c, sp)
+    }
     for f, i in sd.fields {
         v := vals[i]
         if v == nil {
@@ -1299,6 +1317,9 @@ lower_update_call :: proc(c: ^Ctx, ce: ^ast.Call_Expr, entry: ^Entry, dest: int,
 }
 
 lower_stmt :: proc(c: ^Ctx, s: ^ast.Stmt, out: ^[dynamic]^Stmt) {
+    if c.m.refused {
+        return
+    }
     sp := node_span(c, s)
     switch n in s.derived_stmt {
     case ^ast.Empty_Stmt:
