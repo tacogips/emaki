@@ -2,6 +2,7 @@
 
 Usage: check.py HOST_DIR TRACE_DIR. Both directories are private to the run.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -70,6 +71,8 @@ MUTATIONS = [
      "budgetRetryTest", "effects"),
     ("unrecorded-accept", CORE, "if settle && !recorded(c, base, proposed.text) {return false, .None}",
      "if false && !recorded(c, base, proposed.text) {return false, .None}", "budgetRetryTest", "refused"),
+    ("budget-floor", "odin/workspace_host/code_ime_replay/main.odin",
+     "budget = uint(budget)\n", "budget = uint(max(budget, 1))\n", "budgetRetryTest", "budget"),
 ]
 # Without the suffix adjustment a cut falls inside a scalar although the bytes still rebuild.
 UNADJUSTED = "\tfor tail > 0 && !(scalar_start(a, len(a)-tail) && scalar_start(z, len(z)-tail)) {tail -= 1}\n"
@@ -134,6 +137,21 @@ def match_vectors(binary, vectors):
                           capture_output=True, text=True, timeout=180)
 
 
+def reject_tampered_budget(binary, out, traces):
+    """Only the expected budget of budgetRetryTest's zero-budget step is altered."""
+    trace = json.loads((traces / "budgetRetryTest.itf.json").read_text())
+    if trace["states"][3]["st"]["budget"] != {"#bigint": "0"}:
+        raise AssertionError("budget control: step 3 no longer sets a zero budget")
+    trace["states"][3]["st"]["budget"] = {"#bigint": "123"}
+    path = out / "tampered-budget.itf.json"
+    path.write_text(json.dumps(trace))
+    done = subprocess.run([str(binary), str(path)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=180)
+    if done.returncode != 1 or "mismatch budget" not in done.stderr.splitlines():
+        raise AssertionError(f"tampered budget: got {done.returncode} {done.stderr}")
+    print("CONTROL_REJECTED tampered-budget")
+
+
 def run_mutations(out, traces):
     found = sorted(p.name.removesuffix(".itf.json") for p in traces.glob("*Test.itf.json"))
     if found != TRACES:
@@ -147,6 +165,7 @@ def run_mutations(out, traces):
             raise AssertionError(f"baseline {trace} failed: {done.stderr}")
     vectors = lean_vectors(out)
     clean = out / f"replay-baseline-{sorted({m[4] for m in MUTATIONS})[0]}"
+    reject_tampered_budget(clean, out, traces)
     done = match_vectors(clean, vectors)
     sys.stdout.write(done.stdout)
     if done.returncode:

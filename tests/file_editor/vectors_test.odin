@@ -2,6 +2,7 @@
 #+build darwin
 package file_editor_tests
 
+import "base:runtime"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
@@ -38,15 +39,22 @@ read_abs :: proc(path: string) -> (data: string, ok: bool) {
 	return string(out[:]), true
 }
 
+// No_Storage: a saved copy was refused, so nothing was compared.
+Finish_Result :: enum {
+	Mismatch,
+	Match,
+	No_Storage,
+}
+
 // One real finish_save for a `finish` vector: result dest blocked edited, then the Lean outcome
 // pending blocked base live path.
-finish_case_matches :: proc(t: ^testing.T, v: []int) -> bool {
+finish_case_matches :: proc(t: ^testing.T, v: []int, copies := context.temp_allocator) -> Finish_Result {
 	result, dest, blocked, edited := v[0], v[1], v[2] == 1, v[3] == 1
 	w: World
-	if !world_begin(t, &w) {return false}
+	if !world_begin(t, &w) {return .Mismatch}
 	defer world_end(&w)
-	if !fx.put(w.root, "a.txt", "base\n") {return false}
-	if !start(t, &w, {"bin", "a.txt"}) {return false}
+	if !fx.put(w.root, "a.txt", "base\n") {return .Mismatch}
+	if !start(t, &w, {"bin", "a.txt"}) {return .Mismatch}
 	faults := fe.session_faults(&w.s)
 	if blocked {
 		append_text(t, &w, "first\n")
@@ -56,17 +64,20 @@ finish_case_matches :: proc(t: ^testing.T, v: []int) -> bool {
 	}
 	append_text(t, &w, "snapshot\n")
 	e := fe.session_engine(&w.s)
-	before := strings.clone(ed.engine_clean_baseline(e), context.temp_allocator)
-	snapshot := strings.clone(text_of(&w), context.temp_allocator)
+	before, before_err := strings.clone(ed.engine_clean_baseline(e), copies)
+	if before_err != nil {return .No_Storage}
+	snapshot, snapshot_err := strings.clone(text_of(&w), copies)
+	if snapshot_err != nil {return .No_Storage}
 	kind := fe.Save_Kind.Save
 	if dest != 0 {
 		kind = .Save_As
 		w.f.save_pick = fx.pick(path_of(&w, "a.txt" if dest == 1 else "other.txt"))
 	}
 	ticket, begun := fe.begin_save(&w.s, kind)
-	if !testing.expect_value(t, begun.kind, fe.Outcome_Kind.Pending) {return false}
+	if !testing.expect_value(t, begun.kind, fe.Outcome_Kind.Pending) {return .Mismatch}
 	if edited {append_text(t, &w, "newer\n")}
-	live := strings.clone(text_of(&w), context.temp_allocator)
+	live, live_err := strings.clone(text_of(&w), copies)
+	if live_err != nil {return .No_Storage}
 	want := fe.Error.None
 	switch result {
 	case 0:
@@ -88,7 +99,7 @@ finish_case_matches :: proc(t: ^testing.T, v: []int) -> bool {
 	ok &&= ed.engine_clean_baseline(e) == (snapshot if v[6] == 1 else before)
 	ok &&= text_of(&w) == (live if v[7] == 2 else snapshot) && (v[7] == 2) == edited
 	ok &&= rel == ("other.txt" if v[8] == 2 else "a.txt")
-	return ok
+	return .Match if ok else .Mismatch
 }
 
 // Lean's Oracle.lean prints one line per vector from the audited definitions. Production
@@ -131,13 +142,51 @@ lean_vectors_match_production_decisions :: proc(t: ^testing.T) {
 			matched = len(nums) == 3 && fe.is_dirty(BYTE_CODES[nums[0]], BYTE_CODES[nums[1]]) == (nums[2] == 1)
 			dirty += 1
 		case "finish":
-			matched = len(nums) == 9 && finish_case_matches(t, nums)
+			matched = len(nums) == 9 && finish_case_matches(t, nums) == .Match
 			finishes += 1
 		}
 		testing.expectf(t, matched, "vector mismatch: %s", line)
 	}
 	testing.expect(t, discard == 12 && auth == 64 && ticket == 96 && dirty == 16 && finishes == 32, "vector families are incomplete")
 	fmt.printfln("file_editor vectors: compared discard=%d auth=%d ticket=%d dirty=%d finish=%d", discard, auth, ticket, dirty, finishes)
+}
+
+// Refuses the allocation after `left` granted ones.
+Refuser :: struct {
+	backing:       runtime.Allocator,
+	left, refused: int,
+}
+
+refuser_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	r := (^Refuser)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed {
+		if r.left == 0 {
+			r.refused += 1
+			return nil, .Out_Of_Memory
+		}
+		r.left -= 1
+	}
+	return r.backing.procedure(r.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
+// A saved Save: nothing pending, the snapshot is the new baseline and the path stays.
+@(test)
+refused_save_copies_fail_the_vector :: proc(t: ^testing.T) {
+	vector := [9]int{3, 0, 0, 0, 0, 0, 1, 1, 1}
+	for n in 0 ..< 3 {
+		// lifetime: refuser outlives the one call that borrows it.
+		refuser := Refuser{context.temp_allocator, n, 0}
+		got := finish_case_matches(t, vector[:], {refuser_proc, &refuser})
+		testing.expectf(t, got == .No_Storage && refuser.refused == 1, "copy %d: %v after %d refusals", n, got, refuser.refused)
+		testing.expect_value(t, finish_case_matches(t, vector[:]), Finish_Result.Match)
+	}
 }
 
 // Literal expectations written from the design, not from the code or from Lean.

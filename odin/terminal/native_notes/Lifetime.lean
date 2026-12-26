@@ -31,7 +31,8 @@
                             published only after the child is reaped.
     8. Release implies no callbacks and no GPU frames (`I18`, `destroy_needs_quiescence`).
     9. Bounded prefix capture and checked projection endpoints
-                            (`capture_le_cap`, `capture_prefix`, `endpoint_in_bounds`).
+                            (`capture_le_cap`, `capture_prefix`, `capture_streams_prefix`,
+                            `endpoint_in_bounds`).
 
   Correspondence. `close` mirrors `ledger_shutdown` (a live key gets a stop) and
   `session_close` (no further credit, apply or retire). `cancel` is `session_cancel`
@@ -361,6 +362,44 @@ theorem capture_prefix (cur cap n : Nat) : capture cur cap n - cur ≤ n := by
 
 theorem capture_mono (cur cap n : Nat) : cur ≤ capture cur cap n := by
   unfold capture; omega
+
+/-- One stream's retention of a delivered chunk on allocation success (`capture` in
+  process/exec.odin): the retained bytes, then what still fits of the chunk. -/
+def keep {α} (cap : Nat) (kept chunk : List α) : List α := kept ++ chunk.take (cap - kept.length)
+
+/-- Both streams over a delivery order; `true` names stderr. Each has its own allowance. -/
+def captureStreams {α} (cap : Nat) : List (Bool × List α) → List α × List α → List α × List α
+  | [], kept => kept
+  | (false, chunk) :: rest, (out, err) => captureStreams cap rest (keep cap out chunk, err)
+  | (true, chunk) :: rest, (out, err) => captureStreams cap rest (out, keep cap err chunk)
+
+/-- Everything one stream was given, in order. -/
+def delivered {α} (stream : Bool) : List (Bool × List α) → List α
+  | [] => []
+  | (s, chunk) :: rest => if s = stream then chunk ++ delivered stream rest else delivered stream rest
+
+theorem keep_take {α} (cap : Nat) (all chunk : List α) :
+    keep cap (all.take cap) chunk = (all ++ chunk).take cap := by
+  unfold keep
+  rw [List.take_append, List.length_take]
+  congr 2
+  omega
+
+theorem captureStreams_from {α} (cap : Nat) (events : List (Bool × List α)) (out err : List α) :
+    captureStreams cap events (out.take cap, err.take cap) =
+      ((out ++ delivered false events).take cap, (err ++ delivered true events).take cap) := by
+  induction events generalizing out err with
+  | nil => simp [captureStreams, delivered]
+  | cons event rest ih =>
+    obtain ⟨stream, chunk⟩ := event
+    cases stream <;> simp [captureStreams, delivered, keep_take, ih]
+
+/-- Each stream retains exactly the first `cap` bytes of its own input, whatever the other
+  stream delivered and in whatever order. -/
+theorem capture_streams_prefix {α} (cap : Nat) (events : List (Bool × List α)) :
+    captureStreams cap events ([], []) =
+      ((delivered false events).take cap, (delivered true events).take cap) := by
+  simpa using captureStreams_from cap events [] []
 
 /-- Checked projection endpoint: an offset `i` into a projection of `len` bytes that
   starts at the prompt start `p` of a document of `n` bytes maps to `p + i`, or is

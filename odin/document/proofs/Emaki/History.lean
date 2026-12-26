@@ -162,6 +162,204 @@ theorem History.undo_redo_roundtrip (h : History) (e : HistoryEntry)
   · simp [History.push, History.trim, htrim, History.undo]
   · simp [History.redo]
 
+/-! ## The cached total of `history.odin`
+
+`History.totalBytes` is recomputed from the stacks. The implementation instead keeps one
+saturating counter, subtracts the redo charges, adds the new charge and evicts while the
+counter exceeds the budget. `Cached` models that counter. -/
+
+/-- `max(uint)`, where the counter saturates. -/
+def maxTotal : Nat := 2 ^ 64 - 1
+
+structure Cached where
+  hist  : History
+  total : Nat
+  deriving Repr, DecidableEq
+
+/-- Evict from the oldest end (the list is oldest first) while the counter exceeds the budget. -/
+def dropFront (budget : Nat) : List HistoryEntry → Nat → Bool → List HistoryEntry × Nat × Bool
+  | [], total, reduced => ([], total, reduced)
+  | e :: es, total, reduced =>
+    if total ≤ budget then (e :: es, total, reduced)
+    else dropFront budget es (total - e.bytes) true
+
+/-- `history_trim`: the oldest done entries first, then the oldest undone ones. -/
+def cachedTrim (done undone : List HistoryEntry) (total budget : Nat) (reduced : Bool) : Cached :=
+  let d := dropFront budget done.reverse total reduced
+  let u := dropFront budget undone.reverse d.2.1 d.2.2
+  { hist := { done := d.1.reverse, undone := u.1.reverse, budget := budget, reduced := u.2.2 }
+    total := u.2.1 }
+
+/-- `history_push`: remove the redo charges, add the new one with saturation, then trim. -/
+def Cached.push (c : Cached) (e : HistoryEntry) : Cached :=
+  cachedTrim (e :: c.hist.done) [] (min (c.total - stackBytes c.hist.undone + e.bytes) maxTotal)
+    c.hist.budget c.hist.reduced
+
+theorem stackBytes_append (xs ys : List HistoryEntry) :
+    stackBytes (xs ++ ys) = stackBytes xs + stackBytes ys := by
+  induction xs with
+  | nil => simp [stackBytes]
+  | cons x xs ih => simp [stackBytes, ih]; omega
+
+theorem stackBytes_reverse (xs : List HistoryEntry) : stackBytes xs.reverse = stackBytes xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [stackBytes_append, stackBytes, ih]; omega
+
+theorem dropOldest_append_one (xs : List HistoryEntry) (e : HistoryEntry) :
+    dropOldest (xs ++ [e]) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases xs with
+    | nil => rfl
+    | cons y ys =>
+      show x :: dropOldest ((y :: ys) ++ [e]) = x :: y :: ys
+      rw [ih]
+
+/-- One eviction step of the recomputing loop, stated on the oldest-first view. -/
+theorem trimLoop_done_step (es undone : List HistoryEntry) (e : HistoryEntry) (budget : Nat)
+    (reduced : Bool) (over : ¬ stackBytes (es.reverse ++ [e]) + stackBytes undone ≤ budget) :
+    trimLoop (es.reverse ++ [e]) undone budget reduced = trimLoop es.reverse undone budget true := by
+  have shrunk := dropOldest_append_one es.reverse e
+  cases shape : es.reverse ++ [e] with
+  | nil => simp at shape
+  | cons head tail =>
+    rw [shape] at over shrunk
+    conv => lhs; rw [trimLoop.eq_def]
+    simp only [ite_eq_right over, shrunk]
+
+theorem trimLoop_undone_step (es : List HistoryEntry) (e : HistoryEntry) (budget : Nat)
+    (reduced : Bool) (over : ¬ stackBytes (es.reverse ++ [e]) ≤ budget) :
+    trimLoop [] (es.reverse ++ [e]) budget reduced = trimLoop [] es.reverse budget true := by
+  have shrunk := dropOldest_append_one es.reverse e
+  cases shape : es.reverse ++ [e] with
+  | nil => simp at shape
+  | cons head tail =>
+    rw [shape] at over shrunk
+    have whole : ¬ stackBytes [] + stackBytes (head :: tail) ≤ budget := by simpa [stackBytes] using over
+    conv => lhs; rw [trimLoop.eq_def]
+    simp only [ite_eq_right whole, shrunk]
+
+theorem trimLoop_undone_eq (rs : List HistoryEntry) (budget : Nat) (reduced : Bool) :
+    let u := dropFront budget rs (stackBytes rs) reduced
+    trimLoop [] rs.reverse budget reduced = ([], u.1.reverse, u.2.2) ∧ u.2.1 = stackBytes u.1 := by
+  induction rs generalizing reduced with
+  | nil => rw [trimLoop.eq_def]; simp [dropFront, stackBytes]
+  | cons e es ih =>
+    by_cases fits : stackBytes (e :: es) ≤ budget
+    · have whole : stackBytes (es.reverse ++ [e]) ≤ budget := by
+        rw [← List.reverse_cons, stackBytes_reverse]; exact fits
+      have here : dropFront budget (e :: es) (stackBytes (e :: es)) reduced
+          = (e :: es, stackBytes (e :: es), reduced) := by simp [dropFront, fits]
+      rw [trimLoop.eq_def, List.reverse_cons,
+        ite_eq_left (show stackBytes [] + stackBytes (es.reverse ++ [e]) ≤ budget by simpa [stackBytes] using whole)]
+      simp [here]
+    · have over : ¬ stackBytes (es.reverse ++ [e]) ≤ budget := by
+        rw [← List.reverse_cons, stackBytes_reverse]; exact fits
+      have less : stackBytes (e :: es) - e.bytes = stackBytes es := by simp [stackBytes]
+      simp only [dropFront, fits, ↓reduceIte, less, List.reverse_cons]
+      rw [trimLoop_undone_step es e budget reduced over]
+      exact ih true
+
+/-- With an exact counter the cached loop and the recomputing loop agree, counter included. -/
+theorem trimLoop_eq_cached (rs undone : List HistoryEntry) (budget : Nat) (reduced : Bool) :
+    let c := cachedTrim rs.reverse undone (stackBytes rs + stackBytes undone) budget reduced
+    trimLoop rs.reverse undone budget reduced = (c.hist.done, c.hist.undone, c.hist.reduced) ∧
+      c.total = stackBytes c.hist.done + stackBytes c.hist.undone := by
+  induction rs generalizing reduced with
+  | nil =>
+    have h := trimLoop_undone_eq undone.reverse budget reduced
+    simp only [List.reverse_reverse, stackBytes_reverse] at h
+    simpa [cachedTrim, dropFront, stackBytes, stackBytes_reverse] using h
+  | cons e es ih =>
+    by_cases fits : stackBytes (e :: es) + stackBytes undone ≤ budget
+    · have whole : stackBytes (es.reverse ++ [e]) + stackBytes undone ≤ budget := by
+        rw [← List.reverse_cons, stackBytes_reverse]; exact fits
+      have kept : ∀ us, dropFront budget us (stackBytes (e :: es) + stackBytes undone) reduced
+          = (us, stackBytes (e :: es) + stackBytes undone, reduced) := by
+        intro us; cases us <;> simp [dropFront, fits]
+      constructor
+      · rw [trimLoop.eq_def, ite_eq_left (by rw [stackBytes_reverse]; exact fits)]
+        simp only [cachedTrim, List.reverse_reverse, kept]
+      · simp only [cachedTrim, List.reverse_reverse, kept, stackBytes_reverse]
+    · have over : ¬ stackBytes (es.reverse ++ [e]) + stackBytes undone ≤ budget := by
+        rw [← List.reverse_cons, stackBytes_reverse]; exact fits
+      have less : stackBytes (e :: es) + stackBytes undone - e.bytes
+          = stackBytes es + stackBytes undone := by simp [stackBytes]; omega
+      have step : cachedTrim (e :: es).reverse undone (stackBytes (e :: es) + stackBytes undone)
+          budget reduced = cachedTrim es.reverse undone (stackBytes es + stackBytes undone) budget true := by
+        simp only [cachedTrim, List.reverse_reverse, dropFront, fits, ↓reduceIte, less]
+      simp only [step]
+      rw [List.reverse_cons, trimLoop_done_step es undone e budget reduced over]
+      exact ih true
+
+/-- Refinement: from an exact counter, with no intermediate sum above `max(uint)`, the cached
+    push is the recomputing push and the counter stays exact. -/
+theorem Cached.push_refines (c : Cached) (e : HistoryEntry)
+    (exact : c.total = c.hist.totalBytes)
+    (fits : stackBytes c.hist.done + e.bytes ≤ maxTotal) :
+    (c.push e).hist = c.hist.push e ∧ (c.push e).total = (c.hist.push e).totalBytes := by
+  have counter : min (c.total - stackBytes c.hist.undone + e.bytes) maxTotal
+      = stackBytes (e :: c.hist.done).reverse + stackBytes [] := by
+    have base : c.total - stackBytes c.hist.undone = stackBytes c.hist.done := by
+      rw [exact]; simp [History.totalBytes]
+    rw [base, stackBytes_reverse]; simp [stackBytes]; omega
+  have agree := trimLoop_eq_cached (e :: c.hist.done).reverse [] c.hist.budget c.hist.reduced
+  simp only [List.reverse_reverse] at agree
+  have same : c.push e = cachedTrim (e :: c.hist.done) []
+      (stackBytes (e :: c.hist.done).reverse + stackBytes []) c.hist.budget c.hist.reduced := by
+    rw [Cached.push, counter]
+  have budget : (c.push e).hist.budget = c.hist.budget := by rw [same]; rfl
+  rw [← same] at agree
+  have stacks : (c.push e).hist = c.hist.push e := by
+    simp only [History.push, History.trim, agree.1]
+    cases hp : (c.push e).hist
+    rw [hp] at budget
+    simp_all
+  refine ⟨stacks, ?_⟩
+  rw [← stacks, History.totalBytes]
+  exact agree.2
+
+/-! Saturated behaviour. Once the true sum exceeds `max(uint)` the counter is clamped there,
+    so it undercounts what stays after an eviction, as in the Rust original. -/
+
+/-- A budget of `max(uint)` never evicts: the clamped counter cannot exceed it. -/
+theorem Cached.push_saturated_at_max (c : Cached) (e : HistoryEntry)
+    (budget : c.hist.budget = maxTotal)
+    (over : maxTotal ≤ c.total - stackBytes c.hist.undone + e.bytes) :
+    (c.push e).hist.done = e :: c.hist.done ∧ (c.push e).total = maxTotal ∧
+      (c.push e).hist.reduced = c.hist.reduced := by
+  have clamped : min (c.total - stackBytes c.hist.undone + e.bytes) maxTotal = maxTotal := by omega
+  have kept : ∀ us, dropFront maxTotal us maxTotal c.hist.reduced = (us, maxTotal, c.hist.reduced) := by
+    intro us; cases us <;> simp [dropFront]
+  simp [Cached.push, cachedTrim, clamped, budget, kept]
+
+/-- The eviction loop only ever subtracts evicted charges from the clamped counter. -/
+theorem dropFront_counter (budget : Nat) (es : List HistoryEntry) (total : Nat) (reduced : Bool) :
+    ∃ evicted, es = evicted ++ (dropFront budget es total reduced).1 ∧
+      (dropFront budget es total reduced).2.1 = total - stackBytes evicted := by
+  induction es generalizing total reduced with
+  | nil => exact ⟨[], by simp [dropFront, stackBytes]⟩
+  | cons e es ih =>
+    by_cases fits : total ≤ budget
+    · exact ⟨[], by simp [dropFront, fits, stackBytes]⟩
+    · obtain ⟨evicted, split, counter⟩ := ih (total - e.bytes) true
+      refine ⟨e :: evicted, ?_, ?_⟩
+      · simp only [dropFront, fits, ↓reduceIte, List.cons_append]
+        rw [← split]
+      · simp only [dropFront, fits, ↓reduceIte, stackBytes, counter]
+        omega
+
+/-- The reviewed witness: budget `M - 1`, charges `M - 1` then `2`, keeps `[2]` but counts `1`. -/
+example :
+    let entry (bytes : Nat) : HistoryEntry :=
+      { beforeDoc := [], afterDoc := [], beforeSel := {anchor := 0, head := 0},
+        afterSel := {anchor := 0, head := 0}, bytes := bytes }
+    let c := ((Cached.mk (History.empty (maxTotal - 1)) 0).push (entry (maxTotal - 1))).push (entry 2)
+    c.hist.done.map (·.bytes) = [2] ∧ c.total = 1 ∧ c.hist.reduced = true := by
+  decide
+
 /-- Live editor state pairing document, selection, and bounded history. -/
 structure EditorHistoryState where
   doc     : List Char

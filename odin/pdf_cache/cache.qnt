@@ -6,6 +6,9 @@
 // clock tick that started it; completions and failures pick any generation 0..CLOCKMAX, so
 // delayed old tickets are exercised. Gets and starts advance a clock bounded by CLOCKMAX.
 //
+// A released slot can register again. Consumer IDs are issued in registration order and
+// never reused; a release naming a slot's previous ID must change nothing.
+//
 // Lod: 0 Thumbnail, 1 Page. Drop reason: 0 Lru, 1 Demand_Pressure, 2 Source_Released.
 //
 // Each post-state records the operation ("init" first) with ALL of its inputs, the whole
@@ -23,7 +26,8 @@ module cache {
   type St = {
     n: int, bb: int, srcs: List[int], cons: List[Cn], ents: List[Ent], jobs: Set[Jb],
     deferred: Set[Key], drops: List[Dr], delivered: List[Dr], discarded: Set[int],
-    gone: Set[int], painted: Set[int], cancelled: Set[int], clock: int, live: int
+    gone: Set[int], painted: Set[int], cancelled: Set[int], clock: int, live: int,
+    ids: List[int], old_ids: List[int], next_id: int, order: List[int]
   }
   type Out = { st: St, jobs: List[Jb], adm: str, look: str }
   type Lp = { s: St, done: bool, refused: bool }
@@ -82,6 +86,10 @@ module cache {
   var cancelled: Set[int]
   var clock: int
   var live: int
+  var ids: List[int]        // the ID each slot was last registered under
+  var old_ids: List[int]    // the ID it held before that release (0: never released)
+  var next_id: int          // IDs issued so far
+  var order: List[int]      // live slots in registration order
   var out_jobs: List[Jb]
   var out_adm: str
   var out_look: str
@@ -273,9 +281,16 @@ module cache {
       val src = s.srcs.nth(c)
       val others = s3.cons.indices().exists(i => s3.cons.nth(i).alive and s.srcs.nth(i) == src)
       val s4 = if (others) s3 else rm_source(s3, src)
-      { ...s4, deferred: Set() }
+      { ...s4, deferred: Set(), old_ids: s4.old_ids.replaceAt(c, s4.ids.nth(c)),
+        order: s4.order.select(x => x != c) }
     }
   }
+
+  // A released slot registers again for its source, visible, without demand.
+  pure def do_register(s: St, c: int): St =
+    if (s.cons.nth(c).alive) s
+    else { ...s, cons: s.cons.replaceAt(c, { alive: true, vis: true, dem: Set() }),
+      next_id: s.next_id + 1, ids: s.ids.replaceAt(c, s.next_id + 1), order: s.order.append(c) }
 
   pure def do_maintain(s: St): St =
     range(0, 5).foldl({ s: s, done: false, refused: false }, (lp, _) => mt_step(lp)).s
@@ -292,7 +307,8 @@ module cache {
   val cur: St = {
     n: cfg_n, bb: cfg_b, srcs: srcs, cons: cons, ents: ents, jobs: jobs, deferred: deferred,
     drops: drops, delivered: delivered, discarded: discarded, gone: gone, painted: painted,
-    cancelled: cancelled, clock: clock, live: live
+    cancelled: cancelled, clock: clock, live: live,
+    ids: ids, old_ids: old_ids, next_id: next_id, order: order
   }
 
   action commit(opn: str, c: int, ks: Set[Key], v: bool, k: Key, g: int, b: int, o: Out): bool = all {
@@ -318,6 +334,10 @@ module cache {
     cancelled' = o.st.cancelled,
     clock' = o.st.clock,
     live' = o.st.live,
+    ids' = o.st.ids,
+    old_ids' = o.st.old_ids,
+    next_id' = o.st.next_id,
+    order' = o.st.order,
     out_jobs' = o.jobs,
     out_adm' = o.adm,
     out_look' = o.look,
@@ -346,6 +366,10 @@ module cache {
     cancelled' = Set(),
     clock' = 0,
     live' = 0,
+    ids' = [1, 2],
+    old_ids' = [0, 0],
+    next_id' = 2,
+    order' = [0, 1],
     out_jobs' = List(),
     out_adm' = "",
     out_look' = "",
@@ -381,6 +405,11 @@ module cache {
     commit("paint", 0, Set(), true, k, 0, 0, wrap(do_paint(cur, k)))
   action a_release(c: int): bool =
     commit("release", c, Set(), true, NOKEY, 0, 0, wrap(do_release(cur, c)))
+  action a_register(c: int): bool =
+    commit("register", c, Set(), true, NOKEY, 0, 0, wrap(do_register(cur, c)))
+  // Releases the ID the slot held before: the core no longer knows it.
+  action a_release_old(c: int): bool =
+    commit("release_old", c, Set(), true, NOKEY, 0, 0, wrap(cur))
   action a_maintain =
     commit("maintain", 0, Set(), true, NOKEY, 0, 0, wrap(do_maintain(cur)))
   action a_pop =
@@ -439,6 +468,16 @@ module cache {
     a_release(c)
   }
 
+  action s_register = {
+    nondet c = 0.to(1).oneOf()
+    a_register(c)
+  }
+
+  action s_release_old = {
+    nondet c = 0.to(1).oneOf()
+    a_release_old(c)
+  }
+
   action s_withdraw = {
     nondet c = 0.to(1).oneOf()
     a_withdraw(c)
@@ -458,6 +497,9 @@ module cache {
     s_paint,
     s_paint,
     s_release,
+    s_register,
+    s_register,
+    s_release_old,
     s_withdraw,
     a_maintain,
     a_pop,
@@ -548,7 +590,19 @@ module cache {
     op == "get" implies out_look != "",
   }
 
+  // IDs are fresh and the registration order names exactly the live slots.
+  val inv_registrations: bool = and {
+    next_id >= 2,
+    ids.indices().forall(i => ids.nth(i) >= 1 and ids.nth(i) <= next_id and old_ids.nth(i) <= ids.nth(i)),
+    ids.nth(0) != ids.nth(1),
+    length(order) == cons.indices().filter(i => cons.nth(i).alive).size(),
+    order.indices().forall(i => cons.nth(order.nth(i)).alive),
+    order.indices().forall(i =>
+      order.indices().forall(j => i < j implies ids.nth(order.nth(i)) < ids.nth(order.nth(j)))),
+  }
+
   val safe: bool = and {
+    inv_registrations,
     inv_union,
     inv_disjoint,
     inv_generations,
@@ -762,4 +816,22 @@ module cache {
       .then(a_start).expect(safe and out_jobs == List() and clock == 4)
       .then(a_complete(KB, 2, 1)).expect(safe and out_adm == "Stale" and jobs == Set({ key: KA, gen: 1 }))
       .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Inserted" and length(ents) == 1)
+
+  // Releasing source 1's only consumer cancels its job. Registered again while source 2
+  // stays live, the same key gets a new job that neither the old completion nor the old
+  // ID can disturb.
+  run reregister_run =
+    initWith([1, 2], 3, 5).expect(safe)
+      .then(a_demand(0, Set(KA))).expect(safe)
+      .then(a_demand(1, Set(KD))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KD, gen: 2 }])
+      .then(a_release(0)).expect(safe and cancelled == Set(1) and order == [1] and jobs == Set({ key: KD, gen: 2 }))
+      .then(a_register(0)).expect(safe and ids == [3, 2] and old_ids == [1, 0] and order == [1, 0])
+      .then(a_demand(0, Set(KA))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 3 }])
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Stale" and jobs.size() == 2 and length(ents) == 0)
+      .then(a_release_old(0)).expect(safe and cons.nth(0).alive and cons.nth(0).dem == Set(KA)
+        and jobs == Set({ key: KA, gen: 3 }, { key: KD, gen: 2 }) and cancelled == Set(1))
+      .then(a_complete(KA, 3, 1)).expect(safe and out_adm == "Inserted" and length(ents) == 1)
+      .then(a_complete(KA, 3, 1)).expect(safe and out_adm == "Stale" and length(ents) == 1)
 }

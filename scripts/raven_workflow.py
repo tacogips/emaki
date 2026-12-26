@@ -1,8 +1,11 @@
 """Prepare verification storage before any Riela command opens its first log."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 
 import check_jobs
@@ -12,6 +15,66 @@ GRACE = 10
 # The real class: run_bounded substitutes its own for the length of one call.
 Popen = subprocess.Popen
 terminated = False
+SYSTEM_PS = "/bin/ps"
+# Registry files of every enclosing run_bounded, so that a group outlives no discovery failure.
+REGISTRIES = "EMAKI_PROCESS_GROUPS"
+RECORD = re.compile(rb"<([+-])([1-9][0-9]{0,8})>")
+
+
+def register_group(group, sign="", paths=None):
+    """Record (or with "-", withdraw) a process group this process created, in each enclosing run.
+
+    A launcher that makes groups and does not forward SIGTERM calls this for each of them.
+    Each record is one appending write, so concurrent writers cannot overwrite one another, and
+    its "<" and ">" keep a short one from naming a group or joining the next. False when a
+    registry that still exists did not take the whole record."""
+    record = f"<{sign or '+'}{group}>".encode()
+    published = True
+    for path in (os.environ.get(REGISTRIES, "") if paths is None else paths).split(os.pathsep):
+        if path:
+            try:
+                # Never creates a registry: a missing one belongs to a run that has ended.
+                handle = os.open(path, os.O_WRONLY | os.O_APPEND)
+                try:
+                    published &= os.write(handle, record) == len(record)
+                finally:
+                    os.close(handle)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                published = False
+    return published
+
+
+def registered(path):
+    """The groups of the whole records, applied in order; anything else in the file is skipped."""
+    groups = set()
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return groups
+    for sign, digits in RECORD.findall(data):
+        number = int(digits)
+        groups.add(number) if sign == b"+" else groups.discard(number)
+    return {group for group in groups if group > 1} - {os.getpgrp()}
+
+
+def process_rows():
+    """(pid, parent, group) of every process, from PATH's ps or else the system one; None if neither."""
+    for program in ("ps", SYSTEM_PS):
+        try:
+            with Popen([program, "-A", "-o", "pid=,ppid=,pgid="], stdout=subprocess.PIPE,
+                       text=True) as listing:
+                try:
+                    rows = listing.communicate(timeout=60)[0]
+                except BaseException:
+                    listing.kill()
+                    raise
+            if not listing.returncode:
+                return [tuple(map(int, row.split())) for row in rows.splitlines()]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return None
 
 
 def groups_of(child):
@@ -20,18 +83,10 @@ def groups_of(child):
     A tool such as `mise run` gives each task a group of its own, so one group is not the tree."""
     found = {child}
     try:
-        with Popen(["ps", "-A", "-o", "pid=,ppid=,pgid="], stdout=subprocess.PIPE, text=True) as listing:
-            try:
-                rows = listing.communicate(timeout=60)[0]
-            except BaseException:
-                listing.kill()
-                raise
-        if listing.returncode:
-            return found
         below = {}
-        for pid, parent, group in (map(int, row.split()) for row in rows.splitlines()):
+        for pid, parent, group in process_rows() or ():
             below.setdefault(parent, []).append((pid, group))
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except ValueError:
         return found
     pending = [child]
     while pending:
@@ -50,7 +105,7 @@ def signal_group(group, number):
     return True
 
 
-def end_tree(child, grace):
+def end_tree(child, grace, registry=None):
     """Terminate, then kill, and reap a child that leads its own group, with its descendants.
 
     SIGTERM comes first so that a nested run_bounded, or mise, can end groups of its own."""
@@ -58,6 +113,8 @@ def end_tree(child, grace):
     try:
         # Listed while the child still holds its descendants.
         groups = groups_of(child.pid) | groups
+        if registry:
+            groups |= registered(registry)
         for group in groups:
             signal_group(group, signal.SIGTERM)
         deadline = time.monotonic() + grace
@@ -76,11 +133,41 @@ class Owned(Popen):
     """subprocess.run calls kill() on expiry or any other exception, before it reaps the child."""
 
     def __init__(self, *args, **options):
-        super().__init__(*args, start_new_session=True, **options)
+        handle, self.registry = tempfile.mkstemp(prefix="groups.")
+        os.close(handle)
+        env = options.get("env")
+        env = dict(os.environ if env is None else env)
+        self.enclosing = env.get(REGISTRIES, "")
+        env[REGISTRIES] = os.pathsep.join(filter(None, (self.enclosing, self.registry)))
+        options["env"] = env
+        try:
+            super().__init__(*args, start_new_session=True, **options)
+        except BaseException:
+            os.unlink(self.registry)
+            raise
+        try:
+            if not register_group(self.pid, paths=self.enclosing):
+                raise OSError("an enclosing run did not record the command's process group")
+        except BaseException:
+            # The caller never receives this object, so it is ended and reaped here.
+            try:
+                self.kill()
+            finally:
+                self.__exit__(None, None, None)
+            raise
 
     def kill(self):
         # A forwarded SIGTERM leaves the outer run half its grace to see this one finish.
-        end_tree(self, GRACE / 2 if terminated else GRACE)
+        end_tree(self, GRACE / 2 if terminated else GRACE, self.registry)
+
+    def __exit__(self, *error):
+        try:
+            return super().__exit__(*error)
+        finally:
+            # A group that still has members stays registered for the enclosing runs.
+            if not signal_group(self.pid, 0) and not register_group(self.pid, "-", self.enclosing):
+                print(f"process group {self.pid} has ended but is still registered", file=sys.stderr)
+            Path(self.registry).unlink(missing_ok=True)
 
 
 def terminate(number, frame):

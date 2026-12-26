@@ -245,6 +245,9 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	if u64(number(want, "captured")) != s.scope.publication {return "capture"}
 	if want["closed"].(bool) == dec.live(&s.state, CODE_KEY) {return "liveness"}
 	if want["locked"].(bool) != ed.engine_is_read_only(&s.engine) {return "lock"}
+	// The committed engine's undo budget; a missing or negative expectation never matches.
+	budget := number(want, "budget")
+	if budget < 0 || uint(budget) != ed.engine_history(&s.engine).budget {return "budget"}
 	if want["refused"].(bool) != s.refused {return "refused"}
 	if u64(number(want, "focusKey")) != dec.focus(&s.state) || want["bound"].(bool) != s.binding.attached ||
 	   u64(number(want, "publication")) != s.binding.publication || want["pinned"].(bool) != pinned(s) ||

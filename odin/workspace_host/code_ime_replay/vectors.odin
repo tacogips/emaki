@@ -19,7 +19,8 @@ LARGE_BUDGET :: document.DEFAULT_HISTORY_BYTES
 unhex :: proc(s: string) -> (string, bool) {
 	if s == "-" {return "", true}
 	if len(s) % 2 != 0 {return "", false}
-	out := make([]u8, len(s) / 2, context.temp_allocator)
+	out, err := make([]u8, len(s) / 2, context.temp_allocator)
+	if err != nil {return "", false}
 	for i in 0 ..< len(out) {
 		v := strconv.parse_uint(s[2*i:2*i+2], 16) or_else 256
 		if v > 255 {return "", false}
@@ -37,7 +38,8 @@ splice_vector :: proc(f: []string) -> bool {
 	from, to, text := code_ime.replacement(a, z)
 	if from != uint(strconv.parse_int(f[3]) or_else -1) || to != uint(strconv.parse_int(f[4]) or_else -1) ||
 	   text != insert {return false}
-	return strings.concatenate({a[:from], text, a[to:]}, context.temp_allocator) == rebuilt && rebuilt == z
+	joined, err := strings.concatenate({a[:from], text, a[to:]}, context.temp_allocator)
+	return err == nil && joined == rebuilt && rebuilt == z
 }
 
 Settle :: struct {

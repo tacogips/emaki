@@ -6,12 +6,15 @@ package main
 // state is written by hand from the model's initial state; it is never read back from the
 // implementation.
 
+import "base:runtime"
 import "core:testing"
 import rc "../../rich_commands"
 import re ".."
 import q "../../../vendor/raven/quint-odin"
 
-initial_expected :: proc(n: int) -> Expected {
+// The model's state after init(n). The slot lists are borrowed from the caller's zeroed
+// arrays, which must outlive every use of the result.
+initial_expected :: proc(n: int, fs, fq, fi: []int) -> Expected {
 	return Expected {
 		act = Action{op = "init", i1 = n},
 		text = INIT_TEXTS[n],
@@ -21,21 +24,22 @@ initial_expected :: proc(n: int) -> Expected {
 		fresh = true,
 		dirty = true,
 		sx = 1,
-		fs = make([]int, 2, context.temp_allocator),
-		fq = make([]int, 2, context.temp_allocator),
-		fi = make([]int, 2, context.temp_allocator),
+		fs = fs, // lifetime: the caller's arrays
+		fq = fq,
+		fi = fi,
 	}
 }
 
 @(test)
 test_init_matches_and_tampering_fails :: proc(t: ^testing.T) {
+	fs, fq, fi: [re.SLOT_COUNT]int
 	for n in 0 ..< len(INIT_TEXTS) {
 		s: State
 		defer cleanup(&s)
 		testing.expect(t, apply_init(&s, Action{op = "init", i1 = n}))
 		diffs: [dynamic]q.Field_Diff
 		defer delete(diffs)
-		testing.expect(t, compare(&s, initial_expected(n), &diffs))
+		testing.expect(t, compare(&s, initial_expected(n, fs[:], fq[:], fi[:]), &diffs))
 		testing.expect_value(t, len(diffs), 0)
 		free_all(context.temp_allocator)
 	}
@@ -44,7 +48,7 @@ test_init_matches_and_tampering_fails :: proc(t: ^testing.T) {
 	testing.expect(t, apply_init(&s, Action{op = "init", i1 = 3}))
 	diffs: [dynamic]q.Field_Diff
 	defer delete(diffs)
-	tampered := initial_expected(3)
+	tampered := initial_expected(3, fs[:], fq[:], fi[:])
 	tampered.dirty = false
 	testing.expect(t, !compare(&s, tampered, &diffs))
 	testing.expect_value(t, len(diffs), 1)
@@ -52,11 +56,11 @@ test_init_matches_and_tampering_fails :: proc(t: ^testing.T) {
 		testing.expect_value(t, diffs[0].field, "dirty")
 	}
 	clear(&diffs)
-	tampered = initial_expected(3)
+	tampered = initial_expected(3, fs[:], fq[:], fi[:])
 	tampered.vt = []int{2, 0}
 	testing.expect(t, !compare(&s, tampered, &diffs))
 	clear(&diffs)
-	tampered = initial_expected(3)
+	tampered = initial_expected(3, fs[:], fq[:], fi[:])
 	tampered.fresh = false
 	testing.expect(t, !compare(&s, tampered, &diffs))
 	free_all(context.temp_allocator)
@@ -82,7 +86,8 @@ test_malformed_actions_are_rejected :: proc(t: ^testing.T) {
 	testing.expect(t, !apply_step(&s, Action{op = "rescale", i1 = 3}))
 	diffs: [dynamic]q.Field_Diff
 	defer delete(diffs)
-	testing.expect(t, compare(&s, initial_expected(2), &diffs)) // rejected actions change nothing
+	fs, fq, fi: [re.SLOT_COUNT]int
+	testing.expect(t, compare(&s, initial_expected(2, fs[:], fq[:], fi[:]), &diffs)) // rejected actions change nothing
 	free_all(context.temp_allocator)
 }
 
@@ -225,4 +230,55 @@ test_saved_traces_replay :: proc(t: ^testing.T) {
 		defer q.destroy_failure(&failure)
 		testing.expectf(t, q.replay_trace(editor_driver(), &trace, "saved", &failure), "%s", failure.detail)
 	}
+}
+
+@(private = "file")
+refuse :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+		return nil, .Out_Of_Memory
+	}
+	return nil, nil
+}
+
+@(test)
+test_slot_observations_need_no_storage :: proc(t: ^testing.T) {
+	s: State
+	defer cleanup(&s)
+	if !testing.expect(t, apply_init(&s, Action{op = "init", i1 = 3})) {return}
+	diffs: [dynamic]q.Field_Diff
+	defer delete(diffs)
+	if !testing.expect(t, reserve(&diffs, 4) == nil) {return}
+	fields := [3]string{"fs", "fq", "fi"}
+	fs, fq, fi, other: [re.SLOT_COUNT]int
+	for &v in other {v = 1}
+	lengths: [3]int
+	count, rejected: int
+	matched: bool
+	kept := context.temp_allocator
+	{
+		// Refused from before the fixture is built: neither side may need storage.
+		context.temp_allocator = {refuse, nil}
+		defer context.temp_allocator = kept
+		right := initial_expected(3, fs[:], fq[:], fi[:])
+		lengths = {len(right.fs), len(right.fq), len(right.fi)}
+		matched = compare_slots(right, &s, &diffs)
+		count = len(diffs)
+		wrong := [3]Expected{right, right, right}
+		wrong[0].fs, wrong[1].fq, wrong[2].fi = other[:], other[:], other[:]
+		for e, i in wrong {
+			clear(&diffs)
+			if !compare_slots(e, &s, &diffs) && len(diffs) == 1 && diffs[0].field == fields[i] {rejected += 1}
+		}
+	}
+	testing.expect_value(t, lengths, [3]int{re.SLOT_COUNT, re.SLOT_COUNT, re.SLOT_COUNT})
+	testing.expect(t, matched && count == 0, "the true slots were not observed")
+	testing.expect_value(t, rejected, 3)
+	free_all(context.temp_allocator)
 }

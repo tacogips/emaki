@@ -6,7 +6,7 @@ package main
 // key, generation, byte charge, and for "init" the consumer sources and limits). Every
 // transition runs through the PUBLIC pdf_cache core: set_demand, set_visible, withdraw_demand,
 // jobs_to_start, complete, fail, get, mark_painted, release_consumer, maintain, pop_drop and
-// discard_pending_as_window_closed. Nothing from the expected state is ever copied into the
+// register_consumer and discard_pending_as_window_closed. Nothing from the expected state is ever copied into the
 // implementation. Jobs returned by jobs_to_start are retained, with their cancel tokens, for
 // later cancellation observations; the demand input is copied by the core.
 //
@@ -53,6 +53,10 @@ VARS := []string {
 	"cancelled",
 	"clock",
 	"live",
+	"ids",
+	"old_ids",
+	"next_id",
+	"order",
 	"out_jobs",
 	"out_adm",
 	"out_look",
@@ -96,6 +100,9 @@ Consumer_View :: struct {
 Expected :: struct {
 	config: pc.Cache_Config,
 	srcs: [2]u64,
+	ids, old_ids: [2]u64,
+	next_id: u64,
+	order: []int, // live slots in registration order
 	cons: [2]Consumer_View,
 	painted, discarded: []int,
 	op, out_adm, out_look: string,
@@ -294,6 +301,23 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	for src, idx in srcs {
 		r.srcs[idx] = q.expect_int(src, u64) or_return
 	}
+	for name, pair in ([2]string{"ids", "old_ids"}) {
+		list := q.expect_list(q.field_value(row, name)) or_return
+		if len(list) != 2 {
+			return {}, q.Decode_Fault{.Type_Mismatch, "expected two consumer IDs", 0}
+		}
+		for item, idx in list {
+			id := q.expect_int(item, u64) or_return
+			if pair == 0 {r.ids[idx] = id} else {r.old_ids[idx] = id}
+		}
+	}
+	r.next_id = q.expect_int(q.field_value(row, "next_id"), u64) or_return
+	r.order = decode_ints(q.field_value(row, "order"), a, false) or_return
+	for slot in r.order {
+		if slot < 0 || slot > 1 {
+			return {}, q.Decode_Fault{.Type_Mismatch, "registration slot out of range", 0}
+		}
+	}
 	r.cancelled = decode_ints(q.field_value(row, "cancelled"), a, true) or_return
 	r.demanded = decode_demanded(q.field_value(row, "cons"), a, &r.cons) or_return
 	r.out_jobs = decode_jobs(q.field_value(row, "out_jobs"), a, false, false) or_return
@@ -310,6 +334,7 @@ State :: struct {
 	core:      pc.Cache_Core,
 	ready:     bool,
 	users:     [2]pc.Consumer_Id,
+	old_users: [2]pc.Consumer_Id, // the ID each slot held before its latest release
 	batches:   [dynamic][]pc.Job, // retained: their tokens observe cancellation
 	op:        string, // static literal
 	adm:       string,
@@ -381,6 +406,13 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	return true
 }
 
+registered :: proc(s: ^State, id: pc.Consumer_Id) -> bool {
+	for c in s.core.consumers {
+		if c.id == id {return true}
+	}
+	return false
+}
+
 apply_step :: proc(s: ^State, a: Action) -> bool {
 	if !s.ready {
 		return false
@@ -434,7 +466,18 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			}
 		}
 	case "release":
+		if registered(s, s.users[a.c]) {s.old_users[a.c] = s.users[a.c]}
 		pc.release_consumer(&s.core, s.users[a.c])
+	case "register":
+		if !registered(s, s.users[a.c]) {
+			id, res := pc.register_consumer(&s.core, s.srcs[a.c])
+			if res != .None {
+				return false
+			}
+			s.users[a.c], s.last_visible[a.c] = id, true
+		}
+	case "release_old":
+		pc.release_consumer(&s.core, s.old_users[a.c])
 	case "maintain":
 		pc.maintain(&s.core)
 	case "pop":
@@ -504,20 +547,17 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 		}
 		ok = q.check_field(diffs, fmt.tprintf("consumer[%d]", idx), e.cons[idx], got) && ok
 	}
-	{
-		// Ordered live registrations: slot order (by expected alive bits) must
-		// match the complete core consumer ID sequence, including length.
-		live_ids := make([dynamic]pc.Consumer_Id, 0, 2, context.temp_allocator)
-		for idx in 0 ..< 2 {
-			if e.cons[idx].alive {
-				append(&live_ids, s.users[idx])
-			}
-		}
-		ok = q.check_field(diffs, "consumer_ids_len", len(live_ids), len(s.core.consumers)) && ok
-		for id, i in live_ids {
-			if i < len(s.core.consumers) {
-				ok = q.check_field(diffs, fmt.tprintf("consumer_id[%d]", i), id, s.core.consumers[i].id) && ok
-			}
+	// Every ID the core issued, the ID each slot holds and held, and the live
+	// registrations in the order they were made.
+	ok = q.check_field(diffs, "next_id", e.next_id, s.core.next_id) && ok
+	for idx in 0 ..< 2 {
+		ok = q.check_field(diffs, fmt.tprintf("id[%d]", idx), e.ids[idx], u64(s.users[idx])) && ok
+		ok = q.check_field(diffs, fmt.tprintf("old_id[%d]", idx), e.old_ids[idx], u64(s.old_users[idx])) && ok
+	}
+	ok = q.check_field(diffs, "consumer_ids_len", len(e.order), len(s.core.consumers)) && ok
+	for slot, i in e.order {
+		if i < len(s.core.consumers) {
+			ok = q.check_field(diffs, fmt.tprintf("consumer_id[%d]", i), e.ids[slot], u64(s.core.consumers[i].id)) && ok
 		}
 	}
 	ok = q.check_field(diffs, "op", e.op, s.op) && ok
@@ -608,6 +648,9 @@ negative_control :: proc() -> bool {
 	good := Expected {
 		config = {max_entries = act.n, max_bytes = act.bb},
 		srcs = act.srcs,
+		ids = {1, 2},
+		next_id = 2,
+		order = []int{0, 1},
 		cons = {{alive = true, visible = true}, {alive = true, visible = true}},
 		op = "init",
 	}
@@ -615,13 +658,15 @@ negative_control :: proc() -> bool {
 	if !compare(&s, good, &diffs) || len(diffs) != 0 {
 		return false
 	}
-	tampered := [?]Expected{good, good, good, good, good, good}
+	tampered := [?]Expected{good, good, good, good, good, good, good, good}
 	tampered[0].clock = 1
 	tampered[1].live = 1
 	tampered[2].drops = []int{0, 1, 0}
 	tampered[3].jobs = []int{1}
 	tampered[4].op = "start"
 	tampered[5].cancelled = []int{3}
+	tampered[6].ids = {1, 3}
+	tampered[7].order = []int{1, 0}
 	for t in tampered {
 		clear(&diffs)
 		if compare(&s, t, &diffs) || len(diffs) == 0 {

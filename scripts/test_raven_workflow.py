@@ -35,6 +35,10 @@ sleep = "import signal, sys, time; sys.argv[1:] and signal.signal(signal.SIGTERM
 one = subprocess.Popen([sys.executable, "-c", sleep], stdout=subprocess.PIPE)
 two = subprocess.Popen([sys.executable, "-c", sleep, *[a for a in sys.argv[2:] if a == "stubborn"]], stdout=subprocess.PIPE, process_group=0)
 one.stdout.readline(), two.stdout.readline()
+if "registers" in sys.argv:
+    sys.path.insert(0, sys.argv[-1])
+    import raven_workflow
+    getattr(raven_workflow, "register_group", lambda group: None)(two.pid)
 if "forwards" in sys.argv:
     signal.signal(signal.SIGTERM, lambda *_: (os.killpg(two.pid, signal.SIGTERM), sys.exit(1)))
 with open(sys.argv[1], "w") as out:
@@ -139,8 +143,37 @@ class Budgets(unittest.TestCase):
         self.expire(TWO)
 
     def test_expiry_needs_no_listing(self):
+        """Neither PATH's ps nor the system one: only forwarding reaches the separate group."""
         self.flags = ("forwards",)
-        self.expire(TWO, path="")
+        listed, real = [], workflow.process_rows
+
+        def rows():
+            listed.append(real())
+            return listed[-1]
+
+        with patch.object(workflow, "SYSTEM_PS", "/nonexistent/ps"), \
+                patch.object(workflow, "process_rows", rows):
+            self.expire(TWO, path="")
+        self.assertTrue(listed)
+        self.assertEqual(listed, [None] * len(listed))
+
+    def test_no_path_lookup_still_reaches_a_separate_group(self):
+        for flags in ((), ("stubborn",)):
+            with self.subTest(flags=flags):
+                self.flags = flags
+                self.expire(TWO, path="")
+
+    def test_total_discovery_loss_reaches_registered_groups(self):
+        scripts = str(Path(__file__).resolve().parent)
+        for flags in (("registers",), ("stubborn", "registers")):
+            with self.subTest(flags=flags), patch.object(workflow, "groups_of", lambda child: {child}):
+                self.flags = (*flags, scripts)
+                self.expire(TWO)
+
+    def test_total_discovery_loss_reaches_a_nested_run(self):
+        scripts = str(Path(__file__).resolve().parent)
+        with patch.object(workflow, "groups_of", lambda child: {child}):
+            self.expire(NESTED, scripts, PARENT, count=2)
 
     def test_a_listing_that_works_only_once_strands_nothing(self):
         self.flags = ("stubborn",)
@@ -170,6 +203,17 @@ class Budgets(unittest.TestCase):
                 self.assertIn((group, signal.SIGKILL), sent)
             self.assertEqual({group for group, _ in sent}, listed | {child.pid})
             self.assertTrue(child.reaped)
+
+    def test_a_lookup_failure_retries_the_system_listing(self):
+        tried = []
+
+        def listing(command, **options):
+            tried.append(command[0])
+            raise FileNotFoundError(command[0])
+
+        with patch.object(workflow, "Popen", listing):
+            self.assertEqual(workflow.groups_of(10), {10})
+        self.assertEqual(tried, ["ps", "/bin/ps"])
 
     def test_listing_status_and_scope(self):
         rows = "10 1 10\n11 10 10\n12 11 12\n20 1 20\n%d 12 %d\n" % (os.getpid(), os.getpgrp())
@@ -207,6 +251,118 @@ class Budgets(unittest.TestCase):
     def test_finished_child_keeps_its_status(self):
         result = workflow.run_bounded([sys.executable, "-c", "raise SystemExit(7)"], timeout=60)
         self.assertEqual(result.returncode, 7)
+
+
+class Registry(unittest.TestCase):
+    """The group registry under overlapping writers and short writes; every signal is mocked."""
+
+    CHILD = 77001
+
+    def setUp(self):
+        scratch = workflow.scratch_run()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        self.path = self.directory / "groups"
+        self.path.touch()
+
+    def add(self, group, sign=""):
+        return workflow.register_group(group, sign, str(self.path))
+
+    def assert_targets(self, *registered):
+        """A child that never exits: TERM, then KILL, for exactly it and the registered groups."""
+        class Child:
+            pid, waited = self.CHILD, 0
+            def poll(self):
+                return None
+            def wait(self):
+                self.waited += 1
+
+        sent, child = [], Child()
+        with patch.object(workflow, "groups_of", lambda pid: {pid}), \
+                patch("os.killpg", lambda group, number: sent.append((group, number))):
+            workflow.end_tree(child, 0.1, str(self.path))
+        expected = {self.CHILD, *registered}
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            self.assertEqual(sorted(g for g, n in sent if n == number), sorted(expected))
+        self.assertEqual({g for g, _ in sent}, expected)
+        self.assertEqual(child.waited, 1)
+
+    def overlap(self, first, second):
+        """Run the second writer, on its own handle, when the first has opened its and is to write."""
+        pending = [second]
+
+        def interleave():
+            if pending:
+                pending.pop()()
+
+        real_write, real_open = os.write, open
+
+        def write(handle, data):
+            interleave()
+            return real_write(handle, data)
+
+        def opened(*args, **options):
+            handle = real_open(*args, **options)
+            buffered = handle.write
+            handle.write = lambda text: (interleave(), buffered(text))[1]
+            return handle
+
+        with patch("os.write", write), patch.object(workflow, "open", opened, create=True):
+            first()
+        self.assertEqual(pending, [], "the second writer never ran")
+
+    def test_overlapping_additions_are_both_kept(self):
+        self.overlap(lambda: self.add(77101), lambda: self.add(77102))
+        self.assert_targets(77101, 77102)
+
+    def test_an_overlapping_withdrawal_is_kept(self):
+        self.add(81423)
+        self.overlap(lambda: self.add(731), lambda: self.add(81423, "-"))
+        self.assert_targets(731)
+
+    def record(self, group, sign=""):
+        self.path.write_bytes(b"")
+        self.add(group, sign)
+        return self.path.read_bytes()
+
+    def test_a_short_record_names_no_group(self):
+        whole, other = self.record(731), self.record(77102)
+        for broken in (self.record(81423), self.record(81423, "-")):
+            for cut in range(1, len(broken)):
+                with self.subTest(broken=broken[:cut]):
+                    self.path.write_bytes(broken[:cut])
+                    self.assert_targets()
+                    self.add(731)
+                    self.assert_targets(731)
+                    self.path.write_bytes(whole + other + broken[:cut])
+                    self.add(731, "-")
+                    self.assert_targets(77102)
+
+    def test_a_short_write_is_reported(self):
+        real = os.write
+        with patch("os.write", lambda handle, data: real(handle, data[:-1])):
+            self.assertIs(self.add(81423), False)
+        self.assertIs(self.add(731), True)
+        self.assert_targets(731)
+
+    def test_reserved_groups_and_a_missing_registry(self):
+        for group in (0, 1, os.getpgrp(), 5):
+            self.add(group)
+        self.assert_targets(5)
+        missing = self.directory / "ended"
+        self.assertIs(workflow.register_group(5, paths=str(missing)), True)
+        self.assertFalse(missing.exists())
+
+    def test_a_failed_publication_ends_the_child(self):
+        # A directory cannot be written: the enclosing run would never learn of the group.
+        with patch.dict(os.environ, {workflow.REGISTRIES: str(self.directory)}), \
+                patch.object(workflow, "GRACE", 1), \
+                patch.object(workflow, "end_tree", wraps=workflow.end_tree) as ended:
+            with self.assertRaises(OSError):
+                workflow.run_bounded([sys.executable, "-c", "import time; time.sleep(60)"], timeout=5)
+        child = ended.call_args.args[0]
+        self.assertIsNotNone(child.returncode)
+        self.assertFalse(alive(child.pid))
 
 
 class TaskConsumer(unittest.TestCase):

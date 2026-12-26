@@ -16,10 +16,14 @@ package main
 //
 // What stays a driver mirror (it has no portable production object: it lives in the Darwin
 // host, the adapter's worker or the AppKit view): delivery credits and their withdrawal,
-// child/signals/capture, native callbacks, GPU frames, input owner, the failed-application
-// retry counter and the per-key resolution flags. Their guards are derived only from the
+// child/signals, native callbacks, GPU frames, input owner, the failed-application counter
+// (its give-up decision is terminal_process.held_fails_exhausted) and the per-key
+// resolution flags. Their guards are derived only from the
 // action inputs, the production ledger and the production session. The Odin host tests
 // cover those production halves directly.
+//
+// Capture is not mirrored: every chunk of the live job is delivered again, in order, to the
+// production run_exec through scripted Ops, and its retained bytes and flags are compared.
 //
 // No process is started, no window is created, nothing touches a shell: the typed lines are
 // data handed to the core's decision procedure and the resulting Request is destroyed.
@@ -35,13 +39,15 @@ CAP :: 4
 MAX_GPU :: 2
 MAX_REFS :: 2
 MAX_MINT :: 2
-MAX_RETRY :: 2
+MAX_CHUNKS :: 128
+CHUNKS := [4]string{"", "abc", "XYZ", "de"}
 
 VARS := []string {
 	"op", "ok", "in_gen", "in_serial", "in_kind", "in_n", "gen", "next_serial", "stage",
 	"key_gen", "key_serial", "key_kind", "stopped", "cancelling", "rej", "minted", "credit",
 	"withdrawn", "rejects", "started", "released", "child", "signals", "applied",
-	"key_applied", "retired", "key_retired", "retries", "captured", "dropped", "refs", "gpu",
+	"key_applied", "retired", "key_retired", "retries", "held", "polls", "failed",
+	"close_intent", "out", "err", "out_trunc", "err_trunc", "refs", "gpu",
 	"closed", "destroyed", "owner", "failures",
 }
 
@@ -78,8 +84,14 @@ Expected :: struct {
 	retired:     int,
 	key_retired: bool,
 	retries:     int,
-	captured:    int,
-	dropped:     int,
+	held:        bool,
+	polls:       int,
+	failed:      bool,
+	close_intent: bool,
+	out:         []int,
+	err:         []int,
+	out_trunc:   bool,
+	err_trunc:   bool,
 	refs:        int,
 	gpu:         int,
 	closed:      bool,
@@ -97,6 +109,15 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Dec
 	r.in_kind = q.expect_string(f(row, "in_kind")) or_return
 	r.in_n = q.expect_int(f(row, "in_n"), int) or_return
 	return r, nil
+}
+
+decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_Error) {
+	list := q.expect_list(v) or_return
+	out = q.alloc_slice(int, len(list), a) or_return
+	for item, i in list {
+		out[i] = q.expect_int(item, int) or_return
+	}
+	return out, nil
 }
 
 decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q.Decode_Error) {
@@ -129,8 +150,14 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.retired = i(row, "retired") or_return
 	r.key_retired = q.expect_bool(f(row, "key_retired")) or_return
 	r.retries = i(row, "retries") or_return
-	r.captured = i(row, "captured") or_return
-	r.dropped = i(row, "dropped") or_return
+	r.held = q.expect_bool(f(row, "held")) or_return
+	r.polls = i(row, "polls") or_return
+	r.failed = q.expect_bool(f(row, "failed")) or_return
+	r.close_intent = q.expect_bool(f(row, "close_intent")) or_return
+	r.out = decode_ints(f(row, "out"), a) or_return
+	r.err = decode_ints(f(row, "err"), a) or_return
+	r.out_trunc = q.expect_bool(f(row, "out_trunc")) or_return
+	r.err_trunc = q.expect_bool(f(row, "err_trunc")) or_return
 	r.refs = i(row, "refs") or_return
 	r.gpu = i(row, "gpu") or_return
 	r.closed = q.expect_bool(f(row, "closed")) or_return
@@ -165,13 +192,86 @@ State :: struct {
 	retired:     int,
 	key_retired: bool,
 	retries:     int,
-	captured:    int,
-	dropped:     int,
+	polls:       int,
+	failed:      bool,
+	close_intent: bool,
+	// The live job's deliveries and what production run_exec retained from them.
+	chunks:      [MAX_CHUNKS]Chunk,
+	nchunks:     int,
+	out, err:    [CAP * 4]int,
+	nout, nerr:  int,
+	out_trunc:   bool,
+	err_trunc:   bool,
+	alloc_failed: bool,
 	refs:        int,
 	gpu:         int,
 	destroyed:   bool,
 	owner:       string,
 	failures:    int,
+}
+
+Chunk :: struct {
+	err:  bool,
+	text: int,
+}
+
+// run_exec's operating system: the recorded chunks arrive one read at a time, in order.
+Feed :: struct {
+	chunks: []Chunk,
+	next:   int,
+}
+
+FEED_OUT :: 10
+FEED_ERR :: 11
+
+feed_ops :: proc(f: ^Feed) -> tp.Ops {
+	return {
+		ctx = f,
+		spawn = proc(ctx: rawptr, spec: ^tp.Spec) -> (tp.Child, tp.Op_Error) {
+			return {4242, FEED_OUT, FEED_ERR}, .None
+		},
+		read = proc(ctx: rawptr, fd: i32, buf: []u8) -> (int, tp.Read_Status) {
+			f := (^Feed)(ctx)
+			for f.next < len(f.chunks) && CHUNKS[f.chunks[f.next].text] == "" {f.next += 1}
+			if f.next == len(f.chunks) {return 0, .Eof}
+			c := f.chunks[f.next]
+			if c.err != (fd == FEED_ERR) {return 0, .Would_Block}
+			f.next += 1
+			return copy(buf, CHUNKS[c.text]), .Data
+		},
+		wait = proc(ctx: rawptr, out_fd, err_fd: i32, timeout_ms: i32) -> tp.Wait_Result {return {}},
+		peek_exit = proc(ctx: rawptr, pid: i32) -> (bool, bool) {
+			f := (^Feed)(ctx)
+			return f.next == len(f.chunks), false
+		},
+		reap = proc(ctx: rawptr, pid: i32) -> tp.Exit_Info {return {reaped = true}},
+		signal_group = proc(ctx: rawptr, pid: i32, sig: tp.Signal) -> bool {return true},
+		close_fd = proc(ctx: rawptr, fd: i32) {},
+		now_ns = proc(ctx: rawptr) -> i64 {return 0},
+	}
+}
+
+// Runs the deliveries so far through production capture with a stream cap of CAP.
+run_capture :: proc(s: ^State) -> bool {
+	feed := Feed{chunks = s.chunks[:s.nchunks]}
+	ops := feed_ops(&feed)
+	spec: tp.Spec
+	cfg := tp.Exec_Config{drain_ns = max(i64), step_ms = 1, turn_bytes = 64, max_stream = CAP}
+	res := tp.run_exec(&ops, &spec, nil, proc(ctx: rawptr) -> bool {return false}, cfg, context.allocator)
+	defer tp.exec_result_destroy(&res)
+	if len(res.stdout) > len(s.out) || len(res.stderr) > len(s.err) {return false}
+	s.nout, s.nerr = len(res.stdout), len(res.stderr)
+	for b, i in res.stdout {s.out[i] = int(b)}
+	for b, i in res.stderr {s.err[i] = int(b)}
+	s.out_trunc, s.err_trunc, s.alloc_failed = res.stdout_truncated, res.stderr_truncated, res.alloc_failed
+	return true
+}
+
+// The host takes a published result once and keeps it until release.
+poll_once :: proc(s: ^State) {
+	if s.l.stage == .Published {
+		if _, _, ok := tp.ledger_poll(&s.l); ok {s.polls += 1}
+	}
 }
 
 kind_of :: proc(s: string) -> term.Request_Kind {
@@ -316,7 +416,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 					s.credit = 0
 					s.key_applied, s.key_retired = false, false
 					s.retries = 0
-					s.captured, s.dropped = 0, 0
+					s.nchunks, s.nout, s.nerr = 0, 0, 0
+					s.out_trunc, s.err_trunc, s.alloc_failed = false, false, false
 					s.ok = true
 				}
 			}
@@ -335,6 +436,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 				}
 				term.request_destroy(&req)
 				s.rej = true
+				s.retries = 0
 				s.rejects += 1
 				s.credit = 0
 				s.ok = true
@@ -358,12 +460,11 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.ok = true
 		}
 	case "capture":
-		if l.stage == .Working && a.in_n >= 0 && a.in_n <= 3 {
-			room := CAP - s.captured
-			take := min(a.in_n, room)
-			s.captured += take
-			s.dropped += a.in_n - take
-			s.ok = true
+		if l.stage == .Working && a.in_n >= 0 && a.in_n < len(CHUNKS) && (a.in_kind == "out" || a.in_kind == "err") &&
+		   s.nchunks < MAX_CHUNKS {
+			s.chunks[s.nchunks] = {a.in_kind == "err", a.in_n}
+			s.nchunks += 1
+			s.ok = run_capture(s)
 		}
 	case "publish":
 		if l.stage == .Working && s.child != 1 {
@@ -414,29 +515,31 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 				live_kind, live_serial := term.session_live(sess)
 				s.apply_contract = s.apply_contract && term.session_phase(sess) == phase && term.session_generation(sess) == generation && live_kind == kind && live_serial == serial && term.session_text(sess) == before && l^ == ledger_before
 			} else {
-				if l.stage == .Published {tp.ledger_poll(l)}
+				poll_once(s)
+				s.retries = 0
 				s.applied += 1
 				s.key_applied = true
 				s.ok = true
 			}
 		}
-	case "apply_fail":
-		// A failed application keeps the envelope held for a retry (host_apply_envelope
-		// returns false); the failure itself is an allocation failure, mirrored here.
-		if held_or_published(l) && !resolved(s) && !is_closed(s) && s.retries < MAX_RETRY {
-			if l.stage == .Published {
-				tp.ledger_poll(l)
-			}
+	case "service_fail":
+		// host_service keeps a failed result and counts it; the failure itself is an
+		// allocation failure, mirrored here. The give-up decision is production's.
+		held := a.in_kind == "held" && held_or_published(l) && !resolved(s)
+		if (held || (a.in_kind == "rej" && s.rej)) && !is_closed(s) {
+			if held {poll_once(s)}
 			s.retries += 1
+			if tp.held_fails_exhausted(s.retries) {
+				s.failed, s.close_intent = true, true // host_fail: flag and close request
+			}
 			s.ok = true
 		}
 	case "retire":
 		// host_apply_envelope checks the full identity K before session_retire.
 		if held_or_published(l) && !resolved(s) && key_is(s, a.in_gen, a.in_serial) && l.key.kind == kind_of(a.in_kind) {
 			if st, _ := term.session_retire(sess, u64(a.in_gen), u64(a.in_serial)); st == .Applied {
-				if l.stage == .Published {
-					tp.ledger_poll(l)
-				}
+				poll_once(s)
+				s.retries = 0
 				s.retired += 1
 				s.key_retired = true
 				s.ok = true
@@ -446,6 +549,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if s.rej {
 			if st, _ := term.session_complete(sess, s.rej_c); st == .Applied {
 				s.rej = false
+				s.retries = 0
 				s.ok = true
 			}
 		}
@@ -454,14 +558,13 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if s.rej {
 			if st, _ := term.session_retire(sess, s.rej_c.generation, s.rej_c.serial); st == .Applied {
 				s.rej = false
+				s.retries = 0
 				s.ok = true
 			}
 		}
 	case "release":
 		if held_or_published(l) && (resolved(s) || is_closed(s)) {
-			if l.stage == .Published {
-				tp.ledger_poll(l)
-			}
+			poll_once(s)
 			if tp.ledger_release(l, l.key) {
 				s.key_applied, s.key_retired = false, false
 				s.child = 0
@@ -570,8 +673,15 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = c(diffs, "retired", e.retired, s.retired) && ok
 	ok = c(diffs, "key_retired", e.key_retired, s.key_retired) && ok
 	ok = c(diffs, "retries", e.retries, s.retries) && ok
-	ok = c(diffs, "captured", e.captured, s.captured) && ok
-	ok = c(diffs, "dropped", e.dropped, s.dropped) && ok
+	ok = c(diffs, "held", e.held, l.stage == .Held) && ok
+	ok = c(diffs, "polls", e.polls, s.polls) && ok
+	ok = c(diffs, "failed", e.failed, s.failed) && ok
+	ok = c(diffs, "close_intent", e.close_intent, s.close_intent) && ok
+	ok = q.check_list(diffs, "out", e.out, s.out[:s.nout]) && ok
+	ok = q.check_list(diffs, "err", e.err, s.err[:s.nerr]) && ok
+	ok = c(diffs, "out_trunc", e.out_trunc, s.out_trunc) && ok
+	ok = c(diffs, "err_trunc", e.err_trunc, s.err_trunc) && ok
+	ok = c(diffs, "alloc_failed", false, s.alloc_failed) && ok
 	ok = c(diffs, "refs", e.refs, s.refs) && ok
 	ok = c(diffs, "gpu", e.gpu, s.gpu) && ok
 	ok = c(diffs, "closed", e.closed, is_closed(s)) && ok

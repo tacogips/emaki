@@ -620,28 +620,28 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "fresh", e.fresh, st.current) && ok
 	ok = q.check_field(diffs, "dirty", e.dirty, st.dirty) && ok
 	ok = q.check_field(diffs, "sx", e.sx, s.sx) && ok
-	slots := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
-	for slot in s.frames.slots {
-		append(&slots, int(slot.state))
-	}
-	ok = q.check_list(diffs, "fs", e.fs, slots[:]) && ok
+	ok = compare_slots(e, s, diffs) && ok
 	ok = q.check_field(diffs, "cr", e.cr, int(s.frames.created)) && ok
 	ok = q.check_field(diffs, "rel", e.rel, int(s.frames.released)) && ok
 	ok = q.check_field(diffs, "dfd", e.dfd, s.frames.deferred) && ok
-	seqs := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
-	incs := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
-	for slot in s.frames.slots {
-		append(&seqs, int(slot.seq))
-		append(&incs, int(slot.inc))
-	}
-	ok = q.check_list(diffs, "fq", e.fq, seqs[:]) && ok
-	ok = q.check_list(diffs, "fi", e.fi, incs[:]) && ok
 	ok = q.check_field(diffs, "sq", e.sq, int(s.seq)) && ok
 	ok = q.check_field(diffs, "ni", e.ni, int(s.frames.next_inc)) && ok
 	ok = q.check_field(diffs, "cf", e.cf, s.confirmed) && ok
 	ok = q.check_field(diffs, "ab", e.ab, s.abandoned) && ok
 	ok = q.check_field(diffs, "rd", e.rd, s.retired) && ok
 	ok = q.check_field(diffs, "outstanding", e.cr - e.rel, int(re.frames_outstanding(&s.frames))) && ok
+	return ok
+}
+
+// The state, sequence and incarnation of every frame slot.
+compare_slots :: proc(e: Expected, s: ^State, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	slots, seqs, incs: [re.SLOT_COUNT]int
+	for slot, i in s.frames.slots {
+		slots[i], seqs[i], incs[i] = int(slot.state), int(slot.seq), int(slot.inc)
+	}
+	ok := q.check_list(diffs, "fs", e.fs, slots[:])
+	ok = q.check_list(diffs, "fq", e.fq, seqs[:]) && ok
+	ok = q.check_list(diffs, "fi", e.fi, incs[:]) && ok
 	return ok
 }
 

@@ -9,8 +9,9 @@
 //     close, or still unused: started + rejects + credit + withdrawn == minted
 //   * a refused Runner.start leaves the session running without a ledger job; it is
 //     completed, or retired from the rejection when cancelled (no stranded Cancelling)
-//   * a held result is retried after a failed application (apply_fail) and is released
-//     only after it is resolved or the session is closed
+//   * a held result or a refused start that fails to apply is served again (service_fail);
+//     failure 65 asks the host to fail and close, teardown stays a separate step, and a
+//     held result is released only after it is resolved or the session is closed
 //   * two generations; the serial counter RESTARTS with each generation, so the same
 //     serial value is reused across generations (identity = generation, serial, kind)
 //   * both kinds: Run and Change_Dir
@@ -27,7 +28,8 @@ module native {
   val MAX_GPU = 2
   val MAX_REFS = 2
   val MAX_MINT = 2
-  val MAX_RETRY = 2
+  // terminal_process.MAX_HELD_FAILS: one result's failures the host tolerates.
+  val LIMIT = 64
   val GENS = Set(1, 2)
   val KINDS = Set("run", "cd")
 
@@ -39,7 +41,8 @@ module native {
     minted: int, credit: int, withdrawn: int, rejects: int, started: int, released: int,
     child: int, signals: int,
     applied: int, key_applied: bool, retired: int, key_retired: bool, retries: int,
-    captured: int, dropped: int,
+    held: bool, polls: int, failed: bool, close_intent: bool,
+    out: List[int], err: List[int], out_trunc: bool, err_trunc: bool,
     refs: int, gpu: int, closed: bool, destroyed: bool,
     owner: str, failures: int
   }
@@ -72,9 +75,15 @@ module native {
   var key_applied: bool
   var retired: int
   var key_retired: bool
-  var retries: int        // failed applications of the held result
-  var captured: int       // bytes retained by the capped capture of the live job
-  var dropped: int        // bytes dropped (cap reached) for the live job
+  var retries: int        // failed applications of the held result or refused start
+  var held: bool          // the host has polled the live result and keeps it
+  var polls: int          // results taken from the ledger
+  var failed: bool        // the host gave up on a result
+  var close_intent: bool  // and asked its window to close
+  var out: List[int]      // bytes retained from the live job's stdout
+  var err: List[int]      // and from its stderr, each with its own CAP
+  var out_trunc: bool
+  var err_trunc: bool
   var refs: int
   var gpu: int
   var closed: bool
@@ -91,7 +100,8 @@ module native {
     minted: minted, credit: credit, withdrawn: withdrawn, rejects: rejects,
     started: started, released: released, child: child, signals: signals,
     applied: applied, key_applied: key_applied, retired: retired,
-    key_retired: key_retired, retries: retries, captured: captured, dropped: dropped,
+    key_retired: key_retired, retries: retries, held: held, polls: polls, failed: failed,
+    close_intent: close_intent, out: out, err: err, out_trunc: out_trunc, err_trunc: err_trunc,
     refs: refs, gpu: gpu, closed: closed, destroyed: destroyed, owner: owner,
     failures: failures
   }
@@ -107,7 +117,8 @@ module native {
     child' = n.child, signals' = n.signals,
     applied' = n.applied, key_applied' = n.key_applied, retired' = n.retired,
     key_retired' = n.key_retired, retries' = n.retries,
-    captured' = n.captured, dropped' = n.dropped,
+    held' = n.held, polls' = n.polls, failed' = n.failed, close_intent' = n.close_intent,
+    out' = n.out, err' = n.err, out_trunc' = n.out_trunc, err_trunc' = n.err_trunc,
     refs' = n.refs, gpu' = n.gpu, closed' = n.closed, destroyed' = n.destroyed,
     owner' = n.owner, failures' = n.failures,
   }
@@ -118,7 +129,8 @@ module native {
     stopped: false, cancelling: false, rej: false,
     minted: 0, credit: 0, withdrawn: 0, rejects: 0, started: 0, released: 0,
     child: 0, signals: 0, applied: 0, key_applied: false, retired: 0, key_retired: false,
-    retries: 0, captured: 0, dropped: 0, refs: 0, gpu: 0, closed: false, destroyed: false,
+    retries: 0, held: false, polls: 0, failed: false, close_intent: false,
+    out: [], err: [], out_trunc: false, err_trunc: false, refs: 0, gpu: 0, closed: false, destroyed: false,
     owner: "ordinary", failures: 0
   })
 
@@ -144,14 +156,14 @@ module native {
         stage: 1, credit: 0, started: s.started + 1, key_gen: s.gen,
         key_serial: s.next_serial, key_kind: kind, next_serial: s.next_serial + 1,
         stopped: false, cancelling: false, key_applied: false, key_retired: false,
-        retries: 0, captured: 0, dropped: 0 }
+        retries: 0, out: [], err: [], out_trunc: false, err_trunc: false }
     else refuse(s, "start", s.gen, s.next_serial, kind, 0)
 
   // Runner.start refused: the credit is spent, the session is Running, no ledger job.
   pure def t_reject_start(s: St, kind: str): St =
     if (s.stage == 0 and s.credit == 1 and not(s.closed) and not(s.rej) and s.owner == "ordinary")
       { ...rec(s, "reject_start", s.gen, s.next_serial, kind, 0),
-        credit: 0, rejects: s.rejects + 1, rej: true, next_serial: s.next_serial + 1 }
+        credit: 0, rejects: s.rejects + 1, rej: true, retries: 0, next_serial: s.next_serial + 1 }
     else refuse(s, "reject_start", s.gen, s.next_serial, kind, 0)
 
   pure def t_take(s: St): St =
@@ -174,13 +186,26 @@ module native {
     if (s.child == 1) { ...rec(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0), child: 2 }
     else refuse(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0)
 
-  // Bounded prefix capture of n bytes from the live job's streams.
-  pure def t_capture(s: St, n: int): St =
-    if (s.stage == 2 and n >= 0 and n <= 3)
-      { ...rec(s, "capture", s.key_gen, s.key_serial, s.key_kind, n),
-        captured: s.captured + (if (n < CAP - s.captured) n else CAP - s.captured),
-        dropped: s.dropped + (if (n < CAP - s.captured) 0 else n - (CAP - s.captured)) }
-    else refuse(s, "capture", s.key_gen, s.key_serial, s.key_kind, n)
+  // The chunks a stream can deliver: nothing, "abc", "XYZ" and "de".
+  pure def chunk(n: int): List[int] =
+    if (n == 1) [97, 98, 99] else if (n == 2) [88, 89, 90] else if (n == 3) [100, 101] else []
+
+  // The part of a chunk one stream still has room for.
+  pure def fits(kept: List[int], c: List[int]): int =
+    if (c.length() < CAP - kept.length()) c.length() else CAP - kept.length()
+
+  // Bounded prefix capture of one chunk from one stream of the live job.
+  pure def t_capture(s: St, stream: str, n: int): St =
+    if (s.stage != 2 or n < 0 or n > 3 or not(stream == "out" or stream == "err"))
+      refuse(s, "capture", s.key_gen, s.key_serial, stream, n)
+    else
+      val c = chunk(n)
+      val kept = if (stream == "out") s.out else s.err
+      val more = kept.concat(c.slice(0, fits(kept, c)))
+      val cut = fits(kept, c) < c.length()
+      val r = rec(s, "capture", s.key_gen, s.key_serial, stream, n)
+      if (stream == "out") { ...r, out: more, out_trunc: s.out_trunc or cut }
+      else { ...r, err: more, err_trunc: s.err_trunc or cut }
 
   // Publication requires the child reaped (or never spawned).
   pure def t_publish(s: St): St =
@@ -215,15 +240,23 @@ module native {
   pure def t_apply(s: St, g: int, sr: int, k: str): St =
     if (s.stage == 3 and not(s.cancelling) and not(s.closed) and not(s.key_applied)
         and not(s.key_retired) and g == s.key_gen and sr == s.key_serial and k == s.key_kind)
-      { ...rec(s, "apply", g, sr, k, 0), applied: s.applied + 1, key_applied: true }
+      { ...rec(s, "apply", g, sr, k, 0), applied: s.applied + 1, key_applied: true, retries: 0,
+        held: true, polls: s.polls + (if (s.held) 0 else 1) }
     else refuse(s, "apply", g, sr, k, 0)
 
-  // The held result could not be applied (allocation failure): it is kept and retried.
-  pure def t_apply_fail(s: St): St =
-    if (s.stage == 3 and not(s.closed) and not(s.key_applied) and not(s.key_retired)
-        and s.retries < MAX_RETRY)
-      { ...rec(s, "apply_fail", s.key_gen, s.key_serial, s.key_kind, 0), retries: s.retries + 1 }
-    else refuse(s, "apply_fail", s.key_gen, s.key_serial, s.key_kind, 0)
+  // Serving a result failed (allocation). "held" is a published envelope, "rej" the
+  // completion of a refused start. Each failure counts; beyond LIMIT the host fails and
+  // asks to close, and keeps serving until the close arrives.
+  pure def t_service_fail(s: St, source: str): St =
+    val held_result = source == "held" and s.stage == 3 and not(s.key_applied) and not(s.key_retired)
+    val refused_start = source == "rej" and s.rej
+    if ((held_result or refused_start) and not(s.closed))
+      val give_up = s.retries + 1 > LIMIT
+      { ...rec(s, "service_fail", s.key_gen, s.key_serial, source, 0), retries: s.retries + 1,
+        failed: s.failed or give_up, close_intent: s.close_intent or give_up,
+        held: s.held or held_result,
+        polls: s.polls + (if (held_result and not(s.held)) 1 else 0) }
+    else refuse(s, "service_fail", s.key_gen, s.key_serial, source, 0)
 
   // Retire: session Cancelling and the matching terminal result arrived. The cancelled
   // job is retired INSTEAD of applied; the session returns to Ready.
@@ -231,13 +264,13 @@ module native {
     if (s.stage == 3 and s.cancelling and not(s.closed) and not(s.key_applied)
         and not(s.key_retired) and g == s.key_gen and sr == s.key_serial and k == s.key_kind)
       { ...rec(s, "retire", g, sr, k, 0), retired: s.retired + 1, key_retired: true,
-        cancelling: false }
+        cancelling: false, retries: 0, held: true, polls: s.polls + (if (s.held) 0 else 1) }
     else refuse(s, "retire", g, sr, k, 0)
 
   // A refused start completes as a diagnostic, unless the user cancelled meanwhile.
   pure def t_complete_rej(s: St): St =
     if (s.rej and not(s.cancelling) and not(s.closed))
-      { ...rec(s, "complete_rej", s.key_gen, s.key_serial, s.key_kind, 0), rej: false }
+      { ...rec(s, "complete_rej", s.key_gen, s.key_serial, s.key_kind, 0), rej: false, retries: 0 }
     else refuse(s, "complete_rej", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // A cancelled refused start retires from the rejection itself: no worker envelope will
@@ -245,7 +278,7 @@ module native {
   pure def t_retire_rej(s: St): St =
     if (s.rej and s.cancelling and not(s.closed))
       { ...rec(s, "retire_rej", s.key_gen, s.key_serial, s.key_kind, 0),
-        rej: false, cancelling: false }
+        rej: false, cancelling: false, retries: 0 }
     else refuse(s, "retire_rej", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // Release returns the slot. A key is released only after it was resolved (applied or
@@ -254,7 +287,8 @@ module native {
     if (s.stage == 3 and (s.key_applied or s.key_retired or s.closed))
       { ...rec(s, "release", s.key_gen, s.key_serial, s.key_kind, 0),
         stage: 0, released: s.released + 1, stopped: false, cancelling: false,
-        key_applied: false, key_retired: false, retries: 0, child: 0 }
+        key_applied: false, key_retired: false, retries: 0, child: 0, held: false,
+        polls: s.polls + (if (s.held) 0 else 1) }
     else refuse(s, "release", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // A new generation restarts serials (reusing serial 1) once the ledger is idle.
@@ -310,13 +344,13 @@ module native {
   action spawn: bool = commit(t_spawn(cur))
   action signal: bool = commit(t_signal(cur))
   action reap: bool = commit(t_reap(cur))
-  action capture(n: int): bool = commit(t_capture(cur, n))
+  action capture(stream: str, n: int): bool = commit(t_capture(cur, stream, n))
   action publish: bool = commit(t_publish(cur))
   action fail_spawn: bool = commit(t_fail_spawn(cur))
   action cancel: bool = commit(t_cancel(cur))
   action stop(g: int, s: int, k: str): bool = commit(t_stop(cur, g, s, k))
   action apply(g: int, s: int, k: str): bool = commit(t_apply(cur, g, s, k))
-  action apply_fail: bool = commit(t_apply_fail(cur))
+  action service_fail(source: str): bool = commit(t_service_fail(cur, source))
   action retire(g: int, s: int, k: str): bool = commit(t_retire(cur, g, s, k))
   action complete_rej: bool = commit(t_complete_rej(cur))
   action retire_rej: bool = commit(t_retire_rej(cur))
@@ -337,10 +371,13 @@ module native {
     start(k),
     nondet k = KINDS.oneOf()
     reject_start(k),
-    take, spawn, signal, reap, publish, fail_spawn, cancel, apply_fail,
+    take, spawn, signal, reap, publish, fail_spawn, cancel,
+    nondet source = Set("held", "rej").oneOf()
+    service_fail(source),
     complete_rej, retire_rej,
+    nondet stream = Set("out", "err").oneOf()
     nondet n = Set(0, 1, 2, 3).oneOf()
-    capture(n),
+    capture(stream, n),
     nondet g = GENS.oneOf()
     nondet s = Set(1, 2).oneOf()
     nondet k = KINDS.oneOf()
@@ -373,10 +410,12 @@ module native {
   val resolved_ok = applied + retired + (if (stage != 0 and not(key_applied) and not(key_retired)) 1 else 0) <= started
   val cancel_ok = (cancelling implies ((stage != 0 or rej) and not(key_applied) and not(key_retired)))
   val rej_ok = (rej implies stage == 0)
-  val retries_ok = retries >= 0 and retries <= MAX_RETRY and (retries > 0 implies stage == 3)
+  val retries_ok = retries >= 0 and (retries > 0 implies (stage == 3 or rej))
+  val failed_ok = (retries > LIMIT implies failed) and failed == close_intent
+  val polls_ok = polls == released + (if (held) 1 else 0) and (held implies stage == 3)
   val child_ok = child <= 2 and (child == 1 implies stage == 2)
   val signals_need_child = signals == 0 or started > 0
-  val capture_bounded = captured <= CAP and captured >= 0 and dropped >= 0
+  val capture_bounded = out.length() <= CAP and err.length() <= CAP
   val owner_ok = owner == "ordinary" or owner == "composing" or owner == "hop"
   val destroyed_ok = (destroyed implies (closed and refs == 0 and gpu == 0 and stage == 0 and child == 0))
   val closed_no_credit = (closed implies credit == 0)
@@ -412,7 +451,7 @@ module native {
   val safe = and {
     stage_ok, conserved, authority, stop_excludes_apply, stop_live, stop_cause,
     apply_retire_exclusive, resolution_live, resolved_le_started, resolved_ok, cancel_ok,
-    rej_ok, retries_ok, child_ok, signals_need_child, capture_bounded, owner_ok,
+    rej_ok, retries_ok, failed_ok, polls_ok, child_ok, signals_need_child, capture_bounded, owner_ok,
     destroyed_ok, closed_no_credit, refs_ok, serial_ok, key_identity_ok, transition_safe,
   }
 
@@ -582,7 +621,7 @@ module native {
   // it (application refused) instead of applying it.
   run retry_then_cancel_Test = {
     init.then(mint).then(start("run")).then(take).then(fail_spawn)
-      .then(apply_fail)
+      .then(service_fail("held"))
       .expect(retries == 1 and stage == 3 and ok)
       .then(release)                                 // refused: unresolved
       .expect(released == 0 and stage == 3 and not(ok))
@@ -647,9 +686,62 @@ module native {
       .expect(ok and child == 1)
   }
 
+  // At cap 4 both streams keep three bytes; two more on stdout truncate stdout alone.
   run capture_cap_Test = {
     init.then(mint).then(start("run")).then(take).then(spawn)
-      .then(capture(3)).then(capture(3)).then(capture(3))
-      .expect(captured == CAP and dropped == 5)
+      .then(capture("out", 1)).then(capture("err", 2))
+      .expect(out == [97, 98, 99] and err == [88, 89, 90] and not(out_trunc) and not(err_trunc))
+      .then(capture("out", 3))
+      .expect(out == [97, 98, 99, 100] and err == [88, 89, 90] and out_trunc and not(err_trunc))
+  }
+
+  run held_exhaust_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish)
+      .then(63.reps(_ => service_fail("held")))
+      .expect(retries == 63 and not(failed))
+      .then(service_fail("held"))
+      .expect(retries == 64 and not(failed) and not(close_intent))
+      .then(service_fail("held"))
+      .expect(retries == 65 and failed and close_intent and not(closed) and polls == 1 and released == 0)
+      .then(close).then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(release)
+      .expect(released == 1 and polls == 1)
+  }
+
+  run rej_exhaust_Test = {
+    init.then(mint).then(reject_start("run"))
+      .then(63.reps(_ => service_fail("rej")))
+      .expect(retries == 63 and not(failed))
+      .then(service_fail("rej"))
+      .expect(retries == 64 and not(failed) and not(close_intent))
+      .then(service_fail("rej"))
+      .expect(retries == 65 and failed and close_intent and not(closed) and polls == 0)
+      .then(close).then(service_fail("rej"))
+      .expect(retries == 65 and not(ok))
+  }
+
+  // A later success resets the count; a cancelled result is retired once, not applied.
+  run retry_recover_Test = {
+    init.then(mint).then(start("run")).then(take).then(publish)
+      .then(service_fail("held")).then(service_fail("held"))
+      .then(apply(1, 1, "run"))
+      .expect(applied == 1 and retries == 0 and polls == 1 and ok)
+      .then(release)
+      .expect(released == 1 and polls == 1)
+      .then(mint).then(reject_start("run")).then(service_fail("rej"))
+      .expect(retries == 1)
+      .then(complete_rej)
+      .expect(retries == 0 and not(rej) and ok)
+  }
+
+  run rej_cancel_recover_Test = {
+    init.then(mint).then(reject_start("run")).then(service_fail("rej")).then(cancel)
+      .then(service_fail("rej"))
+      .expect(retries == 2 and ok)
+      .then(retire_rej)
+      .expect(retries == 0 and not(rej) and not(cancelling))
+      .then(service_fail("rej"))
+      .expect(not(ok) and retries == 0)
   }
 }

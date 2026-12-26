@@ -1063,7 +1063,7 @@ run = [
   odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_cache/cache.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
-  for name in shared pressure late failure close shared_deferred resident_loss pending_cancel disjoint_pressure hidden_withdraw withdraw_restart withdraw_noop withdraw_hidden_peer withdraw_multi_cancel; do
+  for name in shared pressure late failure close shared_deferred resident_loss pending_cancel disjoint_pressure hidden_withdraw withdraw_restart withdraw_noop withdraw_hidden_peer withdraw_multi_cancel reregister; do
     test -s "$traces/${name}_run.itf.json"
   done
   "$traces/replay" "$@"
@@ -2042,7 +2042,7 @@ d="$RAVEN_RUN_DIR"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 quint test "$p/native.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap; do
+for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap held_exhaust rej_exhaust retry_recover rej_cancel_recover; do
   test -s "$d/${name}_Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
@@ -2477,8 +2477,20 @@ python -B "$deps" tests/editable_lasso --collection emaki=odin --require odin/ed
 odin check odin/workspace_host -no-entry-point
 .raven/raven lean prove odin/editable_lasso/proofs/Verified.lean
 mkdir -p "$work/lean"
-RAVEN_LEAN_OUT="$work/lean" RAVEN_LEAN_LIB=editable_guard RAVEN_LEAN_PACKAGE=editable_guard RAVEN_LEAN_BINDINGS="$work/lean/checked.odin" .raven/raven lean bindings odin/editable_lasso/proofs/Verified.lean
-grep -q raven_editable_guard "$work/lean/checked.odin"
+# Compare the proved export with the production decisions. Lean is linked only into this program:
+# raven builds the library (its own build target is an empty stub), odin builds the comparison.
+mkdir -p "$work/lean/stub" "$work/lean/compare"
+printf 'package main\nmain :: proc() {}\n' >"$work/lean/stub/main.odin"
+export RAVEN_LEAN_OUT="$work/lean/out" RAVEN_LEAN_LIB=editable_guard RAVEN_LEAN_PACKAGE=main RAVEN_LEAN_BINDINGS="$work/lean/compare/checked.odin"
+.raven/raven lean bindings odin/editable_lasso/proofs/Verified.lean
+RAVEN_LEAN_BIN="$work/lean/stub-bin" .raven/raven lean build odin/editable_lasso/proofs/Verified.lean "$work/lean/stub"
+unset RAVEN_LEAN_OUT RAVEN_LEAN_LIB RAVEN_LEAN_PACKAGE RAVEN_LEAN_BINDINGS
+sed 1d tests/editable_lasso/lean/compare.odin >"$work/lean/compare/compare.odin"
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
+  odin build "$work/lean/compare" -vet -collection:emaki=odin -o:"$mode" -extra-linker-flags:"-L\"$work/lean/out\" -Wl,-rpath,\"$work/lean/out\"" -out:"$work/lean/compare-$mode"
+  "$work/lean/compare-$mode"
+done
 .raven/raven quint check odin/editable_lasso/editable.qnt
 odin build odin/editable_lasso/replay -vet -vet-packages:main -out:"$work/replay"
 otool -L "$work/replay" >"$work/libraries"
@@ -2567,6 +2579,7 @@ RAVEN_RUNNER="$p/code_ime_replay" .raven/raven quint replay "$d/traces"/*.itf.js
 RAVEN_RUNNER="$p/code_ime_replay" .raven/raven quint test "$p/code_ime.qnt" safe 100 60 12345
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
+  odin test "$p/code_ime_replay" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-test-$mode"
   odin test "$p/code_ime" -vet -o:$mode -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode"
 done
 python3 -B tests/code_ime/check.py "$d/host" "$d/traces"
