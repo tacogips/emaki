@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REAL = HERE.parents[1]
@@ -32,7 +34,7 @@ def scratch_base():
     if configured and Path(configured).is_dir():
         return Path(configured)
     proc = subprocess.run([sys.executable, "-I", "-B", str(REAL / "scripts/odin_paths.py")],
-                          capture_output=True, text=True, check=True)
+                          capture_output=True, text=True, check=True, timeout=check_jobs.TIMEOUT)
     return Path(proc.stdout.strip())
 
 
@@ -61,7 +63,7 @@ class Placement(unittest.TestCase):
         self.home = self.base / "user home"
         (self.home / ".config").mkdir(parents=True)
         self.work = self.base / "check out" / "work tree"
-        for rel in ("cli/build_paths.py", "scripts/odin_paths.py", "scripts/check_modes.py"):
+        for rel in ("cli/build_paths.py", "scripts/odin_paths.py", "scripts/check_modes.py", "scripts/check_jobs.py"):
             (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REAL / rel, self.work / rel)
         deps = self.work / DEPS
@@ -97,7 +99,7 @@ class Placement(unittest.TestCase):
 
     def sh(self, argv, env, cwd=None):
         return subprocess.run([str(a) for a in argv], capture_output=True, text=True, env=env,
-                              cwd=cwd or self.work, check=False, timeout=120)
+                              cwd=cwd or self.work, check=False, timeout=check_jobs.TIMEOUT)
 
     def lookup(self, flag, env):
         proc = self.sh([sys.executable, "-I", "-B", self.work / "cli/build_paths.py",

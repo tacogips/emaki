@@ -4,7 +4,7 @@ package emaki_diagram_window
 // The native diagram editor host. One Host owns, at a fixed address for the whole
 // blocking window.run, the builtin catalog, the single stable edit.Session, the input
 // controller, the presenter, the file state, the Metal painters and view, the completion
-// slots and the service timer. Only the main thread touches it; GPU completion blocks write
+// slots and the service timer. Only the main thread touches it; GPU completion latches write
 // only their own atomic slot.
 //
 // Single document authority. input.Binding and presenter.Source designate the same
@@ -78,11 +78,13 @@ Frame_Meta :: struct {
 	drawn:    bool, // the encode produced a nonnil submission (visible drawing)
 }
 
-// One stable slot per encoded frame. `state` is the only field a completion thread
+// One stable slot per encoded frame. The latch state is the only word a completion thread
 // touches and it is the last access (release store).
 Host_Slot :: struct {
-	state: u32, // atomic
-	block: ^NS.Block,
+	// lifetime: the host owns this storage at a stable address until the latch is retired,
+	// after a terminal state or a definitive abandonment; a pinned host never frees it.
+	latch: gm.Latch,
+	used:  bool, // main thread only: a zero latch also reads Pending
 	sub:   dview.Submission,
 	inc:   u64,
 	meta:  Frame_Meta,

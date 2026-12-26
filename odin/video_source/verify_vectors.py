@@ -10,6 +10,7 @@ import tempfile
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
@@ -71,7 +72,7 @@ def verify(work):
     work = work.resolve()
     env = dict(os.environ, LEAN_PATH=str(work))
     lean = os.environ.get("RAVEN_TOOL_LEAN")
-    prefix = Path(lean).parent.parent if lean else subprocess.check_output(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, text=True, timeout=30).strip()
+    prefix = Path(lean).parent.parent if lean else subprocess.check_output(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
     env["PATH"] = str(Path(prefix) / "bin") + os.pathsep + env["PATH"]
 
     def run(name, *cmd):
@@ -81,9 +82,9 @@ def verify(work):
         with log.open("xb") as output:
             try:
                 result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output,
-                                        stderr=subprocess.STDOUT, timeout=300)
+                                        stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT)
             except subprocess.TimeoutExpired:
-                (work / (name + ".status")).write_text("timeout after 300 seconds\n")
+                (work / (name + ".status")).write_text(f"timeout after {check_jobs.TIMEOUT} seconds\n")
                 raise
         (work / (name + ".status")).write_text(f"exit {result.returncode}\n")
         record = dict(argv=list(map(str, result.args)), cwd=str(ROOT), exit=result.returncode,

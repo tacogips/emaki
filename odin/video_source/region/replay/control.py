@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 def integer(value):
@@ -37,7 +39,7 @@ def basic_decision(key):
 
 
 def table(binary):
-    result = subprocess.run([binary], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
     if result.returncode or result.stderr:
         raise ValueError("decision producer failed: " + result.stderr)
     rows = {}

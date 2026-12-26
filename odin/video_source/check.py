@@ -12,6 +12,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
+import check_jobs  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,7 +88,7 @@ def configured_raven_root(resolver=None, env=None):
     """
     resolver = resolver or ROOT / "cli/build_paths.py"
     proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
-                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=60)
+                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT)
     value = proc.stdout.strip()
     require(proc.returncode == 0 and value and Path(value).is_absolute(),
             f"cannot resolve the configured Raven placement (got {value!r}: {proc.stderr.strip()!r})")
@@ -97,7 +98,7 @@ def configured_raven_root(resolver=None, env=None):
 def environment(run, resolver=None):
     raven_root = configured_raven_root(resolver)
     def resolve(*args):
-        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=60).strip())
+        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip())
 
     lean = resolve("where", "github:leanprover/lean4") / "bin/lean"
     tools = [resolve("which", "odin"), resolve("which", "quint"), lean]
@@ -125,7 +126,7 @@ class Gate:
         with (self.base / name).open("a") as stream:
             print(text, file=stream)
 
-    def run(self, stage, args, *markers, metal=False, timeout=900):
+    def run(self, stage, args, *markers, metal=False, timeout=check_jobs.TIMEOUT):
         env = self.env.copy()
         if metal:
             env["MTL_DEBUG_LAYER"] = "1"
@@ -307,7 +308,7 @@ def main() -> int:
         return 1
     try:
         require(under_raven(evidence), "use evidence under .raven")
-        root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=30).strip()
+        root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
         with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
             Gate(evidence.resolve(strict=True), environment(Path(run))).verify()
         return 0

@@ -36,6 +36,7 @@ import time
 from collections import Counter
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 
@@ -130,7 +131,7 @@ def _lookup(repo, env, flag):
     # Use the driver's own interpreter; PATH may resolve python3 to an older build.
     argv = [sys.executable, "-I", "-B", str(repo / BUILD_PATHS), "--project", str(repo), flag]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=120)
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=check_jobs.TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise PlacementError(f"{flag} lookup could not run: {err}")
     return _one_path(flag, proc)
@@ -221,7 +222,7 @@ def allocate_scratch(repo, build_root, env):
     probe["ODIN_BUILD_ROOT"] = str(build_root)
     argv = [sys.executable, "-I", "-B", str(repo / ODIN_PATHS)]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=probe, cwd=repo, check=False, timeout=120)
+        proc = subprocess.run(argv, capture_output=True, text=True, env=probe, cwd=repo, check=False, timeout=check_jobs.TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise PlacementError(f"cannot resolve the Odin build directory: {err}")
     if proc.returncode != 0:
@@ -354,7 +355,7 @@ class Gate:
     def capture(self, argv, env=None):
         try:
             return subprocess.run(
-                argv, capture_output=True, text=True, env=env or self.env, cwd=REPO, check=False, timeout=180
+                argv, capture_output=True, text=True, env=env or self.env, cwd=REPO, check=False, timeout=check_jobs.TIMEOUT
             ).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             return ""

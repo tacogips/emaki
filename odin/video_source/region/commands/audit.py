@@ -11,6 +11,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
+import check_jobs  # noqa: E402
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
             "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
@@ -26,12 +27,12 @@ def recorded_replay(argv, log):
     argv = [str(value) for value in argv]
     start = time.monotonic()
     with log.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "timeout": 90,
+        stream.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "timeout": check_jobs.TIMEOUT,
                                  "environment": {key: os.environ.get(key) for key in
                                                  ("PATH", "HOME", "TMPDIR", "TMP", "TEMP")}}) + "\n")
         stream.flush()
         try:
-            result = subprocess.run(argv, text=True, capture_output=True, timeout=90)
+            result = subprocess.run(argv, text=True, capture_output=True, timeout=check_jobs.TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             stream.write(f"stdout={exc.stdout!r}\nstderr={exc.stderr!r}\nexit=timeout duration={time.monotonic()-start:.3f}\n")
             raise ValueError(f"replay timed out; log={log}") from exc

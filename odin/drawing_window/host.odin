@@ -5,7 +5,7 @@ package emaki_drawing_window
 // window.run, the document (Doc: original bytes, envelope, live canvases, the one
 // controller), the lifecycle, the layout, the file state, the Metal painters, the two
 // completion slots, the service timer and the close guard. Only the main thread touches it;
-// GPU completion blocks write only their own atomic slot state.
+// GPU completion latches write only their own atomic state.
 //
 // Single document authority. The controller is bound to &doc.live[0] and every mutation
 // passes through `dispatch`. The host never mutates a codec view, never rebinds the
@@ -76,11 +76,13 @@ Frame_Meta :: struct {
 	preview:  bool, // the frame was prepared with a gesture preview
 }
 
-// One stable slot per encoded frame. `state` is the only field a completion thread touches
-// and it is the last access (release store).
+// One stable slot per encoded frame. The latch state is the only word a completion thread
+// touches and it is the last access (release store).
 Host_Slot :: struct {
-	state: u32, // atomic
-	block: ^NS.Block,
+	// lifetime: the host owns this storage at a stable address until the latch is retired,
+	// after a terminal state or a definitive abandonment; a pinned host never frees it.
+	latch: gm.Latch,
+	used:  bool, // main thread only: a zero latch also reads Pending
 	sub:   v.Submission, // the canvas frame's ticket; frame == nil for a zero ticket
 	frame: v.Frame, // the canvas frame, owned by this slot
 	has_canvas: bool, // the frame was prepared for the current attempt

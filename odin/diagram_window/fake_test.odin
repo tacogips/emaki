@@ -7,6 +7,7 @@ package emaki_diagram_window
 
 import "base:intrinsics"
 import "core:testing"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 production_hooks :: proc() -> window.Hooks {
@@ -104,7 +105,7 @@ fake_encode :: proc(t: ^testing.T, h: ^Host, seq: u32, commit: bool) -> int {
 	testing.expect(t, lc_encoded(&h.lc, idx, true))
 	hs := &h.slots[idx]
 	hs.inc = h.lc.slots[idx].inc
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	hs.used = true // occupied, with a latch still pending
 	if commit {
 		_ = lc_reconcile(&h.lc, seq)
 	}
@@ -147,7 +148,7 @@ close_while_busy_waits_then_pins_and_a_late_completion_unpins :: proc(t: ^testin
 	testing.expect(t, !lc_drain(&h.lc))
 	testing.expect(t, !lc_teardown(&h.lc))
 	// The completion finally arrives: it retires the last obligation exactly once.
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK, .Release)
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(gm.Latch_State.Completed), .Release)
 	drain_slots(h)
 	testing.expect_value(t, lc_occupied(&h.lc), 0)
 	testing.expect_value(t, h.lc.created, h.lc.released)

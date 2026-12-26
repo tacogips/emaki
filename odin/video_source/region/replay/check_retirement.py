@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 def clean(exe, trace):
-    p = subprocess.run([str(exe), str(trace)], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([str(exe), str(trace)], capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
     if p.returncode != 0 or p.stderr or p.stdout != "Replayed 1 traces (region) leaks=0 bad_frees=0\n":
         raise ValueError(f"invalid clean replay: {p!r}")
 
@@ -23,7 +25,7 @@ def check(exe, trace, output):
     row["s"]["retired"]["#bigint"] = "1"
     with output.open("x", encoding="utf-8") as stream:
         json.dump(doc, stream)
-    p = subprocess.run([str(exe), str(output)], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([str(exe), str(output)], capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
     print(p.stderr, file=sys.stderr, end="")
     source = Path(__file__).resolve().parents[1] / "region.qnt"
     expected = (

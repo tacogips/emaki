@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "cli"))
 from build_paths import active_home
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
 REQUIRED_TESTS = frozenset({
@@ -98,7 +99,7 @@ def check_output(output, count, returncode):
 def run_test_command(command, destination, count):
     started = time.monotonic()
     try:
-        result = subprocess.run(command, cwd=destination, text=True, capture_output=True, timeout=900)
+        result = subprocess.run(command, cwd=destination, text=True, capture_output=True, timeout=check_jobs.TIMEOUT)
     except subprocess.TimeoutExpired as error:
         def captured(value):
             return value.decode(errors="replace") if isinstance(value, bytes) else value or ""

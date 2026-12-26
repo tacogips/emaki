@@ -9,6 +9,8 @@ from benchmark.inputs import PACKAGES, SHADERS, ROOT
 
 sys.path.insert(0, str(ROOT / "cli"))
 from build_paths import active_home
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_jobs  # noqa: E402
 
 REGION = "odin/video_source/region/"
 BRIDGE = "odin/video_source"
@@ -29,7 +31,7 @@ ENTRIES = {
 
 def run(*cmd):
     print("+", *cmd, flush=True)
-    p = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, timeout=300)
+    p = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, timeout=check_jobs.TIMEOUT)
     print(p.stdout, p.stderr, "exit", p.returncode, sep="\n", flush=True)
     if p.returncode or p.stderr:
         raise ValueError(f"command failed or emitted diagnostics: {cmd[0]}")

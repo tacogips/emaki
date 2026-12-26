@@ -22,9 +22,7 @@ package pdf_embed
 // uploaded texture until poll sees a terminal command buffer. destroy refuses with .Pending
 // while any frame exists.
 
-import "base:intrinsics"
 import "base:runtime"
-import NS "core:sys/darwin/Foundation"
 import cv "../catalog_view"
 import eh "../element_host"
 import rd "../pdf_reader"
@@ -90,8 +88,10 @@ Gpu_Frame :: struct {
 	image:     gi.Draw,
 	has_image: bool,
 	quads:     [dynamic]gfx.Quad,
-	gpu_state: int, // atomic: rd.GPU_PENDING until the command buffer is terminal
-	block:     ^NS.Block,
+	// lifetime: a Page frame is separately allocated, so this address is stable. A submitted
+	// frame is freed only after poll observes a terminal state, and destroy refuses while one
+	// is pending, because dropping the latch does not revoke the command's copy of its block.
+	latch:     gfx.Latch,
 	// Book
 	ticket:    ^rd.Ticket,
 	frame_id:  rd.Frame_Id,
@@ -183,10 +183,7 @@ frame_release :: proc(f: ^Gpu_Frame) {
 		gfx.release_texture(&f.texture)
 		e.gstats.texture_releases += 1
 	}
-	if f.block != nil {
-		f.block->release()
-		f.block = nil
-	}
+	gfx.latch_destroy(&f.latch)
 	delete(f.quads)
 	allocator := f.allocator
 	free(f, allocator)
@@ -215,14 +212,6 @@ gpu_fresh :: proc(e: ^Embeds, f: ^Gpu_Frame) -> bool {
 	return s != nil && effective(s) && s.has_layout && s.paint_gen == f.paint_gen && s.slot_rect == f.slot_rect && s.clip == f.clip && s.content == f.content
 }
 
-@(private)
-gpu_frame_complete :: proc "c" (user: rawptr, cmd: ^gfx.Command) {
-	context = runtime.default_context()
-	f := (^Gpu_Frame)(user)
-	ok := gfx.completed(cmd)
-	intrinsics.atomic_store_explicit(&f.gpu_state, rd.GPU_OK if ok else rd.GPU_ERR, .Release)
-}
-
 // gpu_retire_pages releases the texture of every submitted Page frame whose command buffer
 // reached a terminal status, also after a GPU error. Owner thread only.
 @(private)
@@ -234,7 +223,7 @@ gpu_retire_pages :: proc(e: ^Embeds) {
 		if f.kind != .Page || f.state != .Submitted {
 			continue
 		}
-		if intrinsics.atomic_load_explicit(&f.gpu_state, .Acquire) == rd.GPU_PENDING {
+		if gfx.latch_state(&f.latch) == .Pending {
 			continue
 		}
 		ordered_remove(&e.frames, i)
@@ -471,12 +460,11 @@ submit :: proc(e: ^Embeds, h: Frame_Handle, cmd: ^gfx.Command) -> Error {
 	}
 	switch f.kind {
 	case .Page:
-		blk := NS.Block_createLocalWithParam(f, gpu_frame_complete)
-		if blk == nil {
+		if !gfx.latch_init(&f.latch) {
 			return .Backend
 		}
-		f.block = blk
-		if !gfx.on_complete(cmd, blk) {
+		if !gfx.on_complete(cmd, gfx.latch_block(&f.latch)) {
+			gfx.latch_destroy(&f.latch) // nothing was attached: the frame stays abortable
 			return .Backend
 		}
 		f.state = .Submitted

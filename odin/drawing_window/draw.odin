@@ -13,7 +13,6 @@ package emaki_drawing_window
 // lifecycle.odin.
 
 import "base:intrinsics"
-import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import d "../drawing"
 import g "../drawing_input"
@@ -155,14 +154,26 @@ compose_encode :: proc(
 
 // ---- completion slots -----------------------------------------------------------------------
 
-// Runs on a Metal completion thread. Reads the command buffer status and release-publishes
-// the terminal state as its last access to the stable, incarnation-specific slot storage.
-// No host mutation and no allocation.
-slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
-	context = runtime.default_context()
-	s := (^Host_Slot)(user)
-	ok := gm.completed(cmd)
-	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
+// The observation of one host slot. Completion itself is published by the Gekko latch.
+host_slot_state :: proc(h: ^Host, i: int) -> u32 {
+	if !h.slots[i].used {
+		return SLOT_FREE
+	}
+	switch gm.latch_state(&h.slots[i].latch) {
+	case .Pending:
+		return SLOT_PENDING
+	case .Completed:
+		return SLOT_OK
+	case .Failed:
+		return SLOT_ERR
+	}
+	return SLOT_PENDING
+}
+
+// Drops a latch whose callback can no longer run: never lent out, abandoned or terminal.
+slot_latch_retire :: proc(hs: ^Host_Slot) {
+	gm.latch_destroy(&hs.latch)
+	hs.latch = {}
 }
 
 // Releases one host slot after its obligation was settled: frame_done exactly once per
@@ -175,21 +186,18 @@ retire_host_slot :: proc(h: ^Host, i: int) {
 		}
 		hs.sub = {}
 	}
-	if hs.block != nil {
-		hs.block->release()
-		hs.block = nil
-	}
+	slot_latch_retire(hs)
 	toolbar_release(&hs.tb)
 	hs.inc = 0
 	hs.meta = {}
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
+	hs.used = false
 }
 
 // Moves every finished slot to its terminal accounting.
 drain_slots :: proc(h: ^Host) {
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
-		st := intrinsics.atomic_load_explicit(&hs.state, .Acquire)
+		st := host_slot_state(h, i)
 		if st != SLOT_OK && st != SLOT_ERR {
 			continue
 		}
@@ -216,7 +224,7 @@ drain_slots :: proc(h: ^Host) {
 reconcile :: proc(h: ^Host, submitted: u32) {
 	_ = lc_reconcile(&h.lc, submitted)
 	for i in 0 ..< SLOT_COUNT {
-		if h.lc.slots[i].state == .Free && intrinsics.atomic_load_explicit(&h.slots[i].state, .Acquire) == SLOT_PENDING {
+		if h.lc.slots[i].state == .Free && host_slot_state(h, i) == SLOT_PENDING {
 			retire_host_slot(h, i)
 			if is_smoke(h) {
 				h.smoke.abandoned += 1
@@ -542,8 +550,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	// Completion storage exists before encoding, so nothing after the encode can fail
 	// without an obligation being tracked.
 	hs := &h.slots[idx]
-	blk := NS.Block_createLocalWithParam(hs, slot_complete)
-	if blk == nil {
+	if !gm.latch_init(&hs.latch) {
 		toolbar_release(&hs.tb)
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "cannot create the GPU completion block")
@@ -554,14 +561,14 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	// already be in the borrowed buffer, which Gekko will abandon after a failed draw.
 	hs.sub = sub
 	if eerr != .None {
-		blk->release()
 		if sub.frame != nil {
 			// A live ticket with an error: keep the obligation so the abandonment retires it.
 			_ = lc_encoded(&h.lc, idx, true)
 			hs.inc = h.lc.slots[idx].inc
 			hs.meta = meta
-			intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+			hs.used = true
 		} else {
+			slot_latch_retire(hs)
 			toolbar_release(&hs.tb)
 			lc_cancel_draw(&h.lc, idx, false)
 		}
@@ -569,7 +576,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	if !lc_encoded(&h.lc, idx, sub.frame != nil) {
-		blk->release()
+		slot_latch_retire(hs)
 		if sub.frame != nil {
 			_ = v.frame_done(sub)
 			hs.sub = {}
@@ -580,11 +587,12 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	meta.canvas = sub.frame != nil
-	hs.block = blk
 	hs.inc = h.lc.slots[idx].inc
 	hs.meta = meta
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	if !gm.on_complete(f.command_buffer, blk) {
+	hs.used = true
+	// Gekko copies the block only when it commits this frame. A refusal, or any later failure
+	// of this draw, leaves an unattached attempt that reconciliation abandons.
+	if !window.on_frame_completion(w, gm.latch_block(&hs.latch)) {
 		fail(h, "cannot attach the frame completion handler")
 		return false
 	}

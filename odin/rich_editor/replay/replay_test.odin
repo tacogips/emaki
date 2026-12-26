@@ -449,3 +449,60 @@ test_refused_step_storage_applies_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, found)
 	free_all(context.temp_allocator)
 }
+
+// A refused replacement is a refused write: the old clipboard text, the write count and the
+// selection a cut would have removed all stay, and the retry writes exactly once.
+@(test)
+test_refused_clipboard_replacement_keeps_the_old_text :: proc(t: ^testing.T) {
+	// Registered first, so it runs after cleanup on every exit.
+	defer free_all(context.temp_allocator)
+	s: State
+	defer cleanup(&s)
+	if !testing.expect(t, apply_init(&s, Action{op = "init", i1 = 2})) {return}
+	old, clone_err := strings.clone("a")
+	if !testing.expectf(t, clone_err == nil, "clipboard fixture: %v", clone_err) {return}
+	s.clip.written = old // owned by s; cleanup deletes it
+	if !testing.expect(t, apply_step(&s, Action{op = "select", i1 = 0, i2 = 2})) {return}
+	kept := context.allocator
+	// lifetime: this test owns budget; kept is restored before the next statement uses it.
+	budget := Budget{kept, 0, 0}
+	context.allocator = {budget_proc, &budget}
+	written := clip_write(&s.clip, "日😀")
+	context.allocator = kept
+	testing.expect(t, !written && budget.refused > 0, "a refused replacement reported success")
+	testing.expect_value(t, s.clip.written, "a")
+	testing.expect_value(t, s.clip.writes, 0)
+
+	// The cut reaches the same writer through the panel: nothing is removed.
+	text_before, text_err := strings.clone(rc.text(&s.p.cmds), context.temp_allocator)
+	if !testing.expectf(t, text_err == nil, "text snapshot: %v", text_err) {return}
+	sel_before := rc.selection(&s.p.cmds)
+	budget = Budget{kept, 0, 0}
+	context.allocator = {budget_proc, &budget}
+	applied := apply_step(&s, Action{op = "cut", f1 = true})
+	context.allocator = kept
+	testing.expect(t, applied && !s.res && budget.refused > 0, "a cut without its copy removed text")
+	testing.expect_value(t, rc.text(&s.p.cmds), text_before)
+	testing.expect_value(t, rc.selection(&s.p.cmds), sel_before)
+	testing.expect_value(t, s.clip.written, "a")
+	testing.expect_value(t, s.clip.writes, 0)
+
+	// lifetime: selected borrows text_before, a temporary copy no call below changes or resets;
+	// the test's deferred reset ends both.
+	selected := text_before[sel_before.anchor:sel_before.head]
+	testing.expect(t, apply_step(&s, Action{op = "cut", f1 = true}) && s.res)
+	testing.expect_value(t, s.clip.writes, 1)
+	testing.expect_value(t, s.clip.written, selected)
+	testing.expect(t, apply_step(&s, Action{op = "paste", f1 = true, f2 = true}) && s.res)
+	testing.expect_value(t, rc.text(&s.p.cmds), text_before)
+
+	// An empty replacement needs no storage and stays a valid write.
+	budget = Budget{kept, 0, 0}
+	context.allocator = {budget_proc, &budget}
+	written = clip_write(&s.clip, "")
+	context.allocator = kept
+	testing.expect(t, written && s.clip.written == "" && s.clip.writes == 2)
+	// A modeled refusal is unchanged.
+	s.clip.write_ok = false
+	testing.expect(t, !clip_write(&s.clip, "x") && s.clip.writes == 2 && s.clip.written == "")
+}

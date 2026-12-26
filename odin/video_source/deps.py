@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = '.agents/skills/odin-package-design/scripts/deps.py'
@@ -64,7 +66,7 @@ def main():
             cmd += ['--forbid', path]
         print(f'=== {label}: {" ".join(cmd)}', flush=True)
         try:
-            result = subprocess.run(cmd, cwd=ROOT, timeout=120, check=False)
+            result = subprocess.run(cmd, cwd=ROOT, timeout=check_jobs.TIMEOUT, check=False)
             print(f'{label} exit {result.returncode}', flush=True)
             failed |= result.returncode != 0
         except subprocess.TimeoutExpired:

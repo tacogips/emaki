@@ -240,13 +240,19 @@ decode_demanded :: proc(v: q.Value, a: mem.Allocator, cons: ^[2]Consumer_View) -
 			}
 		}
 	}
-	acc := make([dynamic]int, 0, UNIVERSE, a)
+	count := 0
+	for present in seen {
+		if present {count += 1}
+	}
+	out = q.alloc_slice(int, count, a) or_return
+	next := 0
 	for present, code in seen {
 		if present {
-			append(&acc, code)
+			out[next] = code
+			next += 1
 		}
 	}
-	return acc[:], nil
+	return out, nil
 }
 
 decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Decode_Error) {
@@ -370,19 +376,20 @@ look_name :: proc(l: pc.Lookup) -> string {
 	return "?"
 }
 
-drain_retired :: proc(s: ^State) {
+// False leaves the queue in the core: room for all of it exists before the first pop.
+drain_retired :: proc(s: ^State) -> bool {
+	// Each operation drains its own retirement queue. Only a window
+	// discard can retire images that had a delivery obligation.
+	record := &s.discarded if s.op == "discard" else &s.retired
+	if reserve(record, len(record) + pc.retired_count(&s.core)) != nil {
+		return false
+	}
 	for {
 		g, ok := pc.pop_retired(&s.core)
 		if !ok {
-			return
+			return true
 		}
-		// Each operation drains its own retirement queue. Only a window
-		// discard can retire images that had a delivery obligation.
-		if s.op == "discard" {
-			append(&s.discarded, int(g))
-		} else {
-			append(&s.retired, int(g))
-		}
+		append(record, int(g))
 	}
 }
 
@@ -422,12 +429,17 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.look = ""
 	switch a.op {
 	case "set_demand":
-		list := make([dynamic]pc.Cache_Key, 0, len(a.keys) + 1, context.temp_allocator)
-		append(&list, ..a.keys)
-		if len(a.keys) > 0 {
-			append(&list, a.keys[0]) // a duplicate: the core deduplicates
+		// Every key of the universe and one duplicate fit.
+		if len(a.keys) > UNIVERSE {
+			return false
 		}
-		if pc.set_demand(&s.core, s.users[a.c], list[:]) != .None {
+		list: [UNIVERSE + 1]pc.Cache_Key
+		count := copy(list[:], a.keys)
+		if count > 0 {
+			list[count] = list[0] // a duplicate: the core deduplicates
+			count += 1
+		}
+		if pc.set_demand(&s.core, s.users[a.c], list[:count]) != .None {
 			return false
 		}
 	case "set_visible":
@@ -468,6 +480,9 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 		s.look = look_name(look)
 	case "paint":
+		if reserve(&s.painted, len(s.painted) + 1) != nil {
+			return false
+		}
 		before := pc.inspect(&s.core, a.key)
 		pc.mark_painted(&s.core, a.key)
 		if !before.painted {
@@ -491,9 +506,15 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	case "maintain":
 		pc.maintain(&s.core)
 	case "pop":
+		// Room for the whole triple exists before the drop leaves the queue.
+		if reserve(&s.delivered, len(s.delivered) + 3) != nil {
+			return false
+		}
 		d, ok := pc.pop_drop(&s.core)
 		if ok {
-			append(&s.delivered, key_code(d.key), int(d.generation), int(d.reason))
+			if n, err := append(&s.delivered, key_code(d.key), int(d.generation), int(d.reason)); err != nil || n != 3 {
+				return false
+			}
 		}
 	case "discard":
 		pc.discard_pending_as_window_closed(&s.core)
@@ -501,8 +522,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		return false // unknown input, including a second "init"
 	}
 	s.op = a.op
-	drain_retired(s)
-	return true
+	return drain_retired(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -581,37 +601,54 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "deferred", len(e.deferred), pc.deferred_count(&s.core)) && ok
 	ok = q.check_field(diffs, "pending_drops", len(e.drops) / 3, pc.pending_drop_count(&s.core)) && ok
 
-	demanded := make([dynamic]int, 0, UNIVERSE, context.temp_allocator)
+	demanded: [UNIVERSE]int // one slot per code, so the union always fits
+	demanded_count := 0
 	for code in 0 ..< UNIVERSE {
 		k := key_from_code(code)
 		if pc.demanded(&s.core, k) {
-			append(&demanded, code)
+			demanded[demanded_count] = code
+			demanded_count += 1
 		}
 		want := expected_obs(e, code)
 		got := pc.inspect(&s.core, k)
 		ok = q.check_field(diffs, fmt.tprintf("key[%d]", code), want, got) && ok
 	}
-	ok = q.check_set(diffs, "demanded", e.demanded, demanded[:]) && ok
+	ok = q.check_set(diffs, "demanded", e.demanded, demanded[:demanded_count]) && ok
 
 	// The pending drop queue itself, in pop order.
-	queue := make([dynamic]int, 0, 12, context.temp_allocator)
-	for d in s.core.drops {
-		append(&queue, key_code(d.key), int(d.generation), int(d.reason))
+	// Shortened storage could equal an empty expectation, so a refusal is its own difference.
+	queue, queue_err := make([]int, 3 * len(s.core.drops), context.temp_allocator)
+	if queue_err != nil {
+		ok = q.check_field(diffs, "replay_storage", true, false) && ok
+	} else {
+		for d, i in s.core.drops {
+			queue[3 * i], queue[3 * i + 1], queue[3 * i + 2] = key_code(d.key), int(d.generation), int(d.reason)
+		}
+		ok = q.check_list(diffs, "drops", e.drops, queue) && ok
 	}
-	ok = q.check_list(diffs, "drops", e.drops, queue[:]) && ok
 	ok = q.check_list(diffs, "delivered", e.delivered, s.delivered[:]) && ok
 	ok = q.check_set(diffs, "retired", e.retired, s.retired[:]) && ok
 
 	// The cancel flag of every job ever started.
-	cancelled := make([dynamic]int, 0, 8, context.temp_allocator)
+	started := 0
 	for batch in s.batches {
-		for j in batch {
-			if page.cancel_token_is_cancelled(j.cancel) {
-				append(&cancelled, int(j.generation))
+		started += len(batch)
+	}
+	cancelled, cancelled_err := make([]int, started, context.temp_allocator)
+	if cancelled_err != nil {
+		ok = q.check_field(diffs, "replay_storage", true, false) && ok
+	} else {
+		count := 0
+		for batch in s.batches {
+			for j in batch {
+				if page.cancel_token_is_cancelled(j.cancel) {
+					cancelled[count] = int(j.generation)
+					count += 1
+				}
 			}
 		}
+		ok = q.check_set(diffs, "cancelled", e.cancelled, cancelled[:count]) && ok
 	}
-	ok = q.check_set(diffs, "cancelled", e.cancelled, cancelled[:]) && ok
 	return ok
 }
 
@@ -686,11 +723,14 @@ negative_control :: proc() -> bool {
 	return true
 }
 
-// An allocator that refuses growth while `on`; releases always reach the backing allocator.
+// An allocator that refuses growth while `on`, after `left` further requests succeeded;
+// releases always reach the backing allocator.
 Deny :: struct {
 	backing: mem.Allocator,
 	on:      bool,
 	refused: int,
+	left:    int,
+	once:    bool, // only the one request after `left` is refused
 }
 
 deny_proc :: proc(
@@ -703,8 +743,14 @@ deny_proc :: proc(
 ) -> ([]byte, mem.Allocator_Error) {
 	d := (^Deny)(data)
 	if d.on && (mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed) {
-		d.refused += 1
-		return nil, .Out_Of_Memory
+		if d.left == 0 {
+			d.refused += 1
+			if d.once {
+				d.left = -1
+			}
+			return nil, .Out_Of_Memory
+		}
+		d.left -= 1
 	}
 	return d.backing.procedure(d.backing.data, mode, size, alignment, old, old_size, loc)
 }
@@ -741,8 +787,198 @@ ownership_control :: proc() -> bool {
 	return true
 }
 
+// Each observation a step records is refused in turn. The step must fail before the image is
+// painted or the core queue is popped, and the retry must record it once.
+record_control :: proc() -> bool {
+	for target in ([4]string{"painted", "retired", "discarded", "delivered"}) {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		context.allocator = mem.tracking_allocator(&track)
+		// lifetime: deny outlives s, whose refused array releases through it in cleanup.
+		deny := Deny{backing = context.allocator, on = true}
+		s: State
+		k := key_from_code(0)
+		held := apply_init(&s, Action{op = "init", n = 2, bb = 4, srcs = {1, 1}}) &&
+			apply_step(&s, Action{op = "set_demand", keys = []pc.Cache_Key{k}}) &&
+			apply_step(&s, Action{op = "start"}) &&
+			apply_step(&s, Action{op = "complete", key = k, gen = 1, bytes = 1})
+		switch target {
+		case "painted":
+			s.painted.allocator = {deny_proc, &deny}
+			held = held && !apply_step(&s, Action{op = "paint", key = k}) && !pc.inspect(&s.core, k).painted
+			deny.on = false
+			held = held && apply_step(&s, Action{op = "paint", key = k}) && len(s.painted) == 1 && s.painted[0] == 1
+		case "retired":
+			held = held && apply_step(&s, Action{op = "release", c = 0})
+			s.retired.allocator = {deny_proc, &deny}
+			held = held && !apply_step(&s, Action{op = "release", c = 1}) && pc.retired_count(&s.core) == 1 && len(s.retired) == 0
+			deny.on = false
+			drain_retired(&s)
+				held = held && pc.retired_count(&s.core) == 0 && len(s.retired) == 1 && s.retired[0] == 1
+		case "discarded", "delivered":
+			held = held && apply_step(&s, Action{op = "paint", key = k}) &&
+				apply_step(&s, Action{op = "release", c = 0}) &&
+				apply_step(&s, Action{op = "release", c = 1}) && pc.pending_drop_count(&s.core) == 1
+			if target == "discarded" {
+				s.discarded.allocator = {deny_proc, &deny}
+				held = held && !apply_step(&s, Action{op = "discard"}) && pc.retired_count(&s.core) == 1 && len(s.discarded) == 0
+				deny.on = false
+				drain_retired(&s)
+				held = held && pc.retired_count(&s.core) == 0 && len(s.discarded) == 1 && s.discarded[0] == 1
+			} else {
+				s.delivered.allocator = {deny_proc, &deny}
+				held = held && !apply_step(&s, Action{op = "pop"}) && pc.pending_drop_count(&s.core) == 1 && len(s.delivered) == 0
+				deny.on = false
+				held = held && apply_step(&s, Action{op = "pop"}) && len(s.delivered) == 3 && s.delivered[0] == 0 &&
+					s.delivered[1] == 1 && s.delivered[2] == int(pc.Evict_Reason.Source_Released)
+			}
+		}
+		held = held && deny.refused > 0
+		cleanup(&s)
+		if !held || len(track.allocation_map) != 0 || len(track.bad_free_array) != 0 {
+			fmt.eprintln("pdf_cache replay: refused", target, "record: held", held, "leaks", len(track.allocation_map), "bad frees", len(track.bad_free_array))
+			return false
+		}
+	}
+	return true
+}
+
+// Refuses every allocation of the demand union and of the action keys in turn.
+decode_control :: proc() -> bool {
+	defer free_all(context.temp_allocator)
+	key := q.Value(q.Record([]q.Record_Field{{"src", q.Big_Int("1")}, {"pg", q.Big_Int("0")}, {"lod", q.Big_Int("0")}, {"w", q.Big_Int("1")}}))
+	other := q.Value(q.Record([]q.Record_Field{{"src", q.Big_Int("1")}, {"pg", q.Big_Int("0")}, {"lod", q.Big_Int("0")}, {"w", q.Big_Int("2")}}))
+	consumer := q.Value(q.Record([]q.Record_Field{{"alive", true}, {"vis", true}, {"dem", q.Set([]q.Value{key, other})}}))
+	consumers := q.Value(q.List([]q.Value{consumer, consumer}))
+	fields, fields_err := make([]q.Record_Field, len(VARS), context.temp_allocator)
+	if fields_err != nil {
+		return false
+	}
+	for name, i in VARS {
+		fields[i] = {name, q.Big_Int("0")}
+		switch name {
+		case "op":
+			fields[i].value = string("set_demand")
+		case "in_keys":
+			fields[i].value = q.Set([]q.Value{key, other})
+		case "in_vis":
+			fields[i].value = true
+		case "in_key":
+			fields[i].value = key
+		case "srcs":
+			fields[i].value = q.List([]q.Value{q.Big_Int("1"), q.Big_Int("1")})
+		}
+	}
+	for target in ([2]string{"union", "action"}) {
+		for n := 0; ; n += 1 {
+			// lifetime: this iteration owns deny; nothing decoded through it is kept.
+			deny := Deny{backing = context.temp_allocator, on = true, left = n}
+			a := mem.Allocator{deny_proc, &deny}
+			cons: [2]Consumer_View
+			complete: bool
+			failed: bool
+			if target == "union" {
+				out, err := decode_demanded(consumers, a, &cons)
+				failed = err != nil
+				complete = !failed && len(out) == 2 && out[0] == 0 && out[1] == 1
+			} else {
+				out, err := decode_action(q.Record(fields[:]), a)
+				failed = err != nil
+				complete = !failed && len(out.keys) == 2
+			}
+			if deny.refused == 0 {
+				if !complete || n == 0 {
+					fmt.eprintln("pdf_cache replay:", target, "decode control did not reach a full decode")
+					return false
+				}
+				break
+			}
+			if !failed {
+				fmt.eprintln("pdf_cache replay: refused", target, "allocation", n, "decoded a shortened value")
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A core holding a pending drop and a cancelled job, compared with a state expecting neither:
+// every refusal of the comparison's own storage must be a named failure, never a match.
+comparison_control :: proc() -> bool {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	context.allocator = mem.tracking_allocator(&track)
+	defer free_all(context.temp_allocator)
+	s: State
+	k0, k1 := key_from_code(0), key_from_code(1)
+	held := apply_init(&s, Action{op = "init", n = 2, bb = 4, srcs = {1, 1}}) &&
+		apply_step(&s, Action{op = "set_demand", keys = []pc.Cache_Key{k0, k1}}) &&
+		apply_step(&s, Action{op = "start"}) &&
+		apply_step(&s, Action{op = "complete", key = k0, gen = 1, bytes = 1}) &&
+		apply_step(&s, Action{op = "paint", key = k0}) &&
+		apply_step(&s, Action{op = "set_demand"}) &&
+		apply_step(&s, Action{op = "release", c = 0}) &&
+		apply_step(&s, Action{op = "release", c = 1})
+	named := 0
+	kept := context.temp_allocator
+	for n := 0; held; n += 1 {
+		diffs: [dynamic]q.Field_Diff
+		// lifetime: this iteration owns deny; kept is restored before it ends.
+		deny := Deny{backing = kept, on = true, left = n, once = true}
+		context.temp_allocator = {deny_proc, &deny}
+		matched := compare(&s, Expected{op = s.op}, &diffs)
+		context.temp_allocator = kept
+		storage, drops, cancelled := false, false, false
+		for d in diffs {
+			storage |= d.field == "replay_storage"
+			drops |= d.field == "drops"
+			cancelled |= d.field == "cancelled"
+		}
+		delete(diffs)
+		held = !matched
+		if storage {
+			named += 1
+		}
+		if deny.refused == 0 {
+			held = held && !storage && drops && cancelled
+			break
+		}
+	}
+	held = held && named == 2
+	cleanup(&s)
+	if !held || len(track.allocation_map) != 0 || len(track.bad_free_array) != 0 {
+		fmt.eprintln("pdf_cache replay: refused comparison storage: held", held, "named", named, "leaks", len(track.allocation_map))
+		return false
+	}
+	return true
+}
+
+// Sixteen keys and the deliberate duplicate fill the fixed demand storage; one more is refused.
+demand_control :: proc() -> bool {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	context.allocator = mem.tracking_allocator(&track)
+	defer free_all(context.temp_allocator)
+	s: State
+	keys: [UNIVERSE + 1]pc.Cache_Key
+	for code in 0 ..< UNIVERSE {
+		keys[code] = key_from_code(code)
+	}
+	keys[UNIVERSE] = keys[0]
+	held := apply_init(&s, Action{op = "init", n = 2, bb = 4, srcs = {1, 2}}) &&
+		apply_step(&s, Action{op = "set_demand", keys = keys[:UNIVERSE]})
+	// The first consumer keeps the eight keys of its own source.
+	held = held && len(s.core.consumers[0].demand) == UNIVERSE / 2
+	held = held && !apply_step(&s, Action{op = "set_demand", keys = keys[:]}) && len(s.core.consumers[0].demand) == UNIVERSE / 2
+	cleanup(&s)
+	return held && len(track.allocation_map) == 0 && len(track.bad_free_array) == 0
+}
+
 main :: proc() {
-	if !ownership_control() {
+	if !ownership_control() || !record_control() || !decode_control() || !comparison_control() || !demand_control() {
 		os.exit(2)
 	}
 	if !negative_control() {

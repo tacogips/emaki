@@ -17,6 +17,7 @@ import NS "core:sys/darwin/Foundation"
 import d "../drawing"
 import c "../rich_codec"
 import rich "../rich"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 foreign import libc_flags "system:System"
@@ -341,17 +342,14 @@ stage_slot :: proc(t: ^testing.T, h: ^Host, seq: u32, has_sub: bool) -> int {
 	hs.meta = Frame_Meta {
 		seq = seq,
 	}
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	hs.used = true // occupied, with a latch still pending
 	return idx
 }
 
 // What the Metal completion block does as its last access.
 complete_slot :: proc(h: ^Host, idx: int, ok: bool) {
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK if ok else SLOT_ERR, .Release)
-}
-
-host_slot_state :: proc(h: ^Host, idx: int) -> u32 {
-	return intrinsics.atomic_load_explicit(&h.slots[idx].state, .Acquire)
+	state := gm.Latch_State.Completed if ok else gm.Latch_State.Failed
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(state), .Release)
 }
 
 @(test)

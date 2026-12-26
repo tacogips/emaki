@@ -7,12 +7,11 @@ package emaki_diagram_window
 // host_draw runs inside Gekko's frame cycle. It reserves a slot, synchronizes metrics,
 // builds one input.Frame, assembles through the presenter, prepares the view, clears the
 // supplied attachment, encodes into a render encoder created from the borrowed command
-// buffer, registers one completion block and returns. Gekko alone presents, commits and
+// buffer, lends Gekko one completion latch block and returns. Gekko alone presents, commits and
 // releases native frame objects. Every decision about slots, damage and obligations is made
 // by the lifecycle procedures in lifecycle.odin.
 
 import "base:intrinsics"
-import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import edit "../diagram_edit"
 import input "../diagram_input"
@@ -137,11 +136,26 @@ compose_encode :: proc(
 
 // ---- completion slots -----------------------------------------------------------------------
 
-slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
-	context = runtime.default_context()
-	s := (^Host_Slot)(user)
-	ok := gm.completed(cmd)
-	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
+// The observation of one host slot. Completion itself is published by the Gekko latch.
+host_slot_state :: proc(h: ^Host, i: int) -> u32 {
+	if !h.slots[i].used {
+		return SLOT_FREE
+	}
+	switch gm.latch_state(&h.slots[i].latch) {
+	case .Pending:
+		return SLOT_PENDING
+	case .Completed:
+		return SLOT_OK
+	case .Failed:
+		return SLOT_ERR
+	}
+	return SLOT_PENDING
+}
+
+// Drops a latch whose callback can no longer run: never lent out, abandoned or terminal.
+slot_latch_retire :: proc(hs: ^Host_Slot) {
+	gm.latch_destroy(&hs.latch)
+	hs.latch = {}
 }
 
 // Releases one host slot after its obligation was settled: view_submission_done exactly
@@ -152,20 +166,17 @@ retire_host_slot :: proc(h: ^Host, i: int) {
 		dview.view_submission_done(&h.view, hs.sub)
 		hs.sub = {}
 	}
-	if hs.block != nil {
-		hs.block->release()
-		hs.block = nil
-	}
+	slot_latch_retire(hs)
 	hs.inc = 0
 	hs.meta = {}
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
+	hs.used = false
 }
 
 // Moves every finished slot to its terminal accounting.
 drain_slots :: proc(h: ^Host) {
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
-		st := intrinsics.atomic_load_explicit(&hs.state, .Acquire)
+		st := host_slot_state(h, i)
 		if st != SLOT_OK && st != SLOT_ERR {
 			continue
 		}
@@ -195,7 +206,7 @@ drain_slots :: proc(h: ^Host) {
 reconcile :: proc(h: ^Host, submitted: u32) {
 	_ = lc_reconcile(&h.lc, submitted)
 	for i in 0 ..< SLOT_COUNT {
-		if h.lc.slots[i].state == .Free && intrinsics.atomic_load_explicit(&h.slots[i].state, .Acquire) == SLOT_PENDING {
+		if h.lc.slots[i].state == .Free && host_slot_state(h, i) == SLOT_PENDING {
 			retire_host_slot(h, i)
 			if h.mode == .Smoke {
 				h.smoke.abandoned += 1
@@ -593,15 +604,14 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	// Completion storage exists before encoding, so nothing after the encode can fail
 	// without an obligation being tracked.
 	hs := &h.slots[idx]
-	blk := NS.Block_createLocalWithParam(hs, slot_complete)
-	if blk == nil {
+	if !gm.latch_init(&hs.latch) {
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "cannot create the GPU completion block")
 		return false
 	}
 	sub, eerr := compose_encode(h, f.command_buffer, f.pass, target)
 	if eerr != .None {
-		blk->release()
+		slot_latch_retire(hs)
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "encoding failed: %s", diag_text(h))
 		return false
@@ -610,18 +620,19 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		if sub.frame != nil {
 			dview.view_submission_done(&h.view, sub)
 		}
-		blk->release()
+		slot_latch_retire(hs)
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "the encoded descriptor is not the prepared one")
 		return false
 	}
 	meta.drawn = sub.frame != nil
 	hs.sub = sub
-	hs.block = blk
 	hs.inc = h.lc.slots[idx].inc
 	hs.meta = meta
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	if !gm.on_complete(f.command_buffer, blk) {
+	hs.used = true
+	// Gekko copies the block only when it commits this frame. A refusal, or any later failure
+	// of this draw, leaves an unattached attempt that reconciliation abandons.
+	if !window.on_frame_completion(w, gm.latch_block(&hs.latch)) {
 		fail(h, "cannot attach the frame completion handler")
 		return false
 	}

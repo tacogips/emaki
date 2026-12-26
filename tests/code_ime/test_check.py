@@ -35,7 +35,8 @@ class Stub:
 
     def __init__(self, module, out, sources):
         self.module, self.out, self.sources = module, out, sources
-        self.calls, self.builds, self.replays = [], {}, []
+        # builds maps an output to its kind for dispatch; events keeps one entry per compilation.
+        self.calls, self.builds, self.events, self.replays = [], {}, [], []
 
     def changed(self):
         tree = self.out / "mutation-tree"
@@ -52,6 +53,7 @@ class Stub:
         self.calls.append((argv, timeout))
         output = next(a for a in argv if a.startswith("-out:"))[5:]
         self.builds[output] = bool(self.changed()) if "mutation-tree" in argv[2] else False
+        self.events.append((output, self.builds[output]))
 
     def run(self, argv, **options):
         argv = [str(a) for a in argv]
@@ -113,8 +115,35 @@ def write_traces(directory, names, states):
         (directory / f"{name}.itf.json").write_text(json.dumps({"states": states}))
 
 
-def code_ime(scratch):
+def repeated_baselines(build_runner, distinct):
+    """A driver that compiles its unchanged runner nine times, to one path or to nine."""
+    def build(tree, out, label):
+        if label != "baseline":
+            return build_runner(tree, out, label)
+        for index in range(9):
+            binary = build_runner(tree, out, f"baseline{index}" if distinct and index else label)
+        return out / "replay-baseline"
+    return build
+
+
+def reject_repeated_builds(scratch):
+    """The driver test fails on extra clean builds, whether they share an output path or not."""
+    for distinct in (False, True):
+        directory = scratch / f"repeated-{int(distinct)}"
+        directory.mkdir()
+        try:
+            code_ime(directory, lambda real: repeated_baselines(real, distinct))
+        except AssertionError as err:
+            assert str(err) == "clean IME builds: 9", err
+        else:
+            raise AssertionError(f"nine clean builds passed, distinct outputs {distinct}")
+        print("CODE_IME_REPEATED_BUILD_REJECTED", "distinct" if distinct else "same path")
+
+
+def code_ime(scratch, tamper=None):
     module = load("code_ime")
+    if tamper:
+        module.build_runner = tamper(module.build_runner)
     sources = sorted({m[1] for m in module.MUTATIONS} | {module.CORE})
     out, traces = scratch / "ime", scratch / "ime-traces"
     out.mkdir()
@@ -137,8 +166,8 @@ def code_ime(scratch):
 
     drive(stub, body)
     runner = {label for label, mutated, _ in stub.replays if not mutated}
-    clean = [p for p, mutated in stub.builds.items() if not mutated and Path(p).name.startswith("replay-")]
-    changed = [p for p, mutated in stub.builds.items() if mutated]
+    clean = [p for p, mutated in stub.events if not mutated and Path(p).name.startswith("replay-")]
+    changed = [p for p, mutated in stub.events if mutated]
     baselines = {m[4] for m in module.MUTATIONS}
     replayed = {trace for _, mutated, trace in stub.replays if not mutated}
     assert len(clean) == 1, f"clean IME builds: {len(clean)}"
@@ -167,7 +196,7 @@ def code_editor(scratch):
         module.run_counted(out, "odin/workspace_host/consumer", module.PIXEL_TESTS, "pixels")
 
     drive(stub, body)
-    assert len([p for p, mutated in stub.builds.items() if mutated]) == len(module.MUTATIONS)
+    assert len([p for p, mutated in stub.events if mutated]) == len(module.MUTATIONS)
     assert not stub.deadlines(), f"editor deadlines below {check_jobs.TIMEOUT}: {stub.deadlines()}"
     print("CODE_EDITOR_DRIVER_OK", len(stub.calls), "calls")
 
@@ -176,6 +205,7 @@ if __name__ == "__main__":
     base = Path(sys.argv[1]).resolve()
     base.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="drivers.", dir=base))
+    reject_repeated_builds(scratch)
     code_ime(scratch)
     code_editor(scratch)
     assert check_modes.modes()

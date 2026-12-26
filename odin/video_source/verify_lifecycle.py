@@ -7,6 +7,7 @@ import tempfile
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
@@ -26,10 +27,10 @@ def run(directory, name, args, code=0, cwd=ROOT):
     print("+", name, flush=True)
     log = directory / (name + ".log")
     try:
-        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=900)
+        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=check_jobs.TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         output = ((exc.stdout or b"") + (exc.stderr or b"")).decode(errors="replace")
-        log.write_text(" ".join(map(str, args)) + "\n" + output + "\ntimeout after 900 seconds\n")
+        log.write_text(" ".join(map(str, args)) + "\n" + output + f"\ntimeout after {check_jobs.TIMEOUT} seconds\n")
         raise
     except OSError as exc:
         log.write_text(" ".join(map(str, args)) + f"\nlaunch failed: {exc}\n")

@@ -21,7 +21,6 @@ package main
 // generation counter (only whether it advanced, `bumped`).
 
 import "core:strings"
-import "core:fmt"
 import "core:mem"
 import "core:os"
 import re ".."
@@ -176,8 +175,13 @@ clip_write :: proc(user: rawptr, value: string) -> bool {
 	if !c.write_ok {
 		return false
 	}
+	// The replacement exists before the old text is released, so a refusal changes nothing.
+	copied, err := strings.clone(value)
+	if err != nil {
+		return false
+	}
 	delete(c.written)
-	c.written = fmt.aprintf("%s", value)
+	c.written = copied
 	c.writes += 1
 	return true
 }

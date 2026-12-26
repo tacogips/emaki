@@ -6,6 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import verify_lifecycle
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 class LifecycleRunnerControls(unittest.TestCase):
@@ -31,7 +34,7 @@ class LifecycleRunnerControls(unittest.TestCase):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     verify_lifecycle.run(work, "timeout", ["tool"])
             self.assertEqual((work / "timeout.log").read_text(),
-                             "tool\npartial\ndiagnostic\n\ntimeout after 900 seconds\n")
+                             "tool\npartial\ndiagnostic\n\ntimeout after " + str(check_jobs.TIMEOUT) + " seconds\n")
 
     def test_missing_executable_is_recorded_and_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
