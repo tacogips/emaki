@@ -64,6 +64,11 @@ host_make_file :: proc(path: string, read_only: bool) -> (h: ^Host, ok: bool) {
 }
 
 host_free :: proc(h: ^Host) {
+	// A pinned Host stays allocated: a completion block still points into it. Its owner
+	// releases it, with this call, after every obligation has settled.
+	if h.leaked {
+		return
+	}
 	host_destroy(h)
 	free(h, h.allocator)
 }

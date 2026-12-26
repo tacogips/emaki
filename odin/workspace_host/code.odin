@@ -51,20 +51,35 @@ Code_Shape_Fault :: enum u8 {
 	Hit,
 }
 
+// The pane error for an engine refusal. Exhausted arithmetic is a limit, not an allocation.
+code_error :: proc(err: editor.Error) -> Error {
+	switch err {
+	case .None:
+		return .None
+	case .Invalid_Utf8, .Invalid_Config:
+		return .Invalid
+	case .Out_Of_Memory:
+		return .Allocation
+	case .Overflow:
+		return .Limit
+	}
+	return .Component
+}
+
 code_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	cfg := editor.config_default()
 	cfg.line_numbers = true
 	cfg.language = spec.language
 	cfg.vim_enabled = false
-	if editor.engine_init(&b.eng, spec.code_text, cfg, b.allocator) != .None {
-		return .Component
+	if err := editor.engine_init(&b.eng, spec.code_text, cfg, b.allocator); err != .None {
+		return code_error(err)
 	}
 	b.code_ready = true
 	if spec.vim {
-		if editor.engine_set_vim_enabled(&b.eng, true) != .None {
+		if err := editor.engine_set_vim_enabled(&b.eng, true); err != .None {
 			editor.engine_destroy(&b.eng)
 			b.code_ready = false
-			return .Component
+			return code_error(err)
 		}
 	}
 	ui.window_init(&b.ui_win,b.allocator)
@@ -75,7 +90,7 @@ code_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 		b.ui_ready = false
 		editor.engine_destroy(&b.eng)
 		b.code_ready = false
-		return .Component
+		return .Limit // the window has no identity left to give
 	}
 	st := editor_scene.style_default()
 	st.caret_width = 1.5

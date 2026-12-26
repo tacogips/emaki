@@ -479,3 +479,44 @@ selection_failure_invalidates_published_stamp :: proc(t: ^testing.T) {
 	_,fresh := dh.frame(&b.doc_host,s.stamp)
 	testing.expect(t,fresh && s.prepared && len(s.layout.sel_bgs[0]) > 0)
 }
+
+// Each engine refusal keeps its class. Overflow needs an exhausted revision, which no spec can
+// reach, so the mapping itself covers it.
+@(test)
+code_engine_errors_keep_their_class :: proc(t: ^testing.T) {
+	testing.expect_value(t, code_error(.None), Error.None)
+	testing.expect_value(t, code_error(.Invalid_Utf8), Error.Invalid)
+	testing.expect_value(t, code_error(.Invalid_Config), Error.Invalid)
+	testing.expect_value(t, code_error(.Out_Of_Memory), Error.Allocation)
+	testing.expect_value(t, code_error(.Overflow), Error.Limit)
+}
+
+@(test)
+code_startup_classifies_text_and_allocation_failures :: proc(t: ^testing.T) {
+	bad := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "\xff"}}
+	ws: Workspace
+	testing.expect_value(t, init(&ws, {}, bad[:]), Error.Invalid)
+	testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+	testing.expect_value(t, destroy(&ws), Error.None)
+
+	for vim_on in ([?]bool{false, true}) {
+		specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "one\ntwo\n", vim = vim_on}}
+		f := Fault_Allocator{backing = context.allocator}
+		a := mem.Allocator{procedure = fault_allocate, data = &f}
+		testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+		testing.expect_value(t, destroy(&ws), Error.None)
+		// 1 to 4 are the spec copies and the pane box, 6 to 8 the engine's document and clean
+		// baseline. 5 reserves the visible rows, which grow later if refused, and allocations
+		// after 8 belong to heightmap, which aborts on refusal.
+		for n in ([?]int{1, 2, 3, 4, 6, 7, 8}) {
+			f.calls, f.fail_at = 0, n
+			err := init(&ws, {}, specs[:], a)
+			testing.expectf(t, err == .Allocation, "vim=%v allocation %d: %v", vim_on, n, err)
+			testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+			testing.expect_value(t, destroy(&ws), Error.None)
+			f.fail_at = 0
+			testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+			testing.expect_value(t, destroy(&ws), Error.None)
+		}
+	}
+}

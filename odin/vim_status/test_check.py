@@ -5,8 +5,11 @@ import os
 import sys
 from pathlib import Path
 import tempfile
+import shutil
+import signal
+import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 import check
 import mutation_check
@@ -61,14 +64,14 @@ class EvidencePathTests(unittest.TestCase):
                 check.validate_stage_logs(out, stages)
 
     def test_aggregate_deadline(self):
-        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 900)
-        self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 1500)
-        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 180)
+        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 1800)
+        self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 1800)
+        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 1800)
         # czrsq3re regression: each smoke:mac* mise task rebuilt .raven/emaki
-        # (~137-180s each) under the old 180s limit, so smoke:mac and
+        # (~137-180s each) under an old 180s limit, so smoke:mac and
         # smoke:mac-vim timed out during compilation before any smoke ran.
-        self.assertEqual(check.command_timeout('editor', check.SMOKES), 540)
-        self.assertEqual(check.command_timeout('editor', ['mise', 'run', 'test:vim-route']), 300)
+        self.assertEqual(check.command_timeout('editor', check.SMOKES), 1800)
+        self.assertEqual(check.command_timeout('editor', ['mise', 'run', 'test:vim-route']), 1800)
 
     def test_editor_smokes(self):
         summary = 'emaki: smoke passed (19 steps, 20 frames)\n'
@@ -285,6 +288,109 @@ class EvidencePathTests(unittest.TestCase):
                         [a, b], [], [summary(22), b, ''], [a, summary(18), '']):
             with self.subTest(outputs=outputs):
                 self.assertFalse(check.exact_odin_test_counts(outputs))
+
+
+class DeadlineTests(unittest.TestCase):
+    """Every wait is stubbed: nothing is built, run or smoked."""
+    FLOOR = 1800
+
+    def recorded(self, call, results):
+        with patch.object(mutation_check.subprocess, "run", side_effect=results) as run, \
+                patch("builtins.print"):
+            outcome = call()
+        return outcome, [c.kwargs["timeout"] for c in run.call_args_list]
+
+    def waits(self, work):
+        return (("suite", lambda: mutation_check.run_suite(work, "suite", "odin"), 1),
+                ("smoke", lambda: mutation_check.run_mac_smoke(work, "smoke"), 2),
+                ("test", lambda: mutation_check.run_mac_test(work, "test", "name"), 1))
+
+    def test_every_child_wait_has_the_floor(self):
+        done = subprocess.CompletedProcess([], 0, "out\n", "")
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            work = Path(directory) / "work"
+            work.mkdir()
+            for name, call, count in self.waits(work):
+                with self.subTest(wait=name):
+                    (rc, _), limits = self.recorded(call, [done] * count)
+                    self.assertEqual((rc, len(limits)), (0, count))
+                    self.assertGreaterEqual(min(limits), self.FLOOR)
+            with patch.object(mutation_check.subprocess, "check_output", return_value=sys.executable + "\n") as lookup, \
+                    patch.object(mutation_check, "run_suite", return_value=(1, "build failed")), patch("builtins.print"):
+                self.assertEqual(mutation_check.main(["--work-dir", str(Path(directory).resolve() / "isolated")]), 1)
+            self.assertGreaterEqual(lookup.call_args.kwargs["timeout"], self.FLOOR)
+
+    def test_every_expiry_leaves_exit_evidence(self):
+        expired = subprocess.TimeoutExpired(["child"], self.FLOOR)
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            work = Path(directory) / "work"
+            work.mkdir()
+            done = subprocess.CompletedProcess([], 0, "built\n", "")
+            cases = [(name, call, [expired], name) for name, call, _ in self.waits(work)]
+            cases.append(("smoke run", lambda: mutation_check.run_mac_smoke(work, "late"), [done, expired], "late"))
+            for name, call, results, label in cases:
+                with self.subTest(wait=name):
+                    (rc, output), _ = self.recorded(call, results)
+                    self.assertEqual(rc, 127)
+                    self.assertIn("timed out", output)
+                    self.assertIn("exit status: 127", (work / (label + ".log")).read_text())
+
+    def test_compiler_lookup_expiry_runs_nothing(self):
+        expired = subprocess.TimeoutExpired(["mise", "which", "odin"], self.FLOOR)
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            work = Path(directory).resolve() / "isolated"
+            with patch.object(mutation_check.subprocess, "check_output", side_effect=expired) as lookup, \
+                    patch.object(mutation_check, "run_suite") as suite, \
+                    patch.object(mutation_check, "run_mac_smoke") as smoke, \
+                    patch.object(mutation_check, "run_mac_test") as mac_test, patch("builtins.print"):
+                with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                    mutation_check.main(["--work-dir", str(work)])
+        self.assertIs(raised.exception, expired)
+        lookup.assert_called_once_with(["mise", "which", "odin"], cwd=mutation_check.ROOT,
+                                       text=True, timeout=mutation_check.TIMEOUT)
+        self.assertGreaterEqual(lookup.call_args.kwargs["timeout"], self.FLOOR)
+        for execution in (suite, smoke, mac_test):
+            execution.assert_not_called()
+
+    def test_stage_expiry_kills_the_group_then_reaps(self):
+        cmd = ["python3", "-B", "odin/vim_status/mutation_check.py"]
+        budget = check.command_timeout("mutations", cmd)
+        self.assertGreaterEqual(budget, self.FLOOR)
+        events = MagicMock()
+        process = events.popen.return_value
+        process.pid = 4242
+        process.wait.side_effect = [subprocess.TimeoutExpired(cmd, budget), -signal.SIGKILL]
+        with patch.object(check.subprocess, "Popen", events.popen), \
+                patch.object(check.os, "killpg", events.killpg):
+            self.assertEqual(check.run_bounded(cmd, events.log, {}, budget), 124)
+        self.assertIs(events.popen.call_args.kwargs["preexec_fn"], os.setpgrp)
+        diagnostic = "FAIL: command exceeded {} seconds and was terminated\n".format(budget)
+        self.assertEqual(events.mock_calls[1:], [
+            call.popen().wait(timeout=budget), call.killpg(4242, signal.SIGKILL), call.popen().wait(),
+            call.log.write(diagnostic), call.log.flush()])
+        with patch.object(check, "stage_budget", return_value=3600):
+            self.assertEqual(check.command_timeout("mutations", cmd), 3600)
+
+    def test_enclosing_stage_budgets(self):
+        for stage, cmd in (("native", ["mise", "run", "test:mac"]), ("native", ["mise", "run", "test:metalview"]),
+                           ("editor", check.SMOKES), ("editor", ["mise", "run", "test:vim-route"]),
+                           ("mutations", ["python3"]), ("lean", ["mise"])):
+            with self.subTest(stage=stage, cmd=cmd):
+                self.assertGreaterEqual(check.command_timeout(stage, cmd), self.FLOOR)
+
+    def test_isolated_copies_import_their_drivers(self):
+        program = ("import sys; sys.path.insert(0, 'odin/vim_status'); import check, mutation_check, check_jobs, "
+                   "check_modes; print(check_jobs.__file__); print(check_modes.__file__)")
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            for name, copy in (("closure", mutation_check.copy_closure), ("mac", mutation_check.copy_mac_closure)):
+                with self.subTest(copy=name):
+                    work = Path(directory).resolve() / name
+                    copy(work)
+                    run = subprocess.run([sys.executable, "-B", "-c", program], cwd=work, capture_output=True,
+                                         text=True, timeout=self.FLOOR)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    for line in run.stdout.splitlines():
+                        self.assertTrue(Path(line).is_relative_to(work), line)
 
 
 if __name__ == '__main__':

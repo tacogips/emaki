@@ -186,3 +186,74 @@ test_policies_differ_where_named :: proc(t: ^testing.T) {
 	testing.expect(t, data == nil && !fs.has_path)
 	testing.expect_value(t, descriptors(), before)
 }
+
+// A rollback whose unlink fails keeps the primary error, says that the sibling may remain and
+// leaves the destination, the baseline and the ability to save as they were.
+exercise_residue :: proc(t: ^testing.T, policy: Policy, name: string) {
+	dir, path, ok := sandbox(t, name)
+	if !ok {
+		return
+	}
+	defer sandbox_done(dir)
+	before := descriptors()
+	fs: File_State
+	data, err := file_open(&fs, path, policy)
+	testing.expect_value(t, err, File_Error.None)
+	if err != .None {
+		return
+	}
+	delete(data)
+
+	// Returns after removing the leftover, which the transaction must not retry.
+	stranded :: proc(t: ^testing.T, fs: ^File_State, out: Save_Outcome, want: File_Error, dir, path, disk: string) {
+		testing.expect_value(t, out.err, want)
+		testing.expect(t, out.residue, "the leftover is reported")
+		testing.expectf(t, strings.contains(out.detail, ".tmp"), "the warning names the sibling: %q", out.detail)
+		testing.expect(t, len(out.detail) <= 96, "the warning fits a host status line")
+		testing.expect_value(t, contents(path), disk)
+		testing.expect(t, !fs.save_disabled, "a failure before the rename blocks nothing")
+		testing.expect_value(t, entries(dir), 2)
+		infos, lerr := os.read_all_directory_by_path(dir, context.temp_allocator)
+		testing.expect(t, lerr == nil)
+		for info in infos {
+			if info.name != "doc.txt" {
+				testing.expect(t, os.remove(info.fullpath) == nil)
+			}
+		}
+	}
+	fs.hooks.fail_unlink = true
+	fs.hooks.write = no_progress
+	stranded(t, &fs, file_save(&fs, "two\n", "one\n"), .Io, dir, path, "one\n")
+	fs.hooks.write = nil
+	fs.hooks.fail_fsync = true
+	stranded(t, &fs, file_save(&fs, "two\n", "one\n"), .Io, dir, path, "one\n")
+	fs.hooks.fail_fsync = false
+	fs.hooks.fail_rename = true
+	stranded(t, &fs, file_save(&fs, "two\n", "one\n"), .Io, dir, path, "one\n")
+	fs.hooks.fail_rename = false
+	target := path
+	fs.hooks.before_rename = interfere
+	fs.hooks.user = &target
+	stranded(t, &fs, file_save(&fs, "two\n", "one\n"), .External_Change, dir, path, "other\n")
+	fs.hooks.before_rename = nil
+
+	// A rollback that does remove its sibling reports nothing.
+	fs.hooks.fail_unlink = false
+	file_state_destroy(&fs)
+	data, err = file_open(&fs, path, policy)
+	testing.expect_value(t, err, File_Error.None)
+	delete(data)
+	fs.hooks.fail_rename = true
+	out := file_save(&fs, "two\n", "other\n")
+	testing.expect(t, out.err == .Io && !out.residue)
+	testing.expect_value(t, entries(dir), 1)
+
+	file_state_destroy(&fs)
+	testing.expect_value(t, descriptors(), before)
+}
+
+@(test)
+test_failed_rollback_is_reported :: proc(t: ^testing.T) {
+	exercise_residue(t, OPEN_PARENT, "residue-open")
+	exercise_residue(t, STRICT, "residue-strict")
+}

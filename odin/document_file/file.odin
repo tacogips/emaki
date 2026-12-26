@@ -240,6 +240,7 @@ File_Hooks :: struct {
 	write:            proc(user: rawptr, fd: c.int, buf: rawptr, n: int) -> int, // may return fewer bytes
 	before_rename:    proc(user: rawptr), // after staging, before the second guard
 	fail_rename:      bool,
+	fail_unlink:      bool, // the rollback cannot remove the temporary sibling
 	fail_verify:      bool, // fail the post-rename verification
 	fail_fsync:       bool,
 	meta:             proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32), // synthetic drift
@@ -667,20 +668,21 @@ temp_name :: proc(fs: ^File_State, buf: []u8) -> (name: cstring, ok: bool) {
 Save_Outcome :: struct {
 	err:    File_Error,
 	detail: string, // static
+	residue: bool, // a rollback could not remove its temporary sibling, which may remain
 }
 
-// Staged identity and contents before the rename. The caller removes the sibling on refusal.
+// Staged identity and contents before the rename. The caller rolls the sibling back on refusal.
 check_staged :: proc(fs: ^File_State, tmp: cstring, tst: Stat, dest_mode: u16, current: string) -> (Save_Outcome, bool) {
 	// Staged identity: exactly the proposed size, one link, the destination's owner, group and
 	// permission bits and no file flags. Anything else would be lost or changed by installing it.
 	if tst.size != i64(len(current)) || tst.nlink != 1 || tst.uid != fs.ident.uid || tst.gid != fs.ident.gid || tst.mode & 0o7777 != dest_mode || tst.flags != 0 {
-		return {.Unsupported_Metadata, "the staged file would change ownership or permissions; the destination is unchanged"}, false
+		return {err = .Unsupported_Metadata, detail = "the staged file would change ownership or permissions; the destination is unchanged"}, false
 	}
 	// Staged contents: reread through the sibling name, same inode, same bytes.
 	{
 		sfd := sys_openat(fs.dirfd, tmp, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
 		if sfd < 0 {
-			return {.Io, "cannot reopen the staged file; the destination is unchanged"}, false
+			return {err = .Io, detail = "cannot reopen the staged file; the destination is unchanged"}, false
 		}
 		sst: Stat
 		sdata: []u8
@@ -694,28 +696,53 @@ check_staged :: proc(fs: ^File_State, tmp: cstring, tst: Stat, dest_mode: u16, c
 			delete(sdata, fs.allocator)
 		}
 		if !same {
-			return {.Io, "the staged file does not hold the proposed bytes; the destination is unchanged"}, false
+			return {err = .Io, detail = "the staged file does not hold the proposed bytes; the destination is unchanged"}, false
 		}
 	}
 	return {}, true
 }
 
+// The warning that replaces a refusal's text when its sibling could not be removed. Static,
+// and short enough for a host status line.
+residue_text :: proc(e: File_Error) -> string {
+	#partial switch e {
+	case .External_Change:
+		return "file changed on disk; a .tmp sibling may remain beside it"
+	case .Parent:
+		return "parent directory changed; a .tmp sibling may remain"
+	case .Unsupported_Metadata:
+		return "metadata would be lost, not saved; a .tmp sibling may remain"
+	}
+	return "not saved; a .tmp sibling may remain beside the file"
+}
+
+// Removes the sibling this call created and returns the refusal. The name is tried once:
+// after a failure nothing proves it still names our file.
+roll_back :: proc(fs: ^File_State, tmp: cstring, refusal: Save_Outcome) -> Save_Outcome {
+	out := refusal
+	if fs.hooks.fail_unlink || (sys_unlinkat(fs.dirfd, tmp, 0) != 0 && errno() != E_NOENT) {
+		out.residue = true
+		out.detail = residue_text(out.err)
+	}
+	return out
+}
+
 // Saves `current` over the destination if it still holds exactly `baseline`.
 // On success `fs.ident` describes the new file and the caller marks the engine clean.
 // A failure before the rename leaves the destination untouched and removes only the
-// temporary this call created.
+// temporary this call created; if that removal fails the outcome says so in `residue`.
 file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 	if fs.save_disabled {
-		return {.Disabled, "saving is disabled until the file is reopened"}
+		return {err = .Disabled, detail = "saving is disabled until the file is reopened"}
 	}
 	if !fs.has_path {
-		return {.No_Destination, "scratch buffer has no destination"}
+		return {err = .No_Destination, detail = "scratch buffer has no destination"}
 	}
 	if i64(len(current)) > fs.policy.max_bytes {
-		return {.Too_Large, "document exceeds the supported file size"}
+		return {err = .Too_Large, detail = "document exceeds the supported file size"}
 	}
 	if g := guard(fs, baseline); g != .None {
-		return {g, error_text(fs.policy, g)}
+		return {err = g, detail = error_text(fs.policy, g)}
 	}
 	// Preserve ordinary permission bits of the file being replaced.
 	// guard just proved the destination still has the recorded identity, so its mode is
@@ -724,31 +751,25 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 	name_buf: [256]u8
 	tmp, tok := temp_name(fs, name_buf[:])
 	if !tok {
-		return {.Usage, "file name too long for a temporary sibling"}
+		return {err = .Usage, detail = "file name too long for a temporary sibling"}
 	}
 	tfd := sys_openat(fs.dirfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, c.int(0o600))
 	if tfd < 0 {
-		return {.Io, "cannot create a temporary sibling"}
+		return {err = .Io, detail = "cannot create a temporary sibling"}
 	}
 	// From here the temporary exists and is ours; only this call removes it.
-	cleanup :: proc(fs: ^File_State, tmp: cstring) {
-		sys_unlinkat(fs.dirfd, tmp, 0)
-	}
 	if !write_all(fs, tfd, current) {
 		sys_close(tfd)
-		cleanup(fs, tmp)
-		return {.Io, "write failed; the destination is unchanged"}
+		return roll_back(fs, tmp, {err = .Io, detail = "write failed; the destination is unchanged"})
 	}
 	if sys_fchmod(tfd, dest_mode) != 0 || !full_sync(fs, tfd) {
 		sys_close(tfd)
-		cleanup(fs, tmp)
-		return {.Io, "sync failed; the destination is unchanged"}
+		return roll_back(fs, tmp, {err = .Io, detail = "sync failed; the destination is unchanged"})
 	}
 	tst: Stat
 	if sys_fstat(tfd, &tst) != 0 {
 		sys_close(tfd)
-		cleanup(fs, tmp)
-		return {.Io, "cannot inspect the staged file"}
+		return roll_back(fs, tmp, {err = .Io, detail = "cannot inspect the staged file"})
 	}
 	if fs.hooks.meta != nil {
 		fs.hooks.meta(fs.hooks.user, .Staged, &tst.gid, &tst.flags)
@@ -756,17 +777,14 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 	// The sibling takes its group from the directory. Installing it must not change the group or flags.
 	if !fs.policy.verify_staged && (tst.gid != fs.ident.gid || tst.flags != 0) {
 		sys_close(tfd)
-		cleanup(fs, tmp)
-		return {.Unsupported_Metadata, "the staged file would change the group or flags; the destination is unchanged"}
+		return roll_back(fs, tmp, {err = .Unsupported_Metadata, detail = "the staged file would change the group or flags; the destination is unchanged"})
 	}
 	if sys_close(tfd) != 0 {
-		cleanup(fs, tmp)
-		return {.Io, "close failed; the destination is unchanged"}
+		return roll_back(fs, tmp, {err = .Io, detail = "close failed; the destination is unchanged"})
 	}
 	if fs.policy.verify_staged {
 		if outcome, ok := check_staged(fs, tmp, tst, dest_mode, current); !ok {
-			cleanup(fs, tmp)
-			return outcome
+			return roll_back(fs, tmp, outcome)
 		}
 	}
 	if fs.hooks.before_rename != nil {
@@ -774,17 +792,15 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 	}
 	// The guard repeats immediately before the rename.
 	if g := guard(fs, baseline); g != .None {
-		cleanup(fs, tmp)
-		return {g, error_text(fs.policy, g)}
+		return roll_back(fs, tmp, {err = g, detail = error_text(fs.policy, g)})
 	}
 	if fs.hooks.fail_rename || sys_renameat(fs.dirfd, tmp, fs.dirfd, fs.base) != 0 {
-		cleanup(fs, tmp)
-		return {.Io, "rename failed; the destination is unchanged"}
+		return roll_back(fs, tmp, {err = .Io, detail = "rename failed; the destination is unchanged"})
 	}
 	// From here replacement may have occurred. Any failure disables further saves.
 	fail :: proc(fs: ^File_State) -> Save_Outcome {
 		fs.save_disabled = true
-		return {.Post_Rename, "replacement may have occurred but could not be verified; reopen before saving"}
+		return {err = .Post_Rename, detail = "replacement may have occurred but could not be verified; reopen before saving"}
 	}
 	if fs.hooks.fail_verify {
 		return fail(fs)
@@ -812,5 +828,5 @@ file_save :: proc(fs: ^File_State, current, baseline: string) -> Save_Outcome {
 		return fail(fs)
 	}
 	fs.ident = ident
-	return {.None, "saved"}
+	return {err = .None, detail = "saved"}
 }

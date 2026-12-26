@@ -9,7 +9,10 @@ package emaki_window_commands
 // main thread and the package seam otherwise. The replay driver and the CLI always run on the
 // process main thread and cover the public path.
 
+import "base:intrinsics"
 import "core:mem"
+import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:thread"
@@ -176,7 +179,44 @@ shot_of :: proc(h: ^win.Host) -> Shot {
 	}
 }
 
+// Setup refusal control, read by setup_refusal.py: "k,s" makes the k-th open of the process
+// refuse from its s-th allocation on (1 is the Host, 2 the catalog of its document).
+REFUSE_OPEN :: "WINDOW_COMMANDS_REFUSE_OPEN"
+
+Refusal :: struct {
+	backing:   mem.Allocator,
+	calls, at: int,
+}
+
+// lifetime: a refused open leaves no Host behind, so nothing outlives these.
+refusal: Refusal
+opens: int
+
+refusal_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	r := (^Refusal)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		r.calls += 1
+		if r.calls >= r.at {
+			return nil, .Out_Of_Memory
+		}
+	}
+	return r.backing.procedure(r.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// The caller checks for nil: a setup failure is reported here, once.
 open :: proc(t: ^testing.T, source: string, read_only := false) -> ^win.Host {
+	allocator := context.allocator
+	spec := os.get_env(REFUSE_OPEN, context.temp_allocator)
+	if comma := strings.index_byte(spec, ','); comma > 0 {
+		k, _ := strconv.parse_int(spec[:comma])
+		if intrinsics.atomic_add(&opens, 1) + 1 == k {
+			at, _ := strconv.parse_int(spec[comma + 1:])
+			refusal = {backing = allocator, at = at}
+			allocator = {procedure = refusal_proc, data = &refusal}
+		}
+	}
+	context.allocator = allocator
 	h, ok := win.host_make_open(source, read_only)
 	testing.expect(t, ok, "open")
 	return h
@@ -272,11 +312,13 @@ test_admission_rejections :: proc(t: ^testing.T) {
 
 	// nil output performs no work
 	h0 := open(t, BOX_DOC)
+	if h0 == nil {return}
 	defer win.host_free(h0)
 	execute(h0, UNDO, nil, context.allocator)
 
 	// busy and saving
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	h.busy = true
 	expect_refused(t, h, EXPORT, .Busy)
@@ -295,12 +337,14 @@ test_admission_rejections :: proc(t: ^testing.T) {
 
 	// detached controller keeps its stored binding on the host
 	h2 := open(t, BOX_DOC)
+	if h2 == nil {return}
 	defer win.host_free(h2)
 	input.controller_detach(&h2.ctrl)
 	expect_refused(t, h2, EXPORT, .Unbound)
 
 	// mismatched epochs
 	h3 := open(t, BOX_DOC)
+	if h3 == nil {return}
 	defer win.host_free(h3)
 	h3.source.catalog_epoch += 1
 	expect_refused(t, h3, EXPORT, .Authority)
@@ -314,6 +358,7 @@ test_admission_rejections :: proc(t: ^testing.T) {
 @(test)
 test_closed_failed_and_partial_hosts :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	win.lc_close(&h.lc)
 	for text in ([]string{EXPORT, UNDO, MOVE_5, `{"cmd":`, ``}) {
@@ -321,6 +366,7 @@ test_closed_failed_and_partial_hosts :: proc(t: ^testing.T) {
 	}
 
 	f := open(t, BOX_DOC)
+	if f == nil {return}
 	defer win.host_free(f)
 	f.failed = true
 	expect_refused(t, f, EXPORT, .Host_Failed)
@@ -339,6 +385,7 @@ test_closed_failed_and_partial_hosts :: proc(t: ^testing.T) {
 @(test)
 test_off_main_rejected :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	Args :: struct {
 		h:   ^win.Host,
@@ -366,6 +413,7 @@ test_off_main_rejected :: proc(t: ^testing.T) {
 @(test)
 test_read_only_policy :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC, true)
+	if h == nil {return}
 	defer win.host_free(h)
 	for text in ([]string{MOVE_5, UNDO, REDO, `{"cmd":"apply_ops","ops":[]}`}) {
 		expect_refused(t, h, text, .Denied_Read_Only)
@@ -391,6 +439,7 @@ test_read_only_policy :: proc(t: ^testing.T) {
 test_each_permission_bit_restricts_writes :: proc(t: ^testing.T) {
 	for bit in 0 ..< 3 {
 		h := open(t, BOX_DOC)
+		if h == nil {return}
 		switch bit {
 		case 0:
 			h.read_only = true
@@ -409,12 +458,14 @@ test_each_permission_bit_restricts_writes :: proc(t: ^testing.T) {
 @(test)
 test_duplicate_key_cannot_bypass_policy :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC, true)
+	if h == nil {return}
 	defer win.host_free(h)
 	// the last duplicate wins in the decoder, so the authorization sees undo
 	expect_refused(t, h, `{"cmd":"export_jsonl","cmd":"undo"}`, .Denied_Read_Only)
 	testing.expect(t, expect_ok(t, h, `{"cmd":"undo","cmd":"export_jsonl"}`))
 
 	e := open(t, BOX_DOC)
+	if e == nil {return}
 	defer win.host_free(e)
 	testing.expect(t, expect_ok(t, e, MOVE_5))
 	before := shot_of(e)
@@ -427,6 +478,7 @@ test_duplicate_key_cannot_bypass_policy :: proc(t: ^testing.T) {
 @(test)
 test_malformed_input_is_inert :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	bad := []string {
 		``,
@@ -466,6 +518,7 @@ test_malformed_input_is_inert :: proc(t: ^testing.T) {
 @(test)
 test_command_and_native_writer_ordering :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	testing.expect_value(t, shot_of(h).gen, u64(1))
 	ptr(h, .Down, 90, 90)
@@ -513,6 +566,7 @@ test_command_and_native_writer_ordering :: proc(t: ^testing.T) {
 @(test)
 test_json_during_drag_wins_and_stale_release_is_ignored :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 110, 90)
@@ -537,6 +591,7 @@ test_json_during_drag_wins_and_stale_release_is_ignored :: proc(t: ^testing.T) {
 @(test)
 test_failed_and_denied_calls_keep_the_gesture :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 110, 90)
@@ -557,6 +612,7 @@ test_failed_and_denied_calls_keep_the_gesture :: proc(t: ^testing.T) {
 @(test)
 test_selection_intersection_after_delete :: proc(t: ^testing.T) {
 	h := open(t, TWO_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Up, 90, 90)
@@ -575,6 +631,7 @@ test_selection_intersection_after_delete :: proc(t: ^testing.T) {
 @(test)
 test_camera_commands_synchronize_the_controller :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	before := shot_of(h)
 	testing.expect(t, expect_ok(t, h, `{"cmd":"set_camera","panX":10,"panY":0,"zoom":1}`))
@@ -610,6 +667,7 @@ test_camera_commands_synchronize_the_controller :: proc(t: ^testing.T) {
 test_camera_command_cancels_pan_even_when_read_only :: proc(t: ^testing.T) {
 	for ro in ([]bool{false, true}) {
 		h := open(t, BOX_DOC, ro)
+		if h == nil {return}
 		native(h, .Space_Down)
 		h.space = true
 		ptr(h, .Down, 10, 10)
@@ -628,6 +686,7 @@ test_camera_command_cancels_pan_even_when_read_only :: proc(t: ^testing.T) {
 @(test)
 test_wheel_then_json_zoom :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	_ = win.dispatch(h, input.Wheel{pos = {0, 0}, delta = {20, 0}, zoom = false})
 	c0 := input.controller_camera(&h.ctrl)
@@ -641,6 +700,7 @@ test_wheel_then_json_zoom :: proc(t: ^testing.T) {
 @(test)
 test_export_and_baseline_are_untouched :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	canon := strings.clone(h.canon)
 	defer delete(canon)
@@ -677,6 +737,7 @@ test_export_and_baseline_are_untouched :: proc(t: ^testing.T) {
 @(test)
 test_results_outlive_the_host :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	rep: Reply
 	defer reply_destroy(&rep)
 	run_json(h, EXPORT, &rep)
@@ -739,6 +800,7 @@ test_every_allocation_failure_preserves_the_host :: proc(t: ^testing.T) {
 			saved := context.allocator
 			context.allocator = failing_allocator(&f)
 			h := open(t, BOX_DOC)
+			if h == nil {return}
 			// prepare a redo chain and an undo chain: undo, then redo-able
 			ok := expect_ok(t, h, MOVE_5) && expect_ok(t, h, MOVE_5) && expect_ok(t, h, UNDO)
 			testing.expect(t, ok)
@@ -773,6 +835,7 @@ test_every_allocation_failure_preserves_the_host :: proc(t: ^testing.T) {
 @(test)
 test_generation_exhaustion_is_native_and_inert :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	testing.expect(t, expect_ok(t, h, MOVE_5))
 	h.sess.generation = max(u64)
@@ -792,6 +855,7 @@ test_generation_exhaustion_is_native_and_inert :: proc(t: ^testing.T) {
 @(test)
 test_overlay_exhaustion_rejects_writers_only :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	h.ctrl.overlay_rev = max(u64)
@@ -805,6 +869,7 @@ test_overlay_exhaustion_rejects_writers_only :: proc(t: ^testing.T) {
 @(test)
 test_process_line_formats :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC, true)
+	if h == nil {return}
 	defer win.host_free(h)
 	run :: proc(h: ^win.Host, line: string) -> string {
 		resp: string

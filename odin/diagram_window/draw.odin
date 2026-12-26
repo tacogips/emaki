@@ -160,6 +160,7 @@ slot_latch_retire :: proc(hs: ^Host_Slot) {
 
 // Releases one host slot after its obligation was settled: view_submission_done exactly
 // once per nonnil submission, then the block, then the atomic state last.
+@(private)
 retire_host_slot :: proc(h: ^Host, i: int) {
 	hs := &h.slots[i]
 	if hs.sub.frame != nil {
@@ -394,6 +395,7 @@ timer_release :: proc(h: ^Host) {
 
 // ---- Gekko hooks ----------------------------------------------------------------------------------
 
+@(private)
 host_destroy_render :: proc(h: ^Host) {
 	if .View in h.up {
 		dview.view_destroy(&h.view)

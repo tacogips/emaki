@@ -50,12 +50,14 @@ Expected :: struct {
 
 Fake :: struct {
 	files: [4]string, // index 2 is the missing file
+	allocator: mem.Allocator,
 	file:  int,
 	now:   u64,
 }
 
 State :: struct {
 	fake:     ^Fake,
+	fake_allocator: mem.Allocator, // the context allocator when unset
 	h:        ^win.Host,
 	held:     ^NS.Object, // retained
 	op:       string,
@@ -68,25 +70,41 @@ State :: struct {
 	count:    int,
 }
 
-fake_make :: proc() -> ^Fake {
-	f := new(Fake)
+// The fake, or nothing: a refused allocation releases what was built.
+fake_make :: proc(allocator := context.allocator) -> (^Fake, bool) {
+	f, err := new(Fake, allocator)
+	if err != nil {
+		return nil, false
+	}
+	f.allocator = allocator
 	asset := catalog.BUILTIN_FLOWCHART_JSONL
 	first := strings.index_byte(asset, '\n')
 	rest := asset[first + 1:]
 	second := strings.index_byte(rest, '\n')
-	one, _ := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1)
-	other, _ := strings.replace(rest[:second + 1], "flowchart/rect", "custom/other", 1)
-	f.files[0] = one
-	f.files[1] = strings.concatenate({one, other})
-	f.files[3] = strings.clone("not json\n")
-	delete(other)
-	return f
+	// Both substitutions match the asset, so each must have allocated.
+	one, one_ok := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1, allocator)
+	f.files[0] = one if one_ok else ""
+	other, other_ok := strings.replace(rest[:second + 1], "flowchart/rect", "custom/other", 1, allocator)
+	defer if other_ok {delete(other, allocator)}
+	if !one_ok || !other_ok {
+		fake_free(f)
+		return nil, false
+	}
+	both, berr := strings.concatenate({one, other}, allocator)
+	broken, cerr := strings.clone("not json\n", allocator)
+	f.files[1] = both
+	f.files[3] = broken
+	if berr != nil || cerr != nil {
+		fake_free(f)
+		return nil, false
+	}
+	return f, true
 }
 
 fake_free :: proc(f: ^Fake) {
 	if f == nil {return}
-	for s in f.files {delete(s)}
-	free(f)
+	for s in f.files {delete(s, f.allocator)}
+	free(f, f.allocator)
 }
 
 fake_ident :: proc(f: ^Fake) -> watch.Ident {
@@ -175,10 +193,15 @@ pick_held :: proc(s: ^State) -> (picked: string, ok: bool) {
 apply_init :: proc(s: ^State, a: Action) -> bool {
 	if a.op != "init" || a.a < 0 || a.a > 3 {return false}
 	drop_host(s)
-	s^ = {op = "init", outcome = "none", picked = "none"}
+	s^ = {op = "init", outcome = "none", picked = "none", fake_allocator = s.fake_allocator}
 	h, err := win.host_make(false) // before the fake: a refusal leaves nothing to unwind
 	if err != nil {return false}
-	s.fake = fake_make()
+	fake, made := fake_make(s.fake_allocator if s.fake_allocator.procedure != nil else context.allocator)
+	if !made {
+		win.host_free(h)
+		return false
+	}
+	s.fake = fake
 	s.fake.file = a.a
 	h.recover = a.b
 	h.reader = watch.Reader{data = s.fake, read = fake_read, stat = fake_stat}

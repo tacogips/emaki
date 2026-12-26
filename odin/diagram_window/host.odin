@@ -9,7 +9,9 @@ package emaki_diagram_window
 //
 // Single document authority. input.Binding and presenter.Source designate the same
 // session and catalog with the same fresh nonzero epochs. The window never borrows
-// diagram_command.Session.ed and never mutates the session except through the controller.
+// diagram_command.Session.ed. Native input mutates the session through the controller; a JSON
+// command runs the command bridge on the same session and host_publish brings the controller
+// in line.
 //
 // Teardown order: close hook (timer, completions, view, painters) while Gekko still owns
 // the renderer; after run presenter, controller, session, catalog, file state, strings.

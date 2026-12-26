@@ -471,6 +471,7 @@ run = [
   "odin test odin/mac/sync -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-sync-tests",
   "odin test odin/mac -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-tests",
   "odin test odin/mac/replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-replay-tests",
+  "python -B odin/vim_status/test_check.py DeadlineTests",
   "odin build odin/mac/replay -out:.raven/mac-input-replay",
   ".raven/mac-input-replay tests/regression/mac-input-action.itf.json",
   "quint test odin/mac/input.qnt --backend rust --out-itf '.raven/mac-{test}.itf.json'",
@@ -673,6 +674,7 @@ run = [
   "quint test odin/diagram_window/window.qnt --main window --match '_run$' --backend rust",
   "quint run odin/diagram_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/diagram_window/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-replay-native",
+  "odin test odin/diagram_window/consumer_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-consumer-replay-native",
   "odin build odin/diagram_window/replay -vet -vet-packages:main -out:.raven/diagram-window-replay",
   "RAVEN_RUNNER=odin/diagram_window/replay .raven/raven quint test odin/diagram_window/window.qnt safe 100 60 12345",
 ]
@@ -726,7 +728,8 @@ run = [
 [tasks."test:window-commands"]
 depends = ["build:port-raven", "build:window-commands"]
 run = [
-  "odin test odin/window_commands -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-command-tests",
+  "odin test odin/window_commands -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -keep-executable -out:.raven/window-command-tests",
+  "python3 -B odin/window_commands/setup_refusal.py .raven/window-command-tests",
   "odin test odin/window_commands/cli -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-command-cli-tests",
   "python -B tests/diagram_edit_oracle/window_commands.py .raven/window-commands",
   ".raven/raven lean prove odin/window_commands/Commands.lean",

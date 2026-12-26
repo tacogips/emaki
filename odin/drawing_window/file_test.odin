@@ -7,6 +7,7 @@ package emaki_drawing_window
 // result independently; negative controls cover conflicts, links, special files, failed
 // reads, injected faults and the absence of writes on load and close.
 
+import "core:os"
 import "core:strings"
 import "core:testing"
 import d "../drawing"
@@ -315,4 +316,66 @@ test_file_save_through_a_replaced_parent_is_refused :: proc(t: ^testing.T) {
 	got, _ := read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1)
+}
+
+@(test)
+test_file_save_warns_about_a_stranded_temporary :: proc(t: ^testing.T) {
+	dir, path, ok := fixture_sandbox(t)
+	if !ok {return}
+	// The leftovers carry random names: remove them before the directory.
+	defer sandbox_remove(dir, "fixture.json")
+	defer remove_temporaries(dir)
+	h, hok := host_make_file(path, false)
+	if !hok {
+		testing.expect(t, false)
+		return
+	}
+	defer host_free(h)
+	draw_one_rect(h)
+	h.fs.hooks.fail_unlink = true
+	h.fs.hooks.fail_fsync = true
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	testing.expectf(t, strings.contains(status_text(h), ".tmp"), "I/O fault: %q", status_text(h))
+	h.fs.hooks.fail_fsync = false
+	changed, replaced := strings.replace(SMOKE_FIXTURE, "Edit", "Edix", 1, context.temp_allocator)
+	if !testing.expect(t, replaced && changed != SMOKE_FIXTURE, "the outside edit differs from the fixture") {
+		return
+	}
+	hook := Residue_Hook{path = path, body = changed}
+	h.fs.hooks.user = &hook
+	h.fs.hooks.before_rename = overwrite_hook
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	if !testing.expect(t, hook.written, "the hook overwrites the destination") {
+		return
+	}
+	testing.expectf(t, strings.contains(status_text(h), ".tmp"), "second guard: %q", status_text(h))
+	got, _ := read_back(path)
+	testing.expect_value(t, got, changed)
+	testing.expect_value(t, string(h.doc.raw), SMOKE_FIXTURE)
+	testing.expect(t, !h.lc.clean && h.lc.baseline == 1 && !h.lc.save_off)
+	testing.expect_value(t, remove_temporaries(dir), 2)
+}
+
+Residue_Hook :: struct {
+	path, body: string,
+	written:    bool,
+}
+
+overwrite_hook :: proc(user: rawptr) {
+	hook := (^Residue_Hook)(user)
+	hook.written = overwrite(hook.path, hook.body)
+}
+
+// Removes every file but the fixture and returns how many there were.
+remove_temporaries :: proc(dir: string) -> (n: int) {
+	infos, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil {
+		return -1
+	}
+	for info in infos {
+		if info.name != "fixture.json" && os.remove(info.fullpath) == nil {
+			n += 1
+		}
+	}
+	return
 }

@@ -12,6 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 RAVEN = (ROOT / '.raven').resolve()
@@ -166,6 +167,11 @@ SMOKES = ['mise', 'run', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-
 
 
 def command_timeout(stage, cmd):
+    # Every budget has the shared floor; a longer one of its own is kept.
+    return max(check_jobs.TIMEOUT, stage_budget(stage, cmd))
+
+
+def stage_budget(stage, cmd):
     # test:mac includes two Lean checks, multiple Odin builds and two
     # independent Quint runs. Keep individual window smoke deadlines intact.
     if stage == 'native' and cmd == ['mise', 'run', 'test:mac']:

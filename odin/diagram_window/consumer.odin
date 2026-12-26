@@ -18,8 +18,6 @@ import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import catalog "../diagram_catalog"
 import bridge "../diagram_command"
-import edit "../diagram_edit"
-import input "../diagram_input"
 
 CONSUMER_CLASS_NAME :: "EmakiDiagramActions"
 ACTION_RELOAD :: "reload_libraries"
@@ -582,7 +580,8 @@ native_ask_json :: proc(data: rawptr, allocator: mem.Allocator) -> (text: string
 // ---- JSON commands -----------------------------------------------------------------------
 
 // Executes one command on the window's own session, camera and catalog under the guard, brings
-// the controller and lifecycle in line and then delivers exactly one Changed for a success.
+// the controller and lifecycle in line with host_publish and then delivers exactly one Changed
+// for a success.
 host_execute_json :: proc(h: ^Host, text: string) -> Json_Run {
 	if h.stopping || !host_accepting(h) {
 		return .Refused
@@ -615,27 +614,8 @@ host_execute_json :: proc(h: ^Host, text: string) -> Json_Run {
 		set_status(h, message)
 		return result
 	}
-	synced := true
-	if edit.snapshot(&h.sess).generation != before.gen {
-		synced = input.controller_sync(&h.ctrl) == .Ok
-		h.capture = false
-		h.token = 0
-		h.swallow = false
-	}
-	if camera != before.cam {
-		if h.ctrl.drag.kind != .None || h.ctrl.draft.active {
-			cancelled: input.Outcome
-			st := input.handle_event(&h.ctrl, input.Key_Event{cmd = .Escape}, &cancelled, h.allocator)
-			input.outcome_destroy(&cancelled)
-			synced = synced && st == .Ok
-		}
-		h.capture = false
-		h.token = 0
-		h.swallow = false
-		input.controller_set_camera(&h.ctrl, camera)
-	}
-	host_after(h, before)
-	if !synced {
+	published := host_publish(h, before, camera)
+	if published.fault != .None {
 		fail(h, "internal: the controller did not follow a published command")
 	}
 	consumer_note(h, .Changed)

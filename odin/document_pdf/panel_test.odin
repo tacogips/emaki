@@ -7,10 +7,12 @@ package document_pdf
 // Gekko device. Every check reads pixels of the final host target back. Expected colors
 // come from the generated files, not from the code under test.
 
+import "base:runtime"
 import "core:testing"
 import "core:time"
 import dh "../document_host"
 import page "../page"
+import pc "../pdf_cache"
 import pe "../pdf_embed"
 
 // slot_box is the displayed slot of the first entry, ready or not, in device pixels.
@@ -471,6 +473,86 @@ panel_upload_failure_falls_back_then_recovers_without_leaks :: proc(t: ^testing.
 	testing.expect(t, count_whole(img, PLACEHOLDER_PX) > 1000, "the placeholder replaces the failed upload")
 	img, displayed, ok = shoot(t, &r, WIDE, 1)
 	testing.expect(t, ok && displayed && count_whole(img, RED_PX) > 1000, "the next draw recovers")
+	panel_render_failures_keep_their_class(t, &r)
+}
+
+// A current page job that fails to render reaches the panel's caller with its own class. A
+// close that meets the failure is Busy and keeps every owner; the next one succeeds.
+panel_render_failures_keep_their_class :: proc(t: ^testing.T, r: ^Rig) {
+	published, tres := page.cancel_token_create(context.allocator)
+	if !testing.expect_value(t, tres, page.Resource_Error.None) {
+		return
+	}
+	// Deferred first, so it runs after the consumer release has drained the render worker.
+	defer page.cancel_token_release(&published)
+	// lifetime: this frame owns script and the token cell. The worker borrows both until
+	// the release of the only consumer returns.
+	script := Script_Source{published = published}
+	id, res := pc.cache_register(&r.cache, page.Page_Source{state = &script, table = &script_table})
+	if !testing.expect_value(t, res, page.Resource_Error.None) {
+		return
+	}
+	defer pc.cache_release_consumer(&r.cache, id)
+	for want, pg in ([?]Error{.Overflow, .Out_Of_Memory}) {
+		key := pc.Cache_Key{source_id = SCRIPT_ID, page = u32(pg), width_px = 100}
+		if !testing.expect_value(t, pc.cache_request(&r.cache, id, {key}), page.Resource_Error.None) {
+			return
+		}
+		left, err := poll(&r.panel)
+		for start := time.tick_now(); err == .None && time.duration_seconds(time.tick_since(start)) < 60; {
+			time.sleep(500 * time.Microsecond)
+			left, err = poll(&r.panel)
+		}
+		if !testing.expect_value(t, err, want) {
+			return
+		}
+		testing.expect_value(t, left, 0)
+		testing.expect(t, pc.inspect(pc.cache_core(&r.cache), key).lookup != .Pending, "the failed job is retired")
+		left, err = poll(&r.panel)
+		testing.expect_value(t, err, Error.None)
+		testing.expect_value(t, left, 0)
+	}
+	// The one worker renders in page order and publishes a result before it starts the next
+	// page, so the failure of page 2 waits for a poll once page 3 has started.
+	keys := []pc.Cache_Key{{source_id = SCRIPT_ID, page = 2, width_px = 100}, {source_id = SCRIPT_ID, page = 3, width_px = 100}}
+	if !testing.expect_value(t, pc.cache_request(&r.cache, id, keys), page.Resource_Error.None) {
+		return
+	}
+	for start := time.tick_now(); !page.cancel_token_is_cancelled(published); {
+		if time.duration_seconds(time.tick_since(start)) >= 60 {
+			testing.expect(t, false, "the render worker did not reach page 3")
+			return
+		}
+		time.sleep(500 * time.Microsecond)
+	}
+	acquired := r.acquired
+	testing.expect_value(t, close(&r.panel), Error.Busy)
+	testing.expect_value(t, r.acquired, acquired)
+	testing.expect(t, r.panel.self != nil, "a busy close keeps the panel")
+	testing.expect_value(t, close(&r.panel), Error.None)
+}
+
+SCRIPT_ID :: u64(0x5C819)
+
+// Read by the render worker and never written after registration.
+Script_Source :: struct {
+	published: page.Cancel_Token, // borrowed; page 3 signals it
+}
+
+script_table := page.Page_Source_Table {
+	source_id  = proc(raw: rawptr) -> u64 {return SCRIPT_ID},
+	page_count = proc(raw: rawptr) -> u32 {return 4},
+	page_meta  = proc(raw: rawptr, pg: u32) -> (page.Page_Meta, bool) {return {width = 400, height = 300}, true},
+	render     = proc(raw: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error) {
+		switch pg {
+		case 0, 2:
+			return {}, {}, .Overflow
+		case 1:
+			return {}, {}, .Out_Of_Memory
+		}
+		page.cancel_token_cancel((^Script_Source)(raw).published)
+		return {}, {}, .None
+	},
 }
 
 @(test)

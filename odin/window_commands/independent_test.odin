@@ -9,6 +9,7 @@ package emaki_window_commands
 import "core:mem"
 import "core:strings"
 import "core:testing"
+import window "../../vendor/gekko/window"
 import cmd "../diagram_command"
 import input "../diagram_input"
 import win "../diagram_window"
@@ -20,8 +21,10 @@ import win "../diagram_window"
 @(test)
 test_differential_json_move_equals_native_drag :: proc(t: ^testing.T) {
 	a := open(t, BOX_DOC)
+	if a == nil {return}
 	defer win.host_free(a)
 	b := open(t, BOX_DOC)
+	if b == nil {return}
 	defer win.host_free(b)
 
 	ptr(a, .Down, 90, 90)
@@ -50,8 +53,10 @@ test_differential_json_move_equals_native_drag :: proc(t: ^testing.T) {
 @(test)
 test_differential_dispatch_equals_bare_bridge_for_reads :: proc(t: ^testing.T) {
 	a := open(t, TWO_DOC)
+	if a == nil {return}
 	defer win.host_free(a)
 	b := open(t, TWO_DOC)
+	if b == nil {return}
 	defer win.host_free(b)
 	reads := []string {
 		EXPORT,
@@ -88,8 +93,10 @@ test_differential_dispatch_equals_bare_bridge_for_reads :: proc(t: ^testing.T) {
 @(test)
 test_differential_history_native_vs_json :: proc(t: ^testing.T) {
 	n := open(t, BOX_DOC)
+	if n == nil {return}
 	defer win.host_free(n)
 	j := open(t, BOX_DOC)
+	if j == nil {return}
 	defer win.host_free(j)
 	for _ in 0 ..< 3 {
 		testing.expect(t, expect_ok(t, n, MOVE_5))
@@ -115,6 +122,7 @@ test_differential_history_native_vs_json :: proc(t: ^testing.T) {
 @(test)
 test_boundary_bad_allocators_and_reply_reuse :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	before := shot_of(h)
 
@@ -142,6 +150,7 @@ test_boundary_bad_allocators_and_reply_reuse :: proc(t: ^testing.T) {
 @(test)
 test_boundary_hostile_request_text :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 
 	deep := strings.repeat("[", 5000)
@@ -174,6 +183,7 @@ test_boundary_hostile_request_text :: proc(t: ^testing.T) {
 
 	// escaped member names decode to the same key, so policy and bridge agree on the kind
 	ro := open(t, BOX_DOC, true)
+	if ro == nil {return}
 	defer win.host_free(ro)
 	rep2: Reply
 	run_json(ro, esc_kind, &rep2)
@@ -188,6 +198,7 @@ test_boundary_hostile_request_text :: proc(t: ^testing.T) {
 @(test)
 test_boundary_unavailable_history_and_empty_batches :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	// nothing to undo or redo: the bridge answers changed=false and nothing publishes
 	for text in ([]string{UNDO, REDO}) {
@@ -221,6 +232,7 @@ test_boundary_unavailable_history_and_empty_batches :: proc(t: ^testing.T) {
 @(test)
 test_boundary_reply_generations_and_flags :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	rep: Reply
 	defer reply_destroy(&rep)
@@ -263,8 +275,10 @@ tracked_make :: proc(tr: ^Tracked) -> mem.Allocator {
 @(test)
 test_allocation_result_allocator_is_balanced :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ro := open(t, BOX_DOC, true)
+	if ro == nil {return}
 	defer win.host_free(ro)
 
 	texts := []string{EXPORT, MOVE_5, UNDO, UNDO, REDO, `{"cmd":"set_camera","panX":1,"panY":2,"zoom":1.5}`, `{`, `{"cmd":"x"}`, `{"cmd":"get_element","id":"absent"}`}
@@ -295,6 +309,7 @@ test_allocation_result_allocator_is_balanced :: proc(t: ^testing.T) {
 @(test)
 test_allocation_scratch_is_not_retained :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	for text in ([]string{EXPORT, MOVE_5, `{"cmd":"scene_outline"}`, `{"cmd":"nope"}`}) {
 		scr: Tracked
@@ -321,6 +336,7 @@ test_allocation_scratch_failure_sweep :: proc(t: ^testing.T) {
 		reached := false
 		for n in 0 ..< 300 {
 			h := open(t, BOX_DOC)
+			if h == nil {return}
 			ok := expect_ok(t, h, MOVE_5) && expect_ok(t, h, MOVE_5) && expect_ok(t, h, UNDO)
 			testing.expect(t, ok)
 			before := shot_of(h)
@@ -357,6 +373,7 @@ test_allocation_scratch_failure_sweep :: proc(t: ^testing.T) {
 @(test)
 test_integration_mixed_session_keeps_host_invariants :: proc(t: ^testing.T) {
 	h := open(t, TWO_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 110, 90)
@@ -385,6 +402,7 @@ test_integration_mixed_session_keeps_host_invariants :: proc(t: ^testing.T) {
 @(test)
 test_integration_display_demand_accounting :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	b0 := shot_of(h)
 	testing.expect(t, expect_ok(t, h, EXPORT))
@@ -412,6 +430,7 @@ test_integration_display_demand_accounting :: proc(t: ^testing.T) {
 @(test)
 test_integration_camera_during_drag_then_release :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 110, 90)
@@ -432,6 +451,7 @@ test_integration_camera_during_drag_then_release :: proc(t: ^testing.T) {
 test_integration_closed_host_has_no_allowed_column :: proc(t: ^testing.T) {
 	for ro in ([]bool{false, true}) {
 		h := open(t, BOX_DOC, ro)
+		if h == nil {return}
 		win.lc_close(&h.lc)
 		for text in ([]string {
 				EXPORT,
@@ -449,5 +469,45 @@ test_integration_closed_host_has_no_allowed_column :: proc(t: ^testing.T) {
 			expect_refused(t, h, text, .Not_Live)
 		}
 		win.host_free(h)
+	}
+}
+
+// The window menu and the command driver reconcile a publication through one operation: the
+// same request during a drag or a label draft leaves both hosts in the same state.
+@(test)
+test_differential_menu_and_driver_publication :: proc(t: ^testing.T) {
+	requests := []string {
+		MOVE_5, // an edit
+		`{"cmd":"set_camera","panX":10,"panY":0,"zoom":1}`, // a camera change
+		EXPORT, // neither
+	}
+	for text in requests {
+		for draft in ([]bool{false, true}) {
+			menu := open(t, BOX_DOC)
+			if menu == nil {return}
+			defer win.host_free(menu)
+			driver := open(t, BOX_DOC)
+			if driver == nil {return}
+			defer win.host_free(driver)
+			for h in ([]^win.Host{menu, driver}) {
+				if draft {
+					double := window.Pointer{kind = .Down, x = 90, y = 90, click_count = 2}
+					win.host_pointer(nil, h, double)
+					double.kind = .Up
+					win.host_pointer(nil, h, double)
+					testing.expect(t, h.ctrl.draft.active)
+				} else {
+					ptr(h, .Down, 90, 90)
+					ptr(h, .Drag, 110, 90)
+					testing.expect(t, h.capture)
+				}
+			}
+			testing.expect_value(t, win.host_execute_json(menu, text), win.Json_Run.Ok)
+			testing.expect(t, expect_ok(t, driver, text))
+			a, b := shot_of(menu), shot_of(driver)
+			testing.expectf(t, a == b, "%s draft=%v: menu %v driver %v", text, draft, a, b)
+			lc_ok(t, menu, "menu")
+			lc_ok(t, driver, "driver")
+		}
 	}
 }

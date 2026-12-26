@@ -35,8 +35,13 @@ host_make :: proc(read_only: bool, allocator := context.allocator) -> (h: ^Host,
 	return made, nil
 }
 
-// Destroys the owners and releases the Host made by host_make.
+// Destroys the owners and releases the Host made by host_make, unless it is pinned.
 host_free :: proc(h: ^Host) {
+	// A pinned Host stays allocated: a completion block still points into it. Its owner
+	// releases it, with this call, after every obligation has settled.
+	if h.leaked {
+		return
+	}
 	host_destroy(h)
 	free(h, h.allocator)
 }

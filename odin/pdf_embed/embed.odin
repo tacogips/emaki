@@ -528,6 +528,20 @@ pending :: proc(e: ^Embeds) -> int {
 	return n
 }
 
+// The class of a failed page job. .None never reaches the caller as an error.
+@(private)
+poll_error :: proc(res: page.Resource_Error) -> Error {
+	switch res {
+	case .None:
+		return .None
+	case .Overflow:
+		return .Overflow
+	case .Out_Of_Memory:
+		return .Out_Of_Memory
+	}
+	return .Out_Of_Memory
+}
+
 // poll drains finished GPU work. It returns the number of leases still pending. A frame that
 // was prepared but never submitted or aborted stays pending until the caller resolves it.
 poll :: proc(e: ^Embeds) -> (left: int, err: Error) {
@@ -540,7 +554,7 @@ poll :: proc(e: ^Embeds) -> (left: int, err: Error) {
 		return pending(e), .None
 	}
 	if _, res := rd.registry_poll(e.reg); res != .None {
-		return pending(e), .Out_Of_Memory
+		return pending(e), poll_error(res)
 	}
 	rd.registry_retire_done(e.reg)
 	return pending(e), .None

@@ -4,7 +4,8 @@ package main
 // window-commands [--read-only] [--] PATH
 //
 // A JSONL stdin driver over one real headless window host. Each input line is one JSON
-// command run through the same wc.execute the window uses; each reply is one compact JSON
+// command run through wc.execute (the window menu runs the bridge itself, and both reconcile
+// through win.host_publish); each reply is one compact JSON
 // object on stdout, flushed before the next line is read. The document is only ever read: the
 // driver never enters window.run, never starts Metal, never saves, never rewrites PATH and
 // creates no files. Editable mode changes the in-memory session only.

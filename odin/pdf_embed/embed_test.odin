@@ -5,7 +5,9 @@ package pdf_embed
 import "base:runtime"
 import "core:mem"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:time"
 import eh "../element_host"
 import page "../page"
 import pc "../pdf_cache"
@@ -31,6 +33,9 @@ Fx :: struct {
 	texts:   [FX_PAGES]string,
 	text_acq, text_rel, reg_acq, reg_rel: int,
 	renders: int,
+	// Nonzero: rendering that page reports this. The render worker reads it, so it is set
+	// before the first dispatch and never written again while the fixture lives.
+	render_fail: [FX_PAGES]page.Resource_Error,
 }
 
 fx_texts := [FX_PAGES]string{"Page 1 alpha. Page 1 beta.", "Page 2 alpha. Page 2 beta.", "Page 3 alpha. Page 3 beta.", "Page 4 alpha. Page 4 beta."}
@@ -121,6 +126,9 @@ fx_render :: proc(raw: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, alloca
 		return {}, page.Render_Error{kind = .Page_Out_Of_Range}, .None
 	}
 	f.renders += 1
+	if f.render_fail[pg] != .None {
+		return {}, {}, f.render_fail[pg]
+	}
 	bm, res := page.bitmap_init(w, h, allocator)
 	if res != .None {
 		return {}, {}, res
@@ -653,13 +661,74 @@ two_ids_on_one_source_share_content_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, release(&env.e, hb), Error.None)
 }
 
+// A current job that fails to render keeps its class through poll; a job whose demand was
+// dropped reports nothing.
+render_failures_keep_their_class :: proc(t: ^testing.T, env: ^Env) {
+	id, res := pc.cache_register(&env.cache, page.Page_Source{state = &env.fx, table = &fx_table})
+	if !testing.expect_value(t, res, page.Resource_Error.None) {
+		return
+	}
+	// Releasing drains a render that a timeout leaves running, before env is destroyed.
+	defer pc.cache_release_consumer(&env.cache, id)
+	Case :: struct {
+		page: u32,
+		want: Error,
+	}
+	for c in ([?]Case{{0, .Overflow}, {1, .Out_Of_Memory}}) {
+		key := pc.Cache_Key{source_id = FX_ID, page = c.page, width_px = 100}
+		if !testing.expect_value(t, pc.cache_request(&env.cache, id, {key}), page.Resource_Error.None) {
+			return
+		}
+		if !job_finished(t, env) {
+			return
+		}
+		left, err := poll(&env.e)
+		testing.expect_value(t, err, c.want)
+		testing.expect_value(t, left, 0)
+		testing.expect_value(t, pc.job_count(pc.cache_core(&env.cache)), 0)
+		left, err = poll(&env.e)
+		testing.expect_value(t, err, Error.None)
+		testing.expect_value(t, left, 0)
+		testing.expect_value(t, pc.cache_request(&env.cache, id, {}), page.Resource_Error.None)
+	}
+	if !testing.expect_value(t, pc.cache_request(&env.cache, id, {pc.Cache_Key{source_id = FX_ID, page = 2, width_px = 100}}), page.Resource_Error.None) {
+		return
+	}
+	if !job_finished(t, env) {
+		return
+	}
+	testing.expect_value(t, pc.cache_request(&env.cache, id, {}), page.Resource_Error.None)
+	left, err := poll(&env.e)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, left, 0)
+}
+
+// Waits until the worker has published a result that the next poll will apply.
+job_finished :: proc(t: ^testing.T, env: ^Env) -> bool {
+	start := time.tick_now()
+	for {
+		sync.mutex_lock(&env.cache.mu)
+		done := len(env.cache.done) > 0 && !env.cache.running
+		sync.mutex_unlock(&env.cache.mu)
+		if done {
+			return true
+		}
+		if time.duration_seconds(time.tick_since(start)) > 60 {
+			return testing.expect(t, false, "the render worker did not finish")
+		}
+		time.sleep(500 * time.Microsecond)
+	}
+}
+
 @(test)
 destroy_closes_hosts_and_a_closed_value_is_inert :: proc(t: ^testing.T) {
 	env: Env
 	if !env_init(t, &env) {
 		return
 	}
+	env.fx.render_fail = {0 = .Overflow, 1 = .Out_Of_Memory, 2 = .Overflow}
 	_ = host_with(t, &env, 1, []eh.Key{key_page2(1)})
+	render_failures_keep_their_class(t, &env)
 	_, err := open(nil)
 	testing.expect_value(t, err, Error.Invalid)
 	testing.expect_value(t, init(&env.e, env.alloc, eh.Provider{}), Error.In_Use)
