@@ -1,3 +1,4 @@
+#+test
 package emaki_protocol
 
 // Independent oracles, boundary, allocation and integration tests.

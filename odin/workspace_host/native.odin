@@ -382,7 +382,7 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 	if !stock_idle(app) || ws.schedule != (Schedule{}) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
-	   app.timer != nil || app.timer_block != nil || app.wake != nil || app.wake_block != nil ||
+	   app.timer != {} || app.wake != nil || app.wake_block != nil ||
 	   app.old_wake != nil || app.old_block != nil || ws.ime_registered || ws.text_client.owner != nil {return false}
 	for slot in app.host.slots {
 		if slot.block != nil || slot.live {return false}
@@ -448,6 +448,10 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 			if !sw.host_destroy(&app.host) {app.leaked = true}
 		}
 	}
+	// Outside every tick now: a close issued by a tick left its timer owned.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	collect_timer(&ws.schedule)
+	if app.timer != {} && win.timer_release(&app.timer) != .None {app.leaked = true}
 	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
 	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
 	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}

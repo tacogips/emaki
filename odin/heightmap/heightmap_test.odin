@@ -849,3 +849,24 @@ dense_init_matches_batch :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+uniform_constructor_matches_init_and_line_count :: proc(t: ^testing.T) {
+	for n in ([?]uint{0, 1, 3, 1000}) {
+		a, b: Heightmap
+		init(&a, 17.5)
+		set_line_count(&a, n)
+		if !testing.expect(t, try_init_uniform(&b, 17.5, n)) {return}
+		testing.expect_value(t, line_count(&b), line_count(&a))
+		testing.expect_value(t, revision(&b), revision(&a))
+		testing.expect_value(t, len(b.blocks), 0)
+		testing.expect_value(t, len(b.prefix), 1)
+		testing.expect_value(t, cap(b.prefix), 1)
+		for line in ([?]uint{0, 1, 2, 999}) {
+			testing.expect_value(t, line_top(&b, line), line_top(&a, line))
+			testing.expect_value(t, text_height(&b, line), text_height(&a, line))
+		}
+		destroy(&a)
+		destroy(&b)
+	}
+}

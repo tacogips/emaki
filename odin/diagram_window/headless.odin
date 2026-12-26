@@ -43,5 +43,8 @@ host_free :: proc(h: ^Host) {
 		return
 	}
 	host_destroy(h)
+	if h.leaked {
+		return
+	}
 	free(h, h.allocator)
 }

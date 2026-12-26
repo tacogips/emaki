@@ -56,9 +56,7 @@ App :: struct {
 	leaked:        bool,
 	close_calls:   int,
 	close_asked:   bool,
-	timer:         ^NS.Timer,
-	timer_block:   ^NS.Block,
-	timer_dead:    bool,
+	timer:          window.Service_Timer, // the App must not move until it is released
 	smoke_state:   Smoke,
 }
 
@@ -291,50 +289,14 @@ app_after :: proc(a: ^App, out: Outcome) {
 // ---------------------------------------------------------------------------
 // Timer
 
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	a := (^App)(user_data)
-	if a == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	a := (^App)(user)
 	context = a.ctx
-	NS.scoped_autoreleasepool()
 	app_tick(a)
 }
 
 timer_start :: proc(a: ^App) -> bool {
-	blk := NS.Block_createLocalWithParam(a, service_tick)
-	if blk == nil {
-		return false
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		return false
-	}
-	t->retain()
-	a.timer = t
-	a.timer_block = blk
-	a.timer_dead = false
-	return true
-}
-
-timer_invalidate :: proc(a: ^App) {
-	if a.timer != nil && !a.timer_dead {
-		a.timer->invalidate()
-		a.timer_dead = true
-	}
-}
-
-timer_release :: proc(a: ^App) {
-	if a.timer != nil {
-		timer_invalidate(a)
-		a.timer->release()
-		a.timer = nil
-	}
-	if a.timer_block != nil {
-		a.timer_block->release()
-		a.timer_block = nil
-	}
+	return window.timer_start(&a.timer, TICK_INTERVAL, service_tick, a) == .None
 }
 
 app_reconcile :: proc(a: ^App) {
@@ -607,7 +569,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	if a.view_ready {
 		_ = adapter_cancel(&a.ad)
 	}
-	timer_invalidate(a)
+	window.timer_invalidate(&a.timer)
 
 	if a.painter_ready {
 		snap := window.gpu_snapshot(w)
@@ -631,7 +593,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		bi.view_destroy(&a.view)
 		a.view_ready = false
 	}
-	timer_release(a)
+	_ = window.timer_release(&a.timer) // refused from the tick: released after the run
 	a.win = nil
 	a.renderer = nil
 }

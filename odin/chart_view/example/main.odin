@@ -75,7 +75,8 @@ main :: proc() {
 	} else if code != 0 {
 		fmt.eprintfln("chart_view example failed: %s", string(app.diag[:app.diag_len]))
 	}
-	if !app.leaked {
+	// Outside every tick now. A timer still held would borrow the App, so it pins it.
+	if window.timer_release(&app.timer) == .None && !app.leaked {
 		free(app)
 	}
 	os.exit(code)

@@ -85,8 +85,7 @@ Case :: struct {
 	candidate: u32,
 	close_authorized: bool,
 	closes: int,
-	timer: ^NS.Timer,
-	block: ^NS.Block,
+	timer: win.Service_Timer,
 	stop: u32,
     backtrace_request: u32,
 }
@@ -161,7 +160,7 @@ app_activation :: proc "c" (_: rawptr, _: ObjC.SEL, _: rawptr) {
  }
 }
 
-probe_tick :: proc "c" (data: rawptr,timer: ^NS.Timer) {
+probe_tick :: proc(timer: ^win.Service_Timer, data: rawptr) {
 	w := (^win.Window)(data)
 	context = w.ctx
 	if !win.deliverable(w) {return}
@@ -181,11 +180,7 @@ probe_tick :: proc "c" (data: rawptr,timer: ^NS.Timer) {
 
 probe_init :: proc(w: ^win.Window, user: rawptr, _: win.Native, _: ^gm.Renderer) -> bool {
 	c := (^Case)(user)
-	c.block = NS.Block_createLocalWithParam(w,probe_tick)
-	require(c.block != nil)
-	c.timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.025,true,auto_cast c.block)
-	require(c.timer != nil)
-	c.timer->retain()
+	require(win.timer_start(&c.timer,0.025,probe_tick,w) == .None)
 	return true
 }
 
@@ -195,9 +190,8 @@ probe_close :: proc(w: ^win.Window, user: rawptr, _: win.Native, _: win.Reason) 
 	require(c.close_authorized && c.closes == 0)
 	c.closes += 1
 	note(c,"probe.close")
-	c.timer->invalidate()
-	c.timer->release()
-	c.block->release()
+	win.timer_invalidate(&c.timer)
+	_ = win.timer_release(&c.timer) // refused from the tick: released after the run
 }
 
 probe_draw :: proc(w: ^win.Window, user: rawptr, f: win.Frame) -> bool {
@@ -331,6 +325,7 @@ main :: proc() {
  sample(&c, "registration")
  cfg := win.Config{title="Emaki drain verification",width=320,height=180,utility_panel=true,activate=false}
 	result := win.run(cfg,{init=probe_init,draw=probe_draw,disposition=probe_disposition,close=probe_close},&c)
+	require(win.timer_release(&c.timer) == .None)
 	sample(&c, "after")
  intrinsics.objc_send(nil, center, "removeObserver:", notification_observer)
  intrinsics.objc_send(nil, local_center, "removeObserver:", notification_observer)

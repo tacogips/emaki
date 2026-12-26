@@ -2,6 +2,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import "base:intrinsics"
 import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
@@ -20,7 +21,7 @@ nested_tick :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool {
 	if p.hits != 1 {return false}
 	win.request_display(app.win)
 	win.request_display(app.win)
-	schedule_bound(app, ws.schedule.service, false, app.win)
+	schedule_bound(app, &ws.schedule.service, false, app.win)
 	p.inside = app.win.depth == 1 && p.fake.counts[.Display] == p.before && app.win.deferred_display
 	return false
 }
@@ -48,27 +49,28 @@ timer_ingress :: proc(t: ^testing.T) {
 	ws.cfg.user, ws.driver.tick = &p, nested_tick
 	s.started, s.consumer = true, true
 	service_ensure(&ws)
-	if !testing.expect(t, s.service != nil && stock_idle(&app)) {return}
+	if !testing.expect(t, win.timer_active(&s.service) && stock_idle(&app)) {return}
 	w.stopped = true
-	schedule_bound(&app,s.service,false,&w)
+	schedule_bound(&app,&s.service,false,&w)
 	w.stopped = false
 	other := win.Window{user=&app, phase=.Live, callbacks=true}
-	schedule_bound(&app,s.service,false,&other)
+	schedule_bound(&app,&s.service,false,&other)
 	testing.expect(t,p.hits == 0 && w.depth == 0)
-	schedule_bound(&app,s.service,false,&w)
+	schedule_bound(&app,&s.service,false,&w)
 	testing.expect(t,p.inside && p.hits == 1 && w.depth == 0 && f.counts[.Display] == 1)
-	testing.expect(t,s.service == nil && s.retired != nil)
+	testing.expect(t,s.service == {} && s.retired == nil)
 	// A retry must outlive a pinned input callback even at zero GPU debt.
 	ws.st.panes[0].ime_pinned = true
 	ws.retry_display, w.frame_deferral = true, .Waiting
-	service_ensure(&ws)
-	schedule_bound(&app,s.retired,false,&w)
+	// A released owner delivers nothing.
+	schedule_bound(&app,&s.service,false,&w)
 	testing.expect(t,w.frame_deferral == .Waiting && ws.retry_display)
-	schedule_bound(&app,s.service,false,&w)
-	testing.expect(t,w.frame_deferral == .Waiting && s.service != nil && ws.retry_display)
+	service_ensure(&ws)
+	schedule_bound(&app,&s.service,false,&w)
+	testing.expect(t,w.frame_deferral == .Waiting && win.timer_active(&s.service) && ws.retry_display)
 	ws.st.panes[0].ime_pinned = false
-	schedule_bound(&app,s.service,false,&w)
-	testing.expect(t,w.frame_deferral == .None && !ws.retry_display && s.service == nil)
+	schedule_bound(&app,&s.service,false,&w)
+	testing.expect(t,w.frame_deferral == .None && !ws.retry_display && s.service == {})
 	// The real controller supplies a deadline and full token. App.t0 is
 	// zero, so the manual fire is past both deadlines without sleeping.
 	input := sw.Wheel_In{pos={10,100},dx= -100,precise=true}
@@ -85,8 +87,8 @@ timer_ingress :: proc(t: ^testing.T) {
 	if !testing.expect(t,sw.host_enter(h)) {return}
 	schedule_bound(&app,s.wheel,true,&w)
 	sw.host_leave(h,45)
-	testing.expect(t,h.cnt.timer_services == start && s.wake.due && s.service != nil)
-	schedule_bound(&app,s.service,false,&w)
+	testing.expect(t,h.cnt.timer_services == start && s.wake.due && win.timer_active(&s.service))
+	schedule_bound(&app,&s.service,false,&w)
 	testing.expect(t,h.cnt.timer_services == start+1 && !s.wake.due && !h.sched.has && s.wheel == nil)
 	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
 	if !testing.expect(t,s.wheel != nil && h.sched.has) {return}
@@ -175,8 +177,8 @@ timer_completion_and_wheel_display :: proc(t: ^testing.T) {
 			h.slots[idx].state = sw.SLOT_OK
 			service_ensure(&ws)
 		}
-		tx := s.wheel if wheel else s.service
-		if !testing.expect(t,tx != nil && w.depth == 0) {return}
+		tx := rawptr(s.wheel) if wheel else rawptr(&s.service)
+		if !testing.expect(t,(s.wheel != nil if wheel else win.timer_active(&s.service)) && w.depth == 0) {return}
 		p.before = f.counts[.Display]
 		h.env.display = timer_display
 		queue_terminal(&ws,{phase=.Up,button=.Left,pos={20,100}},0,false)
@@ -194,7 +196,7 @@ timer_completion_and_wheel_display :: proc(t: ^testing.T) {
 			testing.expect(t,h.cnt.timer_services == before.timer_services+1 && !h.sched.has && s.wheel == nil)
 			testing.expect_value(t,p.requests,1)
 		} else {
-			testing.expect(t,h.cnt.completions == before.completions+1 && p.retired == 1 && s.service == nil)
+			testing.expect(t,h.cnt.completions == before.completions+1 && p.retired == 1 && s.service == {})
 			testing.expect_value(t,p.requests,2)
 		}
 		testing.expect_value(t,ws.st.count,0)
@@ -223,13 +225,13 @@ rich_removal_arms_cleanup :: proc(t: ^testing.T) {
 		b.bridge_up = true
 	}
 	b.bridge.session.pins = 1
-	testing.expect(t,!sw.host_needs_service(h) && s.service == nil && !s.consumer)
+	testing.expect(t,!sw.host_needs_service(h) && s.service == {} && !s.consumer)
 	testing.expect_value(t,sw.host_close_pane(h,b.host_id,1),sw.Host_Status.Ok)
 	b.bridge.session.pins = 0
 	testing.expect(t,!sw.host_needs_service(h) && b.dead && b.bridge_up && ws.destroys == 0)
-	testing.expect(t,s.service != nil && s.wheel == nil && !s.consumer)
-	schedule_bound(&app,s.service,false,&w)
-	testing.expect(t,!ws.failed && ws.boxes[0] == nil && ws.destroys == 1 && s.service == nil)
+	testing.expect(t,win.timer_active(&s.service) && s.wheel == nil && !s.consumer)
+	schedule_bound(&app,&s.service,false,&w)
+	testing.expect(t,!ws.failed && ws.boxes[0] == nil && ws.destroys == 1 && s.service == {})
 }
 
 // The unattended adapter has no AppKit timer, balances Gekko's dispatch depth on
@@ -259,7 +261,7 @@ unattended_service_adapter :: proc(t: ^testing.T) {
 	input := sw.Wheel_In{pos={10,100},dx= -100,precise=true}
 	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
 	timerless := proc(s: ^Schedule, app: ^sw.App) -> bool {
-		return s.wheel == nil && s.wheel_block == nil && s.service == nil && s.service_block == nil &&
+		return s.wheel == nil && s.wheel_block == nil && s.service == {} &&
 		       s.executing == nil && s.retired == nil && stock_idle(app)
 	}
 	if !testing.expect(t,s.wake.armed && h.sched.has && timerless(s,&app)) {return}
@@ -353,4 +355,79 @@ inert_refusal_reason :: proc(t: ^testing.T) {
 	line := inert_violation_line(buf[:], &ws.inert, .Close, ws.inert.probe(nil, {}).sample)
 	testing.expect(t, strings.has_prefix(line, "WORKSPACE_INERT_VIOLATION phase=Close "))
 	testing.expectf(t, strings.contains(line, "first=Draw window=present native=present exists=true policy=-1 "), "%s", line)
+}
+
+// Runs the main run loop in the default mode, where the service timer is scheduled.
+@(private = "file")
+run_loop :: proc(seconds: f64) {
+	loop := intrinsics.objc_send(^NS.Object, (^NS.Object)(intrinsics.objc_find_class("NSRunLoop")), "mainRunLoop")
+	intrinsics.objc_send(nil, loop, "runUntilDate:", NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(seconds)))
+}
+
+@(private = "file")
+Stop_Probe :: struct {
+	s:            ^Schedule,
+	ticks:        int,
+	kept:         bool, // the owner survived the stop from its own tick
+	restart_busy: bool,
+}
+
+@(private = "file")
+stop_in_tick :: proc(timer: ^win.Service_Timer, user: rawptr) {
+	p := (^Stop_Probe)(user)
+	p.ticks += 1
+	schedule_stop(p.s)
+	p.kept = p.s.service != {} && !win.timer_active(&p.s.service)
+	p.restart_busy = win.timer_release(&p.s.service) == .Busy
+}
+
+// A real main-thread timer without a window: a stop inside its own tick keeps the
+// owner, a later collect releases it, and it starts again.
+@(test)
+service_timer_survives_a_stop_from_its_tick :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	s := new(Schedule)
+	defer free(s)
+	p := Stop_Probe{s=s}
+	if !testing.expect_value(t,win.timer_start(&s.service,0.005,stop_in_tick,&p),win.Timer_Error.None) {return}
+	testing.expect_value(t,win.timer_start(&s.service,0.005,stop_in_tick,&p),win.Timer_Error.Already_Started)
+	run_loop(0.05)
+	testing.expectf(t,p.ticks == 1 && p.kept && p.restart_busy,"ticks %d kept %v busy %v",p.ticks,p.kept,p.restart_busy)
+	collect_timer(s)
+	testing.expect(t,s.service == {})
+	testing.expect_value(t,win.timer_start(&s.service,60,stop_in_tick,&p),win.Timer_Error.None)
+	// Repeated stops of an idle owner are harmless.
+	schedule_stop(s)
+	schedule_stop(s)
+	testing.expect(t,s^ == {} && p.ticks == 1)
+}
+
+@(test)
+idle_tick_does_not_retire_before_it_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	ws: Workspace
+	app: sw.App
+	f: win.Fake
+	win.fake_init(&f)
+	defer win.fake_destroy(&f)
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	w := win.Window{b=&f.b, user=&app, phase=.Live, callbacks=true}
+	app.cfg.user, app.win = &ws, &w
+	s := &ws.schedule
+	defer {
+		schedule_stop(s)
+		app.win = nil
+	}
+	s.started, s.consumer = true, true
+	service_ensure(&ws)
+	if !testing.expect(t, win.timer_active(&s.service)) {return}
+	s.consumer = false
+	if !testing.expect(t, !service_needed(&ws)) {return}
+	s.ticking = true
+	service_ensure(&ws)
+	testing.expect(t, win.timer_active(&s.service))
+	s.ticking = false
+	service_ensure(&ws)
+	testing.expect(t, s.service == {})
 }

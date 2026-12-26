@@ -240,7 +240,6 @@ Workspace :: struct {
 
 	text_client: Text_Client,
 	destroys:    int,
-	pending_focus_title: string,
 
 	// Rich IME state.
 	ime_pending_detach: bool,
@@ -572,7 +571,6 @@ focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
 	if ws.app == nil && !b.registered {
 		// Pre-attach: remember the choice for attach.
 		ws.st.selected = key
-		ws.pending_focus_title = ""
 		return .None
 	}
 	if ws.app == nil || !b.registered {
@@ -631,19 +629,6 @@ focus_title :: proc(ws: ^Workspace, title: string, now: u64) -> Error {
 		return .No_Pane
 	}
 	return focus(ws, key, now)
-}
-
-queue_focus_title :: proc(ws: ^Workspace, title: string) {
-	ws.pending_focus_title = title
-}
-
-apply_pending_focus :: proc(ws: ^Workspace, now: u64) {
-	if len(ws.pending_focus_title) == 0 {
-		return
-	}
-	title := ws.pending_focus_title
-	ws.pending_focus_title = ""
-	_ = focus_title(ws, title, now)
 }
 
 // with_frame is handled by native wrappers; this validates and installs

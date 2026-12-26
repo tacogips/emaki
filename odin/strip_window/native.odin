@@ -60,9 +60,7 @@ App :: struct {
 	failed:       bool,
 	leaked:       bool,
 	more_ticks:   bool,
-	timer:        ^NS.Timer,
-	timer_block:  ^NS.Block,
-	timer_dead:   bool,
+	timer:        window.Service_Timer, // the App must not move until it is released
 	wake:         ^NS.Timer,
 	wake_block:   ^NS.Block,
 	old_wake:     ^NS.Timer,
@@ -171,13 +169,9 @@ timer_needed :: proc(app: ^App) -> bool {
 	return host_needs_service(h) || app.more_ticks
 }
 
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	app := (^App)(user_data)
-	if app == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	app := (^App)(user)
 	context = app.ctx
-	NS.scoped_autoreleasepool()
 	app_tick(app)
 }
 
@@ -192,62 +186,22 @@ app_tick :: proc(app: ^App) {
 	if app.cfg.tick != nil {
 		app.more_ticks = app.cfg.tick(app, app.cfg.user, now_ms(app))
 	}
-	if !timer_needed(app) && app.timer != nil && !app.timer_dead {
-		app.timer->invalidate()
-		app.timer_dead = true
+	if !timer_needed(app) {
+		window.timer_invalidate(&app.timer) // released later, outside the tick
 	}
 }
 
 timer_start :: proc(app: ^App) -> bool {
-	if app.timer != nil && app.timer_dead {
-		timer_release(app)
-	}
-	if app.timer != nil {
-		return true
-	}
-	blk := NS.Block_createLocalWithParam(app, service_tick)
-	if blk == nil {
-		return false
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		return false
-	}
-	t->retain()
-	app.timer = t
-	app.timer_block = blk
-	app.timer_dead = false
-	return true
+	if window.timer_active(&app.timer) {return true}
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&app.timer) != .None {return false}
+	return window.timer_start(&app.timer, TICK_INTERVAL, service_tick, app) == .None
 }
 
 timer_ensure :: proc(app: ^App) {
 	if timer_needed(app) && !timer_start(app) {
 		app_fail(app, "cannot start the service timer")
 	}
-}
-
-timer_invalidate :: proc(app: ^App) {
-	if app.timer != nil && !app.timer_dead {
-		app.timer->invalidate()
-		app.timer_dead = true
-	}
-}
-
-// Releases the service timer and its block. Never call from inside its own callback.
-timer_release :: proc(app: ^App) {
-	if app.timer != nil {
-		if !app.timer_dead {
-			app.timer->invalidate()
-		}
-		app.timer->release()
-		app.timer = nil
-	}
-	if app.timer_block != nil {
-		app.timer_block->release()
-		app.timer_block = nil
-	}
-	app.timer_dead = false
 }
 
 wake_fire :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -419,7 +373,7 @@ native_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, rea
 	NS.scoped_autoreleasepool()
 	unregister_extra_input(app)
 	host_close(&app.host)
-	timer_invalidate(app)
+	window.timer_invalidate(&app.timer)
 	wake_release_all(app)
 	drain_for_close(app)
 	if lc_drain(&app.host.lc) {
@@ -439,7 +393,7 @@ native_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, rea
 		app.failed = true
 		diag(app, "GPU completion did not arrive before close")
 	}
-	timer_release(app)
+	_ = window.timer_release(&app.timer) // refused from the tick: released after the run
 	app.win = nil
 	app.native = {}
 	app.renderer = nil
@@ -837,6 +791,11 @@ run :: proc(cfg: Run_Config) -> int {
 		close   = native_close,
 	}
 	result := window.run(wcfg, hooks, app)
+	// Outside every tick now. A timer still held would borrow the App, so it pins it.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	if app.timer != {} && window.timer_release(&app.timer) != .None {
+		app.leaked = true
+	}
 	status := 0
 	if !window.result_ok(result) {
 		fmt.eprintfln(

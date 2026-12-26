@@ -52,19 +52,10 @@ h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer:
 	}
 	h.up += {.Attached}
 	intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view))
-	block := NS.Block_createLocalWithParam(nil, host_tick)
-	if block == nil {
-		host_fail(h, "timer block allocation failed")
+	if err := window.timer_start(&h.timer, TICK_INTERVAL, host_tick, h); err != .None {
+		host_fail(h, "could not start the service timer")
 		return false
 	}
-	h.timer_block = block
-	timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast block)
-	if timer == nil {
-		host_fail(h, "timer allocation failed")
-		return false
-	}
-	timer->retain() // retained beyond the scheduling pool until invalidated in close
-	h.timer = timer
 	h.up += {.Timer}
 	return true
 }
@@ -151,14 +142,9 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return ok
 }
 
-host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := g_host
-	if h == nil {
-		return
-	}
+host_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
 	if h.closing || h.closed || h.win == nil {
 		return
 	}
@@ -180,18 +166,15 @@ host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 }
 
-host_stop_timer :: proc(h: ^Host) {
-	// Invalidate before releasing the block.
-	if h.timer != nil {
-		h.timer->invalidate()
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
+// Invalidates at once. From the tick the release is refused and `.Timer` stays up,
+// so host_teardown releases it after the run.
+host_stop_timer :: proc(h: ^Host) -> bool {
+	window.timer_invalidate(&h.timer)
+	if window.timer_release(&h.timer) != .None {
+		return false
 	}
 	h.up -= {.Timer}
+	return true
 }
 
 // Detach the text client once no callback is active, then destroy the projection.
@@ -236,7 +219,7 @@ host_close :: proc(h: ^Host) {
 	h.closing = true
 	stop := term.session_close(&h.sess)
 	host_forward_stop(h, stop)
-	host_stop_timer(h)
+	_ = host_stop_timer(h)
 	if .Proj in h.up {
 		h.discard_pending = h.view.proj.composing // view_proj_cancel clears `composing`
 		tv.view_proj_cancel(&h.view)

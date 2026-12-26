@@ -421,7 +421,7 @@ run = [
 ]
 
 [tasks."test:editor-integration"]
-depends = ["verify:editor-boundary", "build:port-raven"]
+depends = ["verify:editor-boundary", "build:port-raven", "test:heightmap"]
 run = [
   "odin test odin/editor -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/editor-test",
   "odin test tests/editor_integration -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/editor-integration",
@@ -1410,7 +1410,10 @@ for package in odin/drawing_view odin/drawing_window odin/diagram_view odin/diag
     python "$deps" "$package" --require vendor/gekko --forbid vendor/gekko/gputest --forbid tests/render_frame --forbid-tests-under "$package"
 done
 python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest --forbid tests/render_frame
-python "$deps" odin/chart_view --require vendor/gekko/quad_store --forbid vendor/gekko/gputest
+python "$deps" odin/chart_view --require vendor/gekko/quad_store --forbid vendor/gekko/gputest --forbid-tests-under odin
+for package in format charts chart_view/interaction protocol diff; do
+    python "$deps" "odin/$package" --forbid-tests-under odin
+done
 python "$deps" odin/page_catalog --require odin/page --forbid vendor/gekko --forbid vendor/raven --forbid-tests-under odin
 python "$deps" odin/list_nav --forbid vendor/gekko --forbid vendor/raven --forbid-tests-under odin
 python "$deps" odin/machine --forbid vendor/gekko --forbid vendor/raven --forbid-tests-under odin
@@ -2169,7 +2172,7 @@ run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -defin
 
 [tasks."test:workspace-host"]
 description = "Verify the workspace and its PDF column at 1x and 2x"
-depends = ["verify:workspace-wake"]
+depends = ["verify:workspace-wake", "test:strip-window"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
@@ -2609,9 +2612,8 @@ d="$RAVEN_RUN_DIR"
 q=odin/code_editor/code_editor.qnt
 skill=.agents/skills/odin-package-design/scripts
 python3 -B "$skill/darwin_imports.py" odin --portable code_input
-# odin/format already keeps its tests in the package, so it is not listed.
 set --
-for p in code_input decor document editor heightmap highlight readline vim; do
+for p in code_input decor document editor format heightmap highlight readline vim; do
   set -- "$@" --forbid-tests-under "odin/$p"
 done
 python3 -B "$skill/deps.py" odin/code_input --forbid vendor/gekko "$@"

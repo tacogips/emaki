@@ -238,7 +238,8 @@ the checks.
 ## Typesetting provider
 
 `odin/typeset` is the real provider for markup requests. It imports only
-`base`, `core`, `markup` and `markup_cache` and the dependency direction is
+`base`, `core`, `markup`, `markup_cache` and, in its Darwin adapter, the
+headless `vendor/gekko/spawn_attrs` package. The dependency direction is
 `typeset` to `markup_cache` to `markup`, so neither lower package learns about
 the compiler. Its public surface is `Config`, `render`, `render_cached`,
 `Image`, `decode_image`, `image_destroy`, `Stats` and the publication machine
@@ -249,6 +250,12 @@ a private scratch tree. There is no operating system sandbox. Read
 
 `mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the
 pinned `typst@0.15.1`.
+
+The Darwin launch adapters of `typeset`, `ffmpeg_source` and `terminal/process`
+take their spawn attributes from `vendor/gekko/spawn_attrs`, which imports no
+framework and starts no process. That is the only Gekko package `typeset` and
+`ffmpeg_source` may reach. File actions, argv, environment, the launch, its
+PID, signals and reaping stay in each adapter.
 
 ## Mounted PDF panel
 

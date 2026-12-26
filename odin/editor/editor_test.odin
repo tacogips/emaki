@@ -1003,3 +1003,34 @@ edits_past_the_history_budget_copy_no_snapshots :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A refused line map is Out_Of_Memory and a zero engine, at every map allocation,
+// and every owner acquired before the map is released once.
+@(test)
+engine_init_refuses_each_map_allocation :: proc(t: ^testing.T) {
+	for vim_on in ([?]bool{false, true}) {
+		cfg := config_default()
+		cfg.vim_enabled = vim_on
+		count := 0
+		for n := 0; n <= count; n += 1 {
+			// limit refuses every allocation after the first n-1; -1 refuses none.
+			map_fault := Fail_Alloc{backing = context.allocator, limit = n - 1}
+			e: Engine
+			err := engine_init(&e, "one\ntwo\nthree", cfg, context.allocator, fail_allocator(&map_fault))
+			if n == 0 {
+				testing.expect_value(t, err, Error.None)
+				testing.expect_value(t, heightmap.line_count(&e.hm), uint(3))
+				testing.expect_value(t, heightmap.revision(&e.hm), u64(0))
+				count = map_fault.count
+				testing.expect(t, count > 0)
+				engine_destroy(&e)
+				continue
+			}
+			testing.expectf(t, err == .Out_Of_Memory && !e.ready, "vim=%v map allocation %d: %v", vim_on, n, err)
+			testing.expect(t, raw_data(e.clean_baseline) == nil && !e.hm.ready && e.allocator.procedure == nil)
+			map_fault.limit = -1
+			testing.expect_value(t, engine_init(&e, "one\ntwo\nthree", cfg, context.allocator, fail_allocator(&map_fault)), Error.None)
+			engine_destroy(&e)
+		}
+	}
+}

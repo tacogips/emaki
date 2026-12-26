@@ -1,3 +1,4 @@
+#+test
 #+private
 package emaki_format
 

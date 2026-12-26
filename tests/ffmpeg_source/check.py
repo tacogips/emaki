@@ -37,6 +37,7 @@ import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
+SPAWN_ATTRS = "vendor/gekko/spawn_attrs"  # the only Gekko package the provider imports
 PARENT = "odin/media_playback"
 HERE = "tests/ffmpeg_source"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -53,7 +54,7 @@ test_child_frames test_child_short_and_failed test_child_fragmented_and_flood te
 test_cancel_before_and_between test_cancel_blocked_read test_cancel_blocked_probe
 test_close_blocked_producer test_frame_limit test_allocation_failures test_missing_tools
 test_session_retirement test_cfr_seek test_vfr_gap_suffix test_vfr_off_grid test_resume_rate_three
-test_audio_tail test_real_rejections test_path_metadata""".split()
+test_audio_tail test_real_rejections test_path_metadata test_spawn_attributes""".split()
 PLACEMENT_TESTS = """test_admits_alias_and_pinned_tools test_looks_through_mise_shims test_refuses_forged_placement
 test_refuses_drift_under_private_home test_refuses_wrong_versions test_refuses_unresolved_tools
 test_refuses_bad_evaluator test_failed_stage_removes_scratch test_cleanup_failure_fails_gate
@@ -251,7 +252,7 @@ class Gate:
             need(re.search(rf"^{name} \(.*\.\.\. ok$", text, re.M), f"placement test did not pass: {name}")
 
     def static_audit(self):
-        allowed = re.compile(r"^(core:|base:|\.\./media_playback$|system:System$)")
+        allowed = re.compile(r"^(core:|base:|\.\./media_playback$|\.\./\.\./vendor/gekko/spawn_attrs$|system:System$)")
         sources = [p for p in (REPO / PKG).glob("*.odin") if not p.name.endswith("_test.odin")]
         need(sources, "no production sources")
         for path in sources:
@@ -373,11 +374,12 @@ class Gate:
 
     def dependencies(self):
         base = {PARENT, "odin/rich", "odin/document"}
+        own = base | {PKG, SPAWN_ATTRS}
         forbidden_provider = [f"{PARENT}/avfoundation", f"{PARENT}/platform", f"{PARENT}/fixture_gen",
                               f"{HERE}/child"]
         cases = {
-            "provider": (PKG, base | {PKG}, forbidden_provider),
-            "consumer": (f"{HERE}/consumer", base | {PKG, f"{HERE}/consumer"}, forbidden_provider),
+            "provider": (PKG, own, forbidden_provider),
+            "consumer": (f"{HERE}/consumer", own | {f"{HERE}/consumer"}, forbidden_provider),
             "parent": (PARENT, base, [PKG]),
             "platform": (f"{PARENT}/platform", None, [PKG]),
         }
@@ -398,7 +400,7 @@ class Gate:
                                         "tests", "proofs", "platform", "reader_guard", "audio_tail", "*.o")
         shutil.copytree(REPO / PKG, iso / PKG)
         shutil.copytree(REPO / PARENT, iso / PARENT, ignore=nested)
-        for rel in ("odin/rich", "odin/document", "quint-odin", f"{HERE}/replay"):
+        for rel in ("odin/rich", "odin/document", SPAWN_ATTRS, "quint-odin", f"{HERE}/replay"):
             shutil.copytree(REPO / rel, iso / rel, ignore=shutil.ignore_patterns("*.o"))
         (iso / ".raven").mkdir()
         return iso

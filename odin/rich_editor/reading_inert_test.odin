@@ -70,5 +70,5 @@ session_unattended_focus_violation_latches :: proc(t: ^testing.T) {
 	testing.expect(t, sess.inert_violated && sess.state.failed)
 	// Timers are never created for an unattended host.
 	timer_ensure(&h)
-	testing.expect(t, h.timer == nil)
+	testing.expect(t, h.timer == {})
 }

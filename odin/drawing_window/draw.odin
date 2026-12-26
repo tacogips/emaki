@@ -271,13 +271,9 @@ timer_needed :: proc(h: ^Host) -> bool {
 	return h.lc.deferred || lc_occupied(&h.lc) > 0 || h.decision_pending || (is_smoke(h) && !h.smoke.closing && !h.smoke.failed)
 }
 
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := (^Host)(user_data)
-	if h == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	NS.scoped_autoreleasepool()
 	host_tick(h)
 }
 
@@ -299,65 +295,31 @@ host_tick :: proc(h: ^Host) {
 	if is_smoke(h) {
 		smoke_tick(h)
 	}
-	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
+	if !timer_needed(h) {
+		window.timer_invalidate(&h.timer) // released later, outside the tick
 	}
+}
+
+// Releases the service timer. Gekko refuses a caller off the main thread even for an empty
+// owner, so a Host that never started one (headless, or a failed open) is not asked.
+timer_retire :: proc(h: ^Host) -> bool {
+	return h.timer == {} || window.timer_release(&h.timer) == .None
 }
 
 timer_start :: proc(h: ^Host) -> bool {
 	if h.headless {
 		return true
 	}
-	if h.timer != nil && h.timer_dead {
-		timer_release(h)
-	}
-	if h.timer != nil {
-		return true
-	}
-	blk := NS.Block_createLocalWithParam(h, service_tick)
-	if blk == nil {
-		return false
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		return false
-	}
-	t->retain()
-	h.timer = t
-	h.timer_block = blk
-	h.timer_dead = false
-	return true
+	if window.timer_active(&h.timer) {return true}
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&h.timer) != .None {return false}
+	return window.timer_start(&h.timer, TICK_INTERVAL, service_tick, h) == .None
 }
 
 timer_ensure :: proc(h: ^Host) {
 	if timer_needed(h) && !timer_start(h) {
 		fail(h, "cannot start the service timer")
 	}
-}
-
-timer_invalidate :: proc(h: ^Host) {
-	if h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
-	}
-}
-
-// Releases the timer and its block. Never call from inside the timer's own callback.
-timer_release :: proc(h: ^Host) {
-	if h.timer != nil {
-		if !h.timer_dead {
-			h.timer->invalidate()
-		}
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
-	}
-	h.timer_dead = false
 }
 
 // ---- Gekko hooks ----------------------------------------------------------------------------------
@@ -435,7 +397,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
 	lc_close(&h.lc)
-	timer_invalidate(h)
+	window.timer_invalidate(&h.timer)
 	guard_uninstall(h)
 	drain_for_close(h)
 	if lc_drain(&h.lc) {
@@ -446,7 +408,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.failed = true
 		diag(h, "GPU completion did not arrive before close")
 	}
-	timer_release(h)
+	_ = timer_retire(h) // refused from the tick: host_destroy releases it
 	h.win = nil
 	h.native = {}
 	h.renderer = nil

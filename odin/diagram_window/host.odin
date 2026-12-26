@@ -178,9 +178,7 @@ Host :: struct {
 	title:          [320]u8,
 	title_len:      int,
 	// service timer
-	timer:          ^NS.Timer,
-	timer_block:    ^NS.Block,
-	timer_dead:     bool,
+	timer:          window.Service_Timer, // the Host must not move until it is released
 	timer_parked:   bool, // the next fire was moved past the tick cadence
 	watch_idle_ns:  u64, // wait before the next idle library poll
 	timer_fault:    bool, // tests: the headless timer_start reports failure
@@ -585,9 +583,12 @@ host_destroy :: proc(h: ^Host) {
 	host_watch_stop(h) // close admission first
 	consumer_release(h) // revoke the native senders before anything they reach is freed
 	action_menu_release(h)
-	timer_invalidate(h) // then make the timer unreachable before anything it reaches is freed
+	window.timer_invalidate(&h.timer) // then make the timer unreachable before anything it reaches is freed
 	host_destroy_render(h)
-	timer_release(h)
+	if !timer_retire(h) {
+		h.leaked = true // its callback is on the stack and still borrows the Host
+		return
+	}
 	if h.lc.phase == .Live {
 		lc_close(&h.lc)
 	}

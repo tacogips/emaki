@@ -135,6 +135,11 @@ run_app :: proc(args: []string) -> int {
 
 	status := run_host(h, cli)
 
+	// Outside every tick now. A timer still held would borrow the Host, so it pins it.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	if h.timer != {} && window.timer_release(&h.timer) != .None {
+		h.leaked = true
+	}
 	if h.leaked {
 		fmt.eprintln("emaki: GPU work did not drain; keeping host memory alive")
 		return 1

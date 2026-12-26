@@ -22,6 +22,10 @@ import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
 import rc "../rich_commands"
 import rich "../rich"
+import "core:mem"
+import "core:thread"
+import rp "../rich_paint"
+import gm "../../vendor/gekko/gpu"
 
 Reentry :: struct {
 	ran:          int,
@@ -750,4 +754,55 @@ stale_geometry_after_unmark_and_failed_reflow :: proc(tt: ^testing.T) {
 		fixture_destroy(tt, &g)
 	}
 	testing.expect(tt, saw, "the sweep must reach the reflow")
+}
+
+Refused_Layer :: struct {
+	p:           ^Panel,
+	track:       ^mem.Tracking_Allocator,
+	off:         bool,
+	opened:      bool,
+	quarantined: bool,
+	err:         Error,
+	result:      window.Result,
+}
+
+// A refused run acquired no timer, so it must not quarantine the Host or pin the panel.
+@(test)
+layer_run_refused_off_the_main_thread_unpins_the_panel :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	f := new(Fixture)
+	defer free(f)
+	if !fixture_init(t, f, "x", allocator = mem.tracking_allocator(&track)) {return}
+	r := Refused_Layer{p = &f.p, track = &track}
+	// lifetime: the worker borrows `r`, the panel and `track` and is joined below.
+	worker := thread.create_and_start_with_poly_data(&r, proc(r: ^Refused_Layer) {
+		context.allocator = mem.tracking_allocator(r.track)
+		r.off = !bool(NS.Thread.isMainThreadStatic())
+		if !r.off {return}
+		client := Client{viewport = proc(_: rawptr, _: window.Metrics, _: bool) -> Viewport {return {}}}
+		layer := Window_Layer{
+			user = r,
+			open = proc(user: rawptr, _: ^Panel, _: ^gm.Renderer) -> Error {
+				(^Refused_Layer)(user).opened = true
+				return .None
+			},
+			encode = proc(_: rawptr, _: ^Panel, _: ^rp.Painter, _: ^gm.Command, _: ^gm.Pass, _: [2]f64, _: rp.Media_Provider) -> Layer_Result {return {}},
+			current = proc(_: rawptr, _: ^Panel, _: Layer_Ticket) -> bool {return false},
+			freeze = proc(_: rawptr) {},
+			close = proc(_: rawptr) -> Error {return .None},
+		}
+		r.result, r.err, r.quarantined = run_layer_window(r.p, {title = "refused", width = 400, height = 300}, client, layer)
+	})
+	if !testing.expect(t, worker != nil) {fixture_destroy(t, f);return}
+	thread.destroy(worker)
+	testing.expect(t, r.off)
+	testing.expect_value(t, r.result.failure, window.Failure.Not_Main_Thread)
+	testing.expect_value(t, r.err, Error.GPU)
+	testing.expect(t, !r.opened && !r.quarantined)
+	testing.expect_value(t, f.p.adapters, 0)
+	fixture_destroy(t, f)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

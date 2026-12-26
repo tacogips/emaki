@@ -96,9 +96,7 @@ Host :: struct {
 	active:       bool,
 	frames:       Frames,
 	slots:        [SLOT_COUNT]Host_Slot,
-	timer:        ^NS.Timer,
-	timer_block:  ^NS.Block,
-	timer_dead:   bool,
+	timer:        window.Service_Timer, // the Host must not move until it is released
 	busy:         bool,
 	in_handler:   bool, // a Reading_Handler invocation is on the stack (see invoke_reading_key)
 	failed:       bool,
@@ -188,6 +186,11 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		hooks.pointer = nil
 	}
 	result := window.run(cfg, hooks, h)
+	// Outside every tick now. A timer still held would borrow the Host, so it pins it.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	if h.timer != {} && window.timer_release(&h.timer) != .None {
+		h.leaked = true
+	}
 	err := h.err
 	if !window.result_ok(result) && err == .None {
 		err = .GPU
@@ -869,7 +872,7 @@ host_quiesce :: proc(user: rawptr, reason: window.Reason) {
 	if h.quiesced {return}
 	h.quiesced = true
 	host_disable_driver(h, .Quiesce) // before input is cancelled or layers are frozen
-	timer_invalidate(h)
+	window.timer_invalidate(&h.timer)
 	// The event loop has unwound. Stop producers without releasing any
 	// resources that a submitted command can still reference.
 	if h.session != nil {
@@ -933,7 +936,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.failed = true
 		h.err = .GPU
 	}
-	timer_release(h)
+	_ = window.timer_release(&h.timer) // refused from the tick: released after the run
 	h.win = nil
 	h.native = {}
 	h.renderer = nil
@@ -951,20 +954,16 @@ timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
 	p := h.panel
 	if p == nil || !p.media_attached || p.media_observer.needs_service == nil {return false}
-	if p.busy != 0 {return h.timer != nil && !h.timer_dead}
+	if p.busy != 0 {return window.timer_active(&h.timer)}
 	p.busy += 1
 	defer p.busy -= 1
 	return p.media_observer.needs_service(p.media_observer.user)
 }
 
 @(private)
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := (^Host)(user_data)
-	if h == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	NS.scoped_autoreleasepool()
 	service_body(h)
 }
 
@@ -1016,9 +1015,8 @@ service_body :: proc(h: ^Host) {
 			window.request_display(h.win)
 		}
 	}
-	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
+	if !timer_needed(h) {
+		window.timer_invalidate(&h.timer)
 	}
 }
 
@@ -1027,51 +1025,13 @@ timer_ensure :: proc(h: ^Host) {
 	if h.unattended || !timer_needed(h) {
 		return
 	}
-	if h.timer != nil && h.timer_dead {
-		timer_release(h)
-	}
-	if h.timer != nil {
+	if window.timer_active(&h.timer) {
 		return
 	}
-	blk := NS.Block_createLocalWithParam(h, service_tick)
-	if blk == nil {
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&h.timer) != .None || window.timer_start(&h.timer, TICK_INTERVAL, service_tick, h) != .None {
 		fail(h, .Native)
-		return
 	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		fail(h, .Native)
-		return
-	}
-	t->retain()
-	h.timer = t
-	h.timer_block = blk
-	h.timer_dead = false
-}
-
-@(private)
-timer_invalidate :: proc(h: ^Host) {
-	if h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
-	}
-}
-
-@(private)
-timer_release :: proc(h: ^Host) {
-	if h.timer != nil {
-		if !h.timer_dead {
-			h.timer->invalidate()
-		}
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
-	}
-	h.timer_dead = false
 }
 
 // ---------------------------------------------------------------------------

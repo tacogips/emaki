@@ -157,9 +157,7 @@ Host :: struct {
 	title:             [320]u8,
 	title_len:         int,
 	// service timer
-	timer:             ^NS.Timer,
-	timer_block:       ^NS.Block,
-	timer_dead:        bool,
+	timer:             window.Service_Timer, // the Host must not move until it is released
 	// counters visible to tests
 	display_requests:  int,
 	close_requests:    int,
@@ -417,7 +415,10 @@ host_destroy :: proc(h: ^Host) {
 		return // pending completion blocks still point into the host
 	}
 	host_destroy_render(h)
-	timer_release(h)
+	if !timer_retire(h) {
+		h.leaked = true // its callback is on the stack and still borrows the Host
+		return
+	}
 	guard_release(h)
 	if h.lc.phase == .Live {
 		lc_close(&h.lc)

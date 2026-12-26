@@ -97,8 +97,7 @@ App :: struct {
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
 	native_callbacks: int, // installed-view selector sends observed in smoke
 	direct_dispatches: int, // direct host.dispatch calls (reported separately)
-	timer:       ^NS.Timer,
-	timer_block: ^NS.Block,
+	timer:       window.Service_Timer,
 }
 
 app: App
@@ -141,32 +140,14 @@ h_init :: proc(w: ^window.Window, user: rawptr, nat: window.Native, renderer: ^g
 	if native.client_attach(&a.client, rawptr(nat.view), &a.surface) != .None {
 		return false
 	}
-	block := NS.Block_createLocalWithParam(nil, tick)
-	if block == nil {
-		return false
-	}
-	a.timer_block = block
-	timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.05, true, auto_cast block)
-	if timer == nil {
-		return false
-	}
-	timer->retain()
-	a.timer = timer
-	return true
+	return window.timer_start(&a.timer, 0.05, tick, a) == .None
 }
 
 h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: window.Reason) {
 	a := (^App)(user)
 	a.closes += 1
-	if a.timer != nil {
-		a.timer->invalidate()
-		a.timer->release()
-		a.timer = nil
-	}
-	if a.timer_block != nil {
-		a.timer_block->release()
-		a.timer_block = nil
-	}
+	window.timer_invalidate(&a.timer)
+	_ = window.timer_release(&a.timer) // refused from the tick: released after the run
 	a.win = nil
 	if a.stage != .Closing && reason != .Failure {
 		fmt.eprintfln("document_host smoke: closed early in stage %v", a.stage)
@@ -316,14 +297,12 @@ settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
 	return a.frames >= 1 && a.surface.draw.sequence == 0 && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
 }
 
-tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	context = app.ctx
-	a := &app
+tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	a := (^App)(user)
+	context = a.ctx
 	if a.win == nil || a.stage == .Closing || a.failed {
 		return
 	}
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
 	w := a.win
 	if time.since(a.started) > DEADLINE {
 		fail(fmt.tprintf("timeout in stage %v (frames=%d resizes=%d)", a.stage, a.frames, a.resizes))
@@ -558,6 +537,9 @@ main :: proc() {
 		close   = h_close,
 	}
 	res := window.run(cfg, hooks, &app)
+	if window.timer_release(&app.timer) != .None { // `app` is static storage
+		app.failed = true
+	}
 	sync.atomic_store(&watchdog_cancel, 1)
 	thread.join(wd)
 	thread.destroy(wd)

@@ -12,6 +12,7 @@ import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 import mp "../media_playback"
+import spawn_attrs "../../vendor/gekko/spawn_attrs"
 
 foreign import libc "system:System"
 
@@ -51,18 +52,6 @@ foreign libc {
 	c_fa_addopen :: proc(fa: ^rawptr, fd: i32, path: cstring, oflag: i32, mode: u16) -> i32 ---
 	@(link_name = "posix_spawn_file_actions_adddup2")
 	c_fa_adddup2 :: proc(fa: ^rawptr, fd: i32, newfd: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_init")
-	c_attr_init :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_destroy")
-	c_attr_destroy :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_setflags")
-	c_attr_setflags :: proc(attr: ^rawptr, flags: i16) -> i32 ---
-	@(link_name = "posix_spawnattr_setpgroup")
-	c_attr_setpgroup :: proc(attr: ^rawptr, pgroup: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigmask")
-	c_attr_setsigmask :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigdefault")
-	c_attr_setsigdefault :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
 }
 
 F_SETFD :: i32(2)
@@ -78,10 +67,6 @@ EAGAIN :: i32(35)
 SIGKILL :: i32(9)
 WNOHANG :: i32(1)
 X_OK :: i32(1)
-SPAWN_SETPGROUP :: i16(0x0002)
-SPAWN_SETSIGDEF :: i16(0x0004)
-SPAWN_SETSIGMASK :: i16(0x0008)
-SPAWN_CLOEXEC_DEFAULT :: i16(0x4000)
 
 POLL_SLICE_MS :: i32(10)
 VIDEO_LIMIT :: i64(1) << 30
@@ -206,31 +191,44 @@ configure_pipe :: proc(fds: [2]i32) -> bool {
 	return flags >= 0 && c_fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) == 0
 }
 
+// The attribute owner calls and the launch, replaced by test doubles. vendor/gekko/spawn_attrs owns
+// the Darwin attribute ABI; file actions, argv, environment, launch and reap stay here.
+@(private)
+Spawn_Seam :: struct {
+	init:    proc(attrs: ^spawn_attrs.Attrs, config: spawn_attrs.Config) -> spawn_attrs.Error,
+	borrow:  proc(attrs: ^spawn_attrs.Attrs) -> (^rawptr, spawn_attrs.Error),
+	destroy: proc(attrs: ^spawn_attrs.Attrs) -> spawn_attrs.Error,
+	launch:  proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32,
+}
+
 @(private = "file")
 launch :: proc(args: ^Args, out: i32) -> (pid: i32, ok: bool) {
-	fa, attr: rawptr
+	return launch_with({spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}, args, out)
+}
+
+@(private)
+launch_with :: proc(seam: Spawn_Seam, args: ^Args, out: i32) -> (pid: i32, ok: bool) {
+	fa: rawptr
 	if c_fa_init(&fa) != 0 {
 		return 0, false
 	}
 	defer c_fa_destroy(&fa)
-	if c_attr_init(&attr) != 0 {
+	attrs: spawn_attrs.Attrs // stays at this address until the launch returns
+	if seam.init(&attrs, spawn_attrs.DEFAULT_CONFIG) != {} {
 		return 0, false
 	}
-	defer c_attr_destroy(&attr)
+	// A destroy failure says nothing about a spawned child: its PID is still returned.
+	defer _ = seam.destroy(&attrs)
 	if c_fa_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) != 0 ||
 	   c_fa_adddup2(&fa, out, 1) != 0 ||
 	   c_fa_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) != 0 {
 		return 0, false
 	}
-	sigdef := u32(0xFFFFFFFF)
-	sigmask := u32(0)
-	if c_attr_setflags(&attr, SPAWN_SETPGROUP | SPAWN_CLOEXEC_DEFAULT | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK) != 0 ||
-	   c_attr_setpgroup(&attr, 0) != 0 ||
-	   c_attr_setsigdefault(&attr, &sigdef) != 0 ||
-	   c_attr_setsigmask(&attr, &sigmask) != 0 {
+	attr, berr := seam.borrow(&attrs)
+	if berr != {} {
 		return 0, false
 	}
-	if c_spawn(&pid, args.ptrs[0], &fa, &attr, raw_data(args.ptrs[:]), raw_data(spawn_env[:])) != 0 {
+	if seam.launch(&pid, args.ptrs[0], &fa, attr, raw_data(args.ptrs[:]), raw_data(spawn_env[:])) != 0 {
 		return 0, false
 	}
 	return pid, true

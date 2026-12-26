@@ -17,7 +17,7 @@
 // that outlives it. Release with engine_destroy. Never shallow-copy a live
 // Engine; use engine_clone. Borrowed views (engine_text, engine_selected_text,
 // visible rows, history views) expire on the next mutation or destruction.
-// The heightmap traps on allocation failure; pass a separate `map_allocator`
+// After engine_init the heightmap traps on allocation failure; pass a separate `map_allocator`
 // when injecting allocation failures into the recoverable owners.
 package editor
 
@@ -191,8 +191,12 @@ engine_init :: proc(
 	e.language = config.language
 	e.clean_baseline = baseline
 	document.history_init(&e.history, document.DEFAULT_HISTORY_BYTES, allocator)
-	heightmap.init(&e.hm, config.line_height, pick_map_allocator(allocator, map_allocator))
-	heightmap.set_line_count(&e.hm, document.document_line_count(&e.doc))
+	lines := document.document_line_count(&e.doc)
+	if !heightmap.try_init_uniform(&e.hm, config.line_height, lines, pick_map_allocator(allocator, map_allocator)) {
+		document.history_destroy(&e.history)
+		init_unwind(e, baseline, allocator)
+		return .Out_Of_Memory
+	}
 	e.selection = document.selection_cursor(0)
 	e.read_only = config.read_only
 	e.line_numbers = config.line_numbers

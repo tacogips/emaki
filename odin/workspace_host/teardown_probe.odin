@@ -97,7 +97,7 @@ teardown_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
 	p := probe_of(ws)
 	if p.retry_key != 0 && p.retry_seq == 0 {
-		if ws.schedule.consumer || ws.schedule.service != nil || service_needed(ws) {p.bad = true}
+		if ws.schedule.consumer || ws.schedule.service != {} || service_needed(ws) {p.bad = true}
 	}
 	ok := workspace_draw(w,user,frame)
 	if !ok || !p.armed || p.seq != 0 {return ok}
@@ -122,7 +122,7 @@ teardown_disposition :: proc(user: rawptr, seq: u32, committed: bool) {
 		if p.retry_seq == 0 {
 			p.retry_seq = seq
 			// Unattended sessions own no service timer: the hook serves the same demand.
-			serviced := service_needed(ws) if ws.unattended else s.service != nil
+			serviced := service_needed(ws) if ws.unattended else win.timer_active(&s.service)
 			isolated := !committed && app.win.frame_deferral == .Waiting && ws.retry_display &&
 			            serviced && !s.consumer && s.wheel == nil && !sw.host_needs_service(h) &&
 			            h.cnt.frames == p.retry_frames && has_ime_pin(ws)

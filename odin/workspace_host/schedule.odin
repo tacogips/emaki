@@ -6,13 +6,17 @@ import win "../../vendor/gekko/window"
 import sw "../strip_window"
 import dec "./decision"
 
-// Main-run-loop only. Blocks borrow the stable App for the window lifetime.
-// Never free the timer whose callback is currently on the stack.
+// Main-run-loop only. The service timer and the wheel block borrow the stable App
+// for the window lifetime. Never free the wake whose callback is on the stack;
+// the service timer refuses that itself, so it stays owned until a later collect.
 Schedule :: struct {
-	service, wheel, executing, retired: ^NS.Timer,
-	service_block, wheel_block: ^NS.Block,
+	service: win.Service_Timer, // stable inside the Workspace until released
+	wheel, executing, retired: ^NS.Timer, // the one-shot wake
+	wheel_block: ^NS.Block,
 	wake: dec.Wake,
 	started, consumer, running: bool,
+	// The service timer's own callback is on the stack.
+	ticking: bool,
 	// Unattended sessions only: the service hook is on the stack, and the
 	// last paced body ran at paced_ms. No timer or block exists in this mode.
 	service_active, paced: bool,
@@ -20,7 +24,7 @@ Schedule :: struct {
 }
 
 stock_idle :: proc(app: ^sw.App) -> bool {
-	return app.cfg.tick == nil && !app.more_ticks && app.timer == nil && app.timer_block == nil &&
+	return app.cfg.tick == nil && !app.more_ticks && app.timer == {} &&
 	       app.wake == nil && app.wake_block == nil && app.old_wake == nil && app.old_block == nil
 }
 
@@ -42,7 +46,14 @@ retire_timer :: proc(s: ^Schedule, slot: ^^NS.Timer) {
 	}
 }
 
+// Invalidates at once. From its own tick the release is refused and collected later.
+service_retire :: proc(s: ^Schedule) {
+	win.timer_invalidate(&s.service)
+	_ = win.timer_release(&s.service)
+}
+
 collect_timer :: proc(s: ^Schedule) {
+	if !win.timer_active(&s.service) {_ = win.timer_release(&s.service)}
 	if s.retired != nil && s.executing == nil {
 		s.retired->release()
 		s.retired = nil
@@ -50,12 +61,15 @@ collect_timer :: proc(s: ^Schedule) {
 }
 
 schedule_stop :: proc(s: ^Schedule) {
-	retire_timer(s, &s.service)
+	service_retire(s)
 	retire_timer(s, &s.wheel)
 	collect_timer(s)
-	if s.service_block != nil {s.service_block->release()}
 	if s.wheel_block != nil {s.wheel_block->release()}
+	// Empty unless this runs inside the service tick: then the refused owner is
+	// kept, at the same address, for the collect after the run.
+	kept := s.service
 	s^ = {}
+	s.service = kept
 }
 
 schedule_close :: proc(user: rawptr) {
@@ -119,20 +133,20 @@ service_ensure :: proc(ws: ^Workspace) {
 	if !stock_idle(app) {fail(ws,.Component);return}
 	if ws.unattended {
 		// Gekko delivers the service hook every turn. Demand is evaluated there.
-		if s.service != nil || s.wheel != nil || s.service_block != nil || s.wheel_block != nil {fail(ws,.Component)}
+		if s.service != {} || s.wheel != nil || s.wheel_block != nil {fail(ws,.Component)}
 		return
 	}
 	if !service_needed(ws) {
-		retire_timer(s,&s.service)
+		// Inside its own tick a retired timer could not restart for later demand
+		// of the same turn: service_tick decides once, after the whole tick.
+		if !s.ticking {service_retire(s)}
 		return
 	}
-	if s.service != nil {return}
-	if s.service_block == nil {s.service_block = NS.Block_createLocalWithParam(app, service_fire)}
-	if s.service_block == nil {fail(ws,.Allocation);return}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(sw.TICK_INTERVAL,true,auto_cast s.service_block)
-	if t == nil {fail(ws,.Allocation);return}
-	t->retain()
-	s.service = t
+	if win.timer_active(&s.service) {return}
+	if win.timer_release(&s.service) != .None ||
+	   win.timer_start(&s.service, sw.TICK_INTERVAL, service_tick, app) != .None {
+		fail(ws,.Allocation)
+	}
 }
 
 // A native timer reports that it fired. The unattended poll instead reports
@@ -148,12 +162,16 @@ wheel_dispatch :: proc(ws: ^Workspace, fired, busy: bool, poll := false) {
 	sw.host_timer(h,now)
 }
 
-service_fire :: proc "c" (user: rawptr, timer: ^NS.Timer) {
+service_tick :: proc(timer: ^win.Service_Timer, user: rawptr) {
 	app := (^sw.App)(user)
-	if app == nil {return}
 	context = app.ctx
-	NS.scoped_autoreleasepool()
+	ws := (^Workspace)(app.cfg.user)
+	if ws == nil || ws.app != app {return}
+	s := &ws.schedule
+	s.ticking = true
 	schedule_fire(app,timer,false)
+	s.ticking = false
+	if schedule_live(ws) && !service_needed(ws) {service_retire(s)}
 }
 
 wheel_fire :: proc "c" (user: rawptr, timer: ^NS.Timer) {
@@ -164,27 +182,34 @@ wheel_fire :: proc "c" (user: rawptr, timer: ^NS.Timer) {
 	schedule_fire(app,timer,true)
 }
 
-schedule_fire :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool) {
+schedule_fire :: proc(app: ^sw.App, timer: rawptr, wheel: bool) {
 	if timer == nil || app.win == nil || app.native.view == nil {return}
 	schedule_bound(app,timer,wheel,win.bound_window(rawptr(app.native.view)))
 }
 
 // This is also the test seam for simulating a view association with Gekko's
 // recording backend. The dispatch gate and all ownership checks stay live.
-schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Window) {
+// `timer` is the identity that fired: the wake's NSTimer, or the service owner.
+schedule_bound :: proc(app: ^sw.App, timer: rawptr, wheel: bool, w: ^win.Window) {
 	if timer == nil || w == nil || w != app.win || w.user != app || !win.dispatch_begin(w) {return}
 	defer win.dispatch_end(w)
 	ws := (^Workspace)(app.cfg.user)
 	if ws == nil || ws.app != app || !schedule_live(ws) {return}
 	s := &ws.schedule
-	if ws.unattended || timer != (s.wheel if wheel else s.service) {return}
-	schedule_dispatch(ws,app,w,timer,wheel)
+	if ws.unattended {return}
+	if wheel {
+		if timer != rawptr(s.wheel) {return}
+	} else if timer != rawptr(&s.service) || !win.timer_active(&s.service) {
+		return
+	}
+	schedule_dispatch(ws,app,w,(^NS.Timer)(timer) if wheel else nil,wheel)
 }
 
 // The dispatch body shared by the native timer adapter and the unattended
 // service hook. The caller holds one dispatch_begin and has validated the
-// view binding, the window identity and the live session. In unattended mode
-// timer is nil and the wheel is polled against the controller clock.
+// view binding, the window identity and the live session. timer is the wake
+// that fired, nil for the service and in unattended mode, where the wheel is
+// polled against the controller clock.
 schedule_dispatch :: proc(ws: ^Workspace, app: ^sw.App, w: ^win.Window, timer: ^NS.Timer, wheel: bool) {
 	s := &ws.schedule
 	h := &app.host
