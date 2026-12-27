@@ -30,6 +30,9 @@ close_native: win.Native
 @(test)
 inert_close_exit :: proc(t: ^testing.T) {
 	Case :: struct {name: string, code: int}
+	// Not os.args[0]: odin test may start the program under another spelling of its name.
+	exe, exe_err := os.get_executable_path(context.temp_allocator)
+	if !testing.expect_value(t, exe_err, nil) {return}
 	for c in ([2]Case{{"reject", INERT_EXIT}, {"accept", 0}}) {
 		env, env_err := os.environ(context.temp_allocator)
 		if !testing.expect(t, env_err == nil) {return}
@@ -40,7 +43,7 @@ inert_close_exit :: proc(t: ^testing.T) {
 			append(&child_env, entry)
 		}
 		append(&child_env, fmt.tprintf("%s=%s", CASE_ENV, c.name))
-		command := [2]string{os.args[0], "-tests:emaki_workspace_host.inert_close_child"}
+		command := [2]string{exe, "-tests:emaki_workspace_host.inert_close_child"}
 		state, out, errs, err := os.process_exec({command = command[:], env = child_env[:]}, context.temp_allocator)
 		if !testing.expectf(t, err == nil, "%s: child did not run: %v", c.name, err) {return}
 		report := string(errs)
