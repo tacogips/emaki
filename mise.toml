@@ -1080,7 +1080,7 @@ run = [
   odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_cache/cache.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
-  for name in shared pressure late failure close shared_deferred resident_loss pending_cancel disjoint_pressure hidden_withdraw withdraw_restart withdraw_noop withdraw_hidden_peer withdraw_multi_cancel reregister; do
+  for name in shared pressure refusal late failure close shared_deferred resident_loss pending_cancel disjoint_pressure hidden_withdraw withdraw_restart withdraw_noop withdraw_hidden_peer withdraw_multi_cancel reregister; do
     test -s "$traces/${name}_run.itf.json"
   done
   "$traces/replay" "$@"
@@ -2073,7 +2073,7 @@ d="$RAVEN_RUN_DIR"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 quint test "$p/native.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap capture_full held_exhaust rej_exhaust retry_recover rej_cancel_recover; do
+for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap capture_full held_exhaust rej_exhaust retry_recover rej_cancel_recover cancel_repeated_1 cancel_repeated_16 close_repeated_1 close_repeated_16 close_published poll_attempts; do
   test -s "$d/${name}_Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json

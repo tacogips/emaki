@@ -8,6 +8,7 @@ package composer_native
 import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import composer ".."
@@ -162,6 +163,9 @@ embedded_rows_share_one_height :: proc(t: ^testing.T) {
  }
  testing.expect(t, found_b)
  expect_classes_released_whole(t, &r.a)
+ // These follow the bottom of the history, so they stay out of the follow mutation control's test.
+ history_cold_comparisons(t)
+ history_refused_dirty_id(t)
 }
 
 // Holds each allocation's size: a release must name its address and every byte.
@@ -317,6 +321,7 @@ append_row :: proc(t: ^testing.T, a: ^Adapter, chunk: string) {
 embedded_follow_and_anchor :: proc(t: ^testing.T) {
  for n in ([3]int{100, 500, 1000}) {history_clean_work_regression(t, n)}
  history_late_failure_regression(t)
+ for n in ([2]int{100, 1000}) {history_late_failure_measured(t, n)}
  split_crlf_anchor_regression(t, "\nb", false)
  split_crlf_anchor_regression(t, "\n", false)
  split_crlf_anchor_regression(t, "\nb", true)
@@ -425,7 +430,10 @@ history_late_failure_regression :: proc(t: ^testing.T) {
   }
   testing.expect(t, embedded_prepare(&r.a))
   layout := &r.a.history_layout
-  if len(layout.rows) != 3 {rig_close(t, r); return}
+  if !testing.expectf(t, len(layout.rows) == 3, "setup: the warm refresh published %d rows, not 3", len(layout.rows)) {
+   rig_close(t, r)
+   return
+  }
   saved := [3]^History_Row{layout.rows[0], layout.rows[1], layout.rows[2]}
   copied, shaped, anchor, scroll := layout.copied_bytes, layout.shaped_bytes, layout.anchor, layout.scroll_y
   for i in 1 ..< 3 {
@@ -449,6 +457,284 @@ history_late_failure_regression :: proc(t: ^testing.T) {
   if witnessed {break}
  }
  testing.expect(t, witnessed)
+}
+
+// Values of one published row, taken out of the layout that owns its shape.
+@(private="file")
+Row_Value :: struct {entry_id: u64, start, end: int, height, advance, y, clip_top, clip_bottom: f64, visible: bool}
+
+@(private="file")
+history_row_values :: proc(layout: ^History_Layout, allocator: mem.Allocator) -> (result: []Row_Value, complete: bool) {
+ values, err := make([]Row_Value, len(layout.rows), allocator)
+ if err != nil || len(values) != len(layout.rows) {return nil, false}
+ for row, i in layout.rows {
+  m := text.line_metrics(&row.shape)
+  values[i] = {entry_id = row.entry_id, start = row.start, end = row.end, height = row.height, advance = m.advance}
+  if v, ok := history_visible_row(layout, i); ok {
+   values[i].y, values[i].clip_top, values[i].clip_bottom, values[i].visible = v.y, v.clip_top, v.clip_bottom, true
+  }
+ }
+ return values, true
+}
+
+// The incrementally maintained layout must equal one built from nothing from the same
+// controller, metrics, font and limit: ranges, geometry, anchor, scroll and clipping. The
+// position is never read from the live layout: a following prepare shows the bottom of the cold
+// content; anything else restores held, the anchor the live layout had before the action.
+@(private="file")
+history_matches_cold :: proc(t: ^testing.T, a: ^Adapter, label: string, held: History_Anchor, following: bool, values := context.temp_allocator, loc := #caller_location) {
+ live := &a.history_layout
+ cold, err := new(Adapter)
+ if !testing.expect(t, err == nil && cold != nil, "setup: cold adapter", loc = loc) {return}
+ defer free(cold)
+ cold.controller, cold.allocator, cold.dirty_all = a.controller, context.allocator, true
+ cold.dirty_ids = make([dynamic]u64)
+ defer delete(cold.dirty_ids)
+ history_layout_init(&cold.history_layout)
+ defer history_layout_destroy(&cold.history_layout)
+ cold.history_layout.history_height, cold.history_layout.editor_height = live.history_height, live.editor_height
+ cold.history_layout.shape_limit = live.shape_limit
+ if !testing.expect_value(t, history_refresh(cold, live.font_size), text.Error.None, loc = loc) {return}
+ if following {
+  cold.history_layout.scroll_y = max(0, history_content_height(&cold.history_layout) - cold.history_layout.history_height)
+  history_capture_anchor(&cold.history_layout)
+ } else {
+  cold.history_layout.anchor = held
+  history_restore_anchor(&cold.history_layout)
+ }
+ near(t, live.scroll_y, cold.history_layout.scroll_y, loc = loc)
+ testing.expectf(t, live.anchor == cold.history_layout.anchor, "%s: anchor %v, cold %v", label, live.anchor, cold.history_layout.anchor, loc = loc)
+ near(t, history_content_height(live), history_content_height(&cold.history_layout), loc = loc)
+ got, got_ok := history_row_values(live, values)
+ if !testing.expectf(t, got_ok, "setup: %s: no room for the live row values", label, loc = loc) {return}
+ defer delete(got, values)
+ want, want_ok := history_row_values(&cold.history_layout, values)
+ if !testing.expectf(t, want_ok, "setup: %s: no room for the cold row values", label, loc = loc) {return}
+ defer delete(want, values)
+ if !testing.expectf(t, len(got) == len(want), "%s: %d rows, cold %d", label, len(got), len(want), loc = loc) {return}
+ for row, i in got {
+  testing.expectf(t, row == want[i], "%s: row %d is %v, cold %v", label, i, row, want[i], loc = loc)
+ }
+}
+
+@(private="file")
+history_append :: proc(t: ^testing.T, a: ^Adapter, id: u64, chunk: string) {
+ found, err, ran := append_by_id(a, id, chunk)
+ testing.expect(t, found && ran && err == .None)
+}
+
+@(private="file")
+history_start :: proc(t: ^testing.T, a: ^Adapter) -> u64 {
+ id, err, accepted := start_stream(a)
+ testing.expect(t, accepted && err == .None)
+ return id
+}
+
+@(private="file")
+history_cold_comparisons :: proc(t: ^testing.T) {
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ a, layout := &r.a, &r.a.history_layout
+
+ // Split CRLF after the dirty notifications were cleared; untouched rows are reused.
+ first := history_start(t, a)
+ history_append(t, a, first, "a\r")
+ for _ in 0 ..< 12 {append_row(t, a, "neighbor")}
+ held := layout.anchor
+ testing.expect(t, embedded_prepare(a))
+ history_matches_cold(t, a, "trailing CR", held, true)
+ if !testing.expect(t, len(layout.rows) >= 14) {return}
+ head, tail := layout.rows[0], layout.rows[2]
+ history_append(t, a, first, "\nb")
+ testing.expect(t, clear_dirty(a))
+ held = layout.anchor
+ testing.expect(t, embedded_prepare(a))
+ history_matches_cold(t, a, "split CRLF, notifications cleared", held, true)
+ testing.expect(t, len(layout.rows) > 2 && layout.rows[0] == head && layout.rows[2] == tail, "unchanged rows were not reused")
+
+ // Empty rows, grown across every kind of break.
+ gaps := history_start(t, a)
+ for chunk in ([]string{"\n", "\n", "x\r", "\n", "\r", "\n", "y\r", "z"}) {
+  history_append(t, a, gaps, chunk)
+  held = layout.anchor
+  testing.expect(t, embedded_prepare(a))
+  history_matches_cold(t, a, "empty rows", held, true)
+ }
+
+ // Held position while following is off, then following again. Start from the bottom by
+ // scrolling, so this does not depend on what follow did before (the follow mutation control).
+ _, _ = embedded_scroll(a, 110, 100, -10000)
+ changed, hit := embedded_scroll(a, 110, 100, 90)
+ testing.expect(t, changed && hit && !a.follow)
+ held = layout.anchor
+ history_append(t, a, first, " more")
+ append_row(t, a, "after")
+ testing.expect(t, embedded_prepare(a))
+ history_matches_cold(t, a, "anchored", held, false)
+ _, _ = embedded_scroll(a, 110, 100, -10000)
+ append_row(t, a, "followed")
+ held = layout.anchor
+ testing.expect(t, embedded_prepare(a))
+ testing.expect(t, a.follow)
+ history_matches_cold(t, a, "follow", held, true)
+
+ // Font and shape limit changes; cuts must stay on scalar boundaries.
+ wide := history_start(t, a)
+ history_append(t, a, wide, "é😀漢字abc")
+ limit := layout.shape_limit
+ for n in ([]int{1, 3, 5, 6, 7, limit}) {
+  layout.shape_limit = n
+  history_append(t, a, wide, "é")
+  held = layout.anchor
+  testing.expect(t, embedded_prepare(a))
+  history_matches_cold(t, a, "shape limit", held, true)
+ }
+ for size in ([]f64{23, DEFAULT_FONT_SIZE}) {
+  if !testing.expect(t, len(layout.rows) > 0, "setup: no published row") {return}
+  before := layout.rows[0]
+  held = layout.anchor
+  testing.expect_value(t, history_refresh(a, size), text.Error.None)
+  testing.expect(t, len(layout.rows) > 0 && layout.rows[0] != before, "a font change kept an old shape")
+  // A direct refresh restores the anchor and applies no follow.
+  history_matches_cold(t, a, "font", held, false)
+ }
+
+ // Another controller reuses the same entry ids for different content.
+ other: composer.Controller
+ if !testing.expect_value(t, composer.controller_init(&other, composer.config_default()), .None) {return}
+ defer composer.controller_destroy(&other)
+ for content in ([]string{"other\r\nrows", "é\n\nz", "tail"}) {
+  id, err := composer.controller_start_stream(&other)
+  testing.expect(t, err == .None)
+  found, aerr := composer.controller_append_by_id(&other, id, content)
+  testing.expect(t, found && aerr == .None)
+ }
+ if !testing.expect(t, len(layout.rows) > 0, "setup: no published row") {return}
+ old := layout.rows[0]
+ testing.expect_value(t, old.entry_id, first)
+ a.controller = &other
+ held = layout.anchor
+ testing.expect(t, embedded_prepare(a))
+ testing.expect(t, len(layout.rows) > 0 && layout.rows[0] != old, "a replaced controller reused a row")
+ history_matches_cold(t, a, "replaced controller", held, true)
+ // Back to the rig's controller before other is destroyed.
+ a.controller = &r.c
+ held = layout.anchor
+ testing.expect(t, embedded_prepare(a))
+ history_matches_cold(t, a, "restored controller", held, true)
+}
+
+// A dirty id that cannot be stored must force a rebuild of every row, never a stale one.
+@(private="file")
+history_refused_dirty_id :: proc(t: ^testing.T) {
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ a, layout := &r.a, &r.a.history_layout
+ id := history_start(t, a)
+ history_append(t, a, id, "row")
+ for _ in 0 ..< 8 {append_row(t, a, "neighbor")}
+ testing.expect(t, embedded_prepare(a))
+ refusing := History_Test_Allocator{backing = a.allocator, fail = true}
+ delete(a.dirty_ids)
+ a.dirty_ids = make([dynamic]u64, mem.Allocator{history_test_allocate, &refusing})
+ history_append(t, a, id, " grown")
+ testing.expect(t, refusing.calls > 0 && len(a.dirty_ids) == 0 && a.dirty_all && a.history_rebuild)
+ rows := u64(len(layout.rows))
+ held := layout.anchor
+ layout.work = {}
+ testing.expect(t, embedded_prepare(a))
+ testing.expect_value(t, layout.work.prefix, 0)
+ testing.expect_value(t, layout.work.staged, rows)
+ testing.expect_value(t, layout.work.releases, rows)
+ history_matches_cold(t, a, "refused dirty id", held, true)
+ delete(a.dirty_ids)
+ a.dirty_ids = make([dynamic]u64, a.allocator)
+}
+
+// A refresh refused at its last allocation, its retry and the destruction, on a layout whose
+// every allocation is tracked. Only the refresh itself runs between the measurements.
+@(private="file")
+history_late_failure_measured :: proc(t: ^testing.T, count: int, scratch := context.allocator) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ // lifetime: the layout keeps a pointer to counting until rig_close below destroys it.
+ counting := History_Test_Allocator{backing = mem.tracking_allocator(&track)}
+ r, ok := rig_open(t)
+ if !ok {return}
+ defer rig_close(t, r)
+ a, layout := &r.a, &r.a.history_layout
+ limit := layout.shape_limit
+ history_layout_destroy(layout)
+ history_layout_init(layout, mem.Allocator{history_test_allocate, &counting})
+ layout.shape_limit = limit
+ testing.expect(t, embedded_layout(a, 100, 50, 300, 201))
+
+ ids, ids_err := make([]u64, count, scratch)
+ if !testing.expectf(t, ids_err == nil && len(ids) == count, "setup: no room for %d entry ids", count) {return}
+ defer delete(ids, scratch)
+ for &id in ids {
+  id = history_start(t, a)
+  history_append(t, a, id, "row")
+ }
+ testing.expect(t, embedded_prepare(a))
+ if !testing.expectf(t, len(layout.rows) == count, "setup: %d rows, not %d", len(layout.rows), count) {return}
+ _, hit := embedded_scroll(a, 110, 100, 400)
+ testing.expect(t, hit && !a.follow)
+
+ // The same change twice has the same allocations; the first run counts them.
+ last := ids[count - 2:]
+ for id in last {history_append(t, a, id, "x")}
+ counting.calls = 0
+ testing.expect(t, embedded_prepare(a))
+ calls := counting.calls
+ for id in last {history_append(t, a, id, "x")}
+
+ rows, rows_err := make([]^History_Row, count, scratch)
+ if !testing.expectf(t, rows_err == nil && len(rows) == count, "setup: no room for %d saved rows", count) {return}
+ defer delete(rows, scratch)
+ if !testing.expectf(t, len(layout.rows) == count, "setup: %d rows before the refusal, not %d", len(layout.rows), count) {return}
+ copy(rows, layout.rows[:])
+ copied, shaped, anchor, scroll := layout.copied_bytes, layout.shaped_bytes, layout.anchor, layout.scroll_y
+ live := len(track.allocation_map)
+ layout.work = {}
+ counting.calls, counting.fail_at = 0, calls
+ success := embedded_prepare(a)
+ counting.fail_at = 0
+ failed := layout.work
+ testing.expectf(t, !success && counting.calls == calls, "setup: allocation %d of %d was not refused", calls, calls)
+ testing.expect_value(t, len(track.allocation_map), live)
+ if !testing.expectf(t, len(layout.rows) == count, "%d rows after the refusal, not %d", len(layout.rows), count) {return}
+ testing.expect(t, layout.copied_bytes == copied && layout.shaped_bytes == shaped)
+ testing.expect(t, layout.anchor == anchor && layout.scroll_y == scroll && a.history_pending)
+ for row, i in rows {
+  if !testing.expectf(t, layout.rows[i] == row, "row %d was replaced by a failed refresh", i) {break}
+ }
+ n := u64(count)
+ testing.expect(t, failed.matching <= 2 * n && failed.prefix <= n && failed.retirement <= 2 * n && failed.pointers <= n)
+ // Everything shaped for the refused refresh, at most the two changed rows, is released.
+ testing.expect(t, failed.releases >= 1 && failed.releases <= 2)
+
+ layout.work = {}
+ testing.expect(t, embedded_prepare(a))
+ retry := layout.work
+ testing.expect(t, retry.matching <= 2 * n && retry.prefix <= n && retry.retirement <= 2 * n && retry.pointers <= n)
+ testing.expect_value(t, retry.staged, n)
+ testing.expect_value(t, retry.releases, 2)
+ testing.expect_value(t, layout.copied_bytes - copied, u64(2 * len("rowxx")))
+ testing.expect_value(t, layout.shaped_bytes - shaped, u64(2 * len("rowxx")))
+ testing.expect(t, layout.anchor == anchor && layout.scroll_y == scroll)
+ testing.expect_value(t, len(track.allocation_map), live)
+ history_matches_cold(t, a, "late failure retry", anchor, false)
+
+ held := len(track.allocation_map)
+ history_layout_destroy(layout)
+ fmt.printf("work late-failure n=%d allocations=%d failed(matching=%d staged=%d releases=%d) retry(matching=%d staged=%d releases=%d) copied=%d live=%d destroyed=%d\n",
+  count, calls, failed.matching, failed.staged, failed.releases, retry.matching, retry.staged, retry.releases, 2 * len("rowxx"), held, len(track.allocation_map))
+ testing.expect_value(t, len(track.allocation_map), 0)
+ testing.expect_value(t, len(track.bad_free_array), 0)
 }
 
 @(private="file")

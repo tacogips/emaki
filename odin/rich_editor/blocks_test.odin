@@ -6,6 +6,7 @@ package rich_editor
 // readback. Coordinates, save contents and labels are stated independently of blocks.odin.
 
 import "base:runtime"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import codec "../rich_codec"
@@ -43,12 +44,59 @@ insert :: proc(t: ^testing.T, f: ^Fixture, media: []rich.Media_Kind) -> bool {
 	return relayout(t, f)
 }
 
+Setup_Step :: enum {None, Fixture, Configure, Attach, Insert, Relayout}
+
+// The step that failed and its error. None means the caller now owns the panel and its blocks.
+@(private = "file")
+Setup_Result :: struct {
+	step: Setup_Step,
+	err:  Error,
+}
+
+// Test only: refuses the first allocation of one step.
+@(private = "file")
+Denial :: struct {
+	state: ^Fail_State,
+	step:  Setup_Step,
+}
+
+@(private = "file")
+arm :: proc(denial: Denial, step: Setup_Step) {
+	if denial.state != nil && denial.step == step {denial.state.count, denial.state.fail_at = 0, 1}
+}
+
+@(private = "file")
+build_blocks :: proc(
+	t: ^testing.T, f: ^Fixture, b: ^Blocks, config: Block_Config, media: []rich.Media_Kind,
+	allocator := context.allocator, denial: Denial = {},
+) -> (result: Setup_Result) {
+	if !fixture_init(t, f, "", 1, true, allocator) {return {step = .Fixture}}
+	// The panel and any attached blocks pass to the caller only on success.
+	handed := false
+	defer if !handed {teardown(t, f)}
+	arm(denial, .Configure)
+	if e := configure(&f.p, block_viewport(), f.style).err; e != .None {return {.Configure, e}}
+	arm(denial, .Attach)
+	if e := attach_blocks(&f.p, b, config); e != .None {return {.Attach, e}}
+	arm(denial, .Insert)
+	for item, i in media {
+		if i > 0 {
+			if r := dispatch(&f.p, {kind = .Insert, text = "\n"}); !r.changed {return {.Insert, r.err}}
+		}
+		if r := dispatch(&f.p, {kind = .Insert_Element, media = item}); !r.changed {return {.Insert, r.err}}
+	}
+	arm(denial, .Relayout)
+	if e := layout(&f.p); e != .None {return {.Relayout, e}}
+	if e := scroll_to_offset(&f.p, 0); e != .None {return {.Relayout, e}}
+	if e := layout(&f.p); e != .None {return {.Relayout, e}}
+	handed = true
+	return {}
+}
+
 @(private = "file")
 setup :: proc(t: ^testing.T, f: ^Fixture, b: ^Blocks, config: Block_Config, media: []rich.Media_Kind) -> bool {
-	if !fixture_init(t, f, "") {return false}
-	if !testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None) {return false}
-	if !testing.expect_value(t, attach_blocks(&f.p, b, config), Error.None) {return false}
-	return insert(t, f, media)
+	r := build_blocks(t, f, b, config, media)
+	return testing.expectf(t, r.step == .None, "setup: %v failed: %v", r.step, r.err)
 }
 
 @(private = "file")
@@ -381,8 +429,24 @@ inside :: proc(r: gpu.Rect) -> Box {
 	return {int(r.x), int(r.y), int(r.x + r.width), min(int(r.y + r.height), 280)}
 }
 
-@(test)
-editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing.T) {
+// Which step of the custom element scenario to refuse. Zero values refuse nothing.
+@(private = "file")
+Element_Faults :: struct {
+	shot:  int,
+	saved: bool,
+}
+
+// What the scenario had released by the time it returned, before the registry and log die.
+@(private = "file")
+Element_Outcome :: struct {
+	stopped:  bool,
+	cleanups: int,
+	mounts:   int,
+	retires:  int,
+}
+
+@(private = "file")
+custom_elements_run :: proc(t: ^testing.T, faults: Element_Faults, f: ^Fixture, b: ^Blocks, out: ^Element_Outcome) {
 	rig: Rig
 	if !rig_init(t, &rig) {return}
 	defer rig_destroy(t, &rig)
@@ -397,20 +461,25 @@ editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing
 	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
 	testing.expect_value(t, eh.register(&registry, "chart", &renderer), eh.Error.None)
 	config := Block_Config{registry = &registry, tokens = {&log, red_token}, label_user = &log, labeled = log_label}
-	f: Fixture
-	b: Blocks
 	media := []rich.Media_Kind{rich.Custom{kind = "chart", payload = "1,2,3"}, rich.Custom{kind = "nope", payload = "x"}}
-	if !setup(t, &f, &b, config, media) {return}
-	img, ok := shot(t, &rig, &f)
-	if !ok {return}
+	if !setup(t, f, b, config, media) {return}
+	// Armed until the explicit teardown below; runs before the registry and log are destroyed.
+	released := false
+	defer if !released {
+		teardown(t, f)
+		out.cleanups += 1
+		out.mounts, out.retires = log.mounts, log.retires
+	}
+	img, ok := element_shot(t, &rig, f, faults, 1)
+	if !ok {out.stopped = true; return}
 	id := rc.elements(&f.p.cmds)[0].id
 	testing.expect(t, log.mounts == 1 && log.draws == 1 && log.payload_ok && log.token == 77)
 	testing.expect_value(t, log.id, id)
 	testing.expect_value(t, log.rev, 1)
-	testing.expect_value(t, log.width, u32(slot_at(&f, 0).width))
-	testing.expect(t, count_where(img, inside(slot_at(&f, 0)), red) > 1000)
-	testing.expect_value(t, count_where(img, inside(slot_at(&f, 1)), red), 0)
-	testing.expect(t, ink_in(img, inside(slot_at(&f, 1))) > 0)
+	testing.expect_value(t, log.width, u32(slot_at(f, 0).width))
+	testing.expect(t, count_where(img, inside(slot_at(f, 0)), red) > 1000)
+	testing.expect_value(t, count_where(img, inside(slot_at(f, 1)), red), 0)
+	testing.expect(t, ink_in(img, inside(slot_at(f, 1))) > 0)
 	if testing.expect_value(t, len(log.labels), 1) {
 		testing.expect_value(t, log.labels[0], "Unsupported element: nope")
 	}
@@ -422,22 +491,53 @@ editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing
 	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)}
 	testing.expect_value(t, len(rc.elements(&f.p.cmds)), 0)
 	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)}
-	testing.expect_value(t, scroll_to_offset_after_layout(t, &f), Error.None)
-	if _, again := shot(t, &rig, &f); !again {return}
+	testing.expect_value(t, scroll_to_offset_after_layout(t, f), Error.None)
+	if _, again := element_shot(t, &rig, f, faults, 2); !again {out.stopped = true; return}
 	testing.expect(t, log.mounts == 1 && log.retires == 0 && log.draws == 2)
 
 	// A successful load of the same bytes is a new revision with a new mount.
-	saved, saved_ok := saved_json(t, &f)
-	if !saved_ok {
-		teardown(t, &f)
-		return
-	}
+	saved, saved_ok := saved_json(t, f)
+	if faults.saved {saved_ok = false}
+	if !saved_ok {out.stopped = true; return}
 	testing.expect_value(t, load_document(&f.p, saved), Error.None)
 	testing.expect_value(t, log.retires, 1)
-	if _, again := shot(t, &rig, &f); !again {return}
+	if _, again := element_shot(t, &rig, f, faults, 3); !again {out.stopped = true; return}
 	testing.expect(t, log.mounts == 2 && log.rev == 2)
-	teardown(t, &f)
+	teardown(t, f)
+	released = true
+	out.cleanups += 1
+	out.mounts, out.retires = log.mounts, log.retires
 	testing.expect_value(t, log.retires, 2)
+}
+
+// Test only: stands in for a refused capture so that the caller's cleanup can be observed.
+@(private = "file")
+element_shot :: proc(t: ^testing.T, rig: ^Rig, f: ^Fixture, faults: Element_Faults, n: int) -> (Shot, bool) {
+	if faults.shot == n {return {}, false}
+	return shot(t, rig, f)
+}
+
+@(test)
+editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	out: Element_Outcome
+	custom_elements_run(t, {}, &f, &b, &out)
+	testing.expect_value(t, out, Element_Outcome{cleanups = 1, mounts = 2, retires = 2})
+}
+
+@(test)
+editable_custom_elements_release_after_any_refused_step :: proc(t: ^testing.T) {
+	cases := [4]Element_Faults{{shot = 1}, {shot = 2}, {shot = 3}, {saved = true}}
+	for faults in cases {
+		f: Fixture
+		b: Blocks
+		out: Element_Outcome
+		custom_elements_run(t, faults, &f, &b, &out)
+		testing.expectf(t, out.stopped && out.cleanups == 1, "%v: %v", faults, out)
+		testing.expectf(t, out.mounts == out.retires, "%v: %d mounts, %d retired", faults, out.mounts, out.retires)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", faults)
+	}
 }
 
 @(private = "file")
@@ -686,32 +786,66 @@ editable_image_source_replaced_under_one_id_drops_old_pixels :: proc(t: ^testing
 	}
 }
 
-// The window adapter's abort path must release the drawings its frame recorded.
-@(test)
-editable_window_abort_retires_block_drawings :: proc(t: ^testing.T) {
+@(private = "file")
+Abort_Stage :: enum {Setup, Host, Painter, Frame, Encode, Done}
+
+@(private = "file")
+Abort_Faults :: struct {
+	host, painter, frame: bool,
+}
+
+// Returns the stage reached. Refused stages are reported by the caller, not here.
+@(private = "file")
+window_abort_run :: proc(t: ^testing.T, faults: Abort_Faults, f: ^Fixture, b: ^Blocks) -> (stage: Abort_Stage) {
 	NS.scoped_autoreleasepool()
 	rig: Rig
-	if !rig_init(t, &rig) {return}
+	if !rig_init(t, &rig) {return .Setup}
 	defer rig_destroy(t, &rig)
-	f: Fixture
-	b: Blocks
-	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 5, title = "Window"}}) {return}
-	defer fixture_destroy(t, &f)
-	h := new(Host)
-	defer free(h)
+	if !setup(t, f, b, {}, {rich.Canvas{canvas_id = 5, title = "Window"}}) {return .Setup}
+	defer teardown(t, f) // close_blocks first: a panel with blocks refuses destroy
+	refusing := Fail_State{backing = context.allocator, fail_at = 1 if faults.host else 0}
+	h, host_error := new(Host, fail_allocator(&refusing))
+	if host_error != nil || h == nil {return .Host}
+	defer free(h, fail_allocator(&refusing))
 	h.panel = &f.p
-	painter_error := rp.painter_init(&h.painter, gt.renderer(&rig.fixture), &rig.tp, context.allocator)
-	if !testing.expect_value(t, painter_error, rp.Error.None) {return}
+	painting := Fail_State{backing = context.allocator, fail_at = 1 if faults.painter else 0}
+	painter_error := rp.painter_init(&h.painter, gt.renderer(&rig.fixture), &rig.tp, fail_allocator(&painting) if faults.painter else context.allocator)
+	if painter_error != .None {return .Painter}
 	defer testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
 	capture: rf.Frame
-	if !start_frame(t, &rig, &capture, 1) {return}
+	if faults.frame {rig.fixture.fault.texture = 1}
+	if rf.begin(&capture, &rig.fixture, {int(LOGICAL.x), int(LOGICAL.y)}) != .Ok {return .Frame}
 	defer rf.release(&capture)
 	frame, _, err := encode_frame(&f.p, &h.painter, capture.cmd, capture.pass, LOGICAL, {})
-	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect_value(t, err, Error.None) {return .Encode}
 	testing.expect_value(t, close_blocks(&f.p), Error.Busy)
 	abort_slot(h, frame)
 	testing.expect(t, !h.leaked)
 	testing.expect_value(t, close_blocks(&f.p), Error.None)
+	return .Done
+}
+
+// The window adapter's abort path must release the drawings its frame recorded.
+@(test)
+editable_window_abort_retires_block_drawings :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	testing.expect_value(t, window_abort_run(t, {}, &f, &b), Abort_Stage.Done)
+}
+
+@(test)
+editable_window_abort_releases_the_panel_after_refused_setup :: proc(t: ^testing.T) {
+	cases := [3]struct {faults: Abort_Faults, stage: Abort_Stage} {
+		{{painter = true}, .Painter},
+		{{frame = true}, .Frame},
+		{{host = true}, .Host},
+	}
+	for c in cases {
+		f: Fixture
+		b: Blocks
+		testing.expect_value(t, window_abort_run(t, c.faults, &f, &b), c.stage)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", c.stage)
+	}
 }
 
 @(test)
@@ -746,6 +880,31 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 	final, final_ok := saved_json(t, &f)
 	if !final_ok {return}
 	testing.expect_value(t, final, expected)
+}
+
+// A refused insertion or relayout reports its own step and leaves nothing for the caller.
+@(test)
+editable_setup_unwinds_a_refused_late_step :: proc(t: ^testing.T) {
+	media := []rich.Media_Kind{rich.Canvas{canvas_id = 2, title = "Late"}}
+	for step in ([]Setup_Step{.Insert, .Relayout}) {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		state := Fail_State{backing = mem.tracking_allocator(&track)}
+		f: Fixture
+		b: Blocks
+		r := build_blocks(t, &f, &b, {}, media, fail_allocator(&state), {&state, step})
+		testing.expect_value(t, r, Setup_Result{step, .Allocation})
+		testing.expectf(t, state.refused.line != 0, "%v: nothing was refused", step)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", step)
+		testing.expectf(t, len(track.allocation_map) == 0, "%v: %d allocations stayed live", step, len(track.allocation_map))
+		testing.expect_value(t, len(track.bad_free_array), 0)
+
+		state.fail_at = 0
+		if !testing.expect_value(t, build_blocks(t, &f, &b, {}, media, fail_allocator(&state)), Setup_Result{}) {continue}
+		teardown(t, &f)
+		testing.expectf(t, len(track.allocation_map) == 0, "%v: %d allocations after the retry", step, len(track.allocation_map))
+	}
 }
 
 @(test)

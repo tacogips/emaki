@@ -13,6 +13,8 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_lifecycle  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,16 +176,16 @@ class Gate:
         ):
             self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")
-        work, out = self.helper("quint", "lifecycle", "205 traces, 8296 states",
+        work, out = self.helper("quint", "lifecycle",
                                 "pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
+        traces, states = verify_lifecycle.audit(work, check_modes.modes())
+        require(f"{traces} traces, {states} states," in out, "lifecycle totals differ from the replayed inputs")
         for name in ("version", "typecheck", "directed", "random-69374795", "random-69374796"):
             data = (work / (name + ".log")).read_text()
             require(not re.search(r"fetching|downloading", data, re.I), "unexpected download")
             self.log("quint", data)
         for mode in check_modes.modes():
-            data = (work / f"replay-{mode}.log").read_text()
-            require("Replayed 205 traces (video_source) leaks=0 bad_frees=0" in data, "incomplete replay")
-            self.log("replay", data)
+            self.log("replay", (work / f"replay-{mode}.log").read_text())
         self.log("mutations", out)
         self.helper("mutations", "mutations", "missing-surface 1 route expected=Software actual=Native restored=Software",
                     "same-slot 2 acquire expected=Empty actual=OK restored=Empty",

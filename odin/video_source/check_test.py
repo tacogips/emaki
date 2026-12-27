@@ -20,6 +20,9 @@ CHECK = Path(__file__).with_name("check.py")
 
 
 def copy_helper(checkout):
+    helper = checkout / "odin/video_source/verify_lifecycle.py"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_bytes(CHECK.with_name("verify_lifecycle.py").read_bytes())
     for name in ("check_jobs.py", "check_modes.py", "quint_evaluator.py"):
         target = checkout / "scripts" / name
         target.parent.mkdir(parents=True, exist_ok=True)

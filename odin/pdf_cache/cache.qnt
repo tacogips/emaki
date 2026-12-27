@@ -643,6 +643,21 @@ module cache {
       .then(a_get(KB)).expect(safe and out_look == "Deferred")
       .then(a_start).expect(safe and out_jobs == List())
 
+  // Partial refusal: only the older thumbnail is eligible. It leaves and stays deferred, the
+  // newer resident stays, and the unplaced key is deferred too.
+  run refusal_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB, KC))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }, { key: KC, gen: 3 }])
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Inserted")
+      .then(a_complete(KC, 3, 3)).expect(safe and out_adm == "Inserted" and live == 4)
+      .then(a_complete(KB, 2, 2)).expect(safe and out_adm == "Refused" and length(ents) == 1
+        and ents.nth(0).key == KC and ents.nth(0).bytes == 3 and live == 3 and deferred == Set(KA, KB)
+        and length(drops) == 0 and gone == Set(1))
+      .then(a_get(KA)).expect(safe and out_look == "Deferred")
+      .then(a_get(KB)).expect(safe and out_look == "Deferred")
+      .then(a_get(KC)).expect(safe and out_look == "Ready")
+
   // A delayed old ticket cannot disturb a replacement job.
   run late_run =
     initWith([1, 1], 3, 5).expect(safe)

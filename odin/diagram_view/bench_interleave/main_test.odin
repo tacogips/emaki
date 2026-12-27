@@ -5,6 +5,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:testing"
+import "../../../vendor/gekko/gputest"
 
 @(test)
 raw_csv_export_reports_refusal :: proc(t: ^testing.T) {
@@ -38,4 +39,99 @@ raw_csv_export_reports_refusal :: proc(t: ^testing.T) {
 		testing.expect(t, err == nil)
 		testing.expect_value(t, string(got), want)
 	}
+}
+
+// Headless stand-in for the fixture and color calls. Events record the order of the run.
+Double :: struct {
+	refuse_a, refuse_b, refuse_close, refuse_make_b: bool,
+	log:    [32]u8,
+	n:      int,
+	a, b:   ^gputest.Color,
+	made:   int,
+	result: int,
+}
+
+note :: proc(d: ^Double, event: u8) {
+	if d.n < len(d.log) {
+		d.log[d.n] = event
+		d.n += 1
+	}
+}
+
+double_ops :: proc(d: ^Double) -> Ops {
+	return {
+		user = d,
+		open = proc(user: rawptr, _: ^gputest.Fixture) -> gputest.Status {
+			note((^Double)(user), 'o')
+			return .Ok
+		},
+		close = proc(user: rawptr, _: ^gputest.Fixture) -> gputest.Status {
+			d := (^Double)(user)
+			note(d, 'c')
+			return .Pending if d.refuse_close else .Ok
+		},
+		acquire = proc(user: rawptr, _: ^gputest.Fixture, c: ^gputest.Color, _: [2]int) -> gputest.Status {
+			d := (^Double)(user)
+			d.made += 1
+			if d.made % 2 == 1 {
+				d.a = c
+				note(d, 'A')
+			} else {
+				if d.refuse_make_b {return .Unavailable}
+				d.b = c
+				note(d, 'B')
+			}
+			return .Ok
+		},
+		release = proc(user: rawptr, c: ^gputest.Color) -> gputest.Status {
+			d := (^Double)(user)
+			is_a := c == d.a
+			note(d, 'a' if is_a else 'b')
+			return .Pending if (is_a && d.refuse_a) || (!is_a && d.refuse_b) else .Ok
+		},
+	}
+}
+
+// Drives the run's own scope code; only the native calls and the per scale work are replaced.
+double_run :: proc(d: ^Double) -> (int, string) {
+	Run :: struct {d: ^Double, ops: Ops}
+	r := Run{d = d, ops = double_ops(d)}
+	f: gputest.Fixture
+	code := with_fixture(&r.ops, &f, &r, proc(data: rawptr, failed: ^bool) -> int {
+		r := (^Run)(data)
+		scales := [2]int{1, 2}
+		return for_scales(&r.ops, nil, scales[:], failed, r.d, proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int {
+			d := (^Double)(data)
+			note(d, '0' + u8(factor))
+			return d.result
+		})
+	})
+	return code, string(d.log[:d.n])
+}
+
+@(test)
+cleanup_refusals_fail_a_successful_run :: proc(t: ^testing.T) {
+	ALL :: "oAB1baAB2bac"
+	clean: Double
+	code, log := double_run(&clean)
+	testing.expect_value(t, code, 0)
+	testing.expect_value(t, log, ALL)
+
+	cases := [3]Double{{refuse_a = true}, {refuse_b = true}, {refuse_close = true}}
+	for &d, i in cases {
+		code, log = double_run(&d)
+		testing.expectf(t, code == 1, "refusal %d exited %d", i, code)
+		testing.expect_value(t, log, ALL)
+	}
+
+	// An earlier failure keeps its own code and still releases in order.
+	early := Double{result = 2, refuse_a = true, refuse_close = true}
+	code, log = double_run(&early)
+	testing.expect_value(t, code, 2)
+	testing.expect_value(t, log, "oAB1bac")
+
+	partial := Double{refuse_make_b = true}
+	code, log = double_run(&partial)
+	testing.expect_value(t, code, 1)
+	testing.expect_value(t, log, "oAac")
 }

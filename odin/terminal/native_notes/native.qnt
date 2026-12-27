@@ -588,6 +588,31 @@ module native {
       .expect(released == 1 and stage == 0)
   }
 
+  // Every apply that must not take the result: before publication, stale, wrong kind, on a
+  // held result, already resolved and after release. Only the valid Published one may poll.
+  run poll_attempts_Test = {
+    init.then(mint).then(start("run")).then(take)
+      .then(apply(1, 1, "run"))
+      .expect(not(ok) and polls == 0)
+      .then(publish)
+      .then(apply(2, 1, "run")).then(apply(1, 1, "cd"))
+      .expect(not(ok) and polls == 0 and not(held))
+      .then(service_fail("held"))
+      .expect(held and polls == 1)
+      .then(apply(2, 1, "run"))
+      .expect(not(ok) and polls == 1)
+      .then(apply(1, 1, "cd"))
+      .expect(not(ok) and polls == 1)
+      .then(service_fail("held"))
+      .then(apply(1, 1, "run"))
+      .expect(ok and applied == 1 and polls == 1)
+      .then(apply(1, 1, "run"))
+      .expect(not(ok) and applied == 1 and polls == 1)
+      .then(release)
+      .then(apply(1, 1, "run"))
+      .expect(not(ok) and applied == 1 and polls == 1 and released == 1)
+  }
+
   run cancel_first_Test = {
     init.then(mint).then(start("cd")).then(cancel).then(stop(1, 1, "cd")).then(take)
       .then(publish).then(apply(1, 1, "cd"))

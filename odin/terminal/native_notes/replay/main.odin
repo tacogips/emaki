@@ -183,6 +183,9 @@ State :: struct {
 	ok:          bool,
 	apply_contract: bool,
 	apply_calls, expected_apply_calls: int,
+	// Every ledger_poll of the step, refused ones included, against the count the state
+	// before the action allows.
+	poll_calls, expected_poll_calls: int,
 	// driver mirrors (see header)
 	delivery:    u64,
 	minted:      int,
@@ -283,11 +286,39 @@ run_capture :: proc(s: ^State) -> bool {
 	return true
 }
 
+// The only ledger_poll boundary of the driver: attempts and successes are counted apart.
+poll_call :: proc(s: ^State) {
+	s.poll_calls += 1
+	if _, _, ok := tp.ledger_poll(&s.l); ok {s.polls += 1}
+}
+
 // The host takes a published result once and keeps it until release.
 poll_once :: proc(s: ^State) {
 	if s.l.stage == .Published {
-		if _, _, ok := tp.ledger_poll(&s.l); ok {s.polls += 1}
+		poll_call(s)
 	}
+}
+
+// Attempts the action may make, read from the state before it and from its inputs only. A
+// result already held is never polled again. Only a valid Published acceptance polls on apply.
+poll_budget :: proc(s: ^State, a: Action) -> int {
+	l := &s.l
+	if l.stage != .Published {return 0}
+	phase := term.session_phase(&s.sess)
+	open_key := !resolved(s)
+	exact := key_is(s, a.in_gen, a.in_serial) && l.key.kind == kind_of(a.in_kind)
+	allowed := false
+	switch a.op {
+	case "apply":
+		allowed = open_key && exact && phase == .Running
+	case "retire":
+		allowed = open_key && exact && phase == .Cancelling
+	case "service_fail":
+		allowed = open_key && a.in_kind == "held" && phase != .Closed
+	case "release":
+		allowed = resolved(s) || phase == .Closed
+	}
+	return 1 if allowed else 0
 }
 
 kind_of :: proc(s: string) -> term.Request_Kind {
@@ -411,6 +442,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.apply_contract = true
 	s.apply_calls = 0
 	s.expected_apply_calls = 0
+	s.poll_calls = 0
+	s.expected_poll_calls = poll_budget(s, a)
 	if a.op == "apply" && held_or_published(&s.l) && !resolved(s) {s.expected_apply_calls = 1}
 	l := &s.l
 	sess := &s.sess
@@ -710,6 +743,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	// Production conservation and authority must hold at every step regardless of the
 	// expected row: every minted credit is spent, refused, withdrawn or unused.
 	ok = c(diffs, "apply_calls", s.expected_apply_calls, s.apply_calls) && ok
+	ok = c(diffs, "poll_calls", s.expected_poll_calls, s.poll_calls) && ok
 	ok = c(diffs, "apply_contract", true, s.apply_contract) && ok
 	ok = c(diffs, "ledger_balanced", true, tp.ledger_balanced(l)) && ok
 	ok = c(diffs, "authority", s.minted, int(l.started) + s.rejects + s.credit + s.withdrawn) && ok

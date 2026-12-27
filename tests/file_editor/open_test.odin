@@ -2,6 +2,7 @@
 #+build darwin
 package file_editor_tests
 
+import "base:runtime"
 import "core:strings"
 import "core:testing"
 import ed "../../odin/editor"
@@ -338,22 +339,59 @@ sparse_titles_publish_every_change_in_order :: proc(t: ^testing.T) {
 
 // A working directory that ends in a slash, including the filesystem root, must join
 // a relative argument with exactly one separator. Confinement stays strict.
+// Test only: refuses the allocation with ordinal fail_at.
+Refusing :: struct {
+	backing:        runtime.Allocator,
+	count, fail_at: int,
+}
+
+refusing_proc :: proc(
+	data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	r := (^Refusing)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		r.count += 1
+		if r.count == r.fail_at {return nil, .Out_Of_Memory}
+	}
+	return r.backing.procedure(r.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
 @(test)
 relative_names_join_the_working_directory_with_one_separator :: proc(t: ^testing.T) {
+	testing.expect(t, relative_names_run(t, context.temp_allocator), "setup: a path was not built")
+}
+
+@(test)
+relative_names_setup_stops_at_each_refused_path :: proc(t: ^testing.T) {
+	for k in 1 ..= 3 {
+		r := Refusing{backing = context.temp_allocator, fail_at = k}
+		testing.expectf(t, !relative_names_run(t, {refusing_proc, &r}), "path %d was refused but the run continued", k)
+		testing.expect_value(t, r.count, k)
+	}
+	testing.expect(t, relative_names_run(t, context.temp_allocator))
+}
+
+// False when a path could not be built; nothing is opened with a missing path.
+relative_names_run :: proc(t: ^testing.T, storage: runtime.Allocator) -> (built: bool) {
 	w: World
-	if !world_begin(t, &w) {return}
+	if !world_begin(t, &w) {return false}
 	defer world_end(&w)
 	fx.mkdir(w.root, "rel")
 	fx.put(w.root, "rel/x.txt", "hello\nworld\n")
 	want := path_of(&w, "rel/x.txt")
-	slashed := strings.concatenate({w.root, "/"}, context.temp_allocator)
-	from_top := strings.concatenate({w.root[1:], "/rel/x.txt"}, context.temp_allocator)
+	slashed, slashed_error := strings.concatenate({w.root, "/"}, storage)
+	if slashed_error != nil {return false}
+	from_top, top_error := strings.concatenate({w.root[1:], "/rel/x.txt"}, storage)
+	if top_error != nil {return false}
+	doubled, doubled_error := strings.concatenate({w.root[1:], "/rel//x.txt"}, storage)
+	if doubled_error != nil {return false}
 	cases := []struct {cwd, arg: string} {{w.root, "rel/x.txt"}, {slashed, "rel/x.txt"}, {"/", from_top}}
 	for c in cases {
 		for named in ([]bool{false, true}) {
 			cfg := fe.Config {root = w.root, cwd = c.cwd, host = fx.host_of(&w.f)}
 			if !named {cfg.argv = {"bin", c.arg}}
-			if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return}
+			if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return false}
 			w.up = true
 			if named {
 				expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open_Named{path = c.arg}), .Done)
@@ -368,7 +406,6 @@ relative_names_join_the_working_directory_with_one_separator :: proc(t: ^testing
 			w.up = false
 		}
 	}
-	doubled := strings.concatenate({w.root[1:], "/rel//x.txt"}, context.temp_allocator)
 	rejected := []struct {cwd, arg: string, err: fe.Error} {
 		{w.root, "rel//x.txt", .Invalid_Path},
 		{slashed, "/rel/x.txt", .Not_Permitted},
@@ -379,7 +416,7 @@ relative_names_join_the_working_directory_with_one_separator :: proc(t: ^testing
 	}
 	for c in rejected {
 		cfg := fe.Config {root = w.root, cwd = c.cwd, host = fx.host_of(&w.f)}
-		if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return}
+		if !testing.expect_value(t, fe.session_init(&w.s, cfg), fe.Error.None) {return false}
 		w.up = true
 		out := fe.dispatch(&w.s, fe.Cmd_Open_Named{path = c.arg})
 		testing.expectf(t, out.kind == .Failed && out.err == c.err, "cwd %q arg %q: %v %v", c.cwd, c.arg, out.kind, out.err)
@@ -388,4 +425,5 @@ relative_names_join_the_working_directory_with_one_separator :: proc(t: ^testing
 		fe.session_destroy(&w.s)
 		w.up = false
 	}
+	return true
 }
