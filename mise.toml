@@ -1309,6 +1309,9 @@ run = '''
 set -eu
 work=$(mktemp -d .raven/hop-replay.XXXXXXXX)
 .raven/raven quint check odin/hop/session.qnt
+# The session replay compiles the value package alone: no overlay, view or Gekko source.
+python3 -B .agents/skills/odin-package-design/scripts/deps.py odin/hop/replay --require odin/hop/session --forbid odin/metalview --forbid vendor/gekko >"$work/closure"
+if grep -Fxq odin/hop "$work/closure"; then echo "the replay compiles the overlay package" >&2; exit 1; fi
 odin build odin/hop/replay -vet -vet-packages:main -out:"$work/replay"
 odin test odin/hop/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
 quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
@@ -2662,13 +2665,13 @@ suite() {
   grep -Eq "Finished $count tests? in" "$log"
 }
 embedded=composer_native.embedded_panes_follow_body_origin,composer_native.embedded_rows_share_one_height,composer_native.embedded_follow_and_anchor,composer_native.embedded_preedit_and_submit,composer_native.embedded_long_line_is_bounded
-windowless=emaki_workspace_host.stream_api_admission,emaki_workspace_host.stream_service_arming,emaki_workspace_host.stream_init_failures_leave_nothing
+windowless=emaki_workspace_host.stream_api_admission,emaki_workspace_host.stream_service_arming,emaki_workspace_host.stream_init_failures_leave_nothing,emaki_workspace_host.inert_close_exit
 stage=main.stream_journey_at_1x,main.stream_journey_at_2x,main.stream_pane_close_in_flight,main.stream_window_close_in_flight,main.stream_is_last_and_keeps_the_rest,main.stream_clipboard_and_undo,main.document_lasso_at_1x,main.document_lasso_at_2x,main.document_lasso_cancels,main.document_lasso_copy_and_reload
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
   suite 5 "$d/embedded-$mode.log" "$d/embedded-$mode" odin/composer/native "$embedded" "$@"
-  suite 3 "$d/windowless-$mode.log" "$d/windowless-$mode" "$p" "$windowless" "$@"
+  suite 4 "$d/windowless-$mode.log" "$d/windowless-$mode" "$p" "$windowless" "$@"
   suite 10 "$d/stage-$mode.log" "$d/stage-$mode" "$p/consumer" "$stage" "$@"
 done
 python3 -B tests/stream_pane/check.py "$d/check" "$d"

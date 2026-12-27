@@ -30,7 +30,7 @@ the referenced suites.
 - [x] `crates/emaki-core/src/highlight/typescript.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
 - [x] `crates/emaki-core/src/history.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
 - [x] `crates/emaki-core/src/hop.rs` → [Odin](odin/hop/) · [tests](tests/hop_oracle/) · [review](odin/hop/review-r2.md)
-  - The explicit `.Rust` policy in [session.odin](odin/hop/session.odin) takes any valid alphabet of two or more scalars. Custom alphabets are tested in [rust_test.odin](odin/hop/rust_test.odin) and compared with a port of `assign_labels` in [main.odin](tests/hop_oracle/main.odin), not with compiled Rust rows. `.Bounded` stays the default. These changes await the `verify:emcore-parity` run and review.
+  - The explicit `.Rust` policy in [session.odin](odin/hop/session/session.odin) takes any valid alphabet of two or more scalars. Custom alphabets are tested in [rust_test.odin](odin/hop/rust_test.odin) and compared with a port of `assign_labels` in [main.odin](tests/hop_oracle/main.odin), not with compiled Rust rows. `.Bounded` stays the default. These changes await the `verify:emcore-parity` run and review.
 - [x] `crates/emaki-core/src/justify.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
 - [x] `crates/emaki-core/src/justify/pretty.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
 - [x] `crates/emaki-core/src/justify/solve.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)

@@ -8,7 +8,7 @@ import "base:runtime"
 import ci "../code_input"
 import ed "../editor"
 import hl "../highlight"
-import hp "../hop"
+import hp "../hop/session"
 import "../workspace_host/code_ime"
 import ime "../../vendor/gekko/ime"
 

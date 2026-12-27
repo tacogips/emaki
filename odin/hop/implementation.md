@@ -50,9 +50,10 @@ replay passed the named cases, the regression and 100 seeded traces.
 
 | File | Contents |
 | --- | --- |
-| `labels.odin` | constants, `Error`, `valid_scalar`, `keys_validate`, `label_depth`, `label_pow`, `label_encode`, `label_layout`. |
-| `scan.odin` | `Kind`, `Target`, `Filter`, `Scan`, `scan_targets`, `char_matches`. Bounded max-heap ranking. |
-| `session.odin` | IO-free `Session` reducer: `session_init/destroy/start/feed/cancel` and read accessors. |
+| `values.odin` | Aliases that keep this package's public names for the value package `session/`. |
+| `session/labels.odin` | constants, `Error`, `valid_scalar`, `keys_validate`, `label_depth`, `label_pow`, `label_encode`, `label_layout`. |
+| `session/scan.odin` | `Kind`, `Target`, `Filter`, `Scan`, `scan_targets`, `char_matches`. Bounded max-heap ranking. |
+| `session/session.odin` | IO-free `Session` reducer: `session_init/destroy/start/feed/cancel` and read accessors. |
 | `controller.odin` (darwin) | `Controller` binding one `editor.Engine` and one prepared `metalview.View`: start, feed, cancel, sync, staleness, jump. |
 | `overlay.odin` (darwin) | Label sprite cache, badge geometry, second Load/Store pass, `controller_encode`, `controller_frame_complete`. |
 | `proofs/Verified.lean` | generator, depth and reducer proofs. |

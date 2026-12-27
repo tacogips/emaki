@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 import ci "../code_input"
 import "../document"
 import ed "../editor"
-import hp "../hop"
+import hp "../hop/session"
 import ui "../../vendor/gekko/ui"
 
 HOP_CHORD_KEY :: "j"

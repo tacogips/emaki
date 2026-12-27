@@ -17,8 +17,8 @@ ROOT = Path.cwd().resolve()
 # The workspace root package is forbidden by itself. Its code_ime child is reused.
 FORBIDDEN_PACKAGE = "odin/workspace_host"
 FORBIDDEN_TREES = ("odin/strip_window", "vendor/gekko/window")
-# odin/hop brings Gekko's GPU package into any closure that reuses its session.
-# The editor and its consumer still may not import it or a window themselves.
+# The editor reuses only odin/hop/session, which holds no view or GPU source. The editor and
+# its consumer may not import Gekko's GPU or window packages themselves.
 OWNED = ("odin/code_input", "odin/code_editor", "tests/code_editor")
 FORBIDDEN_IMPORT = re.compile(r'^\s*(?:foreign\s+)?import\b[^"\n]*"[^"\n]*gekko/(?:gpu|window)"', re.MULTILINE)
 REQUIRED = ("odin/code_input", "odin/code_editor", "odin/workspace_host/code_ime")

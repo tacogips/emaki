@@ -1,5 +1,5 @@
 // Bounded, implementation-independent model of the Hop session reducer
-// (odin/hop/session.odin) over fixture documents. Written from the contract in
+// (odin/hop/session/session.odin) over fixture documents. Written from the contract in
 // design.md, not from the Odin code: labels are NOT produced by interval
 // arithmetic here. A rank's label digits are (rank / 3^(d-1-p)) % 3 and the live
 // set after typing a prefix is the filter of ranks whose leading digits equal it.

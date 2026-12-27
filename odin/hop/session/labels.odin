@@ -1,19 +1,19 @@
-// Package hop is the Hop jump-label navigation for the Odin editor: target
-// enumeration over scalar text, bounded prefix-free labels, a typed session
-// reducer, and (darwin) an editor/metalview controller with a real Metal label
-// overlay. See design.md and implementation.md.
+// Package emaki_hop_session is the value part of Hop: target enumeration over scalar text,
+// bounded prefix-free labels and the typed session reducer. It draws nothing and imports no
+// window, GPU or text package. odin/hop re-exports these names and adds the controller and
+// label overlay.
 //
-// Ownership: the caller owns a stable, never-copied Session (and Controller) and
-// supplies its allocator at init. All persistent storage is owned by the session
-// (copied keys, ranked targets, one contiguous rune buffer of n*d label digits).
-// Borrowed views (session_suffix, session_target) expire on the next start, feed,
-// cancel or destroy. Documents are only borrowed during a call.
+// Ownership: the caller owns a stable, never-copied Session and supplies its allocator at
+// init. All persistent storage is owned by the session (copied keys, ranked targets, one
+// contiguous rune buffer of n*d label digits). Borrowed views (session_suffix,
+// session_target) expire on the next start, feed, cancel or destroy. Documents are only
+// borrowed during a call.
 //
 // Integer widths: byte offsets, rows and scalar ordinals are `uint` (64-bit, as in
 // odin/document). Target counts are <= MAX_TARGETS (4096) and label depth <= 12,
 // so every product used here (n*d, k^d <= 4096*4096) is far below max(int); the
 // checks in label_layout make that explicit and return .Overflow otherwise.
-package hop
+package emaki_hop_session
 
 import "base:runtime"
 import "core:slice"

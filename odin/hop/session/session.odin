@@ -1,4 +1,4 @@
-package hop
+package emaki_hop_session
 
 // The IO-free typed session reducer.
 //
@@ -18,7 +18,7 @@ package hop
 // again two integers and no allocation.
 
 import "base:runtime"
-import "../document"
+import "../../document"
 
 Phase :: enum u8 {
 	Idle,

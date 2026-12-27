@@ -1,4 +1,4 @@
-package hop
+package emaki_hop_session
 
 // Target enumeration over scalar text with exact byte mapping.
 //
@@ -9,8 +9,8 @@ package hop
 // first with a bounded max-heap of MAX_TARGETS entries, then heap-sorted in place.
 
 import "core:unicode/utf8"
-import "../document"
-import "../vim"
+import "../../document"
+import "../../vim"
 
 Kind :: enum u8 {
 	Word,

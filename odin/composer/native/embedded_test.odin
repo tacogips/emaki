@@ -228,6 +228,40 @@ setup_refusals :: proc(t: ^testing.T) {
  testing.expect_value(t, len(track.bad_free_array), 0)
 }
 
+// Fills a recorder until its run list is full, so that the next run must grow it. Stops at the
+// first refused transfer: nothing is then indexed and no loop waits for a length that cannot grow.
+@(private="file")
+recorder_seed :: proc(rec: ^Recording) -> bool {
+ if !record_text(rec, "first", 0, 0, 1, 1, {}, {}) || len(rec.runs) == 0 {return false}
+ for len(rec.runs) < cap(rec.runs) {if !record_text(rec, "fill", 0, 0, 1, 1, {}, {}) {return false}}
+ return true
+}
+
+// A refused first list reservation, first clone or fill clone stops the seeding at once and leaves
+// nothing behind.
+@(private="file")
+recorder_setup_refusals :: proc(t: ^testing.T) {
+ // lifetime: track and both refusing allocators outlive every recording made in this procedure.
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ tracked := mem.tracking_allocator(&track)
+ Refused :: struct {list: bool, ordinal: int}
+ for refused in ([3]Refused{{true, 1}, {false, 1}, {false, 2}}) {
+  clones := History_Test_Allocator{backing = tracked}
+  list := History_Test_Allocator{backing = tracked}
+  target := &list if refused.list else &clones
+  target.fail_at = refused.ordinal
+  context.allocator = mem.Allocator{history_test_allocate, &clones}
+  rec := Recording{runs = make([dynamic]Run, mem.Allocator{history_test_allocate, &list})}
+  testing.expect(t, !recorder_seed(&rec))
+  testing.expect_value(t, target.calls, refused.ordinal)
+  recording_destroy(&rec)
+  testing.expect_value(t, len(track.allocation_map), 0)
+  testing.expect_value(t, len(track.bad_free_array), 0)
+ }
+}
+
 // Refused growth of the run list strands no clone and changes no earlier run.
 @(private="file")
 recorder_refusal :: proc(t: ^testing.T) {
@@ -238,13 +272,14 @@ recorder_refusal :: proc(t: ^testing.T) {
  // lifetime: rec.runs points at refusing until recording_destroy below.
  refusing := History_Test_Allocator{backing = context.allocator}
  rec := Recording{runs = make([dynamic]Run, mem.Allocator{history_test_allocate, &refusing})}
- testing.expect(t, record_text(&rec, "first", 0, 0, 1, 1, {}, {}))
- for len(rec.runs) < cap(rec.runs) {testing.expect(t, record_text(&rec, "fill", 0, 0, 1, 1, {}, {}))}
+ defer recording_destroy(&rec)
+ if !testing.expect(t, recorder_seed(&rec)) {return}
  count, live := len(rec.runs), len(track.allocation_map)
  refusing.fail = true
  testing.expect(t, !record_text(&rec, "stranded", 0, 0, 1, 1, {}, {}))
  testing.expect_value(t, len(track.allocation_map), live)
- testing.expect(t, len(rec.runs) == count && rec.runs[0].value == "first" && rec.runs[count - 1].value != "stranded")
+ if !testing.expect(t, count > 0 && len(rec.runs) == count) {return}
+ testing.expect(t, rec.runs[0].value == "first" && rec.runs[count - 1].value != "stranded")
  refusing.fail = false
  testing.expect(t, record_text(&rec, "retried", 0, 0, 1, 1, {}, {}))
  testing.expect(t, len(rec.runs) == count + 1 && rec.runs[count].value == "retried")
@@ -324,6 +359,7 @@ embedded_rows_share_one_height :: proc(t: ^testing.T) {
  history_cold_comparisons(t)
  history_refused_dirty_id(t)
  setup_refusals(t)
+ recorder_setup_refusals(t)
  recorder_refusal(t)
 }
 

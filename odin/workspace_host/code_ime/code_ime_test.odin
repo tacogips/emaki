@@ -25,12 +25,61 @@ fault_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,
 	return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-start :: proc(t: ^testing.T, e: ^ed.Engine, b: ^Binding, a, maps: runtime.Allocator) -> bool {
-	if !testing.expect_value(t, ed.engine_init(e, SEED, ed.config_default(), a, maps), ed.Error.None) {return false}
+// Builds the fixture engine and binding. On failure both are released and nothing is left
+// for the caller; on success the caller owns both and releases them with stop.
+start_binding :: proc(e: ^ed.Engine, b: ^Binding, a, maps: runtime.Allocator) -> (engine_err: ed.Error, bind_err: ime.Error) {
+	if engine_err = ed.engine_init(e, SEED, ed.config_default(), a, maps); engine_err != .None {return}
 	ed.engine_set_selection(e, {8, 5})
-	if !testing.expect_value(t, init(b, e, nil, {}, a, maps), ime.Error.None) {return false}
+	if bind_err = init(b, e, nil, {}, a, maps); bind_err != .None {
+		ed.engine_destroy(e)
+		return
+	}
 	publish(b)
-	return true
+	return
+}
+
+start :: proc(t: ^testing.T, e: ^ed.Engine, b: ^Binding, a, maps: runtime.Allocator) -> bool {
+	engine_err, bind_err := start_binding(e, b, a, maps)
+	engine_ok := testing.expect_value(t, engine_err, ed.Error.None)
+	bind_ok := testing.expect_value(t, bind_err, ime.Error.None)
+	return engine_ok && bind_ok
+}
+
+@(test)
+refused_binding_setup_releases_the_engine :: proc(t: ^testing.T) {
+	// lifetime: track, f and both allocators outlive every engine and binding in this test.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	backing := mem.tracking_allocator(&track)
+	f := Fault{backing = backing}
+	a := mem.Allocator{fault_proc, &f}
+
+	// Count what the engine alone allocates, so the next refusal lands on the binding's snapshot.
+	probe: ed.Engine
+	if !testing.expect_value(t, ed.engine_init(&probe, SEED, ed.config_default(), a, backing), ed.Error.None) {return}
+	ed.engine_set_selection(&probe, {8, 5})
+	engine_calls := f.calls
+	ed.engine_destroy(&probe)
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	e: ed.Engine
+	b: Binding
+	f.calls, f.fail_at = 0, engine_calls + 1
+	engine_err, bind_err := start_binding(&e, &b, a, backing)
+	f.fail_at = 0
+	testing.expect_value(t, engine_err, ed.Error.None)
+	testing.expect_value(t, bind_err, ime.Error.Allocation)
+	testing.expect(t, !b.inited)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+	// Keeps a failing run from handing the retry an initialized engine.
+	if e.ready {ed.engine_destroy(&e)}
+
+	if !start(t, &e, &b, a, backing) {return}
+	stop(t, &e, &b)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }
 
 @(test)
@@ -231,6 +280,66 @@ projection_retains_snapshot_storage :: proc(t: ^testing.T) {
  testing.expect(t, pfound && raw_data(base.before_doc) == raw_data(projected.before_doc), "projection copied retained snapshot")
 }
 
+Seed_Step :: enum u8 {None, Entry, Push, Undo}
+
+// Pushes `count` small entries through `a` and undoes half of them. Stops at the first refusal and
+// releases an entry history did not take. `deny` refuses the first allocation of the first such step.
+seed_retained :: proc(h: ^document.History, count: int, f: ^Fault, a: mem.Allocator, deny: Seed_Step) -> (failed: Seed_Step, steps: int) {
+	refuse :: proc(f: ^Fault, on: bool) {if on {f.calls, f.fail_at = 0, 1}}
+	for i in 0 ..< count {
+		entry: document.History_Entry
+		steps += 1
+		refuse(f, deny == .Entry)
+		if document.entry_init_with_bytes(&entry, "before", "after", {6, 1}, {5, 0}, uint(i + 1), a) != .None {return .Entry, steps}
+		steps += 1
+		refuse(f, deny == .Push)
+		if document.history_push(h, &entry) != .None {document.entry_destroy(&entry); return .Push, steps}
+	}
+	for _ in 0 ..< count / 2 {
+		entry: document.History_Entry
+		steps += 1
+		refuse(f, deny == .Undo)
+		found, err := document.history_undo(h, &entry)
+		document.entry_destroy(&entry)
+		if !found || err != .None {return .Undo, steps}
+	}
+	return
+}
+
+@(test)
+refused_retained_seed_stops_and_releases :: proc(t: ^testing.T) {
+	COUNT :: 2
+	for deny in ([3]Seed_Step{.Entry, .Push, .Undo}) {
+		// lifetime: track and f outlive every engine and binding of this iteration.
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		backing := mem.tracking_allocator(&track)
+		f := Fault{backing = backing}
+		a := mem.Allocator{fault_proc, &f}
+		e: ed.Engine
+		b: Binding
+		if !start(t, &e, &b, a, backing) {return}
+		failed, steps := seed_retained(ed.engine_history(&e), COUNT, &f, a, deny)
+		f.fail_at = 0
+		stop(t, &e, &b)
+		testing.expect_value(t, failed, deny)
+		// No step follows the refused one.
+		want := 1 if deny == .Entry else 2 if deny == .Push else 2 * COUNT + 1
+		testing.expect_value(t, steps, want)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+
+		if !start(t, &e, &b, a, backing) {return}
+		retried, _ := seed_retained(ed.engine_history(&e), COUNT, &f, a, .None)
+		testing.expect_value(t, retried, Seed_Step.None)
+		testing.expect_value(t, depths(&e), [2]uint{1, 1})
+		stop(t, &e, &b)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+	}
+}
+
 @(test)
 projection_preserves_both_retained_stacks :: proc(t: ^testing.T) {
  for count in ([3]int{0, 2, 128}) {
@@ -239,21 +348,15 @@ projection_preserves_both_retained_stacks :: proc(t: ^testing.T) {
   e: ed.Engine
   b: Binding
   if !start(t, &e, &b, a, context.allocator) {return}
+  defer stop(t, &e, &b)
   h := ed.engine_history(&e)
-  for i in 0 ..< count {
-   entry: document.History_Entry
-   testing.expect_value(t, document.entry_init_with_bytes(&entry, "before", "after", {6, 1}, {5, 0}, uint(i + 1), a), document.Error.None)
-   testing.expect_value(t, document.history_push(h, &entry), document.Error.None)
-  }
-  for _ in 0 ..< count / 2 {
-   entry: document.History_Entry
-   found, err := document.history_undo(h, &entry)
-   testing.expect(t, found && err == .None)
-   document.entry_destroy(&entry)
-  }
+  seeded, _ := seed_retained(h, count, &f, a, .None)
+  if !testing.expect_value(t, seeded, Seed_Step.None) {return}
   reference: document.History
-  if !testing.expect_value(t, document.history_clone(&reference, h, a), document.Error.None) {stop(t, &e, &b); return}
-  testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None)
+  // Released before stop: defers run in reverse order. A refused clone leaves it unready.
+  defer if reference.ready {document.history_destroy(&reference)}
+  if !testing.expect_value(t, document.history_clone(&reference, h, a), document.Error.None) {return}
+  if !testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None) {return}
   projected := ed.engine_history(visible(&b, &e))
   testing.expect_value(t, document.history_undo_depth(projected), document.history_undo_depth(h))
   testing.expect_value(t, document.history_redo_depth(projected), document.history_redo_depth(h))
@@ -281,8 +384,6 @@ projection_preserves_both_retained_stacks :: proc(t: ^testing.T) {
   f.calls = 0
   testing.expect_value(t, cancel(&b, capture(&b)), Refusal.None)
   testing.expect_value(t, f.calls, 0)
-  document.history_destroy(&reference)
-  stop(t, &e, &b)
  }
 }
 
@@ -378,6 +479,74 @@ difference :: proc(e: ^ed.Engine, want: ^Side, start_revision: u64) -> string {
 	return ""
 }
 
+Control_Step :: enum u8 {Insert, Mark}
+
+// Runs one prerequisite of the selection controls. Not ok means stop: the edit was refused or no
+// committed entry is live to mutate.
+control_step :: proc(b: ^Binding, e: ^ed.Engine, step: Control_Step) -> (r: Refusal, ok: bool) {
+	switch step {
+	case .Insert: r = insert(b, capture(b), "x", ime.MISSING)
+	case .Mark: r = mark(b, capture(b), "q", ime.MISSING, ime.MISSING)
+	}
+	if r != .None {return r, false}
+	h := ed.engine_history(e)
+	return r, h.done_head < len(h.done)
+}
+
+// Controls: a wrong preview revision and a wrong retained entry with the same depth and total are
+// both detected.
+expect_controls :: proc(t: ^testing.T, e: ^ed.Engine, b: ^Binding, committed, shown: ^Side, start_revision: u64) {
+	seen := visible(b, e)
+	seen.revision += 1
+	testing.expect_value(t, difference(seen, shown, start_revision), "revision")
+	seen.revision -= 1
+	h := ed.engine_history(e)
+	if !testing.expect(t, h.done_head < len(h.done), "no committed entry to mutate") {return}
+	h.done[h.done_head].before_sel.head += 1
+	testing.expect_value(t, difference(e, committed, start_revision), "undo entry")
+	h.done[h.done_head].before_sel.head -= 1
+	testing.expect_value(t, difference(e, committed, start_revision), "")
+}
+
+@(test)
+selection_control_stops_on_refused_setup :: proc(t: ^testing.T) {
+	for denied in ([2]Control_Step{.Insert, .Mark}) {
+		// lifetime: f outlives the engine and binding allocated through it.
+		f := Fault{backing = context.allocator}
+		a := mem.Allocator{fault_proc, &f}
+		e: ed.Engine
+		b: Binding
+		if !start(t, &e, &b, a, context.allocator) {return}
+		defer stop(t, &e, &b)
+		revision := ed.engine_revision(&e)
+		if denied == .Mark {
+			_, inserted := control_step(&b, &e, .Insert)
+			if !testing.expect(t, inserted) {return}
+		}
+		projection := b.projection
+		f.calls, f.fail_at = 0, 1
+		r, ok := control_step(&b, &e, denied)
+		f.fail_at = 0
+		testing.expect_value(t, r, Refusal.Allocation)
+		testing.expect(t, !ok, "a refused setup step let the control continue")
+		testing.expect(t, !composing(&b) && b.projection == projection)
+		testing.expect_value(t, len(ed.engine_history(&e).done), 0 if denied == .Insert else 1)
+
+		if denied == .Insert {
+			_, inserted := control_step(&b, &e, .Insert)
+			if !testing.expect(t, inserted) {return}
+		}
+		_, marked := control_step(&b, &e, .Mark)
+		if !testing.expect(t, marked) {return}
+		committed := Side{text = SEED, sel = {8, 5}}
+		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6})
+		committed.text, committed.sel, committed.revision = "A\U0001F600xZ", {6, 6}, 1
+		shown := committed
+		shown.text, shown.sel, shown.revision = "A\U0001F600xqZ", {7, 7}, 2
+		expect_controls(t, &e, &b, &committed, &shown, revision)
+	}
+}
+
 // Checks the committed engine and the visible one against their own expectations. `shown` is nil
 // when nothing is marked, and then the visible engine is the committed one.
 expect_state :: proc(t: ^testing.T, e: ^ed.Engine, b: ^Binding, committed, shown: ^Side, mark: ime.Range, start_revision, projection: u64, copied: int, loc := #caller_location) {
@@ -437,28 +606,19 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 0)
 
 		// A direct insert records one entry and clears redo.
-		testing.expect_value(t, insert(&b, capture(&b), "x", ime.MISSING), Refusal.None)
+		inserted, insert_ok := control_step(&b, &e, .Insert)
+		if !testing.expectf(t, insert_ok, "direct insert: %v", inserted) {return}
 		steps += 1
 		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6})
 		committed.text, committed.sel, committed.revision = "A\U0001F600xZ", {6, 6}, 1
 		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 16)
 
-		testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None)
+		marked, mark_ok := control_step(&b, &e, .Mark)
+		if !testing.expectf(t, mark_ok, "preview mark: %v", marked) {return}
 		steps += 1
 		shown = preview_of(&committed, "A\U0001F600xqZ", {7, 7})
 		expect_state(t, &e, &b, &committed, &shown, {4, 1}, rev, steps, 0)
-
-		// Controls: a wrong preview revision and a wrong retained entry with the same depth and
-		// total are both detected.
-		seen := visible(&b, &e)
-		seen.revision += 1
-		testing.expect_value(t, difference(seen, &shown, rev), "revision")
-		seen.revision -= 1
-		h := ed.engine_history(&e)
-		h.done[h.done_head].before_sel.head += 1
-		testing.expect_value(t, difference(&e, &committed, rev), "undo entry")
-		h.done[h.done_head].before_sel.head -= 1
-		testing.expect_value(t, difference(&e, &committed, rev), "")
+		expect_controls(t, &e, &b, &committed, &shown, rev)
 
 		testing.expect_value(t, insert(&b, capture(&b), "漢", ime.MISSING), Refusal.None)
 		steps += 1
