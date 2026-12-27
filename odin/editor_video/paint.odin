@@ -48,34 +48,41 @@ controls :: proc(batch: ^Chrome, req: ^rp.Media_Request, visual: Visual, failed:
 }
 
 // Called synchronously in the text painter's ordered media pass. The host
-// borrows the encoder and renderer for this call only.
+// borrows the encoder and the draw for this call only.
 @(private)
-draw_video :: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool {
+draw_video :: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, layout: u64) -> bool {
 	h := (^Host)(user)
-	if (!available(h) && !capture_callback(h)) || h.closing || h.invalid {return false}
+	if (!available(h) && !capture_callback(h)) || h.closing || h.invalid || draw == nil {return false}
+	renderer, req := draw.renderer, &draw.request
 	was_busy := h.busy
 	h.busy = true
 	defer h.busy = was_busy
 	visual: Visual
 	failed := false
 	thumbnail: ^Thumbnail
+	resident: ^Resident
 	for &s,i in h.residents {
 		if s.layout == 0 || s.key.id != req.id {continue}
 		if s.layout != layout || s.request != req^ {s.token = {};return true}
 		stage(h,i)
 		visual, failed, thumbnail = s.visual, s.key.state == .Failed, s.thumbnail
+		resident = &s
 		break
 	}
 	batch: Chrome
 	add_quad(&batch,req.clip,req.slot,{0.04,0.055,0.08,1})
 	gpu.emit_quads(renderer,enc,req.logical,req.pixels,batch.quads[:batch.count],nil)
+	pictured := thumbnail != nil
 	if thumbnail != nil {
 		quads: [32]gpu.Quad
 		for first := 0; first < thumbnail.width*thumbnail.height; first += len(quads) {
 			n := poster_batch(thumbnail, req, first, &quads)
 			gpu.emit_quads(renderer,enc,req.logical,req.pixels,quads[:n],nil)
 		}
+	} else if resident != nil && visual.stamp.session_id == 0 {
+		pictured = draw_poster(h, resident, enc, draw)
 	}
+	if resident != nil {draw_caption(h, resident, enc, draw, pictured || visual.stamp.session_id != 0, failed)}
 	batch.count = 0
 	controls(&batch, req, visual, failed)
 	gpu.emit_quads(renderer,enc,req.logical,req.pixels,batch.quads[:batch.count],nil)

@@ -110,7 +110,7 @@ next_run_id :: proc() -> u64 {
 // run_viewer with a replaceable source. The initial update commits its version
 // at startup. Idle runs do no extra work. map_allocator, when set, backs
 // heightmap storage for every Host of the run and must stay reliable.
-run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, driver: Unattended_Driver = {}, map_allocator: runtime.Allocator = {}) -> Viewer_Result {
+run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, driver: Unattended_Driver = {}, map_allocator: runtime.Allocator = {}, blocks: Block_Hooks = {}) -> Viewer_Result {
 	if control == nil {
 		r: Viewer_Result
 		r.safe = true
@@ -118,7 +118,7 @@ run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, 
 		return r
 	}
 	alloc := context.allocator
-	return viewer_run(control, initial, config, sink, strokes, retain_lasso, driver, alloc, map_allocator)
+	return viewer_run(control, initial, config, sink, strokes, retain_lasso, driver, alloc, map_allocator, blocks)
 }
 
 @(private)
@@ -274,6 +274,7 @@ replace_fail :: proc(a: ^Viewer) -> Replace_Outcome {
 replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	old := a.act
 	if refusal, ok := update_admissible(u); !ok {return refusal}
+	if a.blocks.begin != nil && u.provider.draw != nil {return .Unsupported}
 	// Reconcile the previous sequence with the real GPU snapshot.
 	if old.s.draw.sequence != 0 {
 		snap := win.gpu_snapshot(a.w)
@@ -299,6 +300,10 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	cb.s.lasso_sink = a.strokes
 	cb.s.lasso_copy = a.lasso_copy
 	cb.s.display_window = a.w
+	if a.blocks.begin != nil {
+		if surface_set_blocks(&cb.s, a.blocks) != .None {return .Staging_Failed}
+		cb.s.fit = true
+	}
 	if surface_attach(&cb.s, a.r, &a.tp) != .None {return .Out_Of_Memory}
 	if surface_resize(&cb.s, old.s.width, old.s.height, old.s.scale) != .None {return .Staging_Failed}
 	anchor := a.src.anchor

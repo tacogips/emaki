@@ -56,6 +56,9 @@ Viewer :: struct {
 	retired: ^Bundle, // an old pair whose release failed; never reused
 	user_copy: dh.Copy_Sink, // the caller's sinks behind the guarded wrappers
 	user_strokes: Lasso_Sink,
+	blocks: Block_Hooks, // zero: none
+	blocks_timer: ^NS.Timer,
+	blocks_block: ^NS.Block,
 }
 
 @(private)
@@ -78,15 +81,20 @@ viewer_stroke_sink :: proc(user: rawptr, e: lasso.Event) {
 // the source. With retain_lasso and a copy sink, Option-drag selects text
 // until a new selection or Escape. Only a copy command writes to the sink.
 // An unsettled frame pins that copy and its presentation.
-run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, previews: []dh.Preview = nil, provider: rp.Media_Provider = {}, driver: Unattended_Driver = {}) -> (out: Viewer_Result) {
-	return viewer_run(nil, {source = source, previews = previews, provider = provider}, config, sink, strokes, retain_lasso, driver, {}, {})
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, previews: []dh.Preview = nil, provider: rp.Media_Provider = {}, driver: Unattended_Driver = {}, blocks: Block_Hooks = {}) -> (out: Viewer_Result) {
+	return viewer_run(nil, {source = source, previews = previews, provider = provider}, config, sink, strokes, retain_lasso, driver, {}, {}, blocks)
 }
 
 @(private)
-viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink0: dh.Copy_Sink, strokes0: Lasso_Sink, retain_lasso: bool, driver: Unattended_Driver, alloc, map_alloc: runtime.Allocator) -> (out: Viewer_Result) {
+viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink0: dh.Copy_Sink, strokes0: Lasso_Sink, retain_lasso: bool, driver: Unattended_Driver, alloc, map_alloc: runtime.Allocator, blocks: Block_Hooks = {}) -> (out: Viewer_Result) {
 	out.safe = true
 	// Reject conflicting flags before any AppKit work or allocation. Flags are never rewritten.
 	if !sp.admitted(viewer_admission(config,driver)) {
+		out.window.failure = .Bad_Config
+		return
+	}
+	// Block hooks own every element; a preview provider would compete with them.
+	if blocks.begin != nil && initial.provider.draw != nil {
 		out.window.failure = .Bad_Config
 		return
 	}
@@ -118,6 +126,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 	a.map_alloc = map_alloc
 	a.strokes = strokes
 	a.driver = driver
+	a.blocks = blocks
 	a.unattended = cfg.unattended
 	a.src = vsrc.start(initial.version)
 	if control != nil {
@@ -165,12 +174,20 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	if a.preview.draw != nil {a.act.s.fit = true}
 	a.act.s.lasso_sink = a.strokes
 	a.act.s.lasso_copy = a.lasso_copy
+	if a.blocks.begin != nil {
+		if surface_set_blocks(&a.act.s,a.blocks) != .None {return false}
+		a.act.s.fit = true
+	}
 	if surface_attach(&a.act.s,r,&a.tp) != .None {return false}
 	if client_attach(&a.client,rawptr(n.view),&a.act.s) != .None {return false}
 	a.act.s.display_window = w
 	viewer_bind_control(a)
 	if a.unattended {return true} // retries are observed by viewer_service
 	a.block = NS.Block_createLocalWithParam(a,viewer_retry)
+	if a.blocks.turn != nil {
+		a.blocks_block = NS.Block_createLocalWithParam(a,viewer_blocks_fired)
+		if a.blocks_block == nil {return false}
+	}
 	return a.block != nil
 }
 
@@ -227,6 +244,7 @@ viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
 		a.src,_,_ = vsrc.step(a.src,.Publish,{serial=serial,current=true})
 	}
 	if again && status == .None {win.request_display(w)}
+	viewer_blocks_arm(a)
 	return status == .None
 }
 
@@ -238,6 +256,7 @@ viewer_quiesce :: proc(user:rawptr,reason:win.Reason) {
 	a.src,_,_ = vsrc.step(a.src,.Quiesce) // revoke replacement before any other effect
 	viewer_event(a,.Quiesce,{}) // disable delivery before input is cancelled
 	if a.timer != nil {a.timer->invalidate();a.timer->release();a.timer = nil}
+	viewer_blocks_stop(a)
 	if a.attached {
 		a.act.s.display_window = nil
 		cancel_lasso(&a.act.s)
@@ -251,6 +270,8 @@ viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	a.src,_,_ = vsrc.step(a.src,.Close)
 	viewer_event(a,.Stop,{})
 	if a.block != nil {a.block->release()}
+	viewer_blocks_stop(a)
+	if a.blocks_block != nil {a.blocks_block->release();a.blocks_block = nil}
 	// A detach refused here means a frame below may still use the surface and painter.
 	if !client_detach(&a.client) {a.failed = true;return}
 	if a.attached {
@@ -317,4 +338,5 @@ viewer_pointer :: proc(w:^win.Window,user:rawptr,e:win.Pointer) {
 	if viewer_stroke(&a.act.s,e) {win.request_display(w);return}
 	result := surface_pointer(&a.act.s,phase,e.x,e.y,.Shift in e.modifiers)
 	if result.redraw || result.selection_changed || result.needs_layout {win.request_display(w)}
+	viewer_blocks_arm(a)
 }

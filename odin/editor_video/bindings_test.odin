@@ -146,17 +146,17 @@ capture_invalidation_revokes_replaced_resident :: proc(t: ^testing.T) {
 
 @(test)
 capture_draw_rejects_invalid_callback_authority :: proc(t: ^testing.T) {
-	testing.expect(t, !draw_video(nil, nil, nil, nil, 0))
+	testing.expect(t, !draw_video(nil, nil, nil, 0))
 	p: re.Panel
 	h: Host
 	h.self, h.panel = &h, &p
 	h.thread = int(sync.current_thread_id())
 	h.busy, h.capture.encoding = true, true
 	// A capture flag alone must not admit a callback outside the panel guard.
-	testing.expect(t, !draw_video(&h, nil, nil, nil, 0))
+	testing.expect(t, !draw_video(&h, nil, nil, 0))
 	p.busy = 1
 	h.self = nil
-	testing.expect(t, !draw_video(&h, nil, nil, nil, 0))
+	testing.expect(t, !draw_video(&h, nil, nil, 0))
 }
 
 @(test)

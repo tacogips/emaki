@@ -86,13 +86,17 @@ Terminal :: enum u8 {
 	Failure,
 }
 
-// The allocator must support worker threads and outlive close.
-attach :: proc(m: ^Mount, panel: ^re.Panel, allocator: runtime.Allocator) -> bool {
+// The allocator must support worker threads and outlive close. Posters are read
+// only below poster_roots; a folder that cannot serve as a root leaves the movie
+// without posters.
+attach :: proc(m: ^Mount, panel: ^re.Panel, allocator: runtime.Allocator, poster_roots: []string = nil) -> bool {
 	if m == nil || m.self != nil || panel == nil || allocator.procedure == nil {return false}
 	m^ = {self = m, panel = panel, allocator = allocator, decisions = d.init()}
 	m.block = NS.Block_createLocalWithParam(m, capture_complete)
 	if m.block == nil {m^ = {}; return false}
-	if ev.attach(&m.host, panel, allocator) != .None {
+	attached := ev.attach(&m.host, panel, allocator, poster_roots = poster_roots)
+	if attached == .Invalid && len(poster_roots) > 0 {attached = ev.attach(&m.host, panel, allocator)}
+	if attached != .None {
 		m.block->release()
 		m^ = {}
 		return false

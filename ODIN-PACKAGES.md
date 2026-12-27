@@ -281,3 +281,15 @@ the provider the live color target and `pdf_embed.Host_Target` lets a book use t
 Edit, undo, revision, scale and pan advance a monotone generation. A frame displays only after
 a current successful completion, and hide, close and invalid resources retire handles and fall
 back. Run `mise run verify:document-pdf` for the checks.
+
+## Document blocks
+
+`odin/document_blocks` is the one owner of what a read-only document shows besides text, for a
+caller without drawing callbacks: images and posters, video players, canvas copies, custom
+element rasters and drawing frames. `document_host/native` knows only `Block_Hooks`, which a
+Surface borrows and detaches exactly once; it never imports the owner.
+`odin/document_blocks/players` decides which visible videos own one of two decoders and imports
+nothing from the host, playback or Gekko. `odin/media_access` decides which local file a
+document string may open, and `odin/media_label` draws one line of text in a media slot for this
+owner and for `editor_video`. Read `docs/migration/emaki-document-blocks.md` for the contract and
+the Gekko gaps. Run `mise run verify:document-blocks` for the checks.

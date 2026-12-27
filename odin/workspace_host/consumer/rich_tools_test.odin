@@ -13,6 +13,8 @@ import "core:testing"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
 import host "emaki:workspace_host"
+import wv "emaki:workspace_host/video"
+import mp "emaki:media_playback"
 import sw "emaki:strip_window"
 import page "emaki:page"
 import pdf "emaki:pdf_source"
@@ -324,6 +326,18 @@ movies :: proc(t: ^testing.T, b: ^host.Pane_Box, path: string) -> (n: int) {
 	return
 }
 
+// Light pixels, which on a movie slot only words make, in a box of a frame at scale 1.
+@(private = "file")
+light_pixels :: proc(s: ^Stage, px: []u8, x, y, w, h: f64) -> (n: int) {
+	for yy in max(int(y), 0) ..< min(int(y + h), s.m.pixel_h) {
+		for xx in max(int(x), 0) ..< min(int(x + w), s.m.pixel_w) {
+			at := (yy * s.m.pixel_w + xx) * 4
+			if at + 2 < len(px) && px[at] > 150 && px[at + 1] > 150 && px[at + 2] > 150 {n += 1}
+		}
+	}
+	return
+}
+
 @(test)
 rich_movie_mounts_on_insert :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -355,14 +369,34 @@ rich_movie_mounts_on_insert :: proc(t: ^testing.T) {
 	testing.expect_value(t, movies(t, b, p.path), 1)
 	testing.expect_value(t, history(b), start + 1)
 
-	label := "Video unavailable: missing.mov"
 	for _ in 0 ..< 200 {
-		if seen(&p, label) {break}
+		if m := host.video_mounted(&s.ws); m != nil && wv.failed(m) {break}
 		host.video_service(&s.ws)
 		stage_refresh(t, s)
 		time.sleep(10 * time.Millisecond)
 	}
-	testing.expectf(t, seen(&p, label), "labels %q", p.labels[:])
+	m := host.video_mounted(&s.ws)
+	if !testing.expect(t, m != nil && wv.failed(m), "the missing movie fails") {return}
+	found := false
+	for &resident in m.host.residents {
+		if resident.key.id != m.element {continue}
+		found = true
+		testing.expectf(t, resident.key.state == .Failed, "resident state %v", resident.key.state)
+		testing.expect_value(t, resident.failure, mp.Error.Path)
+		testing.expect_value(t, resident.key.src, p.path)
+		// The host draws one text: the name above the reason, both above the control strip.
+		frame := stage_frame(t, s)
+		defer delete(frame)
+		clip := resident.request.clip
+		bottom := clip.y + clip.height - 20
+		reason := light_pixels(s, frame, clip.x, bottom - 18, clip.width, 18)
+		name := light_pixels(s, frame, clip.x, bottom - 36, clip.width, 18)
+		testing.expectf(t, reason > 20, "reason row: %d", reason)
+		testing.expectf(t, name > 20, "name row: %d", name)
+		testing.expect_value(t, light_pixels(s, frame, clip.x, clip.y, clip.width, bottom - 36 - clip.y), 0)
+	}
+	testing.expect(t, found, "the mounted movie has a resident")
+	testing.expectf(t, len(p.labels) == 0, "labels %q", p.labels[:])
 }
 
 // ---------------------------------------------------------------------------
