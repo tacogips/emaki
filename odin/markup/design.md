@@ -232,7 +232,13 @@ literal recovery and renderer failure.
    LF for backslash-EOL, NBSP for backslash-space. Preserve Japanese bytes,
    combining sequences and emoji without normalization. Code preserves line
    breaks and spaces, including the newline before the closer.
-2. In opaque block mode only a matching closer matters. At block start after
+2. A line of three or more colons alone opens a classless div, which is
+   transparent: its fences show nothing and its content is parsed as blocks
+   ([contract](../../docs/migration/emaki-djot-rest.md), awaiting independent
+   review, as are the other changes that name it). Open lengths decrease
+   inwards, a bare run closes the outermost div of its quote depth that is not
+   longer, a div ends with its quote or item, and each counts toward depth.
+   In opaque block mode only a matching closer matters. At block start after
    container prefixes recognize maximal backtick or tilde fences of at least
    three and colon divs of at least three with a class. Match same character,
    at least opener length and only trailing horizontal whitespace. For nested
@@ -259,7 +265,7 @@ literal recovery and renderer failure.
    Changes from [the added constructs design](../../docs/migration/emaki-djot-constructs.md)
    await independent review. An ATX heading stays open: a hash line with the
    same run length, or prose, continues it (soft break). Other block starts,
-   another run length, a `{...}` line that is not a braced delimiter, and a
+   another run length, a line that is one attribute set, and a
    blank line end it. `^ text` is prose inside a heading. At each list level
    store marker column, content column, bullet or first and previous ordinal.
    Tabs advance to the next multiple of four. Indentation reaching the parent
@@ -339,8 +345,14 @@ literal recovery and renderer failure.
    are always closing tokens. An opener with no possible later closer is not
    pending, so it cannot reach the depth limit. In a table row no style
    crosses a cell border. `<x>` with `:` or `@` and no whitespace or `<`
-   inside is an autolink whose text and address are x. `{=name}` directly
-   after code or math stays literal.
+   inside is an autolink whose text and address are x.
+   By the [rest contract](../../docs/migration/emaki-djot-rest.md): `{=name}`
+   directly after closed code or math makes it raw inline, shown as plain text
+   in the inherited style with no code style or request. `{*x*}` and `{_x_}`
+   pair as Bold and Italic; `*}` and `_}` are always closing tokens. Valid
+   attribute sets `{.class #id key=value %comment%}` are shown as nothing after
+   inline content and on a line of their own, and an invalid set stays visible.
+   Content made only of nothing, or of sets without an element, does not pair.
 6. At the start of a nonopaque line after container prefixes, `^ caption`
    and `: term` with horizontal separation and nonempty content produce
    Paragraph text "caption" and "term". Where no text is open, `[label]:`
@@ -355,20 +367,23 @@ literal recovery and renderer failure.
    leave unmatched quotes literal). Skip escaped and opaque tokens.
 
    A simple row starts and ends with unescaped pipes and has cells of at least
-   one byte (blank allowed, no separator before the row's first text),
-   separated by pipes outside recognized inline constructs. Emit a Paragraph
-   with plain `  |  ` separators.
-   Look ahead one physical line in the same context. If a row of equal
+   any length (an empty cell is a cell, no separator before the row's first
+   text). Pipes outside code spans and escapes split the row before any other
+   inline syntax. Emit a Paragraph with plain `  |  ` separators.
+   Look ahead one physical line in the same context. If a row of any
    cell count consists solely of one or more dashes per trimmed cell
    (e.g. `|--|--|`), each optionally with a leading and trailing colon,
-   suppress that line and add Bold to the preceding row's cells only.
+   suppress that line and add Bold to the preceding row's cells only. Such a
+   line without a row above shows nothing.
    Alignment is not stored. Test before smart substitution. Never split a literal,
    attribute or destination on a pipe. `[text][label]`, `[text][]` and their
    image forms resolve to the last definition of the label, matched by exact
-   bytes, wherever it stands, else to the label itself. A collapsed label is
-   the plain text of the brackets. Full jotdown grammar, references to heading
-   text, complex tables, raw inline, braced strong and emphasis, block starters
-   on a footnote marker line and arbitrary attributes are outside this subset.
+   bytes, wherever it stands, else to `#id` of the last heading with that text,
+   else to the label itself. Heading identifiers are unique in source order.
+   The text of a reference may be empty. A collapsed label is the plain text of
+   the brackets. Full jotdown grammar and block starters on a footnote marker
+   line are outside this subset; the remaining gaps are listed in the rest
+   contract.
    Leave unsupported text visible. Record these differences and any further
    gaps in tests.md before handoff.
 

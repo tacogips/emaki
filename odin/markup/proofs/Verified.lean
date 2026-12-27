@@ -38,6 +38,10 @@
     `continues_decimal`: a letter reading is in 1..26, a continued list has one numbering and
     enclosure, and a decimal list is never reinterpreted.
 
+  * `attrStep_apart`, `live_scans_le_three`: of the attribute scans started at every brace at most
+    three are alive after any byte; `search_spec`: a repeated heading identifier takes the least free
+    number from its cursor on, and each taken number is skipped at most once per name.
+
   NOT proved here, and covered by native tests, the Raven oracle comparison and the Quint replay
   instead: UTF-8 validation, which token the scanners recognize, allocator behaviour, the string
   contents of blocks and the machine-level behaviour of Odin integers. Inputs are the Nat values the
@@ -336,5 +340,196 @@ theorem continues_decimal (a b x y : Ord) (hd : a.num = 0) (h : continues a b = 
 
 example : romanValue [118, 105, 99, 120, 99, 109, 109] = 2194 := by decide
 example : continues ⟨3, 0, 1⟩ ⟨1, 0, 10⟩ = some (⟨1, 0, 9⟩, ⟨1, 0, 10⟩) := by decide
+
+/-! ### Attribute sets (`attr_step`, odin/markup/attributes.odin)
+
+The recognizer has no cursor of its own: the tokenizer starts one scan at each brace that no
+earlier set consumed. `liveAfter` runs all of those scans side by side. At any byte at most three
+are alive, so rejected sets cost linear work in total however the braces are arranged. -/
+
+inductive Attr where
+  | start | space | comment | nameFirst | name | key | valueFirst | quoted | escape | rest | done | invalid
+  deriving DecidableEq, Repr
+
+def Attr.all : List Attr :=
+  [.start, .space, .comment, .nameFirst, .name, .key, .valueFirst, .quoted, .escape, .rest, .done, .invalid]
+
+def attrName (c : Nat) : Bool :=
+  (48 ≤ c && c ≤ 57) || (65 ≤ c && c ≤ 90) || (97 ≤ c && c ≤ 122) || c == 58 || c == 95 || c == 45
+
+def attrSpace (c : Nat) : Bool := c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+
+/-- `attr_step`: 123 `{`, 125 `}`, 46 `.`, 35 `#`, 37 `%`, 61 `=`, 34 `"`, 92 backslash, 10 LF. -/
+def attrStep (s : Attr) (c : Nat) : Attr :=
+  match s with
+  | .start => if c = 123 then .space else .invalid
+  | .space =>
+    if c = 125 then .done
+    else if c = 46 ∨ c = 35 then .nameFirst
+    else if c = 37 then .comment
+    else if attrName c then .key
+    else if attrSpace c then .space else .invalid
+  | .comment => if c = 37 then .space else if c = 125 then .done else .comment
+  | .nameFirst => if attrName c then .name else .invalid
+  | .name =>
+    if attrName c then .name else if attrSpace c then .space else if c = 125 then .done else .invalid
+  | .key => if attrName c then .key else if c = 61 then .valueFirst else .invalid
+  | .valueFirst => if attrName c then .name else if c = 34 then .quoted else .invalid
+  | .quoted => if c = 34 then .space else if c = 10 then .rest else if c = 92 then .escape else .quoted
+  | .escape => if c = 10 then .rest else .quoted
+  | .rest => if c = 34 then .space else .rest
+  | .done => .invalid
+  | .invalid => .invalid
+
+def Attr.live : Attr → Bool
+  | .start | .done | .invalid => false
+  | _ => true
+
+inductive Zone where
+  | outside | comment | quoted
+  deriving DecidableEq, Repr
+
+def Attr.zone : Attr → Zone
+  | .comment => .comment
+  | .quoted | .escape | .rest => .quoted
+  | _ => .outside
+
+/-- Two live scans differ in zone, and none is outside while another is just after a backslash:
+    the backslash ended every outside scan. Without the second part an escaped quote could bring two
+    scans into the same quoted zone. -/
+def Attr.apart (s t : Attr) : Prop :=
+  s.zone ≠ t.zone ∧ ¬ (s = .escape ∧ t.zone = .outside) ∧ ¬ (t = .escape ∧ s.zone = .outside)
+
+theorem attrStep_apart (s t : Attr) (c : Nat) (hs : s.live) (ht : t.live)
+    (hs' : (attrStep s c).live) (ht' : (attrStep t c).live) (h : s.apart t) :
+    (attrStep s c).apart (attrStep t c) := by
+  cases s <;> cases t <;>
+    first
+    | (simp [Attr.live] at hs; done)
+    | (simp [Attr.live] at ht; done)
+    | (simp [Attr.apart, Attr.zone] at h; done)
+    | (simp only [attrStep] at hs' ht' ⊢
+       repeat' split at hs'
+       all_goals repeat' split at ht'
+       all_goals first
+         | (simp_all [Attr.live, Attr.apart, Attr.zone]; done)
+         | (simp_all [Attr.live, Attr.apart, Attr.zone, attrName, attrSpace]; done))
+
+/-- A brace ends every scan outside comments and quotes, so a new one starts alone in its zone. -/
+theorem attr_brace_apart (s : Attr) (hs : s.live) (h : (attrStep s 123).live) :
+    Attr.space.apart (attrStep s 123) := by
+  cases s <;> simp_all [attrStep, Attr.zone, Attr.live, Attr.apart, attrName, attrSpace]
+
+/-- All live scans after one more byte, a new one starting at every brace. -/
+def scansStep (l : List Attr) (c : Nat) : List Attr :=
+  (if c = 123 then [Attr.space] else []) ++ (l.map (attrStep · c)).filter Attr.live
+
+def scansAfter (cs : List Nat) : List Attr := cs.foldl scansStep []
+
+def Apart (l : List Attr) : Prop := (∀ s ∈ l, s.live = true) ∧ l.Pairwise Attr.apart
+
+theorem scansStep_apart (l : List Attr) (c : Nat) (h : Apart l) : Apart (scansStep l c) := by
+  obtain ⟨hl, hp⟩ := h
+  have hq : ((l.map (attrStep · c)).filter Attr.live).Pairwise Attr.apart := by
+    rw [List.pairwise_filter, List.pairwise_map]
+    exact hp.imp_of_mem (fun ha hb hz h1 h2 => attrStep_apart _ _ c (hl _ ha) (hl _ hb) h1 h2 hz)
+  refine ⟨?_, ?_⟩
+  · intro s hs
+    unfold scansStep at hs
+    split at hs <;> simp at hs
+    · rcases hs with rfl | hs
+      · rfl
+      · exact hs.2
+    · exact hs.2
+  · unfold scansStep
+    split
+    · rename_i hc
+      subst hc
+      simp only [List.singleton_append, List.pairwise_cons]
+      refine ⟨?_, hq⟩
+      intro b hb
+      simp only [List.mem_filter, List.mem_map] at hb
+      obtain ⟨⟨s, hs, rfl⟩, hlive⟩ := hb
+      exact attr_brace_apart s (hl s hs) hlive
+    · simpa using hq
+
+theorem apart_length (l : List Attr) (h : l.Pairwise Attr.apart) : l.length ≤ 3 := by
+  match l, h with
+  | [], _ | [_], _ | [_, _], _ | [_, _, _], _ => simp
+  | a :: b :: c :: d :: r, h =>
+    exfalso
+    simp only [List.pairwise_cons, List.mem_cons] at h
+    obtain ⟨h1, h2, h3, _⟩ := h
+    have ab := (h1 b (by simp)).1
+    have ac := (h1 c (by simp)).1
+    have ad := (h1 d (by simp)).1
+    have bc := (h2 c (by simp)).1
+    have bd := (h2 d (by simp)).1
+    have cd := (h3 d (by simp)).1
+    generalize a.zone = x at *
+    generalize b.zone = y at *
+    generalize c.zone = z at *
+    generalize d.zone = w at *
+    cases x <;> cases y <;> cases z <;> cases w <;> simp_all
+
+/-- Whatever the text, at most three attribute scans are alive after each byte. -/
+theorem live_scans_le_three (cs : List Nat) : (scansAfter cs).length ≤ 3 := by
+  have key : ∀ (cs : List Nat) (l : List Attr), Apart l → Apart (cs.foldl scansStep l) := by
+    intro cs
+    induction cs with
+    | nil => exact fun _ h => h
+    | cons c cs ih => exact fun l h => ih _ (scansStep_apart l c h)
+  exact apart_length _ (key cs [] ⟨by simp, by simp⟩).2
+
+/-! ### Numbers of repeated heading identifiers (`name_headings`, odin/markup/headings.odin)
+
+`taken` holds the numbers n for which `name-n` is already an identifier. Each name keeps its own
+cursor. `search` is the production loop: it returns the number used, the next cursor is one more. -/
+
+def above (taken : List Nat) (n : Nat) : Nat := (taken.filter (n ≤ ·)).length
+
+theorem above_lt (taken : List Nat) (n : Nat) (h : n ∈ taken) : above taken (n + 1) < above taken n := by
+  unfold above
+  induction taken with
+  | nil => simp at h
+  | cons a r ih =>
+    have mono : (r.filter (n + 1 ≤ ·)).length ≤ (r.filter (n ≤ ·)).length := by
+      clear ih h
+      induction r with
+      | nil => simp
+      | cons b r ih => simp only [List.filter_cons]; split <;> split <;> simp_all <;> omega
+    rcases List.mem_cons.mp h with rfl | h
+    · have h1 : ¬ (n + 1 ≤ n) := by omega
+      simp only [List.filter_cons, h1, decide_false, Nat.le_refl, decide_true, ite_true, List.length_cons]
+      simp only [Bool.false_eq_true, ite_false]
+      omega
+    · have := ih h
+      simp only [List.filter_cons]
+      split <;> split <;> simp_all <;> omega
+
+def search (taken : List Nat) (n : Nat) : Nat :=
+  if h : n ∈ taken then search taken (n + 1) else n
+termination_by above taken n
+decreasing_by exact above_lt taken n h
+
+/-- The number is free, it is the least free one from the cursor on, and every skipped number leaves
+    the cursor's range for good: skips are paid by taken numbers, once each. -/
+theorem search_spec (taken : List Nat) (n : Nat) :
+    search taken n ∉ taken ∧ n ≤ search taken n ∧ (∀ k, n ≤ k → k < search taken n → k ∈ taken) ∧
+      (search taken n - n) + above taken (search taken n) ≤ above taken n := by
+  induction n using search.induct taken with
+  | case1 n h ih =>
+    rw [search, dite_eq_left h]
+    have hlt := above_lt taken n h
+    refine ⟨ih.1, by omega, ?_, by omega⟩
+    intro k h1 h2
+    by_cases hk : k = n
+    · exact hk ▸ h
+    · exact ih.2.2.1 k (by omega) h2
+  | case2 n h =>
+    rw [search, dite_eq_right h]
+    exact ⟨h, by omega, fun k h1 h2 => by omega, by omega⟩
+
+example : (scansAfter [123, 97, 61, 34, 123, 37, 123]).length = 3 := by decide
 
 end Emaki.Markup

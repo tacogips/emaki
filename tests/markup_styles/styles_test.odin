@@ -71,6 +71,10 @@ columns_come_from_the_source :: proc(t: ^testing.T) {
 		{"> | a | b |\n> |:-:|---|\n> | c | d |", "<c><d>", 1, 0, 2, 2},
 		{"| a | b | c |\n|---|---|---|\n| | | z |", "<z>", 1, 2, 3, 3},
 		{"| a | b | c |\n|---|---|---|\n| x | | z |", "<x><><z>", 1, 0, 3, 3},
+		{"| a | b |\n|--:|\n| c | d |", "<c><d>", 1, 0, 1, 2}, // a delimiter of another length
+		{"| a |\n|--:|:-:|\n| c |", "<c>", 1, 0, 2, 1},
+		{"| a || b |", "<a><><b>", 0, 0, 0, 3},
+		{"| [a|b](u) |", "<[a><b](u)>", 0, 0, 0, 2}, // the pipe splits before links are read
 		{"> | a | b |\n|---|--:|", "<a><b>", 0, 0, 0, 2}, // another quote depth
 		{"| `a  |  b` | c |", "<a  |  b><c>", 0, 0, 0, 2},
 		{"| a \\| b | c |", "<a | b><c>", 0, 0, 0, 2},

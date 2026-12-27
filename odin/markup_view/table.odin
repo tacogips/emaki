@@ -70,9 +70,9 @@ delimiter_align :: proc(s: string) -> (align: Align, ok: bool) {
 	return (.Center if left else .Right) if right else .Left, true
 }
 
-// Reads the source line after the row. It is a delimiter when it has the same cell count.
+// Reads the source line after the row. As in the parser a delimiter may have fewer or more cells.
 @(private)
-read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth, count: int) -> bool {
+read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth: int) -> bool {
 	lo := row.hi
 	for lo < len(src) && src[lo] != '\n' {lo += 1}
 	lo += 1
@@ -99,10 +99,6 @@ read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth, count: 
 		add(b, &b.v.aligns, align)
 		i = j + 1
 	}
-	if len(b.v.aligns) - first != count {
-		resize(&b.v.aligns, first)
-		return false
-	}
 	b.align = {first, len(b.v.aligns)}
 	return true
 }
@@ -125,7 +121,7 @@ begin_row :: proc(b: ^Builder, src: string, sr: Source_Row, block: markup.Block,
 		b.align = {}
 		add(b, &v.tables, Table{rows = {len(v.rows), len(v.rows)}})
 	}
-	delimited := read_delimiter(b, src, sr, block.quote_depth, count)
+	delimited := read_delimiter(b, src, sr, block.quote_depth)
 	put_quote(b, block.quote_depth)
 	base := uint(len(v.buf))
 	emit_runs(b, block)
