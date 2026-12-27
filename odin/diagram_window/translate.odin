@@ -171,6 +171,16 @@ plan_scroll :: proc(e: window.Scroll) -> (w: input.Wheel, ok: bool) {
 	return input.Wheel{pos = {e.x, e.y}, delta = {dx, dy}, zoom = .Command in e.modifiers || .Control in e.modifiers}, true
 }
 
+// The native magnification is the relative change of one event, so the factor is 1 + m and the
+// controller's logarithmic increment is ln(1 + m), as in the Rust canvas. At or below -1 no
+// positive factor exists.
+plan_pinch :: proc(x, y, magnification: f64) -> (p: input.Pinch, ok: bool) {
+	if !point_ok(x, y) || !finite64(magnification) || magnification <= -1 {
+		return {}, false
+	}
+	return input.Pinch{pos = {x, y}, delta = math.log1p(magnification)}, true
+}
+
 finite64 :: proc(v: f64) -> bool {
 	return !math.is_nan(v) && !math.is_inf(v)
 }

@@ -159,7 +159,7 @@ list_nav::activation_target list_nav.activation_target
 list_nav::input_list_key list_nav.list_key
 list_nav::list_key list_nav.list_key
 list_nav::step_index list_nav.step_index
-media::FfmpegFrameSource !formats
+media::FfmpegFrameSource ffmpeg_source.source
 media::VideoFrameSource media_playback.Source
 pdf_embed::markdown::markdown_document element_host.markdown_init
 pdf_embed::renderer::PdfEmbedRenderer element_host.Pdf_Renderer
@@ -215,9 +215,9 @@ vim_status::vim_status_line vim_status.line
 
 ## Open behavior
 
-`!formats` requires a public decoder and fixtures for the pinned MKV
-cases beyond [local H.264 coverage](../media_playback/formats.md).
-A callback contract cannot establish decoding. Verify PDF render and
+`FfmpegFrameSource` maps to the opt-in [ffmpeg_source](../ffmpeg_source/README.md),
+which reads local Matroska files only. The default source keeps its
+[local H.264 coverage](../media_playback/formats.md). Verify PDF render and
 release with a controlled provider separately from markdown parsing.
 
 Check drag preview and placeholder painting separately from snapshot
