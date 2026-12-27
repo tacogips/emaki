@@ -4,7 +4,7 @@
 #   sh odin/format/oracle/visibility_check.sh
 #
 # 1. Static: format.odin declares exactly the documented public names, and
-#    engine.odin and both test files start with the `#+private` file tag.
+#    engine.odin and both test files carry the `#+private` file tag before the package line.
 # 2. Control: an external importer that names only the public API compiles.
 # 3. Negative: for every internal declaration (engine, test helpers) an external
 #    importer that names it, and nothing else beyond the control's shape, must
@@ -34,7 +34,7 @@ if grep -E '^@\(' odin/format/format.odin >/dev/null; then
   fail "format.odin has attributes on top-level declarations; the public file must stay plain"
 fi
 for f in engine.odin format_test.odin format_independent_test.odin; do
-  [ "$(head -n 1 odin/format/$f)" = "#+private" ] || fail "$f must start with #+private"
+  sed '/^#+/!q' "odin/format/$f" | grep -qxF '#+private' || fail "$f must carry #+private among its file tags"
 done
 
 # --- probe helpers -----------------------------------------------------------
