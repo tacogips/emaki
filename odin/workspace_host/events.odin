@@ -129,8 +129,10 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			ok, changed := graph.event(&b.graph,di.Wheel{pos=local,delta={0,dy},zoom=true})
 			return {handled=ok,damage=changed}
 		case .Code:
+			if !code_wrap_sync(b) {return {}}
 			ed.engine_scroll_by(&b.eng,-f32(dy))
 			if b.ime.preview.ready {ed.engine_scroll_by(&b.ime.preview,-f32(dy))}
+			if !code_wrap_sync(b) {return {}}
 		case .Document:
 			if !b.doc_ready || dh.scroll_by(&b.doc_host,-f32(dy)) != .None {return {}}
 			b.doc_reload, _, _ = vsrc.step(b.doc_reload, .Scroll)
@@ -167,6 +169,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Stream {return stream_text(b,ev.text)}
+		if b.kind == .Document {return document_text(b,ev.text)}
 		if b.kind == .Code {
 			if !code_rollback(b) {return {handled=true}}
 			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
@@ -261,6 +264,7 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	if lasso_escape(b,ev) {return {handled=true,damage=true}}
 	extend := .Shift in ev.mods
 	if reply, owned := code_hop_key(b,ev); owned {return reply}
+	if reply, owned := code_switch_key(b,ev); owned {return reply}
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
 	if .Control in ev.mods && .Option not_in ev.mods && ed.engine_allows_text_input(&b.eng) {
 		if reply := code_readline(b,ev); reply.handled {return reply}
@@ -287,6 +291,26 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	_, err := ci.apply_command(&b.eng,command,b.allocator)
 	if err != .None {fail(b.ws,.Component)}
 	return {handled=true,damage=true}
+}
+
+// Command-Option-V switches Vim and Command-Option-L soft wrap. Rust has no
+// key for either; the strip leaves Option chords to the pane.
+code_switch_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> (reply: sw.Reply, owned: bool) {
+	if ev.mods != {.Command,.Option} {return {}, false}
+	letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+	if letter != 'v' && letter != 'l' {return {}, false}
+	if ev.is_repeat {return {handled=true}, true}
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	err: Error
+	if letter == 'v' {
+		err = set_code_vim(ws,key,!ed.engine_vim_enabled(&b.eng))
+	} else {
+		err = set_code_wrap(ws,key,!b.wrap.on)
+	}
+	// A busy pane consumes the chord and changes nothing.
+	if err != .None && err != .Busy {fail(ws,.Component)}
+	return {handled=true,damage=err == .None}, true
 }
 
 // The keymap names of the native editing keys.

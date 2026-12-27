@@ -2,6 +2,7 @@
 package main
 
 import demo "./demo"
+import opt "./options"
 import host "emaki:workspace_host"
 import page "emaki:page"
 import pdf "emaki:pdf_source"
@@ -22,5 +23,5 @@ consumer_config :: proc(title, movie: string, doc: ^pdf.Source, scan_pages: page
 // An explicit book request must not fall back to another pane when the document
 // cannot open.
 book_requested :: proc(title: string) -> bool {
-	return title == "Reader" || title == "Catalog"
+	return opt.equal_ascii_fold(title, "Reader") || opt.equal_ascii_fold(title, "Catalog")
 }

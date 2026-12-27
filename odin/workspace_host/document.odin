@@ -77,7 +77,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 }
 
 document_config :: proc(b: ^Pane_Box) -> doc_host.Config {
-	return {allocator = b.allocator, vim_disabled = true, sink = {user = b, write = document_clip_write}}
+	return {allocator = b.allocator, sink = {user = b, write = document_clip_write}}
 }
 
 document_surface_setup :: proc(b: ^Pane_Box, s: ^native_doc.Surface) {
@@ -261,13 +261,31 @@ document_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		if ki.cmd {
 			// Cmd+A selects all through the host if it accepts the rune.
 			ki.rune = rune_for_code(ev.code)
-			if ki.rune == 0 {
-				return {}
-			}
-		} else {
+		} else if ki.ctrl {
+			ki.rune = ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+		}
+		// A printable key arrives as committed text, with the case and the
+		// punctuation the layout gives it.
+		if ki.rune == 0 {
 			return {}
 		}
 	}
+	return document_dispatch(b, ki)
+}
+
+// Vim motions of the read only viewer arrive as committed text.
+document_text :: proc(b: ^Pane_Box, text: string) -> (reply: sw.Reply) {
+	if !b.doc_ready {return}
+	for r in text {
+		one := document_dispatch(b, {rune = r})
+		reply.handled ||= one.handled
+		reply.damage ||= one.damage
+	}
+	return
+}
+
+// One key for the document host, and the settlement of a finished lasso pick.
+document_dispatch :: proc(b: ^Pane_Box, ki: doc_host.Key_Input) -> sw.Reply {
 	// Escape ends a live stroke first and keeps everything else.
 	if ki.special == .Escape && document_stroke_phase(b) != .Idle {
 		document_lasso_cancel(b)

@@ -126,6 +126,10 @@ hop_badges_visible :: proc(s: ^hp.Session, e: ^ed.Engine, focused, composing: bo
 		focused && !composing
 }
 
+// Where a target byte of a line is drawn, for a host that wraps or expands
+// text: x from the gutter, y from the line top and the height of its row.
+Place_Proc :: #type proc(user: rawptr, line: uint, at: int) -> (x, dy, h: f64, ok: bool)
+
 // Replaces `out` with the badges of the live targets, farthest first, so the
 // nearest rank paints last. A session that may not show badges is cancelled
 // here, so no stale label survives a paint. False reports a measure or
@@ -142,6 +146,7 @@ hop_place_badges :: proc(
 	measure: Measure_Proc,
 	user: rawptr,
 	out: ^[dynamic]Badge,
+	place: Place_Proc = nil,
 ) -> bool {
 	clear(out)
 	if !hop_badges_visible(s, e, focused, composing) {
@@ -164,10 +169,17 @@ hop_place_badges :: proc(
 				copy(badge.label[badge.label_len:], bytes[:n])
 				badge.label_len += n
 			}
-			offset, offset_ok := measure(user, row.text[:at], size)
+			offset, dy, height: f64
+			offset_ok: bool
+			if place != nil {
+				offset, dy, height, offset_ok = place(user, row.index, at)
+			} else {
+				offset, offset_ok = measure(user, row.text[:at], size)
+				height = f64(row.height)
+			}
 			width, width_ok := measure(user, badge_label(&badge), size)
 			if !offset_ok || !width_ok || !finite(offset) || !finite(width) {return false}
-			badge.x, badge.y, badge.h = body.x + gutter + offset, body.y + f64(row.top), f64(row.height)
+			badge.x, badge.y, badge.h = body.x + gutter + offset, body.y + f64(row.top) + dy, height
 			full := Rect{badge.x, badge.y, width + 2 * style.pad_x, badge.h}
 			badge.rect = intersect(intersect(full, band), clip)
 			if !(badge.rect.w > 0 && badge.rect.h > 0) {break}

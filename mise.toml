@@ -323,7 +323,7 @@ description = "Run the whole suite in the default and optimized builds before a 
 run = "ODIN_CHECK_RELEASE=1 mise run test"
 
 [tasks.test]
-depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:code-pane", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -2645,6 +2645,43 @@ for mode in $modes; do
 done
 python3 -B tests/code_editor/test_check.py
 python3 -B tests/code_editor/check.py "$d/check" "$d/traces"
+'''
+
+[tasks."verify:code-pane"]
+description = "Verify Code pane tabs, soft wrap, marks, runtime Vim and Document Vim: proofs, limits, pixels and mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+p=odin/workspace_host
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable code_rows
+python3 -B "$deps" odin/code_rows --require odin/document --forbid vendor/gekko --forbid-tests-under odin
+python3 -B "$deps" "$p" --require odin/code_rows --require odin/metalview --forbid vendor/gekko/gputest
+.raven/raven lean prove odin/code_rows/proofs/CodeRows.lean
+suite() {
+  count=$1; log=$2; binary=$3; package=$4; tests=$5; shift 5
+  if ! odin build "$package" -build-mode:test "$@" -out:"$binary" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  if ! "$binary" -tests:"$tests" >>"$log" 2>&1; then cat "$log"; exit 1; fi
+  cat "$log"
+  grep -Eq "Finished $count tests? in" "$log"
+}
+rows=emaki_code_rows.breaks_by_hand,emaki_code_rows.breaks_hang_spaces,emaki_code_rows.breaks_match_a_naive_oracle,emaki_code_rows.row_owner_at_a_break,emaki_code_rows.index_splices_by_hand,emaki_code_rows.index_matches_a_rebuild,emaki_code_rows.index_settles,emaki_code_rows.index_keeps_its_state_without_memory
+pane=emaki_workspace_host.tab_stops_agree,emaki_workspace_host.one_key_shapes_one_line,emaki_workspace_host.wrapped_rows_agree,emaki_workspace_host.caret_at_a_break_is_on_the_next_row,emaki_workspace_host.crlf_draws_and_keeps_bytes,emaki_workspace_host.wrap_keeps_the_top_line,emaki_workspace_host.wrap_settles_to_exact_heights,emaki_workspace_host.wrap_off_leaves_heights_alone,emaki_workspace_host.preview_and_commit_share_the_index,emaki_workspace_host.vim_switch_changes_the_band,emaki_workspace_host.vim_switch_during_composition,emaki_workspace_host.document_vim_motions
+pixels=main.code_pane_pixels_at_1x,main.code_pane_pixels_at_2x,main.wrapped_lasso_boxes_at_1x,main.wrapped_lasso_boxes_at_2x
+options=workspace_options.vim_is_off_by_default,workspace_options.wrap_switch,workspace_options.relative_video,workspace_options.focus_ignores_ascii_case
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
+  set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  suite 8 "$d/rows-$mode.log" "$d/rows-$mode" odin/code_rows "$rows" "$@"
+  suite 12 "$d/pane-$mode.log" "$d/pane-$mode" "$p" "$pane" "$@"
+  suite 4 "$d/pixels-$mode.log" "$d/pixels-$mode" "$p/consumer" "$pixels" "$@"
+  suite 4 "$d/options-$mode.log" "$d/options-$mode" "$p/consumer/options" "$options" "$@"
+done
+python3 -B tests/code_pane/test_check.py
+python3 -B tests/code_pane/check.py "$d/check"
 '''
 
 [tasks."verify:stream-pane"]

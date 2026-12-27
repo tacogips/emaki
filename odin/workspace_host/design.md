@@ -363,3 +363,41 @@ a sixth component kind in the ownership list above: it owns a
 composer.Controller and an embedded composer_native.Adapter. A Document pane
 keeps document_host as the only owner of its stroke and never arms the editable
 lasso.
+
+## Code pane layout, soft wrap and limits
+
+The design is [emaki-code-pane](../../docs/migration/emaki-code-pane.md).
+`verify:code-pane` checks it. Each drawn line has one layout (display text with
+tab stops at four, one shaped line, visual rows), and paint, caret, hit test,
+selection, IME, marks, Hop and the wrapped lasso read it. `odin/code_rows` keeps
+the row count of every line.
+
+Limits:
+
+- A key that keeps the line count shapes at most one line. A key that adds or
+  removes a line break shapes at most two. An unchanged frame shapes no row text.
+- With wrap on, lines outside the view are measured at most 128 lines or 64 KiB
+  per frame, at least one line.
+- A sprite holds at most 256 display bytes. A long line is cut into segments
+  only where the clip can show it (a row with a right to left run is cut whole).
+- With wrap off no row index exists and no line height is set.
+
+Measured with `tests/code_pane/bench` (`-o:speed`, offscreen 980x640 at 2x, 60
+samples, medians in ms, wrap off) on a machine under a load average of about 36.
+The old and new binaries ran alternately three times.
+
+| Case | Step | Before | After |
+| --- | --- | --- | --- |
+| 100 lines | insert | 0.032-0.033 | 0.030-0.034 |
+| | draw after the key | 5.49-5.69 | 5.30-5.67 |
+| | unchanged draw | 5.14-5.45 | 4.89-5.12 |
+| 100,000 lines | insert | 16.9-21.6 | 16.4-23.1 |
+| | draw after the key | 6.79-7.24 | 6.81-7.57 |
+| | unchanged draw | 5.05-5.25 | 5.12-5.17 |
+| one line of 20,000 bytes | insert | 0.070-0.072 | 0.066-0.069 |
+| | draw after the key | 9.72-10.17 | 8.00-8.58 |
+| | unchanged draw | 8.88-9.07 | 5.06-5.56 |
+
+Edit time at 100,000 lines is the engine's text copy and is unchanged. The
+100,000 line draw stays inside the spread of the runs.
+

@@ -24,6 +24,7 @@ import doc_host "../document_host"
 import rich_editor "../rich_editor"
 import rich_paint "../rich_paint"
 import rl "../rich_layout"
+import "../code_rows"
 import drawing "../drawing"
 import drawing_input "../drawing_input"
 import drawing_view "../drawing_view"
@@ -143,6 +144,8 @@ Pane_Box :: struct {
 	ui_win:     ui.Window,
 	ui_ready:   bool,
 	rows:       [dynamic]editor.Visible_Row,
+	lines:      Code_Lines, // shaped layouts of drawn and queried lines
+	wrap:       Code_Wrap,
 	hl_rev:     u64,
 	lasso:      Lasso_State, // optional editable lasso attachment (lasso.odin)
 	ime:        code_ime.Binding, // Code text session and projection
@@ -243,6 +246,8 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			if !code_detach_session(b) {return}
 		}
 		if !code_ime.destroy(&b.ime) {return}
+		code_lines_destroy(b)
+		code_rows.destroy(&b.wrap.index)
 		rl.plan_destroy(&b.code_plan)
 		if b.code_work_ready {
 			rl.workspace_destroy(&b.code_work)
@@ -545,11 +550,6 @@ compute_bands :: proc(b: ^Pane_Box, pl: sw.Placement) {
 	vim_present := false
 	if b.kind == .Code && b.code_ready {
 		_, vim_present = editor.engine_vim_snapshot(&b.eng)
-		// Reserve only when the spec enables Vim; snapshot presence follows
-		// enablement, but a disabled engine has no snapshot.
-		if !b.ws.specs[b.spec_index].vim {
-			vim_present = false
-		}
 	}
 	bounds := dec.Rect{pl.bounds.x, pl.bounds.y, pl.bounds.width, pl.bounds.height}
 	chrome, status, body := dec.pane_bands(bounds, vim_present)

@@ -65,7 +65,7 @@ pane_inputs :: proc(opts: opt.Options, scratch: []u8) -> (specs: [5]host.Pane_Sp
 	}
 	width := strip.proportion(1, 2)
 	specs = {
-		{kind = .Code, title = "Code", width = width, code_text = text, language = lang, vim = opts.vim},
+		{kind = .Code, title = "Code", width = width, code_text = text, language = lang, vim = opts.vim, wrap = opts.wrap},
 		{kind = .Document, title = "Document", width = width, doc_text = ARTICLE},
 		{kind = .Rich, title = "Rich", width = width, rich_text = "Field notes\n\n観察したこと\n\nNext visit — résumé"},
 		{kind = .Draw, title = "Draw", width = width},

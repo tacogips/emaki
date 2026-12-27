@@ -378,7 +378,15 @@ acquire :: proc(c: ^Cache, key: Key, slot: int) -> (^Entry, Status) {
 		return &cell.entry, .Ok
 	}
 	bump(&c.make_attempts)
-	made, ok := c.backend.make(c.backend.user, key.text, key.size, key.rgba, key.scale)
+	made: Made
+	ok: bool
+	if key.flags == {} {
+		made, ok = c.backend.make(c.backend.user, key.text, key.size, key.rgba, key.scale)
+	} else if c.backend.emphasize != nil {
+		made, ok = c.backend.emphasize(c.backend.user, key.text, key.size, key.rgba, key.scale, key.flags)
+	} else {
+		return nil, .Failed
+	}
 	if !ok {
 		if c.backend.failure != nil && c.backend.failure(c.backend.user) == .Allocation {
 			return nil, .Allocation
@@ -430,6 +438,7 @@ acquire :: proc(c: ^Cache, key: Key, slot: int) -> (^Entry, Status) {
 			size = key.size,
 			rgba = key.rgba,
 			scale = key.scale,
+			flags = key.flags,
 			sprite = made.sprite,
 			bytes = made.bytes,
 			ascent = made.ascent,

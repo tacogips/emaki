@@ -17,6 +17,7 @@ Config :: struct {
 	line_numbers: bool,
 	read_only:    bool,
 	vim:          bool,
+	wrap:         bool, // soft wrap; a host that draws the text applies it
 }
 
 config_default :: proc() -> Config {

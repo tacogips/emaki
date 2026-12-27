@@ -20,7 +20,7 @@ Native :: struct {
 }
 
 native_backend :: proc(n: ^Native) -> Backend {
-	return Backend{user = n, make = native_make, destroy = native_destroy, failure = native_failure}
+	return Backend{user = n, make = native_make, destroy = native_destroy, failure = native_failure, emphasize = native_emphasize}
 }
 
 native_failure :: proc(user: rawptr) -> Failure {
@@ -39,6 +39,16 @@ native_fail :: proc(n: ^Native, err: gtext.Error, stage: Failure) -> (Made, bool
 }
 
 native_make :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64) -> (m: Made, ok: bool) {
+	return native_render(user, text, size, rgba, scale, {})
+}
+
+// Bold and oblique ink over the advances of the plain line.
+native_emphasize :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64, flags: gtext.Emphasis_Flags) -> (m: Made, ok: bool) {
+	return native_render(user, text, size, rgba, scale, flags)
+}
+
+@(private)
+native_render :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64, flags: gtext.Emphasis_Flags) -> (m: Made, ok: bool) {
 	n := (^Native)(user)
 	n.stage = .None
 	if n.painter == nil || !n.painter.ready {
@@ -54,7 +64,14 @@ native_make :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: 
 	}
 	defer gtext.line_destroy(&line)
 	bm: gtext.Bitmap
-	if err := gtext.rasterize(&bm, &line, rgba, scale, allocator); err != .None {
+	err: gtext.Error
+	if flags == {} {
+		err = gtext.rasterize(&bm, &line, rgba, scale, allocator)
+	} else {
+		run := [1]gtext.Emphasis_Run{{from = 0, to = len(text), rgba = rgba, flags = flags}}
+		err = gtext.rasterize_emphasized(&bm, &line, rgba, run[:1 if len(text) > 0 else 0], scale, allocator)
+	}
+	if err != .None {
 		return native_fail(n, err, .Raster)
 	}
 	defer gtext.bitmap_destroy(&bm)
@@ -63,8 +80,8 @@ native_make :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: 
 		return native_fail(n, .Too_Large, .Raster)
 	}
 	sprite: gtext.Sprite
-	if err := gtext.upload(&sprite, n.painter, &bm); err != .None {
-		return native_fail(n, err, .Upload)
+	if upload_err := gtext.upload(&sprite, n.painter, &bm); upload_err != .None {
+		return native_fail(n, upload_err, .Upload)
 	}
 	if sprite.texture != nil {
 		n.uploads += 1

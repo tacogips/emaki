@@ -124,7 +124,7 @@ canvas_fill :: proc(c: ^Canvas, r: Rect, rgba: [4]f32) -> bool {
 // Draws one line of text. `pen_x` is the left of the line, `top` and `height` the line box;
 // the baseline is centered in it. Returns the advance in points. The bytes are copied into
 // cache-owned storage. Text is clipped to the pane clip.
-canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgba: [4]f32) -> (advance: f64, ok: bool) {
+canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgba: [4]f32, emphasis: gtext.Emphasis_Flags = {}) -> (advance: f64, ok: bool) {
 	if !canvas_ok(c) || c.cache == nil {
 		return 0, false
 	}
@@ -136,7 +136,7 @@ canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgb
 		c.failed = true
 		return 0, false
 	}
-	entry, st := tc_get(c.cache, text, size, rgba, scale, c.slot)
+	entry, st := tc_get(c.cache, text, size, rgba, scale, c.slot, emphasis)
 	if st != .Ok {
 		c.failed = true
 		c.text_status = st

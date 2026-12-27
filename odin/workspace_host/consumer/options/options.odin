@@ -9,11 +9,36 @@ Mode :: enum {Interactive, Offscreen, Smoke}
 Options :: struct {
 	mode: Mode,
 	path, focus, video, images: string,
-	vim: bool,
+	vim, wrap: bool,
 }
 
-// An absolute local MOV or MP4 name. The caller checks the file itself.
+// Byte for byte equality without case, for ASCII names only, as Rust's
+// eq_ignore_ascii_case.
+equal_ascii_fold :: proc(a, b: string) -> bool {
+	if len(a) != len(b) {return false}
+	for i in 0 ..< len(a) {
+		x, y := a[i], b[i]
+		if x >= 0x80 || y >= 0x80 {return false}
+		if x >= 'A' && x <= 'Z' {x += 32}
+		if y >= 'A' && y <= 'Z' {y += 32}
+		if x != y {return false}
+	}
+	return true
+}
+
+// A local MOV or MP4 name, absolute or relative to the working directory. A
+// name with a scheme stays refused. The caller checks the file itself.
 movie_path :: proc(path: string) -> bool {
+	if len(path) > 0 && path[0] != '/' {
+		if strings.contains(path, "://") {return false}
+		absolute, err := strings.concatenate({"/", path}, context.temp_allocator)
+		return err == nil && absolute_movie(absolute)
+	}
+	return absolute_movie(path)
+}
+
+@(private)
+absolute_movie :: proc(path: string) -> bool {
 	if !video.supported_key(path, false, "") || len(path) < 4 {return false}
 	suffix := path[len(path)-4:]
 	return strings.equal_fold(suffix, ".mov") || strings.equal_fold(suffix, ".mp4")
@@ -21,7 +46,6 @@ movie_path :: proc(path: string) -> bool {
 
 // Borrow argv. The caller resolves the exact title against live panes.
 parse :: proc(args: []string) -> (opts: Options, ok: bool) {
-	opts.vim = true
 	literal, explicit_vim := false, false
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
@@ -34,14 +58,18 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 				continue
 			case "--vim":
 				if explicit_vim {return}
-				explicit_vim = true
+				explicit_vim, opts.vim = true, true
+				continue
+			case "--wrap":
+				if opts.wrap {return}
+				opts.wrap = true
 				continue
 			case "--focus":
 				i += 1
 				if opts.focus != "" || i >= len(args) {return}
 				title := args[i]
 				if title == "" || strings.has_prefix(title, "-") || !utf8.valid_string(title) {return}
-				opts.focus = "Draw" if title == "Canvas" else title
+				opts.focus = "Draw" if equal_ascii_fold(title, "Canvas") else title
 				continue
 			case "--video":
 				i += 1
