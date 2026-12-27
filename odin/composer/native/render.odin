@@ -171,7 +171,7 @@ sync_panes :: proc(a: ^Adapter) -> (history, editor_pane: Pane, ok: bool) {
   if !equal {
    // Empty panes keep no hit target or viewport from the previous size.
    a.history_target, a.editor_target = ui.NO_ID, ui.NO_ID
-   history_set_pane_metrics(&a.history_layout, 0, 0)
+   history_set_pane_metrics(&a.history_layout, 0, 0, 0)
    return {}, {}, false
   }
   a.history_target, a.editor_target = EQUAL_HISTORY_TARGET, EQUAL_EDITOR_TARGET
@@ -183,7 +183,7 @@ sync_panes :: proc(a: ^Adapter) -> (history, editor_pane: Pane, ok: bool) {
  }
  a.editor_x = e.x + PANE_PAD
  a.editor_y = e.y + PANE_PAD
- history_set_pane_metrics(&a.history_layout, h.h, e.h)
+ history_set_pane_metrics(&a.history_layout, h.h, e.h, h.w)
  return h, e, true
 }
 
@@ -337,19 +337,55 @@ make_sprite :: proc(a: ^Adapter, s: ^Slot, line: ^text.Line, rgba: [4]f32, scale
 }
 
 @(private)
-paint_history_row :: proc(user: rawptr, v: History_Visible_Row) -> bool {
+paint_history_row :: proc(user: rawptr, v: Row_View) -> bool {
  c := (^Paint_Row_Context)(user)
  // The snapped pane may end a fraction above the logical history viewport.
  bottom := min(v.clip_bottom, c.pane.h)
- if v.row.shape.ct_line == nil || bottom <= v.clip_top {return true}
- sp, ok := make_sprite(c.a, c.slot, &v.row.shape, HISTORY_FOREGROUND, c.scale)
+ if v.row.to == v.row.from || bottom <= v.clip_top {return true}
+ shape, err := history_row_shape(&c.a.history_layout, v.line, v.row)
+ if err != .None {c.ok = false; return false}
+ if shape.ct_line == nil {return true}
+ sp, ok := make_sprite(c.a, c.slot, shape, HISTORY_FOREGROUND, c.scale)
  if !ok {c.ok = false; return false}
- m := text.line_metrics(&v.row.shape)
- base := text.baseline_y(m, c.pane.y + v.y, v.row.height)
+ m := text.line_metrics(shape)
+ base := text.baseline_y(m, c.pane.y + v.y, v.height)
  clip := gm.Rect{c.pane.x, c.pane.y + v.clip_top, c.pane.w, bottom - v.clip_top}
  _, aerr := append(c.draws, text.Draw{sprite = sp, baseline = {c.pane.x + PANE_PAD, base}, clip = clip})
  if aerr != nil {c.ok = false; return false}
  return true
+}
+
+// The sink of the history's shading and labels in a windowed pane: fills become
+// quads and labels become text draws.
+@(private)
+Sink_Target :: struct {
+ a: ^Adapter,
+ slot: ^Slot,
+ quads: ^[dynamic]gm.Quad,
+ draws: ^[dynamic]text.Draw,
+ scale: [2]f64,
+}
+
+@(private)
+sink_quad :: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool {
+ t := (^Sink_Target)(user)
+ _, err := append(t.quads, gm.Quad{bounds = rect, clip = clip, rgba = rgba})
+ return err == nil
+}
+
+@(private)
+sink_label :: proc(user: rawptr, value: string, x, top, height, size: f64, clip: gm.Rect, rgba: [4]f32) -> bool {
+ t := (^Sink_Target)(user)
+ if t.draws == nil {return false}
+ line: text.Line
+ if text.line_init(&line, value, "", size, t.a.allocator) != .None {return false}
+ defer text.line_destroy(&line)
+ if line.ct_line == nil {return true}
+ sp, ok := make_sprite(t.a, t.slot, &line, rgba, t.scale)
+ if !ok {return false}
+ base := text.baseline_y(text.line_metrics(&line), top, height)
+ _, err := append(t.draws, text.Draw{sprite = sp, baseline = {x, base}, clip = clip})
+ return err == nil
 }
 
 // Shape and rasterize the visible draft lines. Row geometry is the engine heightmap's
@@ -644,9 +680,6 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  history_back, editor_back := history_pane, editor_pane
  if a.scene == nil {history_back, editor_back = raster_panes(history_pane, editor_pane, logical.y, int(pixels.y))}
 
- ctx := Paint_Row_Context{a = a, slot = s, pane = history_back, draws = &history_draws, scale = scale, ok = true}
- if !history_visit_visible(&a.history_layout, &ctx, paint_history_row) || !ctx.ok {return fail(a, s)}
-
  _, _ = append(&quads, gm.Quad{
   bounds = {history_back.x, history_back.y, history_back.w, history_back.h},
   clip = {history_back.x, history_back.y, history_back.w, history_back.h},
@@ -659,6 +692,18 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  })
  decorations := make([dynamic]gm.Quad, a.allocator)
  defer delete(decorations)
+ under := Sink_Target{a = a, slot = s, quads = &quads, scale = scale}
+ if !history_paint_under(a, {user = &under, scale = scale.x, fill = sink_quad, text = sink_label}) {return fail(a, s)}
+ ctx := Paint_Row_Context{a = a, slot = s, pane = history_back, draws = &history_draws, scale = scale, ok = true}
+ if !history_visit(a, &ctx, paint_history_row) || !ctx.ok {return fail(a, s)}
+ over_quads := make([dynamic]gm.Quad, a.allocator)
+ over_draws := make([dynamic]text.Draw, a.allocator)
+ defer {
+  delete(over_quads)
+  delete(over_draws)
+ }
+ over := Sink_Target{a = a, slot = s, quads = &over_quads, draws = &over_draws, scale = scale}
+ if !history_paint_over(a, {user = &over, scale = scale.x, fill = sink_quad, text = sink_label}) {return fail(a, s)}
 
  preview: rich_commands.Rich_Commands
  defer rich_commands.destroy(&preview)
@@ -698,6 +743,13 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  if encoded && len(decorations) > 0 {
   gm.restore_full(enc, pixels)
   gm.emit_quads(r.renderer, enc, logical, pixels, decorations[:], nil)
+ }
+ if encoded && len(over_quads) > 0 {
+  gm.restore_full(enc, pixels)
+  gm.emit_quads(r.renderer, enc, logical, pixels, over_quads[:], nil)
+ }
+ if encoded && len(over_draws) > 0 {
+  encoded = text.emit_draws(&r.tp, enc, target, logical, over_draws[:]) == .None
  }
  gm.end_overlay(enc)
  if !encoded {return fail(a, s)}

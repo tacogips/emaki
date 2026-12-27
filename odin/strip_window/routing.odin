@@ -396,8 +396,9 @@ strip_shortcut :: proc "contextless" (k: Key_In) -> ctl.Key {
 	return .Other
 }
 
-// Command-J is Focus_Pane_Down on the strip, except when a mounted Code_Editor pane has
-// effective focus in Normal mode, where it belongs to the editor (word Hop).
+// Command-J is Focus_Pane_Down on the strip, except when a mounted Code_Editor pane, or
+// one registered with claims_cmd_j, has effective focus in Normal mode, where it belongs
+// to the pane (word Hop).
 @(private = "file")
 code_claims_cmd_j :: proc(h: ^Host, ch: ctl.Chord) -> (ri: int, ok: bool) {
 	action, is_chord := ctl.chord_action(ch)
@@ -412,7 +413,7 @@ code_claims_cmd_j :: proc(h: ^Host, ch: ctl.Chord) -> (ri: int, ok: bool) {
 	if i < 0 || !h.recs[i].has_tier || h.recs[i].tier == .Offscreen {
 		return -1, false
 	}
-	if h.recs[i].kind != .Code_Editor || h.recs[i].ops.event == nil {
+	if h.recs[i].kind != .Code_Editor && !h.recs[i].claims_cmd_j || h.recs[i].ops.event == nil {
 		return -1, false
 	}
 	return i, true

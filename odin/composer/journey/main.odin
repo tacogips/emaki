@@ -224,6 +224,7 @@ perform :: proc(j: ^Journey) -> bool {
 		// A press over the history never grants focus. A press over the editor grants it and places the cursor.
 		composer.controller_set_focus(c, false)
 		if !win.send_synthetic_mouse(w, .Down, 100, 50) || composer.controller_focused(c) {return false}
+		if !win.send_synthetic_mouse(w, .Up, 100, 50) {return false}
 		editor_y := HISTORY_H + native.PANE_PAD + 2
 		if !win.send_synthetic_mouse(w, .Down, a.editor_x, editor_y) || !composer.controller_focused(c) {return false}
 		if intrinsics.objc_send(rawptr, a.native.window, "firstResponder") != rawptr(a.native.view) {return false}
@@ -244,25 +245,65 @@ perform :: proc(j: ^Journey) -> bool {
 		layout := &a.history_layout
 		if native.history_content_height(layout) <= layout.history_height {return false}
 		limit := native.history_content_height(layout) - layout.history_height
+		// The view starts at the end. sign is the wheel direction that leaves it.
+		if layout.scroll_y != limit {return false}
 		at := [2]f64{100, 50}
 		sign := i32(60)
 		if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok {return false}
-		if layout.scroll_y == 0 {
+		if layout.scroll_y == limit {
 			sign = -sign
 			if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok {return false}
 		}
-		if layout.scroll_y <= 0 || a.editor_scroll_y != 0 {return false}
+		if layout.scroll_y >= limit || a.editor_scroll_y != 0 {return false}
 		// The editor pane never moves the history, and the content fits its pane.
 		before := layout.scroll_y
 		at = {100, HISTORY_H + 40}
 		if _, ok := win.send_synthetic_scroll(w, sign, 0, &at); !ok || layout.scroll_y != before || a.editor_scroll_y != 0 {return false}
 		at = {100, 50}
-		if _, ok := win.send_synthetic_scroll(w, sign * 1000, 0, &at); !ok || layout.scroll_y != limit {return false}
-		if _, ok := win.send_synthetic_scroll(w, -sign * 1000, 0, &at); !ok || layout.scroll_y != 0 {return false}
+		if _, ok := win.send_synthetic_scroll(w, sign * 1000, 0, &at); !ok || layout.scroll_y != 0 {return false}
+		if _, ok := win.send_synthetic_scroll(w, -sign * 1000, 0, &at); !ok || layout.scroll_y != limit {return false}
+		// A drag in the history selects and copies to a private board, and takes no focus.
+		if !history_drag_copy(j) {return false}
 		return a.editor_scroll_y == 0
 	case .Done, .Failed:
 	}
 	return false
+}
+
+// lifetime: text is a private clone, freed by history_drag_copy.
+Private_Board :: struct {
+	text:   string,
+	writes: int,
+}
+
+private_write :: proc(user: rawptr, value: string) -> bool {
+	b := (^Private_Board)(user)
+	copied, err := strings.clone(value)
+	if err != nil {return false}
+	delete(b.text)
+	b.text, b.writes = copied, b.writes + 1
+	return true
+}
+
+// Drags across the last row of the followed history and copies it. The board is
+// private: the system clipboard is not touched.
+history_drag_copy :: proc(j: ^Journey) -> bool {
+	a, c := &j.adapter, &j.controller
+	board: Private_Board
+	defer delete(board.text)
+	composer.controller_set_focus(c, false)
+	// The content ends with an empty line at the bottom of the pane; the row above
+	// it is the last "line".
+	y := a.history_layout.history_height - 1.5 * a.history_layout.row
+	if !win.send_synthetic_mouse(a.window, .Down, native.PANE_PAD, y) {return false}
+	if !win.send_synthetic_mouse(a.window, .Drag, 600, y) {return false}
+	if !win.send_synthetic_mouse(a.window, .Up, 600, y) {return false}
+	if composer.controller_focused(c) {return false}
+	// The press gave the history the keys; a press in the input takes them back.
+	if !a.history.active {return false}
+	if !win.send_synthetic_mouse(a.window, .Down, a.editor_x, HISTORY_H + native.PANE_PAD + 2) || a.history.active {return false}
+	copied, err := native.history_copy(a, &board, private_write)
+	return copied && err == .None && board.writes == 1 && board.text == "line"
 }
 
 ns_string :: proc(s: string) -> ^NS.Object {

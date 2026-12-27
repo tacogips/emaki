@@ -61,7 +61,7 @@ gesture_hint :: proc(k: Kind) -> string {
 	case .Reader: return "↑ ↓ pages · wheel scroll"
 	case .Catalog: return "Arrows select · Enter opens page"
 	case .Scans: return "↑ ↓ scans · wheel scroll"
-	case .Stream: return "⌘↩ send · wheel scroll"
+	case .Stream: return "⌘↩ send · drag select · ⌘J jump"
 	case .Diagram:
 		return "Space + drag · Scroll to zoom · F to fit"
 	}
@@ -391,7 +391,11 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		}
 	case .Reader, .Catalog, .Scans: book_cancel(b)
 	case .Stream:
-		if b.stream != nil {b.stream.drag = false}
+		if b.stream != nil && b.stream.open {
+			context.allocator = b.allocator
+			b.stream.drag, b.stream.history_drag = false, false
+			cn.history_cancel(&b.stream.adapter)
+		}
 	case .Diagram:
 		if b.pan_token != 0 {
 			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
@@ -460,7 +464,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			}
 		}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
-			b.stream.drag = false
+			b.stream.drag, b.stream.history_drag = false, false
 			_ = cn.embedded_set_focus(&b.stream.adapter, false)
 			request_text_detach(b)
 		}

@@ -182,25 +182,32 @@ route_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	upper, lower := half - 0.5, half + 0.5
 	if !native.set_focus(a, false) {return false}
 	if !win.send_synthetic_mouse(a.window, .Down, 100, upper) || composer.controller_focused(c) {return false}
+	if !win.send_synthetic_mouse(a.window, .Up, 100, upper) {return false}
 	if !win.send_synthetic_mouse(a.window, .Down, 100, lower) || !composer.controller_focused(c) {return false}
+	// The view starts at the end. sign is the wheel direction that leaves it, so
+	// -sign moves toward the end of either pane.
+	history_limit := native.history_content_height(layout) - half
+	if layout.scroll_y != history_limit {return false}
 	sign := i32(60)
 	if !scroll_at(j, sign, upper) {return false}
-	if layout.scroll_y == 0 {
+	if layout.scroll_y == history_limit {
 		sign = -sign
 		if !scroll_at(j, sign, upper) {return false}
 	}
-	if layout.scroll_y <= 0 || a.editor_scroll_y != 0 {return false}
+	if layout.scroll_y >= history_limit || a.editor_scroll_y != 0 {return false}
 	history_y := layout.scroll_y
-	if !scroll_at(j, sign, lower) || a.editor_scroll_y <= 0 || layout.scroll_y != history_y {return false}
-	for _ in 0 ..< 3 {
-		if !scroll_at(j, sign * 1000, lower) || !scroll_at(j, sign * 1000, upper) {return false}
-	}
-	if abs(a.editor_scroll_y - (a.editor_content_height - (half - 12))) > 1e-9 {return false}
-	if abs(layout.scroll_y - (native.history_content_height(layout) - half)) > 1e-9 {return false}
+	if !scroll_at(j, -sign, lower) || a.editor_scroll_y <= 0 || layout.scroll_y != history_y {return false}
 	for _ in 0 ..< 3 {
 		if !scroll_at(j, -sign * 1000, lower) || !scroll_at(j, -sign * 1000, upper) {return false}
 	}
-	return a.editor_scroll_y == 0 && layout.scroll_y == 0
+	if abs(a.editor_scroll_y - (a.editor_content_height - (half - 12))) > 1e-9 {return false}
+	if abs(layout.scroll_y - history_limit) > 1e-9 {return false}
+	for _ in 0 ..< 3 {
+		if !scroll_at(j, sign * 1000, lower) || !scroll_at(j, sign * 1000, upper) {return false}
+	}
+	if a.editor_scroll_y != 0 || layout.scroll_y != 0 {return false}
+	// The next phase starts from a followed history again.
+	return scroll_at(j, -sign * 1000, upper) && layout.scroll_y == history_limit
 }
 
 // Background rows at the empty right edge and input ink below the inset.
