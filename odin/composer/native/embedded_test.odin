@@ -32,6 +32,7 @@ Recording :: struct {
  runs: [dynamic]Run,
 }
 
+// lifetime: user is the test's Recording, which outlives each synchronous embedded_paint.
 @(private="file")
 record_fill :: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool {
  _, err := append(&(^Recording)(user).fills, Fill{rect, rgba})
@@ -39,11 +40,15 @@ record_fill :: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool {
 }
 
 @(private="file")
+// lifetime: user is the test's Recording; recording_destroy releases every run it accepted.
 record_text :: proc(user: rawptr, value: string, x, top, height, size: f64, clip: gm.Rect, rgba: [4]f32) -> bool {
  copied, cerr := strings.clone(value)
  if cerr != nil {return false}
- _, err := append(&(^Recording)(user).runs, Run{copied, x, top, height, size})
- return err == nil
+ if _, err := append(&(^Recording)(user).runs, Run{copied, x, top, height, size}); err != nil {
+  delete(copied)
+  return false
+ }
+ return true
 }
 
 @(private="file")
@@ -66,24 +71,44 @@ Rig :: struct {
  a: Adapter,
  submitted: int,
  id: u64,
- text: string,
+ text: string, // owned by allocator
+ allocator: mem.Allocator, // owns the Rig and text
+ copy_refused: bool, // the last submission could not be copied
 }
 
+// The fixture allocation that was refused.
+@(private="file")
+Setup_Failure :: enum {None, Rig, Controller, Open, Lines, Whole, Ids, Long, Draft_Copy}
+
+// lifetime: user is the Rig that owns this adapter; rig_close closes the adapter before freeing it.
 @(private="file")
 rig_submitted :: proc(user: rawptr, event: composer.Submitted) {
  r := (^Rig)(user)
  r.submitted += 1
  r.id = event.id
- delete(r.text)
- r.text = strings.clone(event.text)
+ delete(r.text, r.allocator)
+ copied, err := strings.clone(event.text, r.allocator)
+ r.copy_refused = err != nil
+ r.text = "" if err != nil else copied
+}
+
+// A Rig with an open adapter. A failure releases whatever was made before it.
+@(private="file")
+rig_setup :: proc(allocator: mem.Allocator) -> (^Rig, Setup_Failure) {
+ r, err := new(Rig, allocator)
+ if err != nil || r == nil {return nil, .Rig}
+ r.allocator = allocator
+ if composer.controller_init(&r.c, composer.config_default()) != .None {free(r, allocator); return nil, .Controller}
+ if !embedded_open(&r.a, &r.c, rig_submitted, r) {composer.controller_destroy(&r.c); free(r, allocator); return nil, .Open}
+ return r, .None
 }
 
 // Body (100, 50, 300, 201) with a focused draft.
 @(private="file")
 rig_open :: proc(t: ^testing.T) -> (r: ^Rig, ok: bool) {
- r = new(Rig)
- if !testing.expect_value(t, composer.controller_init(&r.c, composer.config_default()), .None) {free(r); return nil, false}
- if !testing.expect(t, embedded_open(&r.a, &r.c, rig_submitted, r)) {composer.controller_destroy(&r.c); free(r); return nil, false}
+ failure: Setup_Failure
+ r, failure = rig_setup(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: rig %v", failure) {return nil, false}
  testing.expect(t, embedded_layout(&r.a, 100, 50, 300, 201))
  testing.expect(t, embedded_set_focus(&r.a, true))
  testing.expect(t, embedded_prepare(&r.a))
@@ -94,8 +119,140 @@ rig_open :: proc(t: ^testing.T) -> (r: ^Rig, ok: bool) {
 rig_close :: proc(t: ^testing.T, r: ^Rig) {
  testing.expect(t, embedded_close(&r.a))
  composer.controller_destroy(&r.c)
- delete(r.text)
- free(r)
+ allocator := r.allocator
+ delete(r.text, allocator)
+ free(r, allocator)
+}
+
+// Thirty input lines.
+@(private="file")
+follow_draft :: proc(allocator: mem.Allocator) -> (string, Setup_Failure) {
+ lines, err := strings.repeat("x\n", 29, allocator)
+ if err != nil {return "", .Lines}
+ defer delete(lines, allocator)
+ whole, werr := strings.concatenate({lines, "x"}, allocator)
+ if werr != nil {return "", .Whole}
+ return whole, .None
+}
+
+@(private="file")
+history_ids :: proc(count: int, allocator: mem.Allocator) -> ([]u64, Setup_Failure) {
+ ids, err := make([]u64, count, allocator)
+ if err != nil || len(ids) != count {return nil, .Ids}
+ return ids, .None
+}
+
+@(private="file")
+long_line :: proc(allocator: mem.Allocator) -> (string, Setup_Failure) {
+ long, err := strings.repeat("abcdefghij", 20_000, allocator)
+ if err != nil {return "", .Long}
+ return long, .None
+}
+
+@(private="file")
+draft_copy :: proc(source: string, allocator: mem.Allocator) -> (string, Setup_Failure) {
+ draft, err := strings.clone(source, allocator)
+ if err != nil {return "", .Draft_Copy}
+ return draft, .None
+}
+
+// Every fixture allocation is refused alone: it is named, leaves nothing behind and succeeds
+// when tried again.
+@(private="file")
+setup_refusals :: proc(t: ^testing.T) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ // lifetime: the allocator below points at counting, which lives for this whole procedure.
+ counting := History_Test_Allocator{backing = mem.tracking_allocator(&track)}
+ allocator := mem.Allocator{history_test_allocate, &counting}
+ refuse :: proc(counting: ^History_Test_Allocator, ordinal: int) {counting.calls, counting.fail_at = 0, ordinal}
+
+ refuse(&counting, 1)
+ r, failure := rig_setup(allocator)
+ testing.expect_value(t, failure, Setup_Failure.Rig)
+ testing.expect(t, r == nil && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ r, failure = rig_setup(allocator)
+ if !testing.expect_value(t, failure, Setup_Failure.None) {return}
+ refuse(&counting, 1)
+ rig_submitted(r, {id = 1, text = "refused"})
+ testing.expect(t, r.copy_refused && r.text == "" && r.submitted == 1)
+ refuse(&counting, 0)
+ rig_submitted(r, {id = 2, text = "kept"})
+ testing.expect(t, !r.copy_refused && r.text == "kept" && r.submitted == 2)
+ rig_close(t, r)
+ testing.expect_value(t, len(track.allocation_map), 0)
+
+ for want, i in ([2]Setup_Failure{.Lines, .Whole}) {
+  refuse(&counting, i + 1)
+  whole, got := follow_draft(allocator)
+  testing.expect_value(t, got, want)
+  testing.expect(t, whole == "" && len(track.allocation_map) == 0)
+ }
+ refuse(&counting, 0)
+ whole, got := follow_draft(allocator)
+ testing.expect(t, got == .None && len(whole) == 59 && len(track.allocation_map) == 1)
+ delete(whole, allocator)
+
+ for count in ([3]int{100, 500, 1000}) {
+  refuse(&counting, 1)
+  ids, ids_got := history_ids(count, allocator)
+  testing.expect_value(t, ids_got, Setup_Failure.Ids)
+  testing.expect(t, ids == nil && len(track.allocation_map) == 0)
+  refuse(&counting, 0)
+  ids, ids_got = history_ids(count, allocator)
+  testing.expect(t, ids_got == .None && len(ids) == count)
+  delete(ids, allocator)
+ }
+
+ refuse(&counting, 1)
+ long, long_got := long_line(allocator)
+ testing.expect_value(t, long_got, Setup_Failure.Long)
+ testing.expect(t, long == "" && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ long, long_got = long_line(allocator)
+ testing.expect(t, long_got == .None && len(long) == 200_000)
+ delete(long, allocator)
+
+ refuse(&counting, 1)
+ draft, draft_got := draft_copy("draft", allocator)
+ testing.expect_value(t, draft_got, Setup_Failure.Draft_Copy)
+ testing.expect(t, draft == "" && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ draft, draft_got = draft_copy("draft", allocator)
+ testing.expect(t, draft_got == .None && draft == "draft")
+ delete(draft, allocator)
+
+ testing.expect_value(t, len(track.allocation_map), 0)
+ testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// Refused growth of the run list strands no clone and changes no earlier run.
+@(private="file")
+recorder_refusal :: proc(t: ^testing.T) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ context.allocator = mem.tracking_allocator(&track)
+ // lifetime: rec.runs points at refusing until recording_destroy below.
+ refusing := History_Test_Allocator{backing = context.allocator}
+ rec := Recording{runs = make([dynamic]Run, mem.Allocator{history_test_allocate, &refusing})}
+ testing.expect(t, record_text(&rec, "first", 0, 0, 1, 1, {}, {}))
+ for len(rec.runs) < cap(rec.runs) {testing.expect(t, record_text(&rec, "fill", 0, 0, 1, 1, {}, {}))}
+ count, live := len(rec.runs), len(track.allocation_map)
+ refusing.fail = true
+ testing.expect(t, !record_text(&rec, "stranded", 0, 0, 1, 1, {}, {}))
+ testing.expect_value(t, len(track.allocation_map), live)
+ testing.expect(t, len(rec.runs) == count && rec.runs[0].value == "first" && rec.runs[count - 1].value != "stranded")
+ refusing.fail = false
+ testing.expect(t, record_text(&rec, "retried", 0, 0, 1, 1, {}, {}))
+ testing.expect(t, len(rec.runs) == count + 1 && rec.runs[count].value == "retried")
+ // One clone for the retry, and the grown list replaced the old one.
+ testing.expect_value(t, len(track.allocation_map), live + 1)
+ recording_destroy(&rec)
+ testing.expect_value(t, len(track.allocation_map), 0)
+ testing.expect_value(t, len(track.bad_free_array), 0)
 }
 
 @(private="file")
@@ -166,6 +323,8 @@ embedded_rows_share_one_height :: proc(t: ^testing.T) {
  // These follow the bottom of the history, so they stay out of the follow mutation control's test.
  history_cold_comparisons(t)
  history_refused_dirty_id(t)
+ setup_refusals(t)
+ recorder_refusal(t)
 }
 
 // Holds each allocation's size: a release must name its address and every byte.
@@ -354,9 +513,8 @@ embedded_follow_and_anchor :: proc(t: ^testing.T) {
  near(t, r.a.history_layout.scroll_y, 42 * row - 100.5)
 
  // Thirty input lines: 600 points of content in a viewport of 100.5 - 12.
- lines := strings.repeat("x\n", 29)
- defer delete(lines)
- whole := strings.concatenate({lines, "x"})
+ whole, failure := follow_draft(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: follow draft %v", failure) {return}
  defer delete(whole)
  testing.expect_value(t, embedded_insert(&r.a, whole, ime.MISSING), Edit_Outcome.Applied)
  embedded_reveal(&r.a)
@@ -368,7 +526,8 @@ history_clean_work_regression :: proc(t: ^testing.T, count: int) {
  r, ok := rig_open(t)
  if !ok {return}
  defer rig_close(t, r)
- ids := make([]u64, count)
+ ids, failure := history_ids(count, context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: %d entry ids %v", count, failure) {return}
  defer delete(ids)
  for i in 0 ..< count {
   id, err, accepted := start_stream(&r.a)
@@ -833,7 +992,9 @@ embedded_preedit_and_submit :: proc(t: ^testing.T) {
  testing.expect(t, undone && uerr == .None)
  testing.expect_value(t, len(composer.controller_draft(&r.c)), 11)
 
- draft := strings.clone(composer.controller_draft(&r.c))
+ testing.expect(t, !r.copy_refused)
+ draft, failure := draft_copy(composer.controller_draft(&r.c), context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: draft %v", failure) {return}
  defer delete(draft)
  testing.expect_value(t, embedded_mark(&r.a, "に", {1, 0}, ime.MISSING), Edit_Outcome.Applied)
  testing.expect(t, embedded_set_focus(&r.a, false))
@@ -846,7 +1007,8 @@ embedded_long_line_is_bounded :: proc(t: ^testing.T) {
  r, ok := rig_open(t)
  if !ok {return}
  defer rig_close(t, r)
- long := strings.repeat("abcdefghij", 20_000)
+ long, failure := long_line(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: long line %v", failure) {return}
  defer delete(long)
  testing.expect_value(t, len(long), 200_000)
  testing.expect_value(t, embedded_insert(&r.a, long, ime.MISSING), Edit_Outcome.Applied)

@@ -10,7 +10,7 @@ cursor :: proc(p: uint) -> Selection {
 	return selection_cursor(p)
 }
 
-// Pushes a fresh entry; the entry is consumed.
+// Pushes a fresh entry; the entry is consumed. False, with nothing left owned, on any failure.
 @(private = "file")
 push_new :: proc(
 	t: ^testing.T,
@@ -19,11 +19,17 @@ push_new :: proc(
 	before, after: string,
 	bsel, asel: Selection,
 	loc := #caller_location,
-) {
+) -> bool {
 	e := entry_new(t, a, before, after, bsel, asel, loc)
+	if !e.ready {
+		return false
+	}
 	err := history_push(h, &e)
-	testing.expect_value(t, err, Error.None, loc = loc)
-	testing.expect(t, !e.ready, "push consumes the entry", loc = loc)
+	if !testing.expect_value(t, err, Error.None, loc = loc) {
+		entry_destroy(&e) // a refused push leaves the entry with the caller
+		return false
+	}
+	return testing.expect(t, !e.ready, "push consumes the entry", loc = loc)
 }
 
 @(private = "file")
@@ -721,21 +727,181 @@ test_oracle_history_rows :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Allocation failure injection
 
+// The fallible steps of the shared-pop fixture, in order. Done means all of them succeeded.
 @(private = "file")
-build_two_one :: proc(t: ^testing.T, h: ^History, a: mem.Allocator, src_alloc: mem.Allocator) {
-	// done [e1 e2], undone [e3]: built with plain pushes, then cloned so the
-	// stacks have exact capacity and every later growth must allocate.
-	plain: History
-	history_init(&plain, 100_000, src_alloc)
-	defer history_destroy(&plain)
-	push_new(t, &plain, src_alloc, "a", "ab", cursor(1), selection_make(2, 1))
-	push_new(t, &plain, src_alloc, "ab", "abc", cursor(2), cursor(3))
-	push_new(t, &plain, src_alloc, "漢", "😀", selection_make(3, 0), cursor(4))
+Pop_Stage :: enum {Source, Base, Projection, Reference, Done}
+
+@(private = "file")
+Pop_Fixture :: struct {base, p, ref: History}
+
+// One push of the fixture. The builders below report failure to their caller and assert nothing,
+// so an injected refusal is never counted as a failed assertion.
+@(private = "file")
+pop_push :: proc(h: ^History, a: mem.Allocator, before, after: string, bsel, asel: Selection) -> Error {
+	e: History_Entry
+	if err := entry_init(&e, before, after, bsel, asel, a); err != .None {
+		return err
+	}
+	if err := history_push(h, &e); err != .None {
+		entry_destroy(&e)
+		return err
+	}
+	return .None
+}
+
+// done [e1 e2], undone [e3], built with plain pushes.
+// lifetime: a owns h's stacks and payloads until history_destroy(h).
+@(private = "file")
+pop_source :: proc(h: ^History, a: mem.Allocator) -> (found: bool, err: Error) {
+	if err = pop_push(h, a, "a", "ab", cursor(1), selection_make(2, 1)); err != .None {return}
+	if err = pop_push(h, a, "ab", "abc", cursor(2), cursor(3)); err != .None {return}
+	if err = pop_push(h, a, "漢", "😀", selection_make(3, 0), cursor(4)); err != .None {return}
 	out: History_Entry
-	found, _ := history_undo(&plain, &out)
-	testing.expect(t, found)
-	entry_destroy(&out)
-	testing.expect_value(t, history_clone(h, &plain, a), Error.None)
+	found, err = history_undo(h, &out)
+	if found {
+		entry_destroy(&out)
+	}
+	return
+}
+
+// The source history cloned, so the stacks of h have exact capacity and every later growth must
+// allocate. h stays zeroed unless the stage is Done.
+// lifetime: src serves only the temporary history released here; a owns h's stacks and payloads
+// until history_destroy(h).
+@(private = "file")
+two_one_try :: proc(h: ^History, a, src: mem.Allocator) -> (stage: Pop_Stage, err: Error) {
+	plain: History
+	history_init(&plain, 100_000, src)
+	defer history_destroy(&plain)
+	found, serr := pop_source(&plain, src)
+	if serr != .None || !found {
+		return .Source, serr
+	}
+	if err = history_clone(h, &plain, a); err != .None {
+		return .Base, err
+	}
+	return .Done, .None
+}
+
+@(private = "file")
+build_two_one :: proc(t: ^testing.T, h: ^History, a: mem.Allocator, src_alloc: mem.Allocator, loc := #caller_location) -> bool {
+	stage, err := two_one_try(h, a, src_alloc)
+	return testing.expectf(t, stage == .Done, "fixture stage %v: %v", stage, err, loc = loc)
+}
+
+// Base, its projection and a deep reference of the projection, stopping at the first failure.
+// Owners that are already ready are kept, so a second call retries from the step that failed.
+// lifetime: src serves only the source history; base_a owns base and its payloads, proj_a the
+// stacks of p and ref_a the copies of ref, all until pop_fixture_destroy(f). p shares the
+// payloads of base, so base_a must outlive p as well.
+@(private = "file")
+pop_fixture_build :: proc(f: ^Pop_Fixture, src, base_a, proj_a, ref_a: mem.Allocator) -> (stage: Pop_Stage, err: Error) {
+	if !f.base.ready {
+		stage, err = two_one_try(&f.base, base_a, src)
+		if stage != .Done {
+			return
+		}
+	}
+	if !f.p.ready {
+		if err = history_clone_projection(&f.p, &f.base, proj_a); err != .None {
+			return .Projection, err
+		}
+	}
+	if !f.ref.ready {
+		if err = history_clone(&f.ref, &f.p, ref_a); err != .None {
+			return .Reference, err
+		}
+	}
+	return .Done, .None
+}
+
+// Safe on any stage: history_destroy of a zeroed history does nothing.
+@(private = "file")
+pop_fixture_destroy :: proc(f: ^Pop_Fixture) {
+	history_destroy(&f.ref)
+	history_destroy(&f.p)
+	history_destroy(&f.base)
+}
+
+@(private = "file")
+history_is_empty :: proc(h: ^History) -> bool {
+	return !h.ready && raw_data(h.done) == nil && raw_data(h.undone) == nil && len(h.done) == 0 && len(h.undone) == 0 && h.total == 0
+}
+
+@(private = "file")
+payload_refs_are :: proc(h: ^History, refs: uint) -> bool {
+	for e in h.done {
+		if e.payload == nil || e.payload.refs != refs {return false}
+	}
+	for e in h.undone {
+		if e.payload == nil || e.payload.refs != refs {return false}
+	}
+	return true
+}
+
+// Every allocation of every setup step is refused in turn, one step at a time.
+@(test)
+test_shared_pop_setup_failures :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	ta := begin_track(&tr)
+	defer end_track(t, &tr)
+	want: Pop_Fixture
+	defer pop_fixture_destroy(&want)
+	wstage, werr := pop_fixture_build(&want, ta, ta, ta, ta)
+	if !testing.expectf(t, wstage == .Done, "expected fixture: stage %v: %v", wstage, werr) {return}
+
+	// Counted by hand: three entries of two strings and a payload, the two stack reserves and
+	// the clone made by undo; two exact reserves and three entries per deep clone.
+	faults := [Pop_Stage]int{.Source = 14, .Base = 11, .Projection = 2, .Reference = 11, .Done = 0}
+	for target in ([4]Pop_Stage{.Source, .Base, .Projection, .Reference}) {
+		failures := 0
+		completed := false
+		for n in 1 ..= faults[target] + 1 {
+			// lifetime: fa backs the one faulty allocator, which owns parts of f until
+			// pop_fixture_destroy(&f) at the end of this iteration.
+			fa: Fail_Alloc
+			faulty := fail_alloc_make(&fa, ta)
+			allocs := [4]mem.Allocator{ta, ta, ta, ta}
+			allocs[int(target)] = faulty
+			f: Pop_Fixture
+			defer pop_fixture_destroy(&f)
+			arm(&fa, n)
+			stage, err := pop_fixture_build(&f, allocs[0], allocs[1], allocs[2], allocs[3])
+			fmt.printf("setup stage=%v fault=%d calls=%d failed=%v stopped=%v error=%v\n", target, n, fa.calls, fa.failed, stage, err)
+			if !fa.failed {
+				testing.expect(t, stage == .Done && err == .None && history_same(&f.ref, &want.ref))
+				completed = true
+				break
+			}
+			failures += 1
+			testing.expectf(t, stage == target && err == .Out_Of_Memory && fa.calls == n, "stage %v fault %d stopped at %v after %d calls: %v", target, n, stage, fa.calls, err)
+			// The failed destination and every later one are empty before any cleanup.
+			testing.expect(t, history_is_empty(&f.ref))
+			if target != .Reference {
+				testing.expect(t, history_is_empty(&f.p))
+			}
+			if target == .Source || target == .Base {
+				testing.expect(t, history_is_empty(&f.base))
+			}
+			// Surviving owners and their reference counts are unchanged.
+			if target == .Projection {
+				testing.expect(t, f.base.ready && history_same(&f.base, &want.base) && payload_refs_are(&f.base, 1))
+			}
+			if target == .Reference {
+				testing.expect(t, f.base.ready && history_same(&f.base, &want.base) && payload_refs_are(&f.base, 2))
+				testing.expect(t, f.p.ready && history_same(&f.p, &want.p) && payload_refs_are(&f.p, 2))
+			}
+			base_stack, p_stack := raw_data(f.base.done), raw_data(f.p.done)
+			arm(&fa, 0)
+			stage, err = pop_fixture_build(&f, allocs[0], allocs[1], allocs[2], allocs[3])
+			if !testing.expectf(t, stage == .Done && err == .None, "stage %v fault %d retry stopped at %v: %v", target, n, stage, err) {continue}
+			testing.expect(t, history_same(&f.base, &want.base) && history_same(&f.p, &want.p) && history_same(&f.ref, &want.ref))
+			testing.expect(t, payload_refs_are(&f.base, 2))
+			testing.expect(t, base_stack == nil || raw_data(f.base.done) == base_stack)
+			testing.expect(t, p_stack == nil || raw_data(f.p.done) == p_stack)
+		}
+		testing.expectf(t, completed && failures == faults[target], "stage %v: %d refusals, completed %v", target, failures, completed)
+	}
 }
 
 @(test)
@@ -747,13 +913,14 @@ test_push_failure_injection :: proc(t: ^testing.T) {
 	a := fail_alloc_make(&fa, ta)
 
 	h: History
-	build_two_one(t, &h, a, ta)
+	if !build_two_one(t, &h, a, ta) {return}
 	defer history_destroy(&h)
 	ref: History
-	testing.expect_value(t, history_clone(&ref, &h, ta), Error.None)
+	if !testing.expect_value(t, history_clone(&ref, &h, ta), Error.None) {return}
 	defer history_destroy(&ref)
 
 	e := entry_new(t, ta, "x", "y", cursor(0), cursor(1))
+	if !e.ready {return}
 	defer if e.ready {
 		entry_destroy(&e)
 	}
@@ -788,9 +955,9 @@ test_undo_redo_failure_injection :: proc(t: ^testing.T) {
 	for undo in ([2]bool{true, false}) {
 		arm(&fa, 0) // fixture setup must not inherit the preceding injection
 		h: History
-		build_two_one(t, &h, a, ta)
+		if !build_two_one(t, &h, a, ta) {continue}
 		ref: History
-		testing.expect_value(t, history_clone(&ref, &h, ta), Error.None)
+		if !testing.expect_value(t, history_clone(&ref, &h, ta), Error.None) {history_destroy(&h); continue}
 		succeeded := false
 		for n in 1 ..= 8 {
 			arm(&fa, n)
@@ -867,7 +1034,7 @@ test_entry_and_clone_failure_injection :: proc(t: ^testing.T) {
 	testing.expect(t, succeeded)
 
 	h: History
-	build_two_one(t, &h, ta, ta)
+	if !build_two_one(t, &h, ta, ta) {return}
 	defer history_destroy(&h)
 	succeeded = false
 	for n in 1 ..= 20 {
@@ -972,9 +1139,9 @@ test_projection_retains_and_detaches :: proc(t: ^testing.T) {
  defer end_track(t, &tr)
  for destroy_base_first in ([2]bool{false, true}) {
   h: History
-  build_two_one(t, &h, a, a)
+  if !build_two_one(t, &h, a, a) {continue}
   p: History
-  testing.expect_value(t, history_clone_projection(&p, &h, a), Error.None)
+  if !testing.expect_value(t, history_clone_projection(&p, &h, a), Error.None) {history_destroy(&h); continue}
   testing.expect(t, history_same(&h, &p))
   hv, _ := history_undo_at(&h, 1)
   pv, _ := history_undo_at(&p, 1)
@@ -1005,7 +1172,7 @@ test_projection_failure_and_overflow :: proc(t: ^testing.T) {
  fa: Fail_Alloc
  a := fail_alloc_make(&fa, ta)
  h: History
- build_two_one(t, &h, ta, ta)
+ if !build_two_one(t, &h, ta, ta) {return}
  defer history_destroy(&h)
  for n in 1 ..= 3 {
   arm(&fa, n)
@@ -1037,23 +1204,25 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
  for undo in ([2]bool{true, false}) {
   coverage: [8]bool
   for n in 1 ..= 8 {
+   // lifetime: this iteration's fa is the data of allocator a, which owns p's stacks
+   // until history_destroy(p) below.
    fa: Fail_Alloc
    a := fail_alloc_make(&fa, ta)
-   base: History
-   build_two_one(t, &base, ta, ta)
-   p: History
-   testing.expect_value(t, history_clone_projection(&p, &base, a), Error.None)
-   ref: History
-   testing.expect_value(t, history_clone(&ref, &p, ta), Error.None)
-   // lifetime: p owns both stack buffers until its destruction.
+   f: Pop_Fixture
+   stage, serr := pop_fixture_build(&f, ta, ta, a, ta)
+   if !testing.expectf(t, stage == .Done, "setup stage %v: %v", stage, serr) {pop_fixture_destroy(&f); continue}
+   // lifetime: base, p and ref point into f and are used only until each is destroyed below.
+   base, p, ref := &f.base, &f.p, &f.ref
+   // lifetime: ref owns its own copies through ta until history_destroy(ref).
+   // lifetime: src and dst point into p, and are used only while p is alive.
    src := &p.done if undo else &p.undone
    dst := &p.undone if undo else &p.done
    if !testing.expect(t, len(src^) > 0 && len(dst^) == cap(dst^) && len(base.done) == len(p.done) && len(base.undone) == len(p.undone), "fixture stacks") {
-    history_destroy(&ref); history_destroy(&p); history_destroy(&base)
+    history_destroy(ref); history_destroy(p); history_destroy(base)
     continue
    }
    if !testing.expect(t, src^[len(src^)-1].payload != nil && len(ref.done) == len(p.done) && len(ref.undone) == len(p.undone), "fixture payload and snapshot") {
-    history_destroy(&ref); history_destroy(&p); history_destroy(&base)
+    history_destroy(ref); history_destroy(p); history_destroy(base)
     continue
    }
    testing.expect_value(t, src^[len(src^)-1].payload.refs, uint(2))
@@ -1067,14 +1236,14 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
    out: History_Entry
    found: bool
    err: Error
-   if undo {found, err = history_undo(&p, &out)} else {found, err = history_redo(&p, &out)}
+   if undo {found, err = history_undo(p, &out)} else {found, err = history_redo(p, &out)}
    site := "opposite clone" if n <= 3 else ("detachment" if n <= 6 else ("reserve" if n == 7 else "success"))
    fmt.printf("undo=%v fault=%d calls=%d site=%s failed=%v found=%v error=%v\n", undo, n, fa.calls, site, fa.failed, found, err)
    coverage[n-1] = (fa.failed && fa.calls == n && !found && err == .Out_Of_Memory) if n <= 7 else (!fa.failed && fa.calls == 7 && found && err == .None)
    if fa.failed {
     testing.expect(t, !found && err == .Out_Of_Memory && !out.ready)
     testing.expect(t, out.payload == nil && out.allocator.procedure == nil && out.allocator.data == nil && out.before_doc == "" && out.after_doc == "" && out.before_sel == (Selection{}) && out.after_sel == (Selection{}) && out.bytes == 0, "failure returns a zero entry")
-    testing.expect(t, history_same(&p, &ref))
+    testing.expect(t, history_same(p, ref))
     testing.expect(t, raw_data(src^) == src_ptr && raw_data(dst^) == dst_ptr, "failed transfer preserves backing addresses")
     testing.expect(t, cap(src^) == src_cap && cap(dst^) == dst_cap, "failed transfer preserves capacities")
     testing.expect(t, len(src^) == src_len && len(dst^) == dst_len)
@@ -1085,7 +1254,7 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
      testing.expect(t, i < len(base.undone) && entry.payload != nil && entry.payload == base.undone[i].payload && entry.payload.refs == 2)
     }
     arm(&fa, 0)
-    if undo {found, err = history_undo(&p, &out)} else {found, err = history_redo(&p, &out)}
+    if undo {found, err = history_undo(p, &out)} else {found, err = history_redo(p, &out)}
     testing.expect(t, found && err == .None)
    } else {
     testing.expect(t, found && err == .None)
@@ -1098,6 +1267,8 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
     expected := &snapshot_src^[src_len-1]
     testing.expect(t, entry_equal(&out, expected) && entry_equal(&opposite, expected))
     testing.expect(t, len(src^) == src_len-1 && p.budget == ref.budget && p.total == ref.total && p.reduced == ref.reduced)
+    // lifetime: base_src, base_dst, snapshot_src and snapshot_dst borrow from base and ref,
+    // which the branches below destroy only after the last comparison.
     base_src := &base.done if undo else &base.undone
     base_dst := &base.undone if undo else &base.done
     for i in 0 ..< src_len-1 {
@@ -1112,21 +1283,21 @@ test_shared_pop_storage_rollback :: proc(t: ^testing.T) {
     testing.expect(t, raw_data(out.after_doc) != raw_data(original.after_doc) && raw_data(out.after_doc) != raw_data(opposite.after_doc))
     testing.expect(t, raw_data(opposite.before_doc) != raw_data(original.before_doc) && raw_data(opposite.after_doc) != raw_data(original.after_doc))
     if n % 2 == 0 {
-     history_destroy(&base)
-     history_destroy(&p)
+     history_destroy(base)
+     history_destroy(p)
     } else {
-     history_destroy(&p)
-     history_destroy(&base)
+     history_destroy(p)
+     history_destroy(base)
     }
     testing.expect(t, out.before_doc == expected.before_doc && out.after_doc == expected.after_doc)
     entry_destroy(&out)
    } else {
     testing.expect(t, false, "successful transfer has valid stacks and payloads")
     entry_destroy(&out)
-    history_destroy(&p)
-    history_destroy(&base)
+    history_destroy(p)
+    history_destroy(base)
    }
-   history_destroy(&ref)
+   history_destroy(ref)
   }
   for covered, i in coverage {
    testing.expectf(t, covered, "undo=%v fault=%d was not covered", undo, i+1)

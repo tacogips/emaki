@@ -284,6 +284,8 @@ publication_stamps_stop_at_the_limit :: proc(t: ^testing.T) {
  if !testing.expect_value(t, build_commands(&other, &w, &editor, options), Error.None) {return}
  p.revision, other.revision = max(u64) - 1, max(u64) - 1
  live = view(&p).inputs
+ // lifetime: p owns the slab behind rows and other the one behind other_rows; both stay
+ // published until the commit that replaces them, after the last comparison.
  rows = raw_data(view(&p).rows)
  other_rows := raw_data(view(&other).rows)
  invalidate(&p)
@@ -292,10 +294,13 @@ publication_stamps_stop_at_the_limit :: proc(t: ^testing.T) {
  testing.expect_value(t, stage_retained_commands(&pending, &p, max(u64) - 2, &w, &editor, options), Error.Invalid_Data)
  if !testing.expect_value(t, stage_retained_commands(&pending, &p, max(u64) - 1, &w, &editor, options), Error.None) {return}
  testing.expect_value(t, pending_commit(&pending, &other), Error.Invalid_Data)
+ // A rejected commit writes neither Plan, whichever it named.
  testing.expect(t, other.invalidated && other.revision == max(u64) - 1 && raw_data(view(&other).rows) == other_rows)
+ testing.expect(t, p.invalidated && p.revision == max(u64) - 1 && raw_data(view(&p).rows) == rows)
  p.revision = max(u64) - 2
  testing.expect_value(t, pending_commit(&pending, &p), Error.Invalid_Data)
- testing.expect(t, p.invalidated && raw_data(view(&p).rows) == rows)
+ testing.expect(t, p.invalidated && p.revision == max(u64) - 2 && raw_data(view(&p).rows) == rows)
+ testing.expect(t, other.invalidated && other.revision == max(u64) - 1 && raw_data(view(&other).rows) == other_rows)
  p.revision = max(u64) - 1
  _, current := current_revision(&p, live)
  _, frame_ok, frame_err := plan_frame(&p, live, context.allocator)

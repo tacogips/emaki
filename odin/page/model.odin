@@ -210,7 +210,8 @@ cancel_token_create :: proc(allocator := context.allocator) -> (t: Cancel_Token,
 		return {}, resource_from_alloc(e)
 	}
 	cell.allocator = allocator
-	cell.refs = 1
+	// Relaxed: the token is not published yet, and every later access to refs is atomic.
+	intrinsics.atomic_store_explicit(&cell.refs, 1, .Relaxed)
 	return Cancel_Token{cell = cell}, .None
 }
 

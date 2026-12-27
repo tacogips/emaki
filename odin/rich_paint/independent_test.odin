@@ -10,6 +10,9 @@ package rich_paint
 import "core:math"
 import "core:mem"
 import "core:testing"
+import text "../../vendor/gekko/text"
+import CT "core:sys/darwin/CoreText"
+import CG "core:sys/darwin/CoreGraphics"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
@@ -204,23 +207,42 @@ pen_quantization_error_is_at_most_one_eighth_and_phase_is_in_range :: proc(tt: ^
 
 @(test)
 glyph_box_contains_the_ink_for_every_phase_and_scale :: proc(tt: ^testing.T) {
-	g := Lcg{31337}
-	for scale in ([?]f64{1, 2, 3}) {
-		for _ in 0 ..< 500 {
-			ink := Glyph_Rect{{f64(lcg_next(&g) % 20) - 6.5, f64(lcg_next(&g) % 20) - 8.25}, {1 + f64(lcg_next(&g) % 17), 1 + f64(lcg_next(&g) % 17)}}
+	p := Painter{allocator = context.allocator, limits = {max_fonts = 1}}
+	defer fonts_destroy(&p)
+	id, ferr := font_resolve(&p, "Helvetica", 17, "")
+	if !testing.expect_value(tt, ferr, Error.None) {return}
+	face := CT.FontRef(p.fonts[id].ref)
+	chars := [?]u16{'A', 'g', 'j', '.', 'W', '_'}
+	glyphs: [len(chars)]CG.Glyph
+	if !testing.expect(tt, bool(CT.FontGetGlyphsForCharacters(face, &chars[0], &glyphs[0], len(chars)))) {return}
+	PAD :: 2
+	for &g in glyphs {
+		// The ink CoreText reports is the oracle: y up, in points, relative to the pen.
+		ink: CG.Rect
+		_ = CT.FontGetBoundingRectsForGlyphs(face, .Default, &g, &ink, 1)
+		for scale in ([?]f64{1, 2, 3}) {
 			for px in 0 ..< PHASES {
 				for py in 0 ..< PHASES {
-					x0, y0, w, h, ok, err := glyph_box(ink, {scale, scale}, {px, py})
-					if !testing.expect(tt, ok && err == .None) {continue}
-					// The padded device box contains the shifted ink on every side.
-					ink_left := ink.origin.x * scale + f64(px) / PHASES
-					ink_right := (ink.origin.x + ink.size.width) * scale + f64(px) / PHASES
-					ink_top := -(ink.origin.y + ink.size.height) * scale + f64(py) / PHASES
-					ink_bottom := -ink.origin.y * scale + f64(py) / PHASES
-					testing.expect(tt, f64(x0) <= ink_left - RASTER_PAD + 1e-9)
-					testing.expect(tt, f64(x0 + w) >= ink_right + RASTER_PAD - 1e-9)
-					testing.expect(tt, f64(y0) <= ink_top - RASTER_PAD + 1e-9)
-					testing.expect(tt, f64(y0 + h) >= ink_bottom + RASTER_PAD - 1e-9)
+					bm, err := raster_glyph(&p, id, u16(g), {px, py}, {scale, scale}, Color{0, 0, 0, 1})
+					defer text.bitmap_destroy(&bm)
+					if !testing.expect_value(tt, err, Error.None) {return}
+					dx, dy := f64(px) / PHASES, f64(py) / PHASES
+					testing.expect(tt, f64(bm.left) <= ink.origin.x * scale + dx - PAD + 1e-9)
+					testing.expect(tt, f64(bm.left + bm.width) >= (ink.origin.x + ink.size.width) * scale + dx + PAD - 1e-9)
+					testing.expect(tt, f64(bm.top) <= -(ink.origin.y + ink.size.height) * scale + dy - PAD + 1e-9)
+					testing.expect(tt, f64(bm.top + bm.height) >= -ink.origin.y * scale + dy + PAD - 1e-9)
+					// The padding keeps the outermost ring clear: nothing is cut.
+					inked := false
+					for y in 0 ..< bm.height {
+						for x in 0 ..< bm.width {
+							alpha := bm.pixels[y * bm.stride + x * 4 + 3]
+							inked ||= alpha != 0
+							if x == 0 || y == 0 || x == bm.width - 1 || y == bm.height - 1 {
+								testing.expect(tt, alpha == 0, "ink reaches the edge of the box")
+							}
+						}
+					}
+					testing.expect(tt, inked)
 				}
 			}
 		}
@@ -229,24 +251,33 @@ glyph_box_contains_the_ink_for_every_phase_and_scale :: proc(tt: ^testing.T) {
 
 @(test)
 glyph_box_limits_and_invalid_ink_are_explicit_errors :: proc(tt: ^testing.T) {
-	nan := math.nan_f64()
-	inf := math.inf_f64(1)
-	bad := [?]Glyph_Rect{{{nan, 0}, {1, 1}}, {{0, inf}, {1, 1}}, {{0, 0}, {-1, 1}}, {{0, 0}, {1, nan}}}
-	for r in bad {
-		_, _, _, _, ok, err := glyph_box(r, {1, 1}, {0, 0})
-		testing.expectf(tt, !ok && err == .Native, "%v: ok %v err %v", r, ok, err)
+	p := Painter{allocator = context.allocator, limits = {max_fonts = 2}}
+	defer fonts_destroy(&p)
+	small, serr := font_resolve(&p, "Helvetica", 13, "")
+	huge, herr := font_resolve(&p, "Helvetica", 4096, "")
+	if !testing.expect(tt, serr == .None && herr == .None) {return}
+	chars := [?]u16{'W', ' '}
+	glyphs: [len(chars)]CG.Glyph
+	if !testing.expect(tt, bool(CT.FontGetGlyphsForCharacters(CT.FontRef(p.fonts[small].ref), &chars[0], &glyphs[0], len(chars)))) {return}
+	black := Color{0, 0, 0, 1}
+	refused :: proc(tt: ^testing.T, p: ^Painter, id: u32, glyph: u16, phase: [2]int, scale: [2]f64, want: Error, loc := #caller_location) {
+		bm, err := raster_glyph(p, id, glyph, phase, scale, Color{0, 0, 0, 1})
+		defer text.bitmap_destroy(&bm)
+		testing.expect_value(tt, err, want, loc = loc)
+		testing.expect(tt, len(bm.pixels) == 0, "a refusal returns no bitmap", loc = loc)
 	}
 	// Past text.MAX_BITMAP_DIM (16384) is Limit, never a huge allocation.
-	_, _, _, _, ok, err := glyph_box(Glyph_Rect{{0, 0}, {20000, 4}}, {1, 1}, {0, 0})
-	testing.expect(tt, !ok)
-	testing.expect_value(tt, err, Error.Limit)
-	_, _, _, _, ok, err = glyph_box(Glyph_Rect{{1e12, 0}, {4, 4}}, {1, 1}, {0, 0})
-	testing.expect(tt, !ok)
-	testing.expect_value(tt, err, Error.Limit)
-	// A zero-area ink rectangle is an inkless glyph (space), not an error.
-	_, _, _, _, ok, err = glyph_box(Glyph_Rect{{3, 3}, {0, 0}}, {2, 2}, {1, 1})
-	testing.expect(tt, !ok)
+	refused(tt, &p, huge, u16(glyphs[0]), {0, 0}, {64, 64}, .Limit)
+	refused(tt, &p, 7, u16(glyphs[0]), {0, 0}, {1, 1}, .Bad_Input)
+	refused(tt, &p, small, u16(glyphs[0]), {PHASES, 0}, {1, 1}, .Bad_Input)
+	refused(tt, &p, small, u16(glyphs[0]), {0, 0}, {0, 1}, .Bad_Input)
+	refused(tt, &p, small, u16(glyphs[0]), {0, 0}, {1, 65}, .Bad_Input)
+	refused(tt, &p, small, u16(glyphs[0]), {0, 0}, {math.nan_f64(), 1}, .Bad_Input)
+	// An inkless glyph (space) is an empty bitmap, not an error.
+	bm, err := raster_glyph(&p, small, u16(glyphs[1]), {1, 1}, {2, 2}, black)
 	testing.expect_value(tt, err, Error.None)
+	testing.expect(tt, text.bitmap_empty(&bm))
+	text.bitmap_destroy(&bm)
 }
 
 @(test)

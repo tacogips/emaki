@@ -30,6 +30,7 @@ package main
 
 import tp "../../process"
 import term "../.."
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -544,7 +545,12 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			phase := term.session_phase(sess)
 			ledger_before := l^
 			generation := term.session_generation(sess)
-			before := strings.clone(term.session_text(sess), context.allocator)
+			before, snapshot_err := strings.clone(term.session_text(sess), context.allocator)
+			if snapshot_err != nil {
+				// Without the snapshot nothing can be said about the session: do not ask it.
+				fmt.eprintfln("apply: the session text could not be copied: %v", snapshot_err)
+				return false
+			}
 			defer delete(before)
 			c := term.Completion{generation = u64(a.in_gen), serial = u64(a.in_serial), kind = kind_of(a.in_kind)}
 			s.apply_calls += 1
