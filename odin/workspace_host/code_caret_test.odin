@@ -121,9 +121,11 @@ code_caret_reports_shaping_failure :: proc(t: ^testing.T) {
 	if !ok {return}
 	_, _, before := code_caret_rect(b, view, 2, 6)
 	testing.expect(t, before)
-	{
-		context.allocator = {refuse_all, nil}
-		_, end, got := code_caret_rect(b, view, 2, 6)
-		testing.expect(t, !got && end == 0)
-	}
+	// Without the cached layout the row has to be shaped again, from the box's allocator.
+	code_lines_destroy(b)
+	saved := b.allocator
+	defer b.allocator = saved
+	b.allocator = {refuse_all, nil}
+	_, end, got := code_caret_rect(b, view, 2, 6)
+	testing.expect(t, !got && end == 0)
 }

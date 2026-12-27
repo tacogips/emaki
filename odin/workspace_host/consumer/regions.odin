@@ -1,6 +1,8 @@
 #+build darwin
 package main
 
+import ed "emaki:editor"
+
 import "core:fmt"
 import host "emaki:workspace_host"
 
@@ -79,7 +81,7 @@ rich_caret :: proc(f: Region_Frame) -> bool {
 
 check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
 	r := b.body_clip
-	vim := b.kind == .Code && b.ws.specs[b.spec_index].vim
+	vim := b.kind == .Code && ed.engine_vim_enabled(&b.eng)
 	bottom := 615 if vim else 640
 	if r.x != f64(f.left) || r.y != 48 || r.w != f64(f.span) || r.h != f64(bottom-48) {return false}
 	sq := f.scale*f.scale

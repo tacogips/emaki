@@ -68,6 +68,8 @@ Backend :: struct {
 	make:    proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64) -> (m: Made, ok: bool),
 	destroy: proc(user: rawptr, sprite: ^gtext.Sprite),
 	failure: proc(user: rawptr) -> Failure,
+	// Used instead of make for a key with flags. Without it such a key fails.
+	emphasize: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64, flags: gtext.Emphasis_Flags) -> (m: Made, ok: bool),
 }
 
 Limits :: struct {
@@ -86,6 +88,7 @@ Key :: struct {
 	size:  f64,
 	rgba:  [4]f32,
 	scale: [2]f64,
+	flags: gtext.Emphasis_Flags, // bold and oblique ink over the same advances
 }
 
 // Read-only to callers; borrow only while protected. `pins` views the cell's row in slot
@@ -95,6 +98,7 @@ Entry :: struct {
 	size:    f64,
 	rgba:    [4]f32,
 	scale:   [2]f64,
+	flags:   gtext.Emphasis_Flags,
 	sprite:  gtext.Sprite,
 	bytes:   int,
 	ascent:  f64,

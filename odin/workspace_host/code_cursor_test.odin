@@ -90,8 +90,10 @@ code_block_cursor_stays_on_its_cluster_across_directions :: proc(t: ^testing.T) 
 		}
 	}
 	// With two letters each edge pair crosses no other edge, so the direction decides.
-	alef_left, alef_width, alef_ok := code_block_cursor("a\u05d0\u05d1z", 1, f64(ed.engine_font_size(e)))
-	bet_left, bet_width, bet_ok := code_block_cursor("a\u05d0\u05d1z", 3, f64(ed.engine_font_size(e)))
+	short, short_ok := code_layout(b, "a\u05d0\u05d1z", false)
+	if !testing.expect(t, short_ok) {return}
+	_, alef_left, alef_width, alef_ok := code_layout_block(short, 1)
+	_, bet_left, bet_width, bet_ok := code_layout_block(short, 3)
 	testing.expect(t, alef_ok && bet_ok && alef_width > 0 && bet_width > 0)
 	testing.expectf(t, bet_left + bet_width <= alef_left + 0.01, "bet %v+%v left of alef %v", bet_left, bet_width, alef_left)
 }

@@ -5,12 +5,12 @@ package emaki_workspace_host
 // ./code_ime. This file supplies the view binding, admission observations,
 // NSString conversion and geometry. See code-ime.md.
 
-import "core:unicode/utf8"
-import gtext "../../vendor/gekko/text"
 import ime "../../vendor/gekko/ime"
 import "../document"
 import ed "../editor"
 import "../heightmap"
+import "../code_rows"
+import mv "../metalview"
 import hp "../hop"
 import rl "../rich_layout"
 import sw "../strip_window"
@@ -210,56 +210,6 @@ code_command :: proc(user: rawptr, sel: rawptr) -> bool {
 	return true
 }
 
-when ODIN_TEST {
-	@(thread_local) code_shapes, code_shaped_bytes: int
-}
-
-// The one place the Code pane shapes a row for a geometry query.
-code_shape :: proc(e: ^ed.Engine, line: ^gtext.Line, text: string) -> bool {
-	when ODIN_TEST {
-		code_shapes += 1
-		code_shaped_bytes += len(text)
-	}
-	return gtext.line_init(line,text,"",f64(ed.engine_font_size(e))) == .None
-}
-
-// Shaping failure stays a failure. It must not look like column zero.
-code_prefix_width :: proc(e: ^ed.Engine, text: string) -> (f64, bool) {
-	if len(text) == 0 {return 0,true}
-	line: gtext.Line
-	if !code_shape(e,&line,text) {return 0,false}
-	defer gtext.line_destroy(&line)
-	width := gtext.line_metrics(&line).advance
-	return width, finite64(width)
-}
-
-// The horizontal extent of the caret positions from start toward limit that stay within
-// [from, to], for a row whose pen origin is at origin, and the byte offset they reach. A limit
-// inside a cluster takes the whole cluster. False when the row cannot be shaped or the start
-// position itself is clipped.
-code_fragment :: proc(e: ^ed.Engine, text: string, start, limit: int, origin, from, to: f64) -> (left, right: f64, end: int, ok: bool) {
-	end = start
-	if len(text) == 0 {
-		return origin, origin, end, origin >= from && origin <= to
-	}
-	line: gtext.Line
-	if !code_shape(e,&line,text) {return}
-	defer gtext.line_destroy(&line)
-	caret, err := gtext.caret_at(&line,start)
-	x := origin + caret.x
-	if err != .None || !finite64(x) || x < from || x > to {return}
-	left, right = x, x
-	for stop in gtext.line_stops(&line) {
-		if end >= limit {break}
-		if stop.byte_offset <= start {continue}
-		x = origin + stop.primary
-		if !finite64(x) || x < from || x > to {break}
-		left, right = min(left,x), max(right,x)
-		end = min(stop.byte_offset,limit)
-	}
-	return left, right, end, true
-}
-
 // The caret or the first visible fragment that begins at the requested start,
 // with the exact byte end that the returned rectangle covers.
 code_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, bool) {
@@ -271,10 +221,13 @@ code_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, bo
 	return screen, end, converted
 }
 
-// code_caret in window points, before the conversion to the screen.
+// code_caret in window points, before the conversion to the screen. The
+// rectangle covers one visual row, and the returned end stops at the end of
+// that row, so AppKit asks again for the rest.
 code_caret_rect :: proc(b: ^Pane_Box, v: ime.View, lo, hi: int) -> (rl.Rect, int, bool) {
 	e := code_engine(b)
 	if v.text != ed.engine_text(e) {return {},0,false}
+	if !code_wrap_sync(b) {return {},0,false}
 	doc := ed.engine_doc(e)
 	line := document.document_line_at_offset(doc,uint(lo))
 	row := document.document_line_range(doc,line)
@@ -283,19 +236,49 @@ code_caret_rect :: proc(b: ^Pane_Box, v: ime.View, lo, hi: int) -> (rl.Rect, int
 	content := code_content(b)
 	clip := dec.rect_intersect(content,b.body_clip)
 	if dec.rect_empty(clip) {return {},0,false}
+	l, built := code_layout(b,text,line+1 < document.document_line_count(doc))
+	if !built {return {},0,false}
 	hm := ed.engine_heightmap(e)
-	top := content.y + f64(heightmap.line_top(hm,line) - ed.engine_scroll_top(e))
-	y0 := max(top,clip.y)
-	y1 := min(top + f64(heightmap.text_height(hm,line)),clip.y + clip.h)
-	if !(y1 > y0) {return {},0,false}
+	lh := f64(heightmap.line_height(hm))
 	start := int(uint(lo) - row.from)
 	limit := start
 	if hi > lo {limit = int(min(uint(hi),row.to) - row.from)}
-	// The row is shaped once; every position is one of its caret stops.
-	left, right, end, ok := code_fragment(e,text,start,limit,content.x,clip.x,clip.x+clip.w)
+	visual, x := code_layout_caret(l,start)
+	top := content.y + f64(heightmap.line_top(hm,line) - ed.engine_scroll_top(e)) + f64(visual) * lh
+	y0 := max(top,clip.y)
+	y1 := min(top + lh,clip.y + clip.h)
+	if !(y1 > y0) {return {},0,false}
+	left, right, end, ok := code_fragment(l,visual,start,limit,content.x,clip.x,clip.x+clip.w,x)
 	if !ok || (hi > lo && end == start) {return {},0,false}
 	rect := rl.Rect{f32(left),f32(y0),f32(right-left),f32(y1-y0)}
 	return rect, int(row.from) + end, true
+}
+
+// The horizontal extent of the caret positions of one visual row from start
+// toward limit that stay within [from, to], and the byte offset they reach. A
+// limit inside a cluster takes the whole cluster. False when the start position
+// itself is clipped.
+code_fragment :: proc(l: ^Code_Layout, row, start, limit: int, origin, from, to, start_x: f64) -> (left, right: f64, end: int, ok: bool) {
+	end = start
+	x := origin + start_x
+	if !finite64(x) || x < from || x > to {return}
+	left, right = x, x
+	if len(l.cells) == 0 {return left, right, end, true}
+	stops := l.line.stops
+	row_origin := code_row_origin(l,row)
+	for k in code_position(l,start)+1 ..= l.breaks[row+1] {
+		if end >= limit {break}
+		x = stops[k].primary - row_origin
+		if l.width > 0 {x = clamp(x,0,l.width)}
+		x += origin
+		if !finite64(x) || x < from || x > to {break}
+		left, right = min(left,x), max(right,x)
+		reached := mv.source_of_display(&l.m,stops[k].byte_offset)
+		// Zero width source, such as the CR of CRLF, belongs to the last position.
+		if k == len(l.cells) {reached = len(l.source)}
+		end = min(reached,limit)
+	}
+	return left, right, end, true
 }
 
 // Gutter, out of content and past the last row are misses, never clamped hits.
@@ -311,6 +294,7 @@ code_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (int, bool) {
 	content := code_content(b)
 	clip := dec.rect_intersect(content,b.body_clip)
 	if x < clip.x || x >= clip.x+clip.w || y < clip.y || y >= clip.y+clip.h {return 0,false}
+	if !code_wrap_sync(b) {return 0,false}
 	doc := ed.engine_doc(e)
 	hm := ed.engine_heightmap(e)
 	offset := f32(y - content.y) + ed.engine_scroll_top(e)
@@ -321,12 +305,9 @@ code_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (int, bool) {
 	row := document.document_line_range(doc,line)
 	text := document.document_line_text(doc,line)
 	if len(text) == 0 {return int(row.from),true}
-	shaped: gtext.Line
-	if gtext.line_init(&shaped,text,"",f64(ed.engine_font_size(e))) != .None {return 0,false}
-	defer gtext.line_destroy(&shaped)
-	caret, err := gtext.hit_test(&shaped,x - content.x)
-	if err != .None || caret.byte_offset < 0 || caret.byte_offset > len(text) {return 0,false}
-	local := caret.byte_offset
-	if local < len(text) && !utf8.rune_start(text[local]) {return 0,false}
+	l, built := code_layout(b,text,line+1 < document.document_line_count(doc))
+	if !built {return 0,false}
+	local, hit := code_layout_hit(l,code_rows.row_at(offset - top,heightmap.line_height(hm),code_layout_rows(l)),x - content.x)
+	if !hit {return 0,false}
 	return int(row.from) + local, true
 }

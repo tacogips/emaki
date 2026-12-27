@@ -13,6 +13,7 @@ package emaki_strip_window
 
 import "base:runtime"
 import sc "../sprite_cache"
+import gtext "../../vendor/gekko/text"
 
 TEXT_CACHE_MAX_ENTRIES :: 256
 TEXT_CACHE_MAX_BYTES :: 32 << 20
@@ -55,8 +56,8 @@ tc_init :: proc(c: ^Text_Cache, backend: Text_Backend, max_entries, max_bytes: i
 }
 
 // Returns the entry for the key, pinned once for `slot`. A hit creates nothing.
-tc_get :: proc(c: ^Text_Cache, text: string, size: f64, rgba: [4]f32, scale: [2]f64, slot: int) -> (e: ^Text_Entry, st: Text_Status) {
-	entry, status := sc.acquire_slot(c, sc.Key{text = text, size = size, rgba = rgba, scale = scale}, slot)
+tc_get :: proc(c: ^Text_Cache, text: string, size: f64, rgba: [4]f32, scale: [2]f64, slot: int, emphasis: gtext.Emphasis_Flags = {}) -> (e: ^Text_Entry, st: Text_Status) {
+	entry, status := sc.acquire_slot(c, sc.Key{text = text, size = size, rgba = rgba, scale = scale, flags = emphasis}, slot)
 	return entry, text_status_of(status)
 }
 

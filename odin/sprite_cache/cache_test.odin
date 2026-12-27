@@ -128,8 +128,8 @@ signed_zero_is_one_key_and_bad_numbers_are_invalid :: proc(t: ^testing.T) {
 	testing.expect_value(t, rig_open(&r, 8, 10000, SLOTS), Status.Ok)
 	neg := f32(0)
 	neg = -neg
-	a, _ := acquire_slot(&r.c, Key{"z", 10, {0, 1, 1, 1}, {1, 1}}, 0)
-	b, st := acquire_slot(&r.c, Key{"z", 10, {neg, 1, 1, 1}, {1, 1}}, 0)
+	a, _ := acquire_slot(&r.c, Key{"z", 10, {0, 1, 1, 1}, {1, 1}, {}}, 0)
+	b, st := acquire_slot(&r.c, Key{"z", 10, {neg, 1, 1, 1}, {1, 1}, {}}, 0)
 	testing.expect_value(t, st, Status.Ok)
 	testing.expect(t, a == b)
 	zero := f64(0)
@@ -138,16 +138,16 @@ signed_zero_is_one_key_and_bad_numbers_are_invalid :: proc(t: ^testing.T) {
 	before := take(&r.c)
 	makes := r.f.makes
 	for bad in ([?]Key {
-			{"z", 0, {1, 1, 1, 1}, {1, 1}},
-			{"z", -1, {1, 1, 1, 1}, {1, 1}},
-			{"z", nan, {1, 1, 1, 1}, {1, 1}},
-			{"z", inf, {1, 1, 1, 1}, {1, 1}},
-			{"z", 10, {f32(nan), 1, 1, 1}, {1, 1}},
-			{"z", 10, {1, 1, 1, f32(inf)}, {1, 1}},
-			{"z", 10, {1, 1, 1, 1}, {0, 1}},
-			{"z", 10, {1, 1, 1, 1}, {1, -1}},
-			{"z", 10, {1, 1, 1, 1}, {1, nan}},
-			{"z", 10, {1, 1, 1, 1}, {inf, 1}},
+			{"z", 0, {1, 1, 1, 1}, {1, 1}, {}},
+			{"z", -1, {1, 1, 1, 1}, {1, 1}, {}},
+			{"z", nan, {1, 1, 1, 1}, {1, 1}, {}},
+			{"z", inf, {1, 1, 1, 1}, {1, 1}, {}},
+			{"z", 10, {f32(nan), 1, 1, 1}, {1, 1}, {}},
+			{"z", 10, {1, 1, 1, f32(inf)}, {1, 1}, {}},
+			{"z", 10, {1, 1, 1, 1}, {0, 1}, {}},
+			{"z", 10, {1, 1, 1, 1}, {1, -1}, {}},
+			{"z", 10, {1, 1, 1, 1}, {1, nan}, {}},
+			{"z", 10, {1, 1, 1, 1}, {inf, 1}, {}},
 		}) {
 		e, s := acquire_slot(&r.c, bad, 0)
 		testing.expect(t, e == nil && s == .Invalid)
@@ -929,12 +929,12 @@ checked_pixel_bytes_matches_the_wide_reference :: proc(t: ^testing.T) {
 key_hash_is_canonical_and_stable :: proc(t: ^testing.T) {
 	neg := f32(0)
 	neg = -neg
-	a := Key{"x", 10, {0, 1, 1, 1}, {1, 1}}
-	b := Key{"x", 10, {neg, 1, 1, 1}, {1, 1}}
+	a := Key{"x", 10, {0, 1, 1, 1}, {1, 1}, {}}
+	b := Key{"x", 10, {neg, 1, 1, 1}, {1, 1}, {}}
 	testing.expect_value(t, key_hash(a), key_hash(b))
-	testing.expect(t, key_hash(a) != key_hash(Key{"x", 10, {0, 1, 1, 1}, {1, 2}}))
-	testing.expect(t, key_hash(a) != key_hash(Key{"y", 10, {0, 1, 1, 1}, {1, 1}}))
+	testing.expect(t, key_hash(a) != key_hash(Key{"x", 10, {0, 1, 1, 1}, {1, 2}, {}}))
+	testing.expect(t, key_hash(a) != key_hash(Key{"y", 10, {0, 1, 1, 1}, {1, 1}, {}}))
 	// The length is hashed first, so text moved across the field boundary changes the hash.
-	testing.expect(t, key_hash(Key{"", 10, {1, 1, 1, 1}, {1, 1}}) != key_hash(Key{"\x00", 10, {1, 1, 1, 1}, {1, 1}}))
+	testing.expect(t, key_hash(Key{"", 10, {1, 1, 1, 1}, {1, 1}, {}}) != key_hash(Key{"\x00", 10, {1, 1, 1, 1}, {1, 1}, {}}))
 	// The exact algorithm is pinned against an independent implementation by oracle/main.odin.
 }

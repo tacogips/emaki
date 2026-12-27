@@ -132,7 +132,7 @@ def lean(gate):
 
 
 def unit_tests(gate):
-    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 7)):
+    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 11)):
         for mode, flags in MODES.items():
             output = gate.run(["odin", "test", package, "-collection:emaki=odin", "-vet", *flags,
                                "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -245,7 +245,10 @@ def consumer_cases(gate, work, flags):
     (work / "folder.mov").mkdir()
     (work / "corrupt.mov").write_text("not a movie")
 
-    for argv in (["--video", "relative.mov"], ["--video", clip, "--video", clip], ["--video", clip, "--smoke"],
+    # A relative name is accepted: a missing one cannot be opened.
+    if "cannot open video" not in gate.run([app, "--offscreen", "--video", "relative.mov"], expect=1, timeout=60):
+        fail("a missing relative movie must be refused before mounting")
+    for argv in (["--video", clip, "--video", clip], ["--video", clip, "--smoke"],
                  ["--offscreen", "--focus", "Reader", "--video", clip, "--smoke"],
                  ["--smoke", "--video", clip, "--focus", "Catalog", "--offscreen"],
                  ["--video", clip.with_suffix(".avi")]):
@@ -255,6 +258,7 @@ def consumer_cases(gate, work, flags):
             fail(f"{name} must be refused before mounting")
     gate.run([app, "--offscreen", "--video", base / "corrupt.mov"], expect=1, timeout=60)
     for argv in (["--offscreen", "--video", clip],
+                 ["--offscreen", "--video", os.path.relpath(clip, ROOT)],
                  ["--video", base / "linked/clip.mov", "--focus", "Code", "--offscreen", "--", base / "real/code.rs"]):
         if not re.search(r"WORKSPACE_VIDEO_OK published=[1-9]", gate.run([app, *argv], timeout=120)):
             fail(f"consumer playback: {argv}")

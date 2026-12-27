@@ -1,13 +1,15 @@
 #+build darwin
 package emaki_workspace_host
 
-import "core:math"
 import "core:unicode/utf8"
 import "./code_ime"
 import "../../vendor/gekko/ui"
 import gtext "../../vendor/gekko/text"
 import sw "../strip_window"
 import editor "../editor"
+import "../code_rows"
+import "../document"
+import "../heightmap"
 import ce "../code_editor"
 import editor_scene "../editor_scene"
 import hl "../highlight"
@@ -96,36 +98,30 @@ code_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	st.caret_width = 1.5
 	editor_scene.adapter_init(&b.adapter, id, st)
 	b.adapter.caret_visible = false // resolved in Canvas paint from cursor_shape
+	if spec.wrap {
+		if code_rows.init(&b.wrap.index, editor.engine_doc(&b.eng), b.allocator) != .None {return .Allocation}
+		b.wrap.on = true
+	}
 	return .None
 }
 
 code_shaper :: proc(b: ^Pane_Box) -> editor_scene.Shaper {
-	return editor_scene.Shaper{user = b, hit = code_shape_hit, measure = code_shape_measure}
+	return editor_scene.Shaper{user = b, hit_row = code_shape_hit_row}
 }
 
-code_shape_measure :: proc(user: rawptr, row: uint, text: string, offset: uint) -> (x: f32, ok: bool) {
+// The source offset of a click: the visual row under y, then the nearest
+// position of that row. A shaping failure refuses the click.
+code_shape_hit_row :: proc(user: rawptr, row: uint, text: string, x, y: f32) -> (offset: uint, ok: bool) {
 	b := (^Pane_Box)(user)
-	if offset > uint(len(text)) {
-		return 0, false
-	}
-	size := f64(editor.engine_font_size(&b.eng))
-	w := measure_text(text[:int(offset)], size)
-	return f32(w), true
-}
-
-code_shape_hit :: proc(user: rawptr, row: uint, text: string, x: f32) -> (offset: uint, ok: bool) {
-	b := (^Pane_Box)(user)
-	size := f64(editor.engine_font_size(&b.eng))
-	at := f64(x)
-	switch b.shape_fault {
-	case .Line:
-		size = -1
-	case .Hit:
-		at = math.nan_f64()
-	case .None:
-	}
-	off, hok := hit_byte(text, size, at)
-	return uint(off), hok
+	if len(text) == 0 {return 0, true}
+	if b.shape_fault != .None {return 0, false}
+	if !code_wrap_sync(b) {return 0, false}
+	e := code_engine(b)
+	l, built := code_layout(b, text, row + 1 < document.document_line_count(editor.engine_doc(e)))
+	if !built {return 0, false}
+	lh := heightmap.line_height(editor.engine_heightmap(e))
+	at, hit := code_layout_hit(l, code_rows.row_at(y, lh, code_layout_rows(l)), f64(x))
+	return uint(at), hit
 }
 
 measure_text :: proc(text: string, size: f64) -> f64 {
@@ -138,23 +134,6 @@ measure_text :: proc(text: string, size: f64) -> f64 {
 	}
 	defer gtext.line_destroy(&line)
 	return gtext.line_metrics(&line).advance
-}
-
-// An empty row answers column zero without shaping. False reports a shaping failure.
-hit_byte :: proc(text: string, size, x: f64) -> (offset: int, ok: bool) {
-	if len(text) == 0 {
-		return 0, true
-	}
-	line: gtext.Line
-	if gtext.line_init(&line, text, "", size) != .None {
-		return 0, false
-	}
-	defer gtext.line_destroy(&line)
-	caret, err := gtext.hit_test(&line, x)
-	if err != .None {
-		return 0, false
-	}
-	return caret.byte_offset, true
 }
 
 // The direction a cluster's first scalar imposes on its edges. Neutral scalars impose none.
@@ -222,28 +201,11 @@ code_edge_inside :: proc(stops: []gtext.Stop, lo, hi: f64) -> bool {
 	return false
 }
 
-code_block_cursor :: proc(text: string, off: int, size: f64) -> (left, width: f64, ok: bool) {
-	if off >= len(text) {
-		return 0, 0, false
-	}
-	line: gtext.Line
-	if gtext.line_init(&line, text, "", size) != .None {
-		return 0, 0, false
-	}
-	defer gtext.line_destroy(&line)
-	// The direction is that of the whole cluster, found at its first byte.
-	start := 0
-	for stop in line.stops {
-		if stop.byte_offset > off {break}
-		start = stop.byte_offset
-	}
-	return code_cursor_span(line.stops, off, code_cluster_direction(text[start:]))
-}
-
 // Commit the input geometry with its publication. Pointer callbacks only
 // hit-test against this geometry, including both halves of a replay.
 code_layout_adapter :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !b.ui_ready || !b.code_ready || dec.rect_empty(b.body) {return false}
+	if !code_wrap_sync(b) {return false}
 	viewport := ui.Rect{0, 0, f32(pl.logical[0]), f32(pl.logical[1])}
 	content := ui.Rect{f32(b.body.x + CODE_GUTTER), f32(b.body.y), f32(max(b.body.w - CODE_GUTTER, 0)), f32(b.body.h)}
 	if b.adapter.has_geometry && b.adapter.content == content && b.input_viewport == viewport {return true}
@@ -271,114 +233,172 @@ code_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 			c.clip = saved
 			return .Failed
 		}
+		code_lines_begin(b)
+		if !code_wrap_sync(b) {
+			c.clip = saved
+			return .Failed
+		}
 		eng := code_engine(b) // the marked projection while composing
-		editor.engine_visible_rows(eng, &b.rows)
-		size := f64(editor.engine_font_size(eng))
-		// The mark belongs to the same displayed engine as the rows.
-		mark, marked := editor.engine_composition(eng)
+		if !code_visible_rows(b, eng) {
+			c.clip = saved
+			return .Failed
+		}
 		lasso_yield(b)
 		proj: Lasso_Projection
 		collect := lasso_wants_projection(b)
 		if collect {lasso_projection_begin(&proj, b, clip_r.x, clip_r.y, clip_r.w, clip_r.h)}
-		sel := editor.engine_selection(eng)
-		sel_from, sel_to := min(sel.anchor, sel.head), max(sel.anchor, sel.head)
-		// Highlight batch for the visible lines, discarded after paint.
-		var_from, var_to: uint
-		if len(b.rows) > 0 {
-			var_from = b.rows[0].index
-			var_to = b.rows[len(b.rows) - 1].index + 1
-		}
-		batch, berr := editor.engine_tokens_for_lines(eng,var_from, var_to, b.allocator)
-		defer if berr == .None {
-			hl.batch_destroy(&batch)
-		}
-		for row in b.rows {
-			top := b.body.y + f64(row.top)
-			h := f64(row.height)
-			// Gutter (line number).
-			_, _ = sw.canvas_text(c, u32_str(uint(row.index + 1)), b.body.x + 8, top, h, 11, HINT_TEXT)
-			if sel_from != sel_to && sel_from <= row.range.to && sel_to >= row.range.from {
-				a := max(sel_from, row.range.from) - row.range.from
-				e := min(sel_to, row.range.to) - row.range.from
-				x0 := measure_text(row.text[:int(a)], size)
-				x1 := measure_text(row.text[:int(e)], size)
-				_ = sw.canvas_fill(c, sw.Rect{b.body.x + CODE_GUTTER + x0, top, max(x1 - x0, 3), h}, CODE_SELECTION)
-			}
-			run := Code_Row{top = top, height = h, size = size}
-			lo, hi, overlaps := code_ime.mark_span(marked, mark.from, mark.to, row.range.from, row.range.to)
-			if overlaps {
-				// Never slice a row inside a scalar or past its end.
-				if !code_boundary(row.text, int(lo)) || !code_boundary(row.text, int(hi)) {
-					c.failed = true
-					break
-				}
-				run.mark_lo, run.mark_hi = int(lo), int(hi)
-			}
-			// Syntax runs.
-			if berr == .None && len(b.rows) > 0 {
-				li := int(row.index - batch.first)
-				if li >= 0 && li + 1 < len(batch.offsets) {
-					o0, o1 := int(batch.offsets[li]), int(batch.offsets[li + 1])
-					x := b.body.x + CODE_GUTTER
-					pos := 0
-					for ti in o0 ..< o1 {
-						tok := batch.tokens[ti]
-						if int(tok.from) > pos && pos < len(row.text) {
-							seg_end := min(int(tok.from), len(row.text))
-							x += code_run(b, c, run, pos, row.text[pos:seg_end], x, CODE_TEXT)
-							pos = seg_end
-						}
-						tf, tt, tok_ok := editor.engine_line_token_range(eng, row.index, tok)
-						lf := int(tf - row.range.from) if tok_ok else int(tok.from)
-						lt := int(tt - row.range.from) if tok_ok else int(tok.to)
-						lf = clamp(lf, pos, len(row.text))
-						lt = clamp(lt, lf, len(row.text))
-						if lt > lf {
-							x += code_run(b, c, run, lf, row.text[lf:lt], x, tag_color(tok.tag))
-							pos = lt
-						}
-					}
-					if pos < len(row.text) {
-						_ = code_run(b, c, run, pos, row.text[pos:], x, CODE_TEXT)
-					}
-				} else if len(row.text) > 0 {
-					_ = code_run(b, c, run, 0, row.text, b.body.x + CODE_GUTTER, CODE_TEXT)
-				}
-			} else if len(row.text) > 0 {
-				_ = code_run(b, c, run, 0, row.text, b.body.x + CODE_GUTTER, CODE_TEXT)
-			}
-			// Caret: block in Normal, bar in Insert (engine_cursor_shape).
-			if pl.focused && sel.head >= row.range.from && sel.head <= row.range.to {
-				off := int(sel.head - row.range.from)
-				x := b.body.x + CODE_GUTTER + measure_text(row.text[:off], size)
-				shape := editor.engine_cursor_shape(eng)
-				if shape == .Block {
-					left, w, shaped := code_block_cursor(row.text, off, size)
-					if shaped {
-						x = b.body.x + CODE_GUTTER + left
-					}
-					if w <= 0 {
-						w = size * 0.6
-					}
-					_ = sw.canvas_fill(c, sw.Rect{x, top, w, h}, CODE_CARET)
-				} else {
-					_ = sw.canvas_fill(c, sw.Rect{x, top, 1.5, h}, CODE_CARET)
-				}
-			}
-		}
+		if !code_draw_rows(b, pl, c, eng, clip_r) {c.failed = true}
 		if !code_draw_badges(b, pl, c, eng, clip_r) {c.failed = true}
 		// A stale plan never answers, whichever route changed the engine.
 		if !rl.is_current(&b.code_plan, code_layout_inputs(b)) {rl.invalidate(&b.code_plan)}
 		if collect {lasso_project_code(&proj, b)}
 		lasso_finish(b, &proj, collect, sw.canvas_ok(c))
 		lasso_paint(b, c)
+		code_lines_sweep(b)
+		if b.wrap.on {
+			more, ok := code_wrap_settle(b)
+			if !ok {c.failed = true}
+			if more {code_damage(b)}
+		}
 		c.clip = saved
 	}
 	// Vim status band (only when present; band reserved in compute_bands).
-	if snap, present := editor.engine_vim_snapshot(&b.eng); present && b.ws.specs[b.spec_index].vim && !dec.rect_empty(b.status_rect) {
+	if snap, present := editor.engine_vim_snapshot(&b.eng); present && !dec.rect_empty(b.status_rect) {
 		paint_vim_status(b, pl, c, snap)
 	}
 	return .Ok if !c.failed else .Failed
+}
+
+// Lays out the visible lines. With wrap on a measured count changes heights,
+// which can move lines in or out of view, so the rows are collected again.
+code_visible_rows :: proc(b: ^Pane_Box, eng: ^editor.Engine) -> bool {
+	for pass in 0 ..< 3 {
+		editor.engine_visible_rows(eng, &b.rows)
+		if !b.wrap.on {return true}
+		changed := false
+		for row, i in b.rows {
+			l, ok := code_layout(b, row.text, row.index + 1 < document.document_line_count(editor.engine_doc(eng)), i)
+			if !ok {return false}
+			rows := u32(code_layout_rows(l))
+			line := int(row.index)
+			if line < len(b.wrap.index.rows) && b.wrap.index.rows[line] != rows {
+				changed |= code_rows.count(&b.wrap.index, line) != rows
+				code_rows.set(&b.wrap.index, line, rows)
+			}
+		}
+		if !changed {return true}
+		if !code_wrap_publish(b, eng) {return false}
+		code_wrap_restore(b, eng)
+		b.wrap.scroll = editor.engine_scroll_top(eng)
+		if pass == 2 {
+			editor.engine_visible_rows(eng, &b.rows)
+			code_damage(b)
+		}
+	}
+	return true
+}
+
+// The visible lines with their styles, selection, marks, text and caret.
+code_draw_rows :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, eng: ^editor.Engine, clip: dec.Rect) -> bool {
+	doc := editor.engine_doc(eng)
+	lines := document.document_line_count(doc)
+	hm := editor.engine_heightmap(eng)
+	lh := f64(heightmap.line_height(hm))
+	size := f64(editor.engine_font_size(eng))
+	// The mark belongs to the same displayed engine as the rows.
+	mark, marked := editor.engine_composition(eng)
+	sel := editor.engine_selection(eng)
+	sel_from, sel_to := min(sel.anchor, sel.head), max(sel.anchor, sel.head)
+	// Highlight batch for the visible lines, discarded after paint.
+	from_line, to_line: uint
+	decor_from, decor_to: uint
+	if len(b.rows) > 0 {
+		from_line = b.rows[0].index
+		to_line = b.rows[len(b.rows) - 1].index + 1
+		decor_from = b.rows[0].range.from
+		decor_to = b.rows[len(b.rows) - 1].range.to + 1
+	}
+	batch, berr := editor.engine_tokens_for_lines(eng, from_line, to_line, b.allocator)
+	defer if berr == .None {
+		hl.batch_destroy(&batch)
+	}
+	styles, styled := code_decor_collect(b, eng, decor_from, decor_to)
+	if !styled {return false}
+	defer code_decor_destroy(&styles)
+	tokens := make([dynamic]Code_Token, b.allocator)
+	defer delete(tokens)
+	cuts := make([dynamic]int, b.allocator)
+	defer delete(cuts)
+	content_x := b.body.x + CODE_GUTTER
+	for row, i in b.rows {
+		l, built := code_layout(b, row.text, row.index + 1 < lines, i)
+		if !built {return false}
+		top := b.body.y + f64(row.top)
+		visual := code_layout_rows(l)
+		line := code_line_style(&styles, row.index)
+		if background, has := line.background.?; has {
+			color := background
+			if v, set := line.opacity.?; set {color.a *= v}
+			if !sw.canvas_fill(c, sw.Rect{content_x, top, max(b.body.w - CODE_GUTTER, 0), f64(visual) * lh}, color) {return false}
+		}
+		// Gutter (line number), on the first row.
+		_, _ = sw.canvas_text(c, u32_str(uint(row.index + 1)), b.body.x + 8, top, lh, 11, HINT_TEXT)
+		clear(&tokens)
+		if berr == .None {code_tokens(eng, &batch, row, &tokens)}
+		mark_lo, mark_hi: int
+		lo, hi, overlaps := code_ime.mark_span(marked, mark.from, mark.to, row.range.from, row.range.to)
+		if overlaps {
+			// Never slice a row inside a scalar or past its end.
+			if !code_boundary(row.text, int(lo)) || !code_boundary(row.text, int(hi)) {return false}
+			mark_lo, mark_hi = int(lo), int(hi)
+		}
+		selected := sel_from != sel_to && sel_from <= row.range.to && sel_to >= row.range.from
+		head := pl.focused && sel.head >= row.range.from && sel.head <= row.range.to
+		caret_row: int
+		caret_x: f64
+		if head {caret_row, caret_x = code_layout_caret(l, int(sel.head - row.range.from))}
+		for v in 0 ..< visual {
+			y := top + f64(v) * lh
+			if y >= clip.y + clip.h || y + lh <= clip.y {continue}
+			if selected {
+				from := int(max(sel_from, row.range.from) - row.range.from)
+				to := int(min(sel_to, row.range.to) - row.range.from)
+				left, width, ok := code_layout_span(l, v, from, to)
+				paint := ok && (visual == 1 || width > 0)
+				if visual > 1 && v == visual - 1 && sel_to > row.range.to {
+					// The selected line break: a narrow end marker.
+					if !ok {
+						_, left = code_layout_caret(l, len(row.text))
+						width = 0
+					}
+					paint = true
+				}
+				if paint {
+					_ = sw.canvas_fill(c, sw.Rect{content_x + left, y, max(width, 3), lh}, CODE_SELECTION)
+				}
+			}
+			if !code_draw_marks(b, c, l, v, &styles, row.range.from, y, lh, true) {return false}
+			if !code_draw_text(b, c, l, v, &styles, row.range.from, line, tokens[:], &cuts, y, lh, size) {return false}
+			if !code_draw_marks(b, c, l, v, &styles, row.range.from, y, lh, false) {return false}
+			if !code_draw_composition(b, c, l, v, mark_lo, mark_hi, y, lh) {return false}
+			// Caret: block in Normal, bar in Insert (engine_cursor_shape).
+			if head && v == caret_row {
+				x := content_x + caret_x
+				switch editor.engine_cursor_shape(eng) {
+				case .Block:
+					_, left, width, ok := code_layout_block(l, int(sel.head - row.range.from))
+					if ok {x = content_x + left}
+					if width <= 0 {width = size * 0.6}
+					_ = sw.canvas_fill(c, sw.Rect{x, y, width, lh}, CODE_CARET)
+				case .Underline:
+					_ = sw.canvas_fill(c, sw.Rect{x, y + lh - 2, size * 0.6, 2}, CODE_CARET)
+				case .Bar:
+					_ = sw.canvas_fill(c, sw.Rect{x, y, 1.5, lh}, CODE_CARET)
+				}
+			}
+		}
+	}
+	return !c.failed
 }
 
 // Labels of a live Hop session over the rows just painted. The shared gate
@@ -389,16 +409,35 @@ code_draw_badges :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, eng: ^ed
 	defer delete(badges)
 	style := ce.hop_style_default()
 	if !ce.hop_place_badges(&b.hop, eng, b.rows[:], {b.body.x, b.body.y, b.body.w, b.body.h}, CODE_GUTTER,
-	   {clip.x, clip.y, clip.w, clip.h}, pl.focused, code_composing(b), style, code_badge_measure, eng, &badges) {
+	   {clip.x, clip.y, clip.w, clip.h}, pl.focused, code_composing(b), style, code_badge_measure, b, &badges,
+	   code_badge_place) {
 		return false
 	}
 	return ce.hop_paint_badges(badges[:], f64(editor.engine_font_size(eng)), style,
 		{user = c, fill = code_badge_fill, text = code_badge_text})
 }
 
-// The user pointer is the displayed engine, whose font size shapes the rows.
+// The width of a label at the pane's font size. False reports a shaping failure.
 code_badge_measure :: proc(user: rawptr, text: string, _: f64) -> (f64, bool) {
-	return code_prefix_width((^editor.Engine)(user), text)
+	b := (^Pane_Box)(user)
+	if len(text) == 0 {return 0, true}
+	line: gtext.Line
+	if gtext.line_init(&line, text, "", code_font_size(b)) != .None {return 0, false}
+	defer gtext.line_destroy(&line)
+	width := gtext.line_metrics(&line).advance
+	return width, finite64(width)
+}
+
+// Where a target byte of a line is drawn: x from the gutter, y from the line top.
+code_badge_place :: proc(user: rawptr, line: uint, at: int) -> (x, dy, h: f64, ok: bool) {
+	b := (^Pane_Box)(user)
+	e := code_engine(b)
+	doc := editor.engine_doc(e)
+	l, built := code_layout(b, document.document_line_text(doc, line), line + 1 < document.document_line_count(doc))
+	if !built {return}
+	row, cx := code_layout_caret(l, at)
+	lh := f64(heightmap.line_height(editor.engine_heightmap(e)))
+	return cx, f64(row) * lh, lh, true
 }
 
 code_badge_fill :: proc(user: rawptr, r: ce.Rect, rgba: [4]f32) -> bool {
@@ -409,45 +448,8 @@ code_badge_text :: proc(user: rawptr, s: string, x, y, h, size: f64, rgba: [4]f3
 	return sw.canvas_text((^sw.Canvas)(user), s, x, y, h, size, rgba)
 }
 
-// One painted syntax or plain slice of a visible row.
-Code_Row :: struct {
-	top, height, size: f64,
-	mark_lo, mark_hi:  int, // row relative marked bytes, empty when equal
-}
-
-// Paint one slice and underline its marked clusters from the same pen origin.
-// Returns the advance.
-code_run :: proc(b: ^Pane_Box, c: ^sw.Canvas, row: Code_Row, base: int, text: string, x: f64, color: [4]f32) -> f64 {
-	advance, _ := sw.canvas_text(c, text, x, row.top, row.height, row.size, color)
-	if !code_underline(b, c, row, base, text, x) {c.failed = true}
-	return advance
-}
-
 code_boundary :: proc(text: string, at: int) -> bool {
 	return at >= 0 && (at == len(text) || at < len(text) && utf8.rune_start(text[at]))
-}
-
-// Each shaped cluster that holds a marked byte is underlined over its own
-// advance. False reports a shaping failure.
-code_underline :: proc(b: ^Pane_Box, c: ^sw.Canvas, row: Code_Row, base: int, text: string, x: f64) -> bool {
-	from := max(row.mark_lo - base, 0)
-	to := min(row.mark_hi - base, len(text))
-	if from >= to {return true}
-	line: gtext.Line
-	if gtext.line_init(&line, text, "", row.size) != .None {return false}
-	defer gtext.line_destroy(&line)
-	if len(line.stops) < 2 {return false}
-	band := dec.Rect{b.body.x + CODE_GUTTER, b.body.y, max(b.body.w - CODE_GUTTER, 0), b.body.h}
-	for i in 0 ..< len(line.stops) - 1 {
-		start, end := line.stops[i], line.stops[i + 1]
-		if end.byte_offset <= from || start.byte_offset >= to {continue}
-		left := x + min(start.primary, end.primary)
-		width := abs(end.primary - start.primary)
-		if !finite64(left) || !finite64(width) {return false}
-		rule := dec.rect_intersect({left, row.top + row.height - CODE_MARK_HEIGHT, width, CODE_MARK_HEIGHT}, band)
-		if !dec.rect_empty(rule) && !sw.canvas_fill(c, to_sw_rect(rule), CODE_MARK) {return false}
-	}
-	return true
 }
 
 paint_vim_status :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, snap: vim_pkg.Snapshot) {

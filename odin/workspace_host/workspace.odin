@@ -82,7 +82,8 @@ Pane_Spec :: struct {
 	width:       strip.Width_Spec,
 	code_text:   string, // Code
 	language:    hl.Language_Id,
-	vim:         bool, // Code
+	vim:         bool, // Code: the start value
+	wrap:        bool, // Code: soft wrap at start
 	doc_text:    string, // Document
 	doc_format:  Doc_Format, // Document
 	rich_text:   string, // Rich
@@ -330,6 +331,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		dst.width = src.width
 		dst.language = src.language
 		dst.vim = src.vim
+		dst.wrap = src.wrap
 		dst.doc_format = src.doc_format
 		ok: bool
 		dst.title, ok = clone_str(src.title, allocator)
