@@ -583,8 +583,8 @@ latch :: proc(ctx: ^Shaper_Ctx, err: Error, terr: text.Error = .None) {
 	}
 }
 
-// The entry for `row` in the table this context is bound to, or nil. The row must be
-// a member of the table and have exactly the source bytes the callback received.
+// The entry for `row` in the table this context is bound to, or nil. The row must be a member
+// of the table and have the line feed state and source bytes it was shaped with.
 @(private)
 ctx_entry :: proc(ctx: ^Shaper_Ctx, row: uint, src: string) -> ^Row_Entry {
 	if ctx == nil || !ctx.active || ctx.eng == nil || row < ctx.first {
@@ -598,7 +598,7 @@ ctx_entry :: proc(ctx: ^Shaper_Ctx, row: uint, src: string) -> ^Row_Entry {
 	if e == nil || !e.line.ready || e.row != row {
 		return nil
 	}
-	if entry_source(e) != src {
+	if !entry_lf_current(e, editor.engine_doc(ctx.eng), row) || entry_source(e) != src {
 		return nil
 	}
 	return e

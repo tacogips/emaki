@@ -3,7 +3,7 @@
 package emaki_drawing_window
 
 // Round 2 regressions (review findings 2 to 9): the clean Cmd-S rule, the close and quit
-// guard, the work a modal alert queues, the deferred-draw unwind, the draw-layer completion
+// answers, the work a modal alert queues, the deferred-draw unwind, the draw-layer completion
 // protocol (drain, reconcile, bounded close wait, service tick), the file-safety rules and
 // the rich-row comparison of the independent verification. Every file lives in a disposable
 // sandbox below .raven; nothing outside it is created, read or modified. Each positive case
@@ -14,7 +14,6 @@ import ctypes "core:c"
 import "core:strings"
 import "core:mem"
 import "core:testing"
-import NS "core:sys/darwin/Foundation"
 import d "../drawing"
 import c "../rich_codec"
 import rich "../rich"
@@ -136,19 +135,38 @@ test_baseline_ceiling_fails_instead_of_saturating :: proc(t: ^testing.T) {
 	testing.expectf(t, ok, "%s", why)
 }
 
-// ---- quit and the guard bookkeeping ------------------------------------------------------------
+// ---- close and quit answers ------------------------------------------------------------------
+
+close_answer :: proc(h: ^Host, source: window.Close_Source) -> window.Close_Answer {
+	return host_close_request(nil, h, {1, source})
+}
+
+@(test)
+test_window_close_is_allowed_only_without_a_choice :: proc(t: ^testing.T) {
+	h := demo_host(t, false)
+	if h == nil {return}
+	defer host_free(h)
+	testing.expect_value(t, close_answer(h, .Window), window.Close_Answer.Allow)
+	testing.expect(t, h.close_approved && h.close_requests == 1)
+	hd := demo_host(t, false)
+	if hd == nil {return}
+	defer host_free(hd)
+	draw_one_rect(hd)
+	testing.expect_value(t, close_answer(hd, .Window), window.Close_Answer.Refuse)
+	testing.expect(t, hd.lc.phase == .Live && hd.decision_pending && !hd.close_approved)
+}
 
 @(test)
 test_quit_never_terminates_a_session_directly :: proc(t: ^testing.T) {
-	testing.expect_value(t, terminate_reply(nil), NS_TERMINATE_NOW)
+	testing.expect_value(t, close_answer(nil, .Quit), window.Close_Answer.Refuse)
 	// A live clean session closes through the window.
 	h := demo_host(t, false)
 	if h == nil {return}
 	defer host_free(h)
-	testing.expect_value(t, terminate_reply(h), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(h, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, h.close_approved && h.close_requests == 1 && h.lc.phase == .Stopping)
-	// A second quit while stopping still cancels and requests the same stop again.
-	testing.expect_value(t, terminate_reply(h), NS_TERMINATE_CANCEL)
+	// A second quit while stopping still refuses and requests the same stop again.
+	testing.expect_value(t, close_answer(h, .Quit), window.Close_Answer.Refuse)
 	testing.expect_value(t, h.close_requests, 2)
 	// A failed session unwinds with its failure instead of exiting with status zero.
 	hf := demo_host(t, false)
@@ -156,38 +174,15 @@ test_quit_never_terminates_a_session_directly :: proc(t: ^testing.T) {
 	defer host_free(hf)
 	fail(hf, "injected failure")
 	requests := hf.close_requests
-	testing.expect_value(t, terminate_reply(hf), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(hf, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, hf.failed && hf.close_requests == requests + 1)
 	// An unsaved session asks first: nothing is closed, still no direct termination.
 	hd := demo_host(t, false)
 	if hd == nil {return}
 	defer host_free(hd)
 	draw_one_rect(hd)
-	testing.expect_value(t, terminate_reply(hd), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(hd, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, hd.lc.phase == .Live && hd.decision_pending && !hd.close_approved)
-}
-
-@(test)
-test_guard_forgets_the_previous_delegates :: proc(t: ^testing.T) {
-	h := demo_host(t, false)
-	if h == nil {return}
-	defer host_free(h)
-	other := demo_host(t, false)
-	if other == nil {return}
-	defer host_free(other)
-	fake_win := (^NS.Object)(uintptr(0x1000))
-	fake_app := (^NS.Object)(uintptr(0x2000))
-	testing.expect(t, guard_idle())
-	guard_seed(h, fake_win, fake_app)
-	testing.expect(t, !guard_idle())
-	// Negative control: another host's uninstall never clears this session's bookkeeping.
-	guard_uninstall(other)
-	testing.expect(t, !guard_idle())
-	guard_uninstall(h)
-	testing.expect(t, guard_idle(), "no pointer to a released delegate is retained")
-	guard_seed(h, fake_win, fake_app)
-	guard_release(h)
-	testing.expect(t, guard_idle())
 }
 
 // ---- the decision alert ------------------------------------------------------------------------

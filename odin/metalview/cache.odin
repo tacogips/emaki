@@ -341,6 +341,12 @@ entry_promote :: proc(e: ^Row_Entry) {
 	}
 }
 
+// Whether the row still ends as when it was shaped: a CR before a line feed displays differently.
+@(private)
+entry_lf_current :: proc(e: ^Row_Entry, doc: ^document.Document, row: uint) -> bool {
+	return e.has_lf == (row + 1 < document.document_line_count(doc))
+}
+
 // True when the committed entry may serve `row` again: same row, exact source bytes,
 // line-feed policy and font, whatever the engine revision. The raster key is checked
 // separately.
@@ -353,7 +359,7 @@ entry_reusable :: proc(v: ^View, e: ^Row_Entry, row: uint, with_label: bool) -> 
 		return false
 	}
 	doc := editor.engine_doc(v.eng)
-	if e.has_lf != (row + 1 < document.document_line_count(doc)) {
+	if !entry_lf_current(e, doc, row) {
 		return false
 	}
 	if entry_source(e) != document.document_line_text(doc, row) {

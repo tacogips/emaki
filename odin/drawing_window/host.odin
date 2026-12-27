@@ -4,7 +4,7 @@ package emaki_drawing_window
 // The native drawing editor host. One Host owns, at a fixed address for the whole blocking
 // window.run, the document (Doc: original bytes, envelope, live canvases, the one
 // controller), the lifecycle, the layout, the file state, the Metal painters, the two
-// completion slots, the service timer and the close guard. Only the main thread touches it;
+// completion slots and the service timer. Only the main thread touches it;
 // GPU completion latches write only their own atomic state.
 //
 // Single document authority. The controller is bound to &doc.live[0] and every mutation
@@ -12,7 +12,7 @@ package emaki_drawing_window
 // controller and never resizes the live array.
 //
 // Teardown order: close hook (timer, completions, frames, painters) while Gekko still owns
-// the renderer; after run the guard proxy, controller, live canvases, envelope, file state.
+// the renderer; after run controller, live canvases, envelope, file state.
 
 import "base:intrinsics"
 import "base:runtime"
@@ -150,7 +150,6 @@ Host :: struct {
 	in_decision:       bool, // the decision is being asked (suppresses nested actions)
 	close_approved:    bool, // the close was decided: native windowShouldClose answers yes
 	ask:               proc(h: ^Host, can_save: bool) -> Close_Choice, // nil: native alert
-	guard:             Guard,
 	// feedback
 	status:            [96]u8,
 	status_len:        int,
@@ -419,7 +418,6 @@ host_destroy :: proc(h: ^Host) {
 		h.leaked = true // its callback is on the stack and still borrows the Host
 		return
 	}
-	guard_release(h)
 	if h.lc.phase == .Live {
 		lc_close(&h.lc)
 	}

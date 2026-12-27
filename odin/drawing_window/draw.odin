@@ -372,10 +372,6 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			h.failed = true
 			return false
 		}
-		if !guard_install(h) {
-			fail(h, "cannot install the close protection")
-			return false
-		}
 		intrinsics.objc_send(nil, (^NS.Object)(native.window), "setContentMinSize:", NS.Size{NS.Float(MIN_CONTENT_W), NS.Float(MIN_CONTENT_H)})
 		if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
 			fail(h, "the view refused first responder status")
@@ -398,7 +394,6 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	NS.scoped_autoreleasepool()
 	lc_close(&h.lc)
 	window.timer_invalidate(&h.timer)
-	guard_uninstall(h)
 	drain_for_close(h)
 	if lc_drain(&h.lc) {
 		host_destroy_render(h)

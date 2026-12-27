@@ -74,3 +74,37 @@ test_cache_recolored_rows_are_rasterized_not_reshaped :: proc(t: ^testing.T) {
 	testing.expect(t, !slice.equal(row_runs(&h.view, 20), colors), "its colors changed")
 	expect_rows_match_full(t, &h)
 }
+
+@(test)
+test_cache_callback_refuses_a_row_whose_line_feed_changed :: proc(t: ^testing.T) {
+	h: Harness
+	if !harness_init(t, &h, "one\nlast\r") {return}
+	defer harness_destroy(&h)
+	if !testing.expect_value(t, prepare(&h.view, params_for(320, 100, 1)), Error.None) {return}
+	src := strings.clone(document.document_line_text(editor.engine_doc(&h.eng), 1), context.temp_allocator)
+	_, before := shaper_measure(&h.view.ctx, 1, src, 0)
+	testing.expect(t, before, "the committed row serves the callback")
+
+	at := uint(len(document.document_text(editor.engine_doc(&h.eng))))
+	applied, err := editor.engine_apply_edit(&h.eng, document.Edit{at, at, "\n"}, document.selection_cursor(at + 1), .Input_Type, true)
+	testing.expect(t, applied && err == .None, "edit applies")
+	testing.expect_value(t, document.document_line_text(editor.engine_doc(&h.eng), 1), src)
+	_, after := shaper_measure(&h.view.ctx, 1, src, 0)
+	testing.expect(t, !after, "the CR display policy of the old row is stale")
+}
+
+@(test)
+test_cache_prepare_reshapes_a_row_whose_line_feed_changed :: proc(t: ^testing.T) {
+	h: Harness
+	if !harness_init(t, &h, "one\nlast\r") {return}
+	defer harness_destroy(&h)
+	p := params_for(320, 100, 1)
+	if !testing.expect_value(t, prepare(&h.view, p), Error.None) {return}
+	before := h.view.stats
+	at := uint(len(document.document_text(editor.engine_doc(&h.eng))))
+	applied, err := editor.engine_apply_edit(&h.eng, document.Edit{at, at, "\n"}, document.selection_cursor(at + 1), .Input_Type, true)
+	testing.expect(t, applied && err == .None, "edit applies")
+	if !testing.expect_value(t, prepare(&h.view, p), Error.None) {return}
+	testing.expect_value(t, h.view.stats.shaped - before.shaped, 2) // the CR row and the new one
+	testing.expect_value(t, h.view.stats.reused - before.reused, 1)
+}
