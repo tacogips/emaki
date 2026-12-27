@@ -12,22 +12,27 @@ Space_Arm :: struct {
 	active: bool,
 }
 
-diagram_arm :: proc(b: ^Pane_Box) -> bool {
+// Space is armed only in the focused pane. A Diagram pane also tells its controller.
+space_arm :: proc(b: ^Pane_Box) -> bool {
 	a := &b.space
 	if a.active || !b.focused || b.dead {return false}
 	if a.serial == max(u64) {fail(b.ws,.Limit); return false}
-	ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Space_Down})
-	if !ok || !b.graph.ctrl.space_held {return false}
+	if b.kind == .Diagram {
+		ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Space_Down})
+		if !ok || !b.graph.ctrl.space_held {return false}
+	}
 	a.serial += 1
 	a.active = true
 	return true
 }
 
-diagram_disarm :: proc(b: ^Pane_Box, blur: bool) {
+space_disarm :: proc(b: ^Pane_Box, blur: bool) {
 	a := &b.space
 	a.pending, a.active = 0,false
+	if b.kind != .Diagram {return}
 	ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Focus_Lost if blur else .Space_Up})
 	if !ok {fail(b.ws,.Component)}
+	canvas_settle(b)
 }
 
 service_space :: proc(ws: ^Workspace) {
@@ -36,14 +41,14 @@ service_space :: proc(ws: ^Workspace) {
 		if b == nil || b.space.pending == 0 {continue}
 		a := &b.space
 		if a.active && a.pending == a.serial {
-			diagram_disarm(b,b.dead || !b.focused || ws.closed || !ws.st.active)
+			space_disarm(b,b.dead || !b.focused || ws.closed || !ws.st.active)
 		} else {
 			a.pending = 0
 		}
 	}
 }
 
-diagram_space_up :: proc(ws: ^Workspace) -> bool {
+space_up :: proc(ws: ^Workspace) -> bool {
 	for b in ws.boxes[:ws.nboxes] {
 		if b == nil || b.dead || !b.space.active {continue}
 		b.space.pending = b.space.serial

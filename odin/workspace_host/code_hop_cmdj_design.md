@@ -39,7 +39,7 @@ Define `code_claims_cmd_j(h, ch)` as true if and only if **all** of the followin
 
 - **I1 (Code pane claims `Command-J` in Normal mode):** When `code_claims_cmd_j(h, ch)` is true, `host_key` delivers `Key_Event{key = ch.key, code = k.code, mods = k.mods, is_repeat = k.is_repeat, shortcut = k.shortcut}` to `&h.recs[ri]` via `child_event` and returns `kr.handled` immediately. `ctl.key` is **not** called, and `Text_Event` is **not** sent.
 - **I2 (No fallback to `Focus_Pane_Down` on repeated `Command-J`):** While a Hop session is already active in a focused Code pane, `ce.hop_key` returns `{owned = true, handled = false}` for a repeated `Command-J` (so `code_key` returns `{handled = false}`). Because I1 returns `kr.handled` without falling back to `ctl.key`, a repeated `Command-J` leaves the Hop session live, leaves focus on the Code pane (even when another pane is stacked below it), and makes no document edit.
-- **I3 (Non-Code panes preserve `Focus_Pane_Down`):** When the effectively focused pane has any other `Pane_Kind` (`.Document_View`, `.Rich_Editor`, `.Draw_Canvas`, `.Diagram_Canvas`, `.Pdf_Reader`, `.Pdf_Catalog`, `.Page_Images`, `.Custom`), `code_claims_cmd_j` is false and `host_key` executes `ctl.key(&h.ctl, ch, h.active)` first as before, moving focus down within a vertical stack.
+- **I3 (Panes without Hop preserve `Focus_Pane_Down`):** A focused, mounted `.Document_View` pane claims `Command-J` under the same conditions as a Code pane. When the effectively focused pane has any other `Pane_Kind` (`.Rich_Editor`, `.Draw_Canvas`, `.Diagram_Canvas`, `.Pdf_Reader`, `.Pdf_Catalog`, `.Page_Images`, `.Custom`), `code_claims_cmd_j` is false and `host_key` executes `ctl.key(&h.ctl, ch, h.active)` first as before, moving focus down within a vertical stack.
 - **I4 (All other strip chords unchanged):** `Cmd-K` (`Focus_Pane_Up`), `Cmd-H`/`Cmd-Left`, `Cmd-L`/`Cmd-Right`, `Shift-Cmd-H/L`, `Cmd-R`, `Cmd-F`, `Cmd-,`, `Cmd-.`, and `Cmd-O` all have `action != .Focus_Pane_Down` and continue to route to `ctl.key` first even when a Code pane is focused. Moving focus away from a Code pane (e.g., via `Cmd-K` or `Cmd-L`) blurs the Code pane and cancels any live Hop session via existing `pane_focus`.
 - **I5 (Single delivery & host lifecycle preserved):** `host_key` still gates entry with `host_accepting(h) && host_enter(h)`, defers `host_leave(h, now)`, increments `h.cnt.inputs` once, and invokes `child_event` at most once per `Key_Event`. No `Text_Event` is emitted for any `.Command` chord.
 - **I6 (IME composition suppression preserved):** On native paths (`client_shortcut` in `text_selectors.odin` and `workspace_key` in `native.odin`), `composing(ws)` suppresses Command shortcuts before `host_key`. On direct headless `host_key`, `pane_event` calls `code_rollback(b)` before `code_key(b, ev)`.
@@ -119,10 +119,10 @@ In `host_key`:
    - Label key (`"s"` / `"a"`) through `host_key` jumps caret to the expected byte offset and ends Hop without changing text or revision.
    - `Escape` through `host_key` cancels Hop without moving caret or editing text.
    - `Command-K` (`Focus_Pane_Up`) or `Command-L` (`Focus_Right`) still executes on the strip and blurs Code (cancelling any active Hop session).
-2. **Stacked column `[Document, Code]` (Document focused) — negative control for Code-only precedence:**
-   - `Command-J` through `host_key` returns `true`, executes strip `Focus_Pane_Down`, and moves effective focus from Document to Code.
+2. **Stacked column `[Draw, Code]` (Draw focused) — negative control for panes without Hop:**
+   - `Command-J` through `host_key` returns `true`, executes strip `Focus_Pane_Down`, and moves effective focus from Draw to Code.
    - Hop is NOT started on Code by that `Command-J`.
-   - Subsequent `Command-K` moves focus back up to Document.
+   - Subsequent `Command-K` moves focus back up to Draw.
 3. **Overview mode (`Cmd-O`) with Code logically focused:**
    - `Command-J` through `host_key` does NOT start Hop; strip `Focus_Pane_Down` runs and moves focus down in the stack.
 4. **Inactive window (`host_focus(h, false, now)`) with Code logically focused:**

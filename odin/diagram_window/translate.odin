@@ -9,148 +9,20 @@ package emaki_diagram_window
 // active input source. Characters come only from the event the host copies for the call.
 
 import "core:math"
-import "core:unicode/utf8"
 import input "../diagram_input"
+import tools "../diagram_tools"
 import window "../../vendor/gekko/window"
 
 LINE_SCROLL_POINTS :: 40.0
 MAX_COORD :: 1.0e7
 MAX_SCROLL :: 1.0e6
 
-Plan_Kind :: enum u8 {
-	None,
-	Command, // a semantic Key_Event
-	Text, // committed label characters
-	Save,
-	Tool,
-	Cycle, // next or previous catalog shape
-}
-
-Key_Plan :: struct {
-	kind:     Plan_Kind,
-	cmd:      input.Command,
-	tool:     input.Tool_Kind,
-	delta:    int,
-	text:     string, // borrowed from the caller's characters
-	mutating: bool, // blocked in read-only mode
-	consume:  bool, // the host reports the key as handled
-}
-
-// Printable committed text: valid UTF-8, no controls, no AppKit function-key private use
-// characters, no replacement characters.
-text_printable :: proc(s: string) -> bool {
-	if len(s) == 0 || !utf8.valid_string(s) {
-		return false
-	}
-	for r in s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0xF700 && r <= 0xF8FF) || r == 0xFFFD {
-			return false
-		}
-	}
-	return true
-}
-
-command_plan :: proc(cmd: input.Command, mutating: bool) -> Key_Plan {
-	return Key_Plan{kind = .Command, cmd = cmd, mutating = mutating, consume = true}
-}
-
-// Plans one key event. `drafting` gives the draft first refusal and suppresses document and
-// tool shortcuts. A nil event (empty `chars`), function keys and modified shortcuts never
-// become label text.
-plan_key :: proc(k: window.Key, chars: string, drafting: bool, space_held: bool) -> Key_Plan {
-	none := Key_Plan{}
-	switch k.kind {
-	case .Flags_Changed:
-		return none
-	case .Up:
-		if k.key_code == window.KEY_SPACE && space_held {
-			return command_plan(.Space_Up, false)
-		}
-		return none
-	case .Down:
-	}
-	mods := k.modifiers
-	cmdish := .Command in mods || .Control in mods
-	if drafting {
-		switch k.key_code {
-		case window.KEY_RETURN, window.KEY_KEYPAD_ENTER:
-			if !cmdish {
-				return command_plan(.Enter, true)
-			}
-		case window.KEY_ESCAPE:
-			return command_plan(.Escape, false)
-		case window.KEY_DELETE:
-			if !cmdish {
-				return command_plan(.Backspace, true)
-			}
-		}
-		if !cmdish && .Function not_in mods && text_printable(chars) {
-			return Key_Plan{kind = .Text, text = chars, mutating = true, consume = true}
-		}
-		return Key_Plan{consume = true} // swallowed: no shortcut reaches the document while drafting
-	}
-	if k.key_code == window.KEY_SPACE {
-		if cmdish {
-			return none
-		}
-		if k.is_repeat {
-			return Key_Plan{consume = true}
-		}
-		return command_plan(.Space_Down, false)
-	}
-	if k.key_code == window.KEY_ESCAPE {
-		return command_plan(.Escape, false)
-	}
-	if cmdish {
-		switch k.key_code {
-		case window.KEY_A:
-			return command_plan(.Select_All, false)
-		case window.KEY_Z:
-			if .Shift in mods {
-				return command_plan(.Redo, true)
-			}
-			return command_plan(.Undo, true)
-		case window.KEY_S:
-			if k.is_repeat {
-				return Key_Plan{consume = true} // once per press
-			}
-			return Key_Plan{kind = .Save, consume = true}
-		case window.KEY_DELETE, window.KEY_FORWARD_DELETE:
-			return command_plan(.Delete, true)
-		}
-		return none
-	}
-	if .Option in mods {
-		return none
-	}
-	switch k.key_code {
-	case window.KEY_DELETE, window.KEY_FORWARD_DELETE:
-		return command_plan(.Delete, true)
-	case window.KEY_1:
-		return Key_Plan{kind = .Tool, tool = .Select, consume = true}
-	case window.KEY_2:
-		return Key_Plan{kind = .Tool, tool = .Insert, mutating = true, consume = true}
-	case window.KEY_3:
-		return Key_Plan{kind = .Tool, tool = .Connect_Straight, mutating = true, consume = true}
-	case window.KEY_4:
-		return Key_Plan{kind = .Tool, tool = .Connect_Orthogonal, mutating = true, consume = true}
-	case window.KEY_LEFT_BRACKET:
-		return Key_Plan{kind = .Cycle, delta = -1, mutating = true, consume = true}
-	case window.KEY_RIGHT_BRACKET:
-		return Key_Plan{kind = .Cycle, delta = 1, mutating = true, consume = true}
-	case window.KEY_H:
-		return command_plan(.Flip_H, true)
-	case window.KEY_V:
-		return command_plan(.Flip_V, true)
-	case window.KEY_MINUS:
-		return command_plan(.Zoom_Out, false)
-	case window.KEY_EQUAL:
-		return command_plan(.Zoom_In, false)
-	case window.KEY_0:
-		return command_plan(.Fit, false)
-	}
-	return none
-}
+// Key plans are shared with the workspace Diagram pane.
+Plan_Kind :: tools.Plan_Kind
+Key_Plan :: tools.Key_Plan
+text_printable :: tools.text_printable
+command_plan :: tools.command_plan
+plan_key :: tools.plan_key
 
 // Signed, normalized scroll: both native deltas are negated, line units are multiplied by
 // 40 points and precise deltas are kept. Command or Control selects wheel zoom at the

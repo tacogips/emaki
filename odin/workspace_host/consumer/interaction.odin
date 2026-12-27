@@ -86,7 +86,7 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 	case .Diagram:
 		cam := di.controller_camera(&b.graph.ctrl)
 		if !key(h,now,49," ") || !drag(ws,now,at) {return false}
-		if !host.diagram_space_up(ws) || b.graph.ctrl.space_held {return false}
+		if !host.space_up(ws) || b.graph.ctrl.space_held {return false}
 		if cam == di.controller_camera(&b.graph.ctrl) {return false}
 		if !sw.host_wheel(h,{pos=at,dy=24,precise=true},now) || di.controller_camera(&b.graph.ctrl).zoom == cam.zoom {return false}
 		return key(h,now,3,"f") && matches_fit(di.controller_camera(&b.graph.ctrl),b.body.w,b.body.h)

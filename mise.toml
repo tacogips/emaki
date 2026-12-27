@@ -323,7 +323,7 @@ description = "Run the whole suite in the default and optimized builds before a 
 run = "ODIN_CHECK_RELEASE=1 mise run test"
 
 [tasks.test]
-depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:code-pane", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:code-pane", "verify:stream-pane", "verify:workspace-panes", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -2716,6 +2716,57 @@ for mode in $modes; do
   suite 10 "$d/stage-$mode.log" "$d/stage-$mode" "$p/consumer" "$stage" "$@"
 done
 python3 -B tests/stream_pane/check.py "$d/check" "$d"
+'''
+
+[tasks."verify:workspace-panes"]
+description = "Verify editing in the workspace Draw and Diagram panes and Hop in Document: model replay, pixels and mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+p=odin/workspace_host
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B "$deps" odin/drawing_tools --require odin/drawing_input --forbid odin/drawing_window --forbid odin/workspace_host --forbid vendor/gekko/ui --forbid vendor/gekko/gputest --forbid-tests-under odin
+python3 -B "$deps" odin/diagram_tools --require odin/diagram_input --forbid odin/diagram_window --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python3 -B "$deps" "$p/tool_band" --require vendor/gekko/layout --forbid vendor/gekko/window --forbid-tests-under odin
+python3 -B "$deps" odin/drawing_window --require odin/drawing_tools
+python3 -B "$deps" odin/diagram_window --require odin/diagram_tools
+python3 -B "$deps" "$p" --require odin/drawing_tools --require odin/diagram_tools --require vendor/gekko/layout --forbid odin/drawing_window --forbid odin/diagram_window --forbid vendor/gekko/gputest
+mkdir -p "$d/traces"
+.raven/raven quint check "$p/canvas.qnt"
+quint test "$p/canvas.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"
+test "$(ls "$d/traces" | wc -l)" -eq 8
+quint run "$p/canvas.qnt" --invariant=safe --max-samples=2000 --max-steps=40 --seed=12345 --backend rust
+export RAVEN_RUNNER="$p/canvas_replay"
+.raven/raven quint replay "$d/traces"/*.itf.json
+.raven/raven quint test "$p/canvas.qnt" safe 100 40 12345
+suite() {
+  count=$1; log=$2; binary=$3; package=$4; tests=$5; shift 5
+  if ! odin build "$package" -build-mode:test "$@" -out:"$binary" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  if ! "$binary" -tests:"$tests" >>"$log" 2>&1; then cat "$log"; exit 1; fi
+  cat "$log"
+  grep -Eq "Finished $count tests? in" "$log"
+}
+drawing=emaki_drawing_tools.every_control_has_one_action,emaki_drawing_tools.state_follows_facts,emaki_drawing_tools.swatches_by_hand,emaki_drawing_tools.keys_by_hand
+diagram=emaki_diagram_tools.actions_in_order,emaki_diagram_tools.keys_by_hand,emaki_diagram_tools.drafting_swallows_chords,emaki_diagram_tools.cycle_wraps
+band=workspace_tool_band.rows_by_hand,workspace_tool_band.short_pane_has_no_band,workspace_tool_band.wide_cell_is_hidden
+graph=workspace_diagram.edits_undo_and_redo,workspace_diagram.seed_is_not_undoable,workspace_diagram.damage_only_on_change
+w=emaki_workspace_host
+pane=$w.sketch_tools_and_history,$w.sketch_space_pan_and_zoom,$w.diagram_tools_insert_and_undo,$w.diagram_label_draft,$w.undo_of_one_pane_leaves_the_other,$w.gesture_ends_on_blur,$w.gesture_ends_offscreen_and_on_close,$w.undo_ends_the_drag_first,$w.tool_needs_the_same_cell,$w.idle_moves_do_not_redraw,$w.document_hop_from_cmd_j,$w.document_hop_ends_on_blur_and_hide
+stage=main.canvas_tools_pixels_at_1x,main.canvas_tools_pixels_at_2x,main.document_hop_labels_at_1x,main.document_hop_labels_at_2x
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
+  set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  suite 4 "$d/drawing-$mode.log" "$d/drawing-$mode" odin/drawing_tools "$drawing" "$@"
+  suite 4 "$d/diagram-$mode.log" "$d/diagram-$mode" odin/diagram_tools "$diagram" "$@"
+  suite 3 "$d/band-$mode.log" "$d/band-$mode" "$p/tool_band" "$band" "$@"
+  suite 3 "$d/graph-$mode.log" "$d/graph-$mode" "$p/diagram_pane" "$graph" "$@"
+  suite 12 "$d/pane-$mode.log" "$d/pane-$mode" "$p" "$pane" "$@"
+  suite 4 "$d/stage-$mode.log" "$d/stage-$mode" "$p/consumer" "$stage" "$@"
+done
+python3 -B tests/workspace_panes/check.py "$d/check" "$d"
 '''
 
 [tasks."verify:viewer-blocks"]

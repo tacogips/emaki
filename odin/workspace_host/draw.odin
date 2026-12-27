@@ -30,7 +30,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	compute_bands(b, pl)
 	// Composition started since the last frame disarms the button before it paints.
 	lasso_yield(b)
-	if !paint_chrome(b, c, pl) {
+	if !paint_chrome(b, c, pl) || !canvas_tools_paint(b, c) {
 		return .Failed
 	}
 	switch b.kind {

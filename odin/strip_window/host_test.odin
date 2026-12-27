@@ -714,7 +714,8 @@ rig_stack :: proc(t: ^testing.T, kinds: [2]ctl.Pane_Kind) -> ^Rig {
 	return r
 }
 
-// Command-J leaves the strip only for a focused Code_Editor pane in Normal mode.
+// Command-J leaves the strip only for a focused Code_Editor or Document_View pane in
+// Normal mode.
 @(test)
 cmd_j_routes_to_code_editor_and_preserves_strip_elsewhere :: proc(t: ^testing.T) {
 	cmd_j := Key_In{code = 38, mods = {.Command}}
@@ -738,6 +739,19 @@ cmd_j_routes_to_code_editor_and_preserves_strip_elsewhere :: proc(t: ^testing.T)
 		testing.expect_value(t, probe_count(code, .Event), before)
 		testing.expect(t, host_key(h, cmd_o, 4))
 		testing.expect_value(t, h.fchild, r.ids[1])
+	}
+	{
+		r := rig_stack(t, {.Document_View, .Custom})
+		if r == nil {
+			return
+		}
+		defer rig_free(r)
+		h, document := &r.host, &r.probes[0]
+		// A Document pane claims the chord like the editor does.
+		before := probe_count(document, .Event)
+		testing.expect(t, !host_key(h, cmd_j, 1))
+		testing.expect_value(t, probe_count(document, .Event), before + 1)
+		testing.expect_value(t, h.fchild, r.ids[0])
 	}
 	{
 		r := rig_stack(t, {.Custom, .Code_Editor})

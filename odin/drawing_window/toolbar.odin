@@ -10,7 +10,7 @@ package emaki_drawing_window
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
-import d "../drawing"
+import tools "../drawing_tools"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
@@ -105,35 +105,8 @@ add_text :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Target, 
 	return derr == nil
 }
 
-tool_name :: proc(t: d.Draw_Tool) -> string {
-	switch t {
-	case .Select:
-		return "Select"
-	case .Pen:
-		return "Pen"
-	case .Rect:
-		return "Rect"
-	case .Ellipse:
-		return "Ellipse"
-	case .Line:
-		return "Line"
-	case .Arrow:
-		return "Arrow"
-	}
-	return "?"
-}
-
-color_name :: proc(f: Facts) -> string {
-	switch {
-	case swatch_matches(f.color, .Cyan):
-		return "Cyan"
-	case swatch_matches(f.color, .Green):
-		return "Green"
-	case swatch_matches(f.color, .Red):
-		return "Red"
-	}
-	return "Custom"
-}
+tool_name :: tools.tool_name
+color_name :: tools.color_name
 
 // The status line: active tool and color, width, zoom, mode, modified flag, then an
 // actionable message when there is one. Allocated from the temp allocator.

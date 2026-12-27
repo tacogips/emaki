@@ -29,7 +29,6 @@ import drawing "../drawing"
 import drawing_input "../drawing_input"
 import drawing_view "../drawing_view"
 import graph "./diagram_pane"
-import di "../diagram_input"
 import diagram_view "../diagram_view"
 import ui "../../vendor/gekko/ui"
 
@@ -57,7 +56,7 @@ gesture_hint :: proc(k: Kind) -> string {
 	case .Rich:
 		return "click · type · Cmd-Z undo"
 	case .Draw:
-		return "drag draw · 1 pen · 0 select"
+		return "drag draw · Space + drag pan · ⌘Z undo"
 	case .Reader: return "↑ ↓ pages · wheel scroll"
 	case .Catalog: return "Arrows select · Enter opens page"
 	case .Scans: return "↑ ↓ scans · wheel scroll"
@@ -184,7 +183,12 @@ Pane_Box :: struct {
 
 	// Diagram
 	graph: graph.Pane,
-	pan_token: u64,
+
+	// Draw and Diagram
+	gesture: Canvas_Gesture,
+	tools: Canvas_Tools,
+	tool_rect: dec.Rect,
+
 	capture_token, capture_interval: u64,
 	space: Space_Arm,
 
@@ -225,6 +229,7 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 	case .Diagram:
 		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
 	}
+	if err == .None && !canvas_tools_init(b) {err = .Component}
 	if err != .None {
 		box_destroy_local(b)
 		return nil, err
@@ -375,6 +380,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		if b.kind == .Rich && b.panel_ready {
 			request_text_detach(b)
 		}
+		if b.kind == .Document && b.doc_ready {document_hop_end(b)}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
 			// The draft stays. Only an unfinished mark is discarded.
 			_ = cn.embedded_cancel(&b.stream.adapter)
@@ -385,19 +391,12 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 
 pane_cancel_local :: proc(b: ^Pane_Box) {
 	switch b.kind {
-	case .Draw:
-		if b.draw_ready {
-			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})
-		}
+	case .Draw, .Diagram:
+		canvas_cancel(b)
+		space_disarm(b,b.dead || !b.focused || b.tier == .Offscreen || !b.ws.st.active)
 	case .Reader, .Catalog, .Scans: book_cancel(b)
 	case .Stream:
 		if b.stream != nil {b.stream.drag = false}
-	case .Diagram:
-		if b.pan_token != 0 {
-			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
-			b.pan_token = 0
-		}
-		diagram_disarm(b,b.dead || !b.focused || b.tier == .Offscreen || !b.ws.st.active)
 	case .Rich:
 		b.lasso.pressed = false
 		if b.lasso.up {_ = el.blur(&b.lasso.att)}
@@ -424,7 +423,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	}
 	was := b.focused
 	b.focused = active
-	if !active && was && (b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog || b.kind == .Scans) {pane_cancel_local(b)}
+	if !active && was && (b.kind == .Draw || b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog || b.kind == .Scans) {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
 	// The Document host admits keys only while focused. Blur ends a live stroke
 	// and keeps the selection.
@@ -488,7 +487,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	book_visibility(b,false)
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
-	if b.space.active {diagram_disarm(b,true)}
+	if b.space.active {space_disarm(b,true)}
 	record_release(b, dec.apply(&ws.st,.permit,key,0,0,0))
 	service_retirement(b)
 	// Pane removal can be the last host event. A pinned bridge still
@@ -556,8 +555,9 @@ compute_bands :: proc(b: ^Pane_Box, pl: sw.Placement) {
 	b.chrome = chrome
 	b.status_rect = status
 	b.body = body
+	canvas_bands(b)
 	clip := dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height}
-	b.body_clip = dec.rect_intersect(body, clip)
+	b.body_clip = dec.rect_intersect(b.body, clip)
 	b.layout_gen = pl.generation
 }
 
@@ -584,6 +584,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 	case .Rich:
 		rich_layout_pane(b, pl)
 	case .Draw:
+		if before.w != b.body.w || before.h != b.body.h {canvas_cancel(b)}
 		if b.draw_ready && b.body.w > 0 && b.body.h > 0 {
 			bnds := drawing_input.Bounds{origin = {0, 0}, size = {f32(b.body.w), f32(b.body.h)}}
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Set_Bounds{bounds = drawing.Opt(drawing_input.Bounds){present = true, value = bnds}})
@@ -593,6 +594,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 		_ = stream_layout(b)
 	case .Diagram:
 		// Camera fitting happens on first layout / fit requests.
+		if before.w != b.body.w || before.h != b.body.h {canvas_cancel(b)}
 	}
 }
 
