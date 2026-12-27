@@ -72,6 +72,8 @@ viewer_service :: proc(w: ^win.Window, user: rawptr) {
 		case .None, .Run_Driver:
 		}
 	}
+	// The unattended host has no timer: each service turn advances the block owner.
+	if !sp.terminal(a.life) {viewer_blocks_turn(a)}
 	if sp.terminal(a.life) || a.driver.deliver == nil {return}
 	// Recheck after the ordinary service, then deliver at most once.
 	f = viewer_facts(a, w, win.gpu_snapshot(w))

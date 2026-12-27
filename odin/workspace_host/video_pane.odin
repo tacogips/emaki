@@ -7,6 +7,7 @@ package emaki_workspace_host
 import "core:math"
 import "core:strings"
 import wv "./video"
+import video_keys "../editor_video/decisions"
 import rich "../rich"
 import rc "../rich_commands"
 import rich_editor "../rich_editor"
@@ -42,7 +43,10 @@ video_attach :: proc(b: ^Pane_Box) -> Error {
 video_mount :: proc(b: ^Pane_Box) -> Error {
 	mount, err := new(wv.Mount, b.allocator)
 	if err != nil || mount == nil {return .Allocation}
-	if !wv.attach(mount, &b.panel, b.allocator) {
+	folder := video_keys.poster_folder(b.ws.cfg.video)
+	roots := []string{folder}
+	if folder == "" {roots = nil}
+	if !wv.attach(mount, &b.panel, b.allocator, roots) {
 		free(mount, b.allocator)
 		return .Component
 	}
@@ -142,7 +146,7 @@ video_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bool
 		if el.id != req.id {continue}
 		if _, movie := el.media.(rich.Video); movie && p.media_attached && p.media_observer.draw_video != nil {
 			o := p.media_observer
-			return o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen)
+			return o.draw_video(o.user, enc, req, p.layout_gen)
 		}
 		break
 	}

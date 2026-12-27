@@ -1102,6 +1102,7 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	surface_begin_blocks(s)
 	panels, perr := surface_published_panels(s, frame)
 	if perr != .None {
 		return 0, perr

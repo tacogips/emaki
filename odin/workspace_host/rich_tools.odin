@@ -19,7 +19,6 @@ import rt "../rich_tools"
 import sheet "../rich_tools/sheet"
 import widgets "../widgets"
 import sw "../strip_window"
-import wv "./video"
 import ui "../../vendor/gekko/ui"
 import win "../../vendor/gekko/window"
 import dec "./decision"
@@ -55,8 +54,6 @@ kit_open :: proc(b: ^Pane_Box) -> Error {
 		pictures       = pictures,
 		caller_customs = true,
 		label_videos   = true,
-		video_failed   = kit_video_failed,
-		video_user     = b,
 	}
 	if re.attach_blocks(&b.panel, &kit.blocks, config) != .None {return .Component}
 	kit.sheet = {user = b, number = kit_window_number}
@@ -86,12 +83,6 @@ picture_unavailable :: proc(_: rawptr, _: string) -> ri.Picture {
 
 @(private)
 picture_ignore :: proc(_: rawptr, _: string) {}
-
-@(private)
-kit_video_failed :: proc(user: rawptr, id: u64) -> bool {
-	b := (^Pane_Box)(user)
-	return b.video != nil && b.video.element == id && wv.failed(b.video)
-}
 
 @(private)
 kit_measure :: proc(_: rawptr, label: string) -> widgets.Metric {

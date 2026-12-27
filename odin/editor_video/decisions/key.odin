@@ -36,3 +36,13 @@ same_key :: proc(a_src: string, a_poster_present: bool, a_poster: string, b_src:
 	return a_src == b_src && a_poster_present == b_poster_present &&
 		(!a_poster_present || a_poster == b_poster)
 }
+
+// The folder of a local path; "" for a file directly below "/" and for a path that has
+// no folder.
+poster_folder :: proc(movie: string) -> string {
+	if !local_path(movie) {return ""}
+	for i := len(movie) - 1; i > 0; i -= 1 {
+		if movie[i] == '/' {return movie[:i]}
+	}
+	return ""
+}

@@ -444,6 +444,11 @@ failure_script :: proc(d: ^Drive) {
 	turn(d)
 	check(host.focus(d.ws, rich, d.now) == .None, "focus Rich")
 	until(d, broken, 0, "bad movie is reported")
+	// Posters are read below the movie's own folder and nowhere else.
+	movie := d.ws.cfg.video
+	folder := movie[:max(strings.last_index_byte(movie, '/'), 0)]
+	roots := &mount(d).host.roots
+	check(roots.count == 1 && roots.items[0].given == folder, "the movie folder is the only poster root")
 }
 
 // Foreground overlap uses half open device pixels rounded outward.

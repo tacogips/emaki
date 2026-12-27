@@ -83,7 +83,7 @@ the same outer tracker and prints `replay: tracker leaks=<n> bad_frees=<n>`.
   `raven lean prove`, builds the olean with `-DwarningAsError=true`, prints `#print axioms`
   for every theorem and allows only `propext`, `Classical.choice`, `Quot.sound`.
 * `proofs/Oracle.lean` prints `step` (6^4 grid plus signed-maximum cases), `budget`, `merge`,
-  `lf`, `split` and `doc` vectors from the audited definitions; `oracle/main.odin` compares
+  `lf`, `split`, `doc`, `roman`, `cont` and `attr` vectors from the audited definitions; `oracle/main.odin` compares
   each family with `step_width`, `admit`, `piece_merges`, `lf_count` and with the anchor of
   the last paragraph of a parsed document (ASCII, CRLF, Japanese and astral prefixes). Missing
   families, mismatches, malformed lines, leaks and bad frees exit nonzero.
@@ -324,9 +324,22 @@ because the Rust record contradicts them: defined references resolve, roman
 letters and `(a)` open lists, `- x` then `b. y` is two items, and `|:-:|` is a
 delimiter row. `^` joined the units of `huge_delimiter_runs_are_linear`.
 
-Open: references to heading text, complex tables, raw inline, braced strong and
-emphasis, arbitrary attributes, block starters on a footnote marker line, column
-alignment display, and no layout draws the new flags yet.
+Open: block starters on a footnote marker line, column alignment display, and no
+layout draws the new flags yet.
+
+## Raw inline, braced emphasis, attributes, divs and heading references (awaiting independent review)
+
+[Design](../../docs/migration/emaki-djot-rest.md). `mise run verify:djot-rest`
+runs the frozen differential (363 strict, 24 divergence cases),
+[nine consumer tests](../../tests/djot_rest/rest_test.odin) in the modes of
+`scripts/check_modes.py`, the model [blocks.qnt](blocks.qnt) (seven directed
+tests, six witnesses, 300 random traces) replayed by `blocks_replay`, and eight
+mutation controls (raw_keeps_code, braced_plain_closer, invalid_set_accepted,
+first_heading_wins, number_reused, delimiter_needs_dash, closer_ignores_length,
+id_survives_blank). `verify:markup` gained the `attr` oracle family (the full
+table of 12 states by 256 bytes) with its tamper control. Ten existing
+assertions changed because the Rust record contradicts them; section 9 of the
+design lists each.
 
 ## Rust test map with production paths
 

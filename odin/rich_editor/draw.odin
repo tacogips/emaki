@@ -25,14 +25,9 @@ ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bo
 	if !scope.active || p.busy == 0 || scope.generation != p.generation {return false}
 	for el in rc.elements(owner(p)) {
 		if el.id != req.id {continue}
-		if video, is_video := el.media.(rich.Video); is_video && p.media_attached && p.media_observer.draw_video != nil {
+		if _, is_video := el.media.(rich.Video); is_video && p.media_attached && p.media_observer.draw_video != nil {
 			o := p.media_observer
-			if !o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen) {return false}
-			b := p.blocks
-			if b != nil && b.config.video_failed != nil && b.config.video_failed(b.config.video_user, el.id) {
-				return draw_prefixed(b, "Video unavailable: ", file_name(video.src), enc, req)
-			}
-			return true
+			return o.draw_video(o.user, enc, req, p.layout_gen)
 		}
 		if claimed, ok := blocks_draw(p, el, enc, req); claimed {return ok}
 		return scope.fallback.draw == nil || scope.fallback.draw(scope.fallback.user, enc, req)

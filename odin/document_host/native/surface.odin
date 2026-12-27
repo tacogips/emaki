@@ -27,6 +27,7 @@ Surface :: struct {
 	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,
 	providers:      Providers,
+	blocks:         Block_Hooks, // borrowed until detach; see surface_set_blocks
 	// Immutable styling policy for a logical line, evaluated on cold layout only.
 	line_foreground: proc(display: string) -> rl.Color,
 	// Borrowed presentation of a bound Djot projection. See surface_set_markup.
@@ -240,6 +241,7 @@ surface_encode :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candida
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	surface_begin_blocks(s)
 	s.media_ctx.renderer = dst.renderer
 	seq, err := encode_draw_media(&s.draw, &s.painter, dst, rl.view(&s.layout.plan), clear, candidate, media_provider(&s.media_ctx))
 	if err != .None {
@@ -260,6 +262,7 @@ surface_encode_view :: proc(s: ^Surface, dst: Target, view: rl.View, clear: gpu.
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	surface_begin_blocks(s)
 	s.media_ctx.renderer = dst.renderer
 	seq, err := encode_draw_media(&s.draw, &s.painter, dst, view, clear, candidate, media_provider(&s.media_ctx))
 	if err != .None {
@@ -323,6 +326,7 @@ surface_detach :: proc(s: ^Surface) -> Error {
 	if s.draw.sequence != 0 {
 		return .Busy
 	}
+	surface_detach_blocks(s)
 	if s.attached {
 		if err := rp.painter_destroy(&s.painter); err != .None {
 			return .Paint
@@ -404,6 +408,10 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 			s.has_anchor = false
 			return {consumed=true}
 		}
+	}
+	if phase == .Down && !shift && s.blocks.press != nil && s.blocks.press(s.blocks.user, s, x, y) {
+		s.has_anchor = false
+		return {consumed = true, redraw = true}
 	}
 	// Media slots are tested before text: a down on a slot selects its
 	// whole marker range.

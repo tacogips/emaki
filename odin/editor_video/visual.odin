@@ -55,6 +55,7 @@ needs_turn :: proc(user: rawptr) -> bool {
 	if !available(h) || h.closing {return false}
 	if h.retry_damage || h.reconcile_pending {return true}
 	for &s in h.residents {
+		if poster_loading(&s) {return true}
 		if s.key.state != .Live && s.region.phase != .Vacant {continue}
 		if s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected || s.bridge.self != nil)) {return true}
 		if s.key.state == .Live {
@@ -81,6 +82,7 @@ turn :: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err:
 		h.reconcile_pending = false
 	}
 	for &s in h.residents {
+		if can_publish && poster_loading(&s) && poster_poll(h, &s) {changed = true}
 		if can_publish && s.key.state == .Live {
 			phase := mp.snapshot(&s.session).phase
 			if phase == .Probing || phase == .Decoding {
@@ -88,7 +90,7 @@ turn :: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err:
 			}
 		}
 		if s.key.state == .Draining || s.key.state == .Failed {
-			drain(&s)
+			drain(h, &s)
 			if s.key.state == .Free && h.blocked {
 				if can_publish {reconcile = true} else {h.reconcile_pending = true}
 			}

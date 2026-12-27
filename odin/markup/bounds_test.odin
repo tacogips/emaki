@@ -438,7 +438,8 @@ huge_delimiter_runs_are_linear :: proc(t: ^testing.T) {
 		d, ok := expect_linear(t, src)
 		if ok {
 			bs := blocks(&d)
-			if testing.expect_value(t, len(bs), 1) {
+			// a line of colons is a div fence and shows nothing
+			if testing.expect_value(t, len(bs), 0 if unit == ":" else 1) && len(bs) == 1 {
 				switch unit {
 				case "~":
 					// an unclosed tilde fence shows the whole source as code

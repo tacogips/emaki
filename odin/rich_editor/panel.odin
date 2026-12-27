@@ -111,7 +111,8 @@ State :: struct {
 // invalidated revokes geometry authority, while layout publishes a fresh view.
 Media_Observer :: struct {
 	closing: proc(user: rawptr),
-	draw_video: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool,
+	// Text and images need the target, so the whole draw is borrowed for the call.
+	draw_video: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, layout: u64) -> bool,
 	press: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, viewport: Viewport, generation: u64, x,y: f64) -> (handled, changed: bool),
 	service: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err: Error),
 	needs_service: proc(user: rawptr) -> bool,

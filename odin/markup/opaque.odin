@@ -182,7 +182,7 @@ before_eol :: proc "contextless" (s: string, lo, hi: int) -> int {
 run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	src := p.src
 	n := len(src)
-	base := len(p.frames) + qd
+	base := container_depth(p, qd)
 	if base + 1 > p.lim.depth {
 		fail(p, .Depth_Limit)
 		return
@@ -316,6 +316,8 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	if r.quoted {
 		alo = syntax_start(p, ln)
 	}
+	text_line := line + 1
+	alo, line = attr_start(p, qd, alo, line)
 	if closed {
 		p.skip_to = cl.next
 		p.skip_no = cl.no + 1
@@ -357,14 +359,14 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 				}
 				ck.body = btxt
 			}
-			emit_typeset_block(p, syn, .Block, anchor, body, depth, qd, -1, ck)
+			emit_typeset_block(p, syn, .Block, anchor, body, depth, qd, text_line, ck)
 			return
 		}
 		if op.div {
 			if r.quoted {
 				ck.body = ck.whole
 			}
-			emit_code(p, rl, cl.hi, anchor, depth, line, qd, ck)
+			emit_code(p, rl, cl.hi, anchor, depth, text_line - 1, qd, ck)
 		} else {
 			// A raw block (`=format`) excludes the final line ending of its body.
 			raw := len(lang) > 0 && lang[0] == '='
@@ -378,7 +380,7 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 			if raw {
 				body_hi = before_eol(src, fence_lo, cl.lo)
 			}
-			emit_code(p, fence_lo, body_hi, anchor, depth, line + 1, qd, ck)
+			emit_code(p, fence_lo, body_hi, anchor, depth, text_line, qd, ck)
 		}
 		return
 	}
@@ -405,5 +407,5 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 		}
 		ck = Cooked{on = true, body = string(cooked), whole = string(cooked)}
 	}
-	emit_code(p, rl, end_hi, Anchor{bytes = {alo, end_hi}, line = line}, depth, line, qd, ck)
+	emit_code(p, rl, end_hi, Anchor{bytes = {alo, end_hi}, line = line}, depth, text_line - 1, qd, ck)
 }

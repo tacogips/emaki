@@ -54,8 +54,6 @@ Block_Config :: struct {
 	caller_customs: bool, // customs go to the caller's media provider
 	label_videos:   bool, // without a media observer, label videos here
 	video_hint:     string, // second line of that label, borrowed until close_blocks
-	video_failed:   proc(user: rawptr, id: u64) -> bool, // asked after the observer painted
-	video_user:     rawptr,
 }
 
 @(private)
@@ -714,7 +712,6 @@ draw_custom :: proc(b: ^Blocks, id: u64, custom: rich.Custom, enc: ^gpu.Encoder,
 }
 
 // The last component of a path, as Rust takes a file name.
-@(private)
 file_name :: proc(path: string) -> string {
 	trimmed := strings.trim_right(path, "/")
 	return trimmed[strings.last_index_byte(trimmed, '/') + 1:]

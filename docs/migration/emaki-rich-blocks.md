@@ -40,7 +40,7 @@ The audit says Rich shows no PDF page elements. The interactive consumer already
 2. Click **Center**. The line of the caret is centred. Command-Z restores it.
 3. Click **+ Image**. A sheet opens and the window stays responsive. Choose a photo. The block says "Loading image…" and then shows the photo.
 4. Choose a text file instead. The block says "Image unavailable: notes.txt" and, below, "not a supported image". Command-Z removes it.
-5. Click **+ Video** and choose a movie. It appears with its controls and plays. A missing movie says "Video unavailable: clip.mov".
+5. Click **+ Video** and choose a movie. It appears with its controls and plays. A missing movie says "Video unavailable: clip.mov" with the reason below it.
 6. Click **+ Drawing Canvas** and draw in the block. One Command-Z in the text removes the block, and redo brings back the same drawing.
 7. Press Command-Option-T. The first button gets a visible focus mark. Arrows and Tab move it, Space or Return presses it, and Escape returns to the text. VoiceOver reads names such as "Insert image".
 8. While Japanese text is being composed, the buttons are dimmed and a click does nothing. The mark survives.
@@ -181,8 +181,6 @@ Block_Config :: struct {
 	pictures:       ri.Picture_Source, // replaces images.resolve when poll is set
 	caller_customs: bool, // customs go to the caller's media provider
 	label_videos:   bool, // without a media observer, label videos here
-	video_failed:   proc(user: rawptr, id: u64) -> bool, // asked after the observer painted
-	video_user:     rawptr,
 }
 
 // editing.odin
@@ -311,7 +309,7 @@ A path is used as stored. A relative path resolves against the working directory
 
 `rich_configure` inserts the movie of `Config.video` on the first layout after a mount exists (`rich.odin:118`). A lazy mount must not trigger that, or it would add an empty second movie. The condition becomes `b.video != nil && !b.video_inserted && len(b.ws.cfg.video) > 0`. With `Config.video` set nothing changes.
 
-`video_element` returns the first movie that is visible in the current layout, otherwise the first one. Other movies show matte, poster and controls. `Block_Config.video_failed` reports a resident whose binding is not current, and `ordered_media` then paints "Video unavailable: {file name}" over the matte. A failed mount leaves the block with the label "Video: {file name}".
+`video_element` returns the first movie that is visible in the current layout, otherwise the first one. Other movies show matte, poster and controls. Since emaki-document-blocks `editor_video` paints the text of a failed movie, "Video unavailable: {file name}" and the reason, above the control strip. A failed mount leaves the block with the label "Video: {file name}".
 
 ### Quote
 
@@ -561,7 +559,7 @@ Read `odin-safety/SKILL.md` and GUIDE sections 1, 3, 5, 7 and 8 first. Work in t
    - `blocks_draw`: a pending image paints "Loading image…". A failed one paints the prefix and alt, then a line break and the reason if there is one. An empty alt stays empty, as in Rust (`blocks.rs` 43–52).
    - With `caller_customs` return unclaimed for customs. With `label_videos` and no observer paint the video label.
    - Drop pending sources in `destroy_images`.
-7. **`draw.odin`.** In `ordered_media`, after a successful `draw_video`, ask `video_failed` and paint "Video unavailable: {file name}" through `draw_prefixed`.
+7. **`draw.odin`.** In `ordered_media`, call `draw_video`. Since emaki-document-blocks `editor_video` itself paints "Video unavailable: {file name}" and the reason.
 8. **`embedded.odin`.** Hold `p.busy` for the whole call. Set `media_encode` exactly as `encode_frame` does, call `prepare_locked`, refresh the generation, call `rp.encode_panel`, call `blocks_pin` on success and on failure, and clear `media_encode`. Do not begin or abort the frame.
 9. **`window_chrome.odin` and `window.odin`.** Pass the chrome through `run_window_impl` with a defaulted parameter, like `layer`.
    - Set `frames.single` when a chrome is present, because `widgets/paint.View` has one ticket.

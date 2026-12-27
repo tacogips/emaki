@@ -161,5 +161,7 @@ release_renderer :: proc(h: ^Host, renderer: ^gpu.Renderer) -> pb.Status {
 			if st := vs.destroy(&s.bridge); st != .Ok {return st}
 		}
 	}
+	// Painters and poster textures go too; the bitmaps stay for the next renderer.
+	if h.paint.renderer == renderer {release_painters(h)}
 	return .Ok
 }

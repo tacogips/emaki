@@ -23,3 +23,12 @@ key_paths :: proc(t: ^testing.T) {
 	testing.expect(t, local_path(string(path[:MAX_PATH_BYTES])))
 	testing.expect(t, !local_path(string(path[:])))
 }
+
+@(test)
+poster_folder_cases :: proc(t: ^testing.T) {
+	testing.expect_value(t, poster_folder("/a/b.mov"), "/a")
+	testing.expect_value(t, poster_folder("/a/c d/b.mov"), "/a/c d")
+	testing.expect_value(t, poster_folder("/b.mov"), "")
+	testing.expect_value(t, poster_folder("b.mov"), "")
+	testing.expect_value(t, poster_folder(""), "")
+}
