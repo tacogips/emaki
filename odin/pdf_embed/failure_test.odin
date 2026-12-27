@@ -44,20 +44,34 @@ Fenv :: struct {
 
 fenv_init :: proc(t: ^testing.T, f: ^Fenv) -> bool {
 	f^ = {}
-	env := &f.env
-	mem.tracking_allocator_init(&env.tr, context.allocator)
-	env.alloc = mem.tracking_allocator(&env.tr)
-	f.fa.backing = env.alloc
+	// The tracked allocator is only a procedure and the tracker's address until env_build.
+	f.fa.backing = mem.tracking_allocator(&f.env.tr)
 	f.alloc = runtime.Allocator{procedure = fail_alloc_proc, data = &f.fa}
-	fx_init(&env.fx)
-	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, nil, env.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
-		return false
+	what, ok := env_build(&f.env, init_alloc = f.alloc)
+	return testing.expect(t, ok, what)
+}
+
+// A constructor that cannot finish leaves nothing behind: no worker, no live allocation.
+@(test)
+env_build_failure_releases_every_stage :: proc(t: ^testing.T) {
+	// The outer tracker backs the Env's own, so it sees whatever the failed build keeps.
+	outer: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&outer, context.allocator)
+	defer mem.tracking_allocator_destroy(&outer)
+	context.allocator = mem.tracking_allocator(&outer)
+
+	env: Env
+	fa := Fail_Alloc{backing = mem.tracking_allocator(&env.tr), armed = true}
+	_, ok := env_build(&env, init_alloc = runtime.Allocator{procedure = fail_alloc_proc, data = &fa})
+	testing.expect(t, !ok, "the refused allocation must fail the build")
+	testing.expect(t, fa.hits > 0, "init asked the failing allocator")
+	testing.expectf(t, len(outer.allocation_map) == 0, "%d live allocations", len(outer.allocation_map))
+	testing.expectf(t, len(outer.bad_free_array) == 0, "%d bad frees", len(outer.bad_free_array))
+
+	if env_init(t, &env) {
+		env_destroy(t, &env)
 	}
-	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
-		return false
-	}
-	err := init(&env.e, f.alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg)
-	return testing.expectf(t, err == .None, "init %v", err)
+	testing.expectf(t, len(outer.allocation_map) == 0, "%d live allocations after the second build", len(outer.allocation_map))
 }
 
 fenv_lasso :: proc(t: ^testing.T, f: ^Fenv) -> (h: eh.Host, tok: Token, ok: bool) {

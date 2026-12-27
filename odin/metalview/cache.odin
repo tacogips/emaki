@@ -1,8 +1,8 @@
 #+build darwin
 package metalview
 
-// Bounded visible-row cache. One Row_Entry owns everything for a document row at one
-// engine revision: the source key, the source-to-display map, the shaped text.Line,
+// Bounded visible-row cache. One Row_Entry owns everything for a document row with one
+// content: the source key, the source-to-display map, the shaped text.Line,
 // the sprite rasterized from that very line and the gutter label. Entries live on the
 // heap so each text.Line keeps a stable address while tables are rebuilt.
 
@@ -62,7 +62,6 @@ Row_Entry :: struct {
 	allocator:   runtime.Allocator,
 	// shape key
 	row:         uint,
-	generation:  u64, // engine revision
 	has_lf:      bool, // part of the display policy (CR of CRLF)
 	font_gen:    u64,
 	size:        f64,
@@ -342,11 +341,12 @@ entry_promote :: proc(e: ^Row_Entry) {
 	}
 }
 
-// True when the committed entry may serve `row` again: same engine, generation, row,
-// exact source bytes, line-feed policy and font. The raster key is checked separately.
+// True when the committed entry may serve `row` again: same row, exact source bytes,
+// line-feed policy and font, whatever the engine revision. The raster key is checked
+// separately.
 @(private)
 entry_reusable :: proc(v: ^View, e: ^Row_Entry, row: uint, with_label: bool) -> bool {
-	if e == nil || !e.line.ready || e.row != row || e.generation != v.eng.revision {
+	if e == nil || !e.line.ready || e.row != row {
 		return false
 	}
 	if e.font_gen != v.font_gen || e.size != v.size || e.policy != DISPLAY_POLICY {
@@ -382,7 +382,6 @@ entry_create :: proc(v: ^View, row: uint, with_label: bool) -> (e: ^Row_Entry, e
 	e = ne // owned by v.fresh from here on: rollback destroys it
 	src := document.document_line_text(doc, row)
 	e.row = row
-	e.generation = v.eng.revision
 	e.has_lf = row + 1 < document.document_line_count(doc)
 	e.font_gen = v.font_gen
 	e.size = v.size
@@ -407,7 +406,7 @@ entry_create :: proc(v: ^View, row: uint, with_label: bool) -> (e: ^Row_Entry, e
 		}
 		e.source = c
 	}
-	if lerr := text.line_init(&e.line, e.dmap.display, v.family, v.size, v.allocator); lerr != .None {
+	if lerr := text.line_init_font(&e.line, e.dmap.display, &v.font, v.allocator); lerr != .None {
 		return e, map_text_error(v, lerr)
 	}
 	v.stats.shaped += 1
@@ -434,7 +433,7 @@ entry_create :: proc(v: ^View, row: uint, with_label: bool) -> (e: ^Row_Entry, e
 		if usage_fits(usage_live(v, Usage{label = len(lstr)}), v.limits) == false {
 			return e, .Over_Budget
 		}
-		if lerr := text.line_init(&e.label.line, e.label.str, v.family, v.size, v.allocator); lerr != .None {
+		if lerr := text.line_init_font(&e.label.line, e.label.str, &v.font, v.allocator); lerr != .None {
 			return e, map_text_error(v, lerr)
 		}
 		// Re-check with the shaped line's real size so the label budget is never exceeded

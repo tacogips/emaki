@@ -504,7 +504,7 @@ markers_stage :: proc(v: ^View, p: ^Syntax_Pass, win: Window, count: uint, g: Ge
 				return .Allocation
 			}
 			nm.str = cs
-			if lerr := text.line_init(&nm.line, nm.str, v.family, v.size, v.allocator); lerr != .None {
+			if lerr := text.line_init_font(&nm.line, nm.str, &v.font, v.allocator); lerr != .None {
 				return map_text_error(v, lerr)
 			}
 			v.stats.label_shaped += 1

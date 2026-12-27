@@ -638,6 +638,47 @@ build_prefix :: proc(ns: ^Native_Segment, text: string) -> (has_controls: bool, 
 	return has_controls, ok
 }
 
+// The legal caret lattice of one display text, from Gekko's boundary query: no font and no
+// line. Gekko's line_init, which this stands for, would also refuse a size and a family that
+// the boundary query never sees, so those two refusals are kept here. Its native font and
+// line failures cannot be lost: nf.base was created from the same family and size, and the
+// typesetter line that follows reports its own.
+@(private)
+caret_lattice :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, native_text: string) -> Error {
+	if f64(nf.base_size) > gt.MAX_FONT_SIZE {
+		return gekko_error(.Bad_Size)
+	}
+	if len(nf.family) > gt.MAX_FAMILY_BYTES {
+		return gekko_error(.Too_Large)
+	}
+	if !utf8.valid_string(nf.family) {
+		return gekko_error(.Invalid_UTF8)
+	}
+	ns.probe.caret_boundaries += 1
+	units, boundary_err := gt.caret_boundaries(native_text, nf.allocator)
+	if boundary_err != .None {
+		return gekko_error(boundary_err)
+	}
+	defer delete(units, nf.allocator)
+	for stop in units {
+		if stop < 0 {
+			return .Native
+		}
+		unit := uint(stop)
+		offset := unit_to_byte(ns, unit)
+		if byte_to_unit(ns, offset) != unit {
+			return .Native
+		}
+		if !push(&ns.lattice_units, unit) || !push(&ns.lattice_bytes, offset) {
+			return .Out_Of_Memory
+		}
+	}
+	if len(ns.lattice_units) == 0 || ns.lattice_units[0] != 0 || ns.lattice_units[len(ns.lattice_units) - 1] != uint(ns.total16) {
+		return .Native
+	}
+	return .None
+}
+
 // native_segment_begin shapes one display text. `runs` must cover the text and
 // `fragments` (when present) must partition it. Hard controls become
 // zero-advance U+200B so UTF-16 offsets and scalar boundaries are unchanged.
@@ -709,32 +750,8 @@ native_segment_begin :: proc(
 		native_text = string(ns.text_bytes[:])
 	}
 
-	// Legal caret lattice from one uniform Gekko line.
-	line: gt.Line
-	ns.probe.line_init += 1
-	line_err := gt.line_init(&line, native_text, nf.family, f64(nf.base_size), nf.allocator)
-	if line_err != .None {
-		return gekko_error(line_err)
-	}
-	for stop in gt.line_stops(&line) {
-		if stop.utf16_offset < 0 {
-			gt.line_destroy(&line)
-			return .Native
-		}
-		unit := uint(stop.utf16_offset)
-		offset := unit_to_byte(ns, unit)
-		if byte_to_unit(ns, offset) != unit {
-			gt.line_destroy(&line)
-			return .Native
-		}
-		if !push(&ns.lattice_units, unit) || !push(&ns.lattice_bytes, offset) {
-			gt.line_destroy(&line)
-			return .Out_Of_Memory
-		}
-	}
-	gt.line_destroy(&line)
-	if len(ns.lattice_units) == 0 || ns.lattice_units[0] != 0 || ns.lattice_units[len(ns.lattice_units) - 1] != uint(ns.total16) {
-		return .Native
+	if err := caret_lattice(ns, nf, native_text); err != .None {
+		return err
 	}
 
 	ns.cf_text = cf_utf8(native_text)

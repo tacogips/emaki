@@ -74,7 +74,7 @@ Use straight opaque RGB bytes divided by 255 on the default white background. Pr
 | operator | #803049 |
 | json-invalid | #AE142B |
 
-**Invariant 6.** Reusing a body sprite implies identical shape and raster inputs. Preserve entry_reusable's revision, row, exact source, LF context, font generation, size and display policy checks. Existing tests require rebuilding the candidate slice on revision change. Incremental invalidation applies to the lexer. At unchanged revision a corrected distant row can have identical bytes and different colors.
+**Invariant 6.** Reusing a body sprite implies identical shape and raster inputs. Preserve entry_reusable's row, exact source, LF context, font generation, size and display policy checks; the engine revision is not part of the shape key, and stored colors are reused only at the revision they were resolved at. Incremental invalidation applies to the lexer. At unchanged revision a corrected distant row can have identical bytes and different colors.
 
 Extend the body raster key with plain/styled mode and the exact ordered resolved (from,to,rgba) sequence alongside default RGBA, both scales and device. Compare contents explicitly, never slice addresses or hash alone. Resolved values capture palette changes. Approximation is frame metadata, so equal output can reuse the sprite on convergence. Use ordinary rasterize for empty runs and labels, otherwise text.rasterize_styled(&bm,&e.line,base,runs,v.scale,v.allocator). One synchronous bitmap and upload per body miss, at most one body draw per visible row with ink. Keep build_draws, encode_composite, separate gutter labels and marked-text overlay order. No token shapes, textures or draw calls.
 

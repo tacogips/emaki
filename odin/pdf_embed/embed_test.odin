@@ -3,6 +3,7 @@
 package pdf_embed
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -12,6 +13,7 @@ import eh "../element_host"
 import page "../page"
 import pc "../pdf_cache"
 import rd "../pdf_reader"
+import gfx "../gekko/gpu"
 
 // A deterministic page source stands in for a PDF file. Pixel (x, y) of page p is
 // {x * 255 / w, y * 255 / h, 60 + 50 * p, 255}. Every page is 400 x 300 points with the
@@ -182,18 +184,36 @@ env_drop :: proc(user: rawptr, handle: rawptr) {
 env_sink :: proc(state: rawptr, ev: pc.Drop) {}
 
 env_init :: proc(t: ^testing.T, env: ^Env) -> bool {
+	what, ok := env_build(env)
+	return testing.expect(t, ok, what)
+}
+
+// env_build is the one constructor of an Env: tracker, fixture, cache, registry and Embeds, in
+// that order. A zero init_alloc is the tracked allocator. On failure every completed stage is
+// released in reverse order, so no worker thread outlives the caller's Env; `what` names the
+// stage that failed.
+env_build :: proc(env: ^Env, device: ^gfx.Device = nil, init_alloc: runtime.Allocator = {}, derive: Derive = {}, gpu: ^rd.Gpu = nil) -> (what: string, ok: bool) {
 	env^ = {}
 	mem.tracking_allocator_init(&env.tr, context.allocator)
 	env.alloc = mem.tracking_allocator(&env.tr)
 	fx_init(&env.fx)
-	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, nil, env.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
-		return false
+	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, device, env.alloc); res != .None {
+		mem.tracking_allocator_destroy(&env.tr)
+		return fmt.tprintf("cache_init %v", res), false
 	}
-	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
-		return false
+	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); err != .None {
+		pc.cache_shutdown(&env.cache) // wakes and joins the worker
+		mem.tracking_allocator_destroy(&env.tr)
+		return fmt.tprintf("registry_init %v", err), false
 	}
-	err := init(&env.e, env.alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg)
-	return testing.expectf(t, err == .None, "init %v", err)
+	embeds_alloc := init_alloc if init_alloc.procedure != nil else env.alloc
+	if err := init(&env.e, embeds_alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg, derive, gpu); err != .None {
+		rd.registry_destroy(&env.reg)
+		pc.cache_shutdown(&env.cache)
+		mem.tracking_allocator_destroy(&env.tr)
+		return fmt.tprintf("init %v", err), false
+	}
+	return "", true
 }
 
 env_destroy :: proc(t: ^testing.T, env: ^Env) {

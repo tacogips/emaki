@@ -9,7 +9,6 @@ package pdf_embed
 // a failed upload. Every readback compares pixels with values derived from the
 // fixture constants and with a clear-color control. A skipped device fails the test.
 
-import "core:mem"
 import "core:testing"
 import "core:time"
 import eh "../element_host"
@@ -74,19 +73,8 @@ grig_destroy :: proc(t: ^testing.T, r: ^GRig) {
 // genv_init is env_init with the fixture's Metal device behind the cache and the rig's Gpu
 // handed to init.
 genv_init :: proc(t: ^testing.T, env: ^Env, rig: ^GRig, derive: Derive = {}) -> bool {
-	env^ = {}
-	mem.tracking_allocator_init(&env.tr, context.allocator)
-	env.alloc = mem.tracking_allocator(&env.tr)
-	fx_init(&env.fx)
-	device := gfx.borrow_device(gt.renderer(&rig.fixture))
-	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, device, env.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
-		return false
-	}
-	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
-		return false
-	}
-	err := init(&env.e, env.alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg, derive, &rig.gpu)
-	return testing.expectf(t, err == .None, "init %v", err)
+	what, ok := env_build(env, device = gfx.borrow_device(gt.renderer(&rig.fixture)), derive = derive, gpu = &rig.gpu)
+	return testing.expect(t, ok, what)
 }
 
 // Pass is one offscreen render pass. Its address must stay stable from pass_begin on.

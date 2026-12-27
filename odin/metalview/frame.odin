@@ -584,8 +584,7 @@ latch :: proc(ctx: ^Shaper_Ctx, err: Error, terr: text.Error = .None) {
 }
 
 // The entry for `row` in the table this context is bound to, or nil. The row must be
-// a member of the table, belong to the live engine revision and have exactly the
-// source bytes the callback received.
+// a member of the table and have exactly the source bytes the callback received.
 @(private)
 ctx_entry :: proc(ctx: ^Shaper_Ctx, row: uint, src: string) -> ^Row_Entry {
 	if ctx == nil || !ctx.active || ctx.eng == nil || row < ctx.first {
@@ -596,7 +595,7 @@ ctx_entry :: proc(ctx: ^Shaper_Ctx, row: uint, src: string) -> ^Row_Entry {
 		return nil
 	}
 	e := ctx.table[slot]
-	if e == nil || !e.line.ready || e.row != row || e.generation != ctx.eng.revision {
+	if e == nil || !e.line.ready || e.row != row {
 		return nil
 	}
 	if entry_source(e) != src {

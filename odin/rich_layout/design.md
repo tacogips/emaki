@@ -257,8 +257,9 @@ Native differences below have independent CoreText checks.
 ### Measurement and rows
 
 * Use pinned ../../vendor/gekko/text line_init, line_metrics and line_stops
-  for uniform lines and the legal caret lattice. Keep each Line at a stable
-  address until line_destroy. Use t.family_list_for_slot, parse present lists via t.parse_font_family_list,
+  for uniform lines. Keep each Line at a stable address until line_destroy.
+  Read the legal caret lattice of a segment from caret_boundaries: it needs no
+  font and no line. Use t.family_list_for_slot, parse present lists via t.parse_font_family_list,
   release via t.destroy_family_list and use the system face for absent lists.
   Use t.direction_of
   and t.resolved_line_height. Gekko Color_Run cannot change fonts. For

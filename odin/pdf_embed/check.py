@@ -120,6 +120,7 @@ EXPECTED_TESTS = {
         "a_refused_mount_allocation_releases_every_lease_and_the_retry_mounts",
         "a_slot_names_its_child_with_one_state",
         "a_cropped_child_closes_before_its_crop_lease_is_dropped",
+        "env_build_failure_releases_every_stage",
     ),
     "fixture_test.odin": (),
     "gpu_test.odin": (

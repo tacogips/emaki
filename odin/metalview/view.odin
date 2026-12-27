@@ -7,7 +7,7 @@ package metalview
 // Ownership
 //   borrowed (must outlive the view): engine, ui.Window (a dedicated, open scene),
 //     gm.Renderer, the allocator.
-//   owned: editor_scene.Adapter, text.Painter, the copied font family, the row cache
+//   owned: editor_scene.Adapter, text.Painter, the copied font family and its font, the row cache
 //     (heap Row_Entry records so each text.Line keeps a stable address), draw and
 //     quad storage.
 //   thread: every call is serialized on the host thread. The host owns the native
@@ -154,7 +154,7 @@ Frame_Token :: struct {
 }
 
 Stats :: struct {
-	shaped:         int, // rows shaped (text.line_init)
+	shaped:         int, // rows shaped
 	label_shaped:   int,
 	uploaded:       int, // text sprites uploaded
 	label_uploaded: int,
@@ -173,7 +173,7 @@ Test_Hooks :: struct {
 Shaper_Ctx :: struct {
 	table:    []^Row_Entry,
 	first:    uint,
-	eng:      ^editor.Engine, // live engine: entries must match its revision
+	eng:      ^editor.Engine, // live engine
 	active:   bool,
 	err:      Error, // first latched failure
 	text_err: text.Error,
@@ -214,6 +214,7 @@ View :: struct {
 	painter:     text.Painter,
 	painter_up:  bool,
 	family:      string, // owned copy; "" selects the system UI font
+	font:        text.Font, // family and size resolved once; every line is shaped with it
 	size:        f64,
 	font_gen:    u64,
 	style_gen:   u64,
@@ -378,6 +379,11 @@ init :: proc(
 		return .Painter
 	}
 	painter_up = true
+	// Last fallible step: on error the font is already empty.
+	font: text.Font
+	if ferr := text.font_init(&font, family, size, allocator); ferr != .None {
+		return map_text_error(v, ferr)
+	}
 
 	v.allocator = allocator
 	v.eng = eng
@@ -391,6 +397,7 @@ init :: proc(
 	v.painter_up = true
 	v.family = copied
 	v.size = size
+	v.font = font
 	v.rows = make([dynamic]^Row_Entry, 0, 0, allocator)
 	v.stage_rows = make([dynamic]^Row_Entry, 0, 0, allocator)
 	v.fresh = make([dynamic]^Row_Entry, 0, 0, allocator)
@@ -461,6 +468,7 @@ destroy :: proc(v: ^View) {
 	if v.painter_up {
 		text.painter_destroy(&v.painter)
 	}
+	text.font_destroy(&v.font)
 	if len(v.family) > 0 {
 		delete(v.family, v.allocator)
 	}
@@ -496,7 +504,8 @@ invalidate :: proc(v: ^View) {
 // heightmap default line height (caller-owned per-row heights and blocks are kept) and
 // reclamps the scroll; pass 0 to keep the spacing. Nothing changes on error. Cached
 // rows keyed by the old font miss on the next prepare even if the engine revision is
-// unchanged, and committed input geometry becomes stale until then.
+// unchanged, and committed input geometry becomes stale until then. A font Core Text
+// cannot make is reported here, as map_text_error maps it, not at the next prepare.
 set_font :: proc(v: ^View, family: string, size: f64, line_height: f32 = 0) -> Error {
 	if !usable(v) {
 		return .Not_Ready
@@ -517,6 +526,16 @@ set_font :: proc(v: ^View, family: string, size: f64, line_height: f32 = 0) -> E
 	}
 	changed := copied != v.family || size != v.size
 	if changed {
+		// The new font first: a failure leaves the old one drawing.
+		font: text.Font
+		if ferr := text.font_init(&font, copied, size, v.allocator); ferr != .None {
+			if len(copied) > 0 {
+				delete(copied, v.allocator)
+			}
+			return map_text_error(v, ferr)
+		}
+		text.font_destroy(&v.font)
+		v.font = font
 		if len(v.family) > 0 {
 			delete(v.family, v.allocator)
 		}
