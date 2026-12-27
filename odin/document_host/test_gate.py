@@ -660,7 +660,7 @@ def fake_native_run(*args, **kwargs):
                                "synthetic pointer, scroll, copy and edit rejection verified\n")
     return SimpleNamespace(stdout="")
 native_ns = dict(DRAW_TRACES_CACHE=None, draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
-                 re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
+                 native_test_count=lambda: 38, re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
                  FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
 try:

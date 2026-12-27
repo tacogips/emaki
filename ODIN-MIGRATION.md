@@ -333,6 +333,11 @@ Native tests cover nested ownership and allocation failure. Lean checks
 the mapping, clamp and timing algorithms. File interoperability and
 rendering are separate checks.
 
+Accepted difference: text without a colour of its own takes the base colour of the
+caller, where Rust took `palette.text`. A caller that wants the Rust result passes
+`palette.text` as the base colour. `tests/rich_layout_integration/tab_style_test.odin`
+pins both cases.
+
 ## Drawing, interchange and paragraph checks
 
 - `mise run test:drawing` checks 40,000 operations in four-step histories,

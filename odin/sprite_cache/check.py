@@ -540,14 +540,25 @@ def bench():
     log("bench: timed uninstrumented, counted instrumented")
 
 
-def selections():
-    """The suites with their reference and GPU selections only (test:sprite-cache)."""
+def package_stages():
+    """Everything about the package itself, without the repository tasks (test:sprite-cache)."""
+    preflight()
+    deps()
+    odin_tests()
+    reference_tests()
+    gpu_tests()
+    run_consumer()
+    lean_and_oracle()
+    quint()
+    negative_controls()
+    bench()
+
+
+def package_only():
     setup()
     log(f"artifacts {out}")
     try:
-        odin_tests()
-        reference_tests()
-        gpu_tests()
+        package_stages()
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
 
@@ -557,16 +568,7 @@ def main():
     log(f"artifacts {out}")
     log(f"run dir {run_dir}")
     try:
-        preflight()
-        deps()
-        odin_tests()
-        reference_tests()
-        gpu_tests()
-        run_consumer()
-        lean_and_oracle()
-        quint()
-        negative_controls()
-        bench()
+        package_stages()
         main_checks()
         log("ALL CHECKS PASSED")
     finally:
@@ -574,4 +576,4 @@ def main():
 
 
 if __name__ == "__main__":
-    selections() if sys.argv[1:] == ["selections"] else main()
+    package_only() if sys.argv[1:] == ["package"] else main()

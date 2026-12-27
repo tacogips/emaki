@@ -54,7 +54,7 @@ ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 NS = "Emaki.DocumentHost"
 # Requirements of design.md and review.md that no code or evidence yet satisfies. The gate must
 # not report "complete" while any remain; remove an entry only together with the check that proves it.
-# native_render is credited only after every selected mode pass all 26 native tests (Host-derived
+# native_render is credited only after every selected mode pass all native tests (Host-derived
 # surface geometry, typed providers, client adapter, independent/bidi probes, block
 # owner, replacement refusal), the two
 # tracked 1x/2x readbacks, the settlement replay marker, and the ordered window-smoke
@@ -215,6 +215,11 @@ def test_names():
     if not names or len(names) != len(set(names)) or attrs != len(names):
         fail("test names missing, duplicated or unrecognized")
     return names
+
+
+def native_test_count():
+    """Declared tests of the native package, so a new test never needs a second edit here."""
+    return sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M)) for f in sorted((ROOT / NATIVE).glob("*_test.odin")))
 
 
 def theorem_names(path):
@@ -498,7 +503,10 @@ def deps():
     # rich_layout imports rich_commands, whose persistence layer uses
     # rich_codec and drawing. Drawing uses history_cursor for undo and redo.
     # Keep all three outside the headless host.
-    native_extra = {"odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
+    native_extra = {"odin/font_catalog", "odin/markup", "odin/markup_view", "odin/media_layout", "odin/page", "odin/page_images",
+                    "odin/rich_images", "odin/viewer_blocks", "odin/viewer_source", "vendor/gekko/image_codec",
+                    "vendor/gekko/image_codec/container", "vendor/gekko/images", "vendor/gekko/ime",
+                    "odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
                     "odin/text_cache", "odin/typography", "odin/silent_policy", "vendor/gekko/window", "vendor/gekko/gpu",
                     # Gekko window imports these for AppKit transparency and frame lifetime.
                     "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
@@ -927,7 +935,7 @@ def draw_traces():
 
 
 def native_render():
-    """Credit native_render only on complete GPU evidence in every selected mode: all 26 native
+    """Credit native_render only on complete GPU evidence in every selected mode: all native
     tests, tracked 1x/2x readbacks, settlement replay, and the finite window smoke."""
     global DRAW_TRACES_CACHE
     if DRAW_TRACES_CACHE is None:
@@ -937,7 +945,7 @@ def native_render():
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
-        finished(proc.stdout, f"native -o:{mode}", 26)
+        finished(proc.stdout, f"native -o:{mode}", native_test_count())
         rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
                           proc.stdout, re.MULTILINE)
         if ("Metal API Validation Enabled" not in proc.stdout or "Memory tracking is enabled" not in proc.stdout
