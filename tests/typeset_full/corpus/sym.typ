@@ -1,0 +1,1 @@
+#sym.arrow.r and #emoji.face

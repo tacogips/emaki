@@ -94,17 +94,30 @@ run :: proc(compiler, root: string) {
 	// A grammar rejection stays visible as text and never needs the compiler.
 	bad := cfg
 	bad.compiler = "/nonexistent/compiler"
-	d2, err2 := markup.parse("::: typst\n#rect(\n:::\n", context.allocator, .Djot)
+	d2, err2 := markup.parse("::: latex\n\\nosuchcommand{x}\n:::\n", context.allocator, .Djot)
 	check(err2 == .None, "parse rejected document")
-	rejected, rerr := typeset.render(&bad, &d2, 0, context.allocator, context.allocator)
+	detail: typeset.Detail
+	rejected, rerr := typeset.render(&bad, &d2, 0, context.allocator, context.allocator, &detail)
 	check(rerr == .None, "rejected render")
 	rv := markup.view(&rejected)
-	check(rv.status == .Rejected && rv.text == "#rect(", "the rejection keeps the visible fallback")
+	check(rv.status == .Rejected && rv.text == "\\nosuchcommand{x}", "the rejection keeps the visible fallback")
+	check(detail.reason == .Unsupported, "a refused command is named")
 	markup.result_destroy(&rejected)
+
+	// A compiler refusal carries its place in the request body.
+	d3, err3 := markup.parse("::: typst\n#rect(\n:::\n", context.allocator, .Djot)
+	check(err3 == .None, "parse compiler refusal document")
+	refused, ferr := typeset.render(&cfg, &d3, 0, context.allocator, context.allocator, &detail)
+	check(ferr == .None, "refused render")
+	fv := markup.view(&refused)
+	check(fv.status == .Rejected && fv.text == "#rect(", "the refusal keeps the visible fallback")
+	check(detail.reason == .Compile_Error && detail.line == 1 && detail.column == 6, "the refusal names line 1, column 6")
+	markup.result_destroy(&refused)
 
 	// Results outlive the document, the invalidation and the cache.
 	markup.destroy(&d)
 	markup.destroy(&d2)
+	markup.destroy(&d3)
 	check(cache.invalidate(&c) == .None, "invalidate")
 	check(cache.destroy(&c) == .None, "destroy")
 	check(len(v1.pages) == 2 && len(v1.pages[0].png) > 8 && v1.pages[0].png[1] == 'P', "results survive")

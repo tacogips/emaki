@@ -1,0 +1,3 @@
+= ok
+
+#rect(width: "a")

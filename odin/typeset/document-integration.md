@@ -1,5 +1,8 @@
 # Standalone document integration
 
+> Unused by `render` since [the full slice](../../docs/migration/emaki-typeset-full.md): Typst reaches the confined compiler unchanged.
+> The grammar, its tests and its replay are kept until a later slice deletes them.
+
 Design only. Independent approval precedes implementation. Verification and implementation review remain open.
 
 ## Ownership and invariant

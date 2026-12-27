@@ -44,6 +44,10 @@ foreign libc {
 	// Link creation is used only by the fault tests that plant links in output.
 	@(link_name = "symlink")
 	c_symlink :: proc(target: cstring, path: cstring) -> i32 ---
+	@(link_name = "realpath")
+	c_realpath :: proc(path: cstring, resolved: [^]u8) -> cstring ---
+	@(link_name = "proc_pid_rusage")
+	c_pid_rusage :: proc(pid: i32, flavor: i32, buffer: rawptr) -> i32 ---
 	@(link_name = "link")
 	c_link :: proc(existing: cstring, path: cstring) -> i32 ---
 	@(link_name = "open")
@@ -521,15 +525,23 @@ Spawn_Seam :: struct {
 }
 
 // Direct launch. argv[0] is the executable path itself. env holds KEY=VALUE.
-proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator) -> (child: Child, ok: bool) {
-	return proc_spawn_with({spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}, exe, argv, env, cwd, a)
+// Standard error goes to the new private file err_path, or nowhere.
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+	seam := Spawn_Seam{spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}
+	return proc_spawn_with(seam, exe, argv, env, cwd, a, err_path)
 }
 
 @(private)
-proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd: string, a: runtime.Allocator) -> (child: Child, ok: bool) {
-	exe_b, cwd_b: [PATH_CAP]u8
+proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+	exe_b, cwd_b, err_b: [PATH_CAP]u8
 	exe_c := cpath(&exe_b, exe) or_return
 	cwd_c := cpath(&cwd_b, cwd) or_return
+	err_c := cstring("/dev/null")
+	err_flags := O_WRONLY
+	if err_path != "" {
+		err_c = cpath(&err_b, err_path) or_return
+		err_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+	}
 
 	// Argument and environment strings with their NUL terminators.
 	total := 0
@@ -595,7 +607,7 @@ proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd:
 	defer _ = seam.destroy(&attrs)
 	if c_fa_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) != 0 ||
 	   c_fa_addopen(&fa, 1, "/dev/null", O_WRONLY, 0) != 0 ||
-	   c_fa_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) != 0 ||
+	   c_fa_addopen(&fa, 2, err_c, err_flags, 0o600) != 0 ||
 	   c_fa_addchdir(&fa, cwd_c) != 0 {
 		return {}, false
 	}
@@ -676,4 +688,49 @@ proc_kill_reap :: proc(c: ^Child) -> bool {
 		c.owned = false
 		return false
 	}
+}
+
+// The path of an existing file with every link resolved, in buf.
+fs_real :: proc(path: string, buf: ^[PATH_CAP]u8) -> (real: string, ok: bool) {
+	in_buf: [PATH_CAP]u8
+	c := cpath(&in_buf, path) or_return
+	if c_realpath(c, raw_data(buf[:])) == nil {
+		return "", false
+	}
+	for i in 0 ..< PATH_CAP {
+		if buf[i] == 0 {
+			return string(buf[:i]), true
+		}
+	}
+	return "", false
+}
+
+// A new symbolic link at path that points at target.
+fs_link :: proc(target, path: string) -> bool {
+	target_buf, path_buf: [PATH_CAP]u8
+	t := cpath(&target_buf, target) or_return
+	p := cpath(&path_buf, path) or_return
+	return c_symlink(t, p) == 0
+}
+
+// struct rusage_info_v2 of <sys/resource.h>: the UUID and eighteen counters.
+@(private = "file")
+RUsage_V2 :: struct {
+	uuid:     [16]u8,
+	counters: [18]u64,
+}
+#assert(size_of(RUsage_V2) == 160)
+
+@(private = "file")
+RUSAGE_INFO_V2 :: i32(2)
+@(private = "file")
+PHYS_FOOTPRINT :: 7
+
+// Physical memory footprint of a process that is owned and not yet reaped.
+child_footprint :: proc(pid: i32) -> (bytes: u64, ok: bool) {
+	info: RUsage_V2
+	if pid <= 1 || c_pid_rusage(pid, RUSAGE_INFO_V2, &info) != 0 {
+		return 0, false
+	}
+	return info.counters[PHYS_FOOTPRINT], true
 }

@@ -67,7 +67,7 @@ document_punctuation_comments_and_lists_match_native_typst :: proc(t: ^testing.T
 		},
 		{
 			"Alpha/* hidden */ beta // tail\ngamma https://example.org//path",
-			`Alpha beta gamma #"https://example.org//path"`,
+			`Alpha beta gamma https://example.org//path`,
 			{`#"Alpha/* hidden */ beta // tail gamma https://example.org//path"`, `Alpha beta gamma #"https:"`},
 		},
 		{
@@ -192,7 +192,18 @@ document_preflight_rejection_and_cancellation_never_publish :: proc(t: ^testing.
 		delete(source)
 		delete(padding)
 	}
-	for source in ([]string{"- a\nsecond", "a /* b", "// only", "a/*x*/#read(\"p\")"}) {
+	// What the closed grammar refused and Typst accepts gives pages.
+	for source in ([]string{"- a\nsecond", "a /* b", "// only"}) {
+		doc, dok := parse_text(t, source, .Typst)
+		if !dok {
+			continue
+		}
+		r := direct(&cfg, &doc, 0)
+		testing.expect_value(t, m.view(&r.res).status, m.Status.Pages)
+		m.result_destroy(&r.res)
+		m.destroy(&doc)
+	}
+	for source in ([]string{"a/*x*/#read(\"p\")"}) {
 		doc, dok := parse_text(t, source, .Typst)
 		if !dok {
 			continue
@@ -201,8 +212,7 @@ document_preflight_rejection_and_cancellation_never_publish :: proc(t: ^testing.
 		v := m.view(&r.res)
 		testing.expect_value(t, v.status, m.Status.Rejected)
 		testing.expect_value(t, v.text, source)
-		testing.expect_value(t, r.info.launched, false)
-		testing.expect_value(t, r.info.scratch_made, false)
+		testing.expect_value(t, r.detail.reason, Reason.File_Access)
 		m.result_destroy(&r.res)
 		m.destroy(&doc)
 	}
@@ -213,11 +223,10 @@ document_preflight_rejection_and_cancellation_never_publish :: proc(t: ^testing.
 	defer m.destroy(&doc)
 	flag := i32(0)
 	cancelling := cfg
-	stall, sok := stall_compiler(t, cfg, "document-cancel")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	cancelling.compiler = stall
 	cancelling.cancel = &flag
 	raise :: proc(data: rawptr, child: ^Child) {

@@ -1,0 +1,159 @@
+align.tex	refused	Unsupported	1	1	\begin{align}
+align.typ	rust
+aligned.tex	refused	Unsupported	1	3	\begin{aligned}
+arabic.typ	rust
+array.typ	rust
+bare.tex	rust
+bareja.tex	rust
+binary.typ	native
+binom.tex	refused	Unsupported	1	2	\binom
+bom.typ	rust
+cases.tex	refused	Unsupported	1	7	\begin{cases}
+center.tex	refused	Unsupported	1	1	\begin{center}
+chem.tex	refused	Unsupported	1	2	\ce
+cite_missing.typ	refused	Compile_Error	1	5	label `<nope>` does not exist in the document
+closure.typ	native
+code.typ	native
+colour.typ	rust
+columns.typ	native
+columns2.typ	rust
+comment.tex	rust
+comment.typ	rust
+context.typ	native
+crlf.typ	rust
+date.typ	native
+display.tex	rust
+displaystyle.tex	refused	Unsupported	1	2	\displaystyle
+dollar2.tex	rust
+emoji.typ	rust	notice	1	7	128512
+enum.typ	rust
+enumerate.tex	rust
+equation.tex	rust
+escape.typ	rust	notice	1	13	128512
+escapes.tex	authored	escapes.tex.typ
+figure.tex	refused	Unsupported	1	1	\begin{figure}
+figure.typ	rust
+fontmissing.typ	rust
+fontname.typ	rust
+footnote.tex	refused	Unsupported	1	2	\footnote
+footnote.typ	native
+for.typ	native
+funcs.tex	rust
+gather.tex	refused	Unsupported	1	1	\begin{gather}
+greek.tex	rust
+grid.typ	rust
+hash.tex	refused	Unsupported	1	3	#
+hashread.tex	refused	Unsupported	1	1	\iftypst
+hat.tex	rust
+heading.typ	rust
+hebrew.typ	rust
+hiddenimp.typ	refused	File_Access	1	15	packages are not available
+highlight.typ	native
+href.tex	refused	Unsupported	1	1	\href
+html.typ	refused	Compile_Error	1	2	unknown variable: html
+if.typ	rust
+image.typ	refused	File_Access	1	8	file not found
+import.typ	refused	File_Access	1	9	file not found
+input.tex	refused	Unsupported	1	1	\input
+itemize.tex	rust
+ja.tex	rust
+ja_doc.tex	rust
+ja_item.tex	rust
+ja_kana.typ	rust
+ja_list.typ	rust
+ja_list_quote.tex	authored	ja_list_quote.tex.typ
+ja_long.typ	rust
+ja_math.typ	rust
+ja_mix.typ	rust
+ja_table.typ	rust
+ja_text.typ	rust
+ko.typ	authored	ko.typ.typ
+let.typ	native
+limits.tex	refused	Unsupported	1	6	\limits
+linebreak.typ	rust
+link.typ	rust
+long.tex	rust
+long30.typ	refused	Too_Large	0	0
+long40p.typ	refused	Too_Many_Pages	0	0
+lorem.typ	native
+lr.tex	rust
+maketitle.tex	refused	Unsupported	1	1	\maketitle
+math.typ	rust
+math_code.typ	rust
+math_inline.tex	rust
+math_let.typ	native
+math_prime.typ	rust
+mathbb.tex	authored	mathbb.tex.typ
+mathrmword.tex	rust
+mbox.tex	refused	Unsupported	1	2	\mbox
+method.typ	native
+nest.tex	rust
+nested.typ	rust
+newcommand.tex	refused	Unsupported	1	1	\newcommand
+newline.tex	refused	Unsupported	1	3	\\
+num_big.typ	native
+num_ok.typ	rust
+numbering_fn.typ	rust
+ops.tex	rust
+outline.typ	native
+over.tex	refused	Unsupported	1	2	{
+overline.tex	refused	Unsupported	1	30	\overbrace
+p32.typ	refused	Too_Large	0	0
+pad.typ	native
+pagebreak.typ	rust
+par.tex	refused	Unsupported	1	1	\paragraph
+para.typ	rust
+paren.tex	rust
+place.typ	native
+place2.typ	rust
+plain.tex	rust
+pmatrix.tex	refused	Unsupported	1	3	\begin{pmatrix}
+polygon.typ	rust
+preamble.tex	rust
+prime.tex	rust
+quote.tex	rust
+quote.typ	rust
+quotes.tex	authored	quotes.tex.typ
+raw_block.typ	rust
+raw_call.typ	rust
+raw_inline.typ	rust
+read.typ	refused	File_Access	1	7	file not found
+ref.tex	refused	Unsupported	1	12	\label
+rotate.typ	rust
+section.tex	rust
+section_star.tex	refused	Unsupported	1	1	\section
+set_heading.typ	rust
+set_page.typ	rust
+set_par.typ	rust
+set_text.typ	rust
+setunk.typ	native
+shorthand.typ	rust
+show.typ	native
+slashfrac.tex	rust
+specials.tex	refused	Unsupported	1	7	_
+sqrt.tex	refused	Unsupported	1	14	\sqrt
+stack.typ	rust
+strongcall.typ	rust
+styles.typ	rust
+subsub.tex	rust
+sum.tex	rust
+sym.typ	rust
+syntaxerr.typ	refused	Compile_Error	1	6	unclosed delimiter
+table.typ	rust
+table_ja_fig.typ	rust
+tabular.tex	refused	Unsupported	1	1	\begin{tabular}
+terms.typ	rust
+text_in_math.tex	authored	text_in_math.tex.typ
+textbf.tex	rust
+textbf_math.tex	rust
+texttt.tex	refused	Unsupported	1	1	\texttt
+tilde.tex	authored	tilde.tex.typ
+type_err.typ	refused	Compile_Error	3	14	expected relative length or auto, found string
+unclosed.tex	refused	Unsupported	1	1	\frac
+underline.tex	refused	Unsupported	1	1	\underline
+unknown.tex	refused	Unsupported	1	1	\nosuch
+unknown.typ	refused	Compile_Error	1	2	unknown variable: nosuch
+url.tex	refused	Unsupported	1	1	\url
+verbatim.tex	refused	Unsupported	1	1	\begin{verbatim}
+weight.typ	rust
+zh.typ	authored	zh.typ.typ

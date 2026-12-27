@@ -1,0 +1,1 @@
+$ #rect(width: 5pt) $

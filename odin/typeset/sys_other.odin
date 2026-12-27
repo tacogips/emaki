@@ -90,7 +90,7 @@ join_into :: proc(buf: ^[PATH_CAP]u8, dir, name: string) -> string {
 	return ""
 }
 
-proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator) -> (child: Child, ok: bool) {
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
 	return {}, false
 }
 
@@ -100,4 +100,16 @@ proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
 
 proc_kill_reap :: proc(c: ^Child) -> bool {
 	return c.reaped
+}
+
+fs_real :: proc(path: string, buf: ^[PATH_CAP]u8) -> (real: string, ok: bool) {
+	return "", false
+}
+
+fs_link :: proc(target, path: string) -> bool {
+	return false
+}
+
+child_footprint :: proc(pid: i32) -> (bytes: u64, ok: bool) {
+	return 0, false
 }

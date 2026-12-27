@@ -1,0 +1,968 @@
+	Right { pattern: None }	thick	true
+_	Right { pattern: None }	\\_	true
+-	Right { pattern: None }	-	true
+,	Right { pattern: None }	thin	true
+;	Right { pattern: None }	thick	true
+:	Right { pattern: None }	med	true
+!	Right { pattern: None }	negthinspace	false
+{	Right { pattern: None }	\\{	true
+}	Right { pattern: None }	\\}	true
+@ifstar	Right { pattern: None }		true
+*	Right { pattern: None }		true
+&	Right { pattern: None }	amp	true
+#	Right { pattern: None }	hash	true
+%	Right { pattern: None }	%	true
+^	Right { pattern: None }	hat	true
++	Right { pattern: None }	+	true
+>	Right { pattern: None }	med	true
+|	Right { pattern: None }	||	true
+$	Right { pattern: None }	dollar	true
+aa	Right { pattern: None }	circle(A)	true
+AA	Right { pattern: None }	circle(A)	true
+acute	Right { pattern: FixedLenTerm { len: 1 } }	acute	true
+ae	Right { pattern: None }	æ	true
+AE	Right { pattern: None }	Æ	true
+alef	Right { pattern: None }	aleph	true
+alefsym	Right { pattern: None }	aleph	true
+aleph	Right { pattern: None }	aleph	true
+alpha	Right { pattern: None }	-	true
+Alpha	Right { pattern: None }	-	true
+amalg	Right { pattern: None }	product.co	true
+And	Right { pattern: None }	amp	true
+angle	Right { pattern: None }	angle	true
+approx	Right { pattern: None }	approx	true
+approxcolon	Right { pattern: None }	approx:	true
+approxcoloncolon	Right { pattern: None }	approx::	true
+approxeq	Right { pattern: None }	approx.eq	true
+arccos	Right { pattern: None }	-	true
+arcctg	Right { pattern: None }	-	false
+arcsin	Right { pattern: None }	-	true
+arctan	Right { pattern: None }	-	true
+arctg	Right { pattern: None }	-	false
+arg	Right { pattern: None }	-	true
+argmax	Right { pattern: None }	-	false
+argmin	Right { pattern: None }	-	false
+ast	Right { pattern: None }	ast	true
+asymp	Right { pattern: None }	≍	true
+AtBeginDocument	Right { pattern: None }		false
+AtEndDocument	Right { pattern: None }		false
+AtEndOfClass	Right { pattern: None }		false
+AtEndOfPackage	Right { pattern: None }		false
+atop	InfixGreedy	atop	false
+backepsilon	Right { pattern: None }	in.rev.small	true
+backprime	Right { pattern: None }	prime.rev	true
+backsim	Right { pattern: None }	tilde.rev	true
+backsimeq	Right { pattern: None }	tilde.eq.rev	true
+backslash	Right { pattern: None }	backslash	true
+bar	Right { pattern: FixedLenTerm { len: 1 } }	macron	true
+barwedge	Right { pattern: None }	⊼	true
+Bbb	Right { pattern: FixedLenTerm { len: 1 } }	bb	true
+bcancel	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+because	Right { pattern: None }	because	true
+begingroup	Right { pattern: None }		true
+beta	Right { pattern: None }	-	true
+Beta	Right { pattern: None }	-	true
+beth	Right { pattern: None }	beth	true
+between	Right { pattern: None }	≬	true
+bf	Right { pattern: Greedy }	mitexbold	false
+big	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Big	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+bigcap	Right { pattern: None }	sect.big	false
+bigcirc	Right { pattern: None }	circle.stroked.big	true
+bigcup	Right { pattern: None }	union.big	true
+bigdot	Right { pattern: None }	dot.circle.big	false
+bigg	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Bigg	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+biggl	Right { pattern: FixedLenTerm { len: 1 } }	bigg	false
+Biggl	Right { pattern: FixedLenTerm { len: 1 } }	Bigg	false
+biggm	Right { pattern: FixedLenTerm { len: 1 } }	bigg	false
+Biggm	Right { pattern: FixedLenTerm { len: 1 } }	Bigg	false
+biggr	Right { pattern: FixedLenTerm { len: 1 } }	bigg	false
+Biggr	Right { pattern: FixedLenTerm { len: 1 } }	Bigg	false
+bigl	Right { pattern: FixedLenTerm { len: 1 } }	big	false
+Bigl	Right { pattern: FixedLenTerm { len: 1 } }	Big	false
+bigm	Right { pattern: FixedLenTerm { len: 1 } }	big	false
+Bigm	Right { pattern: FixedLenTerm { len: 1 } }	Big	false
+bigodot	Right { pattern: None }	dot.circle.big	false
+bigoplus	Right { pattern: None }	plus.circle.big	false
+bigotimes	Right { pattern: None }	times.circle.big	false
+bigplus	Right { pattern: None }	plus.circle.big	false
+bigr	Right { pattern: FixedLenTerm { len: 1 } }	big	false
+Bigr	Right { pattern: FixedLenTerm { len: 1 } }	Big	false
+bigsqcup	Right { pattern: None }	union.sq.big	true
+bigstar	Right { pattern: None }	star.stroked	true
+bigtimes	Right { pattern: None }	times.circle.big	false
+bigtriangledown	Right { pattern: None }	triangle.stroked.b	true
+bigtriangleup	Right { pattern: None }	triangle.stroked.t	true
+biguplus	Right { pattern: None }	union.plus.big	true
+bigvee	Right { pattern: None }	or.big	true
+bigwedge	Right { pattern: None }	and.big	true
+binom	Right { pattern: FixedLenTerm { len: 2 } }	-	true
+blacklozenge	Right { pattern: None }	lozenge.filled	true
+blacksquare	Right { pattern: None }	qed	true
+blacktriangle	Right { pattern: None }	triangle.filled.t	true
+blacktriangledown	Right { pattern: None }	triangle.filled.b	true
+blacktriangleleft	Right { pattern: None }	triangle.filled.l	true
+blacktriangleright	Right { pattern: None }	triangle.filled.r	true
+bm	Right { pattern: FixedLenTerm { len: 1 } }	bold	true
+bmod	Right { pattern: None }	mod	true
+bold	Right { pattern: FixedLenTerm { len: 1 } }	bold	true
+boldsymbol	Right { pattern: FixedLenTerm { len: 1 } }	bold	true
+bot	Right { pattern: None }	bot	true
+bottomrule	Right { pattern: Glob { pattern: GlobStr("{,b}") } }	bottomrule	false
+bowtie	Right { pattern: None }	⋈	true
+Box	Right { pattern: None }	ballot	true
+boxdot	Right { pattern: None }	dot.square	true
+boxed	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+boxminus	Right { pattern: None }	minus.square	true
+boxplus	Right { pattern: None }	plus.square	true
+boxtimes	Right { pattern: None }	times.square	true
+bra	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Bra	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+brace	InfixGreedy	brace	false
+brack	InfixGreedy	brack	false
+braket	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Braket	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+breve	Right { pattern: FixedLenTerm { len: 1 } }	breve	true
+bull	Right { pattern: None }	bullet	true
+bullet	Right { pattern: None }	bullet	true
+bumpeq	Right { pattern: None }	≏	true
+Bumpeq	Right { pattern: None }	≎	true
+cal	Right { pattern: Greedy }	mitexcal	false
+cancel	Right { pattern: FixedLenTerm { len: 1 } }	-	true
+Cap	Right { pattern: None }	sect.double	false
+cap	Right { pattern: None }	sect	false
+caption	Right { pattern: FixedLenTerm { len: 1 } }	mitexcaption	false
+cdot	Right { pattern: None }	dot.c	true
+cdotp	Right { pattern: None }	dot.c	true
+cdots	Right { pattern: None }	dots.h.c	true
+centerdot	Right { pattern: None }	dot.op	true
+centering	Right { pattern: None }		true
+cfrac	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+ch	Right { pattern: None }	-	false
+check	Right { pattern: FixedLenTerm { len: 1 } }	caron	true
+CheckCommand	Right { pattern: None }		false
+CheckCommand*	Right { pattern: None }		false
+checkmark	Right { pattern: None }	checkmark	true
+chi	Right { pattern: None }	-	true
+Chi	Right { pattern: None }	-	true
+choose	InfixGreedy	binom	true
+circ	Right { pattern: None }	compose	true
+circeq	Right { pattern: None }	≗	true
+circlearrowleft	Right { pattern: None }	arrow.ccw	true
+circlearrowright	Right { pattern: None }	arrow.cw	true
+circledast	Right { pattern: None }	ast.circle	false
+circledcirc	Right { pattern: None }	circle.nested	false
+circleddash	Right { pattern: None }	dash.circle	false
+circledR	Right { pattern: None }	®	true
+circledS	Right { pattern: None }	Ⓢ	true
+cite	Right { pattern: FixedLenTerm { len: 1 } }	#mitexcite	false
+clubs	Right { pattern: None }	suit.club	true
+clubsuit	Right { pattern: None }	suit.club	true
+cnums	Right { pattern: None }	CC	true
+colon	Right { pattern: None }	colon	true
+Colonapprox	Right { pattern: None }	::approx	true
+colonapprox	Right { pattern: None }	:approx	true
+coloncolon	Right { pattern: None }	::	true
+coloncolonapprox	Right { pattern: None }	::approx	true
+coloncolonequals	Right { pattern: None }	::=	true
+coloncolonminus	Right { pattern: None }	::−	true
+coloncolonsim	Right { pattern: None }	::tilde.op	true
+Coloneq	Right { pattern: None }	::−	true
+coloneq	Right { pattern: None }	:−	true
+Coloneqq	Right { pattern: None }	::=	true
+coloneqq	Right { pattern: None }	:=	true
+colonequals	Right { pattern: None }	:=	true
+colonminus	Right { pattern: None }	:−	true
+Colonsim	Right { pattern: None }	::tilde.op	true
+colonsim	Right { pattern: None }	:tilde.op	true
+color	Right { pattern: Greedy }	mitexcolor	false
+colorbox	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+complement	Right { pattern: None }	complement	true
+Complex	Right { pattern: None }	CC	true
+cong	Right { pattern: None }	tilde.equiv	true
+coprod	Right { pattern: None }	product.co	true
+copyright	Right { pattern: None }	copyright	true
+cos	Right { pattern: None }	-	true
+cosec	Right { pattern: None }	-	false
+cosh	Right { pattern: None }	-	true
+cot	Right { pattern: None }	-	true
+cotg	Right { pattern: None }	-	false
+coth	Right { pattern: None }	-	true
+cr	Right { pattern: None }		true
+csc	Right { pattern: None }	-	true
+ctg	Right { pattern: None }	ctg	true
+cth	Right { pattern: None }	-	false
+Cup	Right { pattern: None }	union.double	true
+cup	Right { pattern: None }	union	true
+curlyeqprec	Right { pattern: None }	eq.prec	true
+curlyeqsucc	Right { pattern: None }	eq.succ	true
+curlyvee	Right { pattern: None }	or.curly	true
+curlywedge	Right { pattern: None }	and.curly	true
+CurrentOption	Right { pattern: None }		true
+curvearrowleft	Right { pattern: None }	arrow.ccw.half	true
+curvearrowright	Right { pattern: None }	arrow.cw.half	true
+dag	Right { pattern: None }	dagger	true
+Dagger	Right { pattern: None }	dagger.double	true
+dagger	Right { pattern: None }	dagger	true
+daleth	Right { pattern: None }	ℸ	true
+dArr	Right { pattern: None }	arrow.b.double	true
+Darr	Right { pattern: None }	arrow.b.double	true
+darr	Right { pattern: None }	arrow.b	true
+dashleftarrow	Right { pattern: None }	arrow.l.dash	false
+dashrightarrow	Right { pattern: None }	arrow.r.dash	false
+dashv	Right { pattern: None }	tack.l	true
+dbcolon	Right { pattern: None }	::	true
+dbinom	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+ddag	Right { pattern: None }	dagger.double	true
+ddagger	Right { pattern: None }	dagger.double	true
+ddddot	Right { pattern: FixedLenTerm { len: 1 } }	dot.quad	true
+dddot	Right { pattern: FixedLenTerm { len: 1 } }	dot.triple	true
+ddot	Right { pattern: FixedLenTerm { len: 1 } }	dot.double	true
+ddots	Right { pattern: None }	dots.down	true
+DeclareOption	Right { pattern: None }		false
+DeclareOption*	Right { pattern: None }		false
+DeclareRobustCommand	Right { pattern: None }		false
+DeclareRobustCommand*	Right { pattern: None }		false
+DeclareTextCommand	Right { pattern: None }		false
+DeclareTextCommandDefault	Right { pattern: None }		false
+def	Right { pattern: None }		false
+deg	Right { pattern: None }	-	true
+degree	Right { pattern: None }	degree	true
+delta	Right { pattern: None }	-	true
+Delta	Right { pattern: None }	-	true
+det	Right { pattern: None }	-	true
+dfrac	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+diagdown	Right { pattern: None }	╲	true
+diagup	Right { pattern: None }	╱	true
+diamond	Right { pattern: None }	diamond.stroked.small	true
+Diamond	Right { pattern: None }	diamond.stroked	true
+diamonds	Right { pattern: None }	diamond.stroked	true
+diamondsuit	Right { pattern: None }	diamond.stroked	true
+digamma	Right { pattern: None }	ϝ	true
+dim	Right { pattern: None }	-	true
+displaystyle	Right { pattern: Greedy }	mitexdisplay	false
+div	Right { pattern: None }	div	true
+divideontimes	Right { pattern: None }	times.div	true
+documentclass	Right { pattern: None }		true
+dot	Right { pattern: FixedLenTerm { len: 1 } }	dot	true
+doteq	Right { pattern: None }	≐	true
+Doteq	Right { pattern: None }	≑	true
+doteqdot	Right { pattern: None }	≑	true
+dotplus	Right { pattern: None }	plus.dot	true
+dots	Right { pattern: None }	dots.h	true
+dotsb	Right { pattern: None }	dots.h.c	true
+dotsc	Right { pattern: None }	dots.h	true
+dotsi	Right { pattern: None }	dots.h.c	true
+dotsm	Right { pattern: None }	dots.h.c	true
+dotso	Right { pattern: None }	dots.h	true
+doublebarwedge	Right { pattern: None }	⩞	true
+doublecap	Right { pattern: None }	sect.double	false
+doublecup	Right { pattern: None }	union.double	true
+Downarrow	Right { pattern: None }	arrow.b.double	true
+downarrow	Right { pattern: None }	arrow.b	true
+downdownarrows	Right { pattern: None }	arrows.bb	true
+downharpoonleft	Right { pattern: None }	harpoon.bl	true
+downharpoonright	Right { pattern: None }	harpoon.br	true
+ell	Right { pattern: None }	-	true
+emph	Right { pattern: FixedLenTerm { len: 1 } }	#emph	true
+empty	Right { pattern: None }	nothing	true
+emptyset	Right { pattern: None }	nothing	true
+enspace	Right { pattern: None }	-	false
+Epsilon	Right { pattern: None }	-	true
+epsilon	Right { pattern: None }	epsilon.alt	true
+eqcirc	Right { pattern: None }	≖	true
+Eqcolon	Right { pattern: None }	−::	true
+eqcolon	Right { pattern: None }	dash.colon	true
+Eqqcolon	Right { pattern: None }	=::	true
+eqqcolon	Right { pattern: None }	=:	true
+eqref	Right { pattern: FixedLenTerm { len: 1 } }	#mitexref	false
+eqsim	Right { pattern: None }	minus.tilde	true
+eqslantgtr	Right { pattern: None }	⪖	true
+eqslantless	Right { pattern: None }	⪕	true
+equalscolon	Right { pattern: None }	=:	true
+equalscoloncolon	Right { pattern: None }	=::	true
+equiv	Right { pattern: None }	equiv	true
+eta	Right { pattern: None }	-	true
+Eta	Right { pattern: None }	-	true
+eth	Right { pattern: None }	ð	true
+ExecuteOptions	Right { pattern: None }		true
+exist	Right { pattern: None }	exists	true
+exists	Right { pattern: None }	exists	true
+exp	Right { pattern: None }	-	true
+expandafter	Right { pattern: None }		true
+fallingdotseq	Right { pattern: None }	≒	true
+fbox	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Finv	Right { pattern: None }	Ⅎ	true
+flat	Right { pattern: None }	♭	true
+footnote	Right { pattern: FixedLenTerm { len: 1 } }	#footnote	false
+footnotesize	Right { pattern: None }		true
+forall	Right { pattern: None }	forall	true
+frac	Right { pattern: FixedLenTerm { len: 2 } }	-	true
+frak	Right { pattern: Greedy }	mitexfrak	false
+frown	Right { pattern: None }	⌢	true
+Game	Right { pattern: None }	⅁	true
+gamma	Right { pattern: None }	-	true
+Gamma	Right { pattern: None }	-	true
+gcd	Right { pattern: None }	-	true
+ge	Right { pattern: None }	>=	true
+geq	Right { pattern: None }	>=	true
+geqq	Right { pattern: None }	gt.equiv	true
+geqslant	Right { pattern: None }	gt.eq.slant	true
+gets	Right { pattern: None }	<-	true
+gg	Right { pattern: None }	gt.double	true
+ggg	Right { pattern: None }	gt.triple	true
+gggtr	Right { pattern: None }	>>>	true
+gimel	Right { pattern: None }	gimel	true
+gnapprox	Right { pattern: None }	⪊	true
+gneq	Right { pattern: None }	⪈	true
+gneqq	Right { pattern: None }	gt.nequiv	true
+gnsim	Right { pattern: None }	gt.ntilde	true
+grave	Right { pattern: FixedLenTerm { len: 1 } }	grave	true
+gt	Right { pattern: None }	>	true
+gtrdot	Right { pattern: None }	gt.dot	true
+gtreqless	Right { pattern: None }	gt.eq.lt	true
+gtrless	Right { pattern: None }	gt.lt	true
+gtrsim	Right { pattern: None }	gt.tilde	true
+H	Right { pattern: FixedLenTerm { len: 1 } }	acute.double	true
+harr	Right { pattern: None }	<->	true
+hArr	Right { pattern: None }	<=>	true
+Harr	Right { pattern: None }	<=>	true
+hat	Right { pattern: FixedLenTerm { len: 1 } }	hat	true
+hbar	Right { pattern: None }	planck.reduce	false
+hbox	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+hearts	Right { pattern: None }	♡	true
+heartsuit	Right { pattern: None }	♡	true
+hline	Right { pattern: None }		true
+hom	Right { pattern: None }	-	true
+hookleftarrow	Right { pattern: None }	arrow.l.hook	true
+hookrightarrow	Right { pattern: None }	arrow.r.hook	true
+hphantom	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+hskip	Right { pattern: None }		true
+hslash	Right { pattern: None }	planck.reduce	false
+hspace	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+huge	Right { pattern: None }		true
+Huge	Right { pattern: None }		true
+i	Right { pattern: None }	dotless.i	true
+if	Right { pattern: None }		true
+ifdim	Right { pattern: None }		true
+iff	Right { pattern: None }	arrow.l.r.double.long	true
+iffalse	Right { pattern: None }		true
+IfFileExists	Right { pattern: None }		true
+ifhbox	Right { pattern: None }		true
+ifhmode	Right { pattern: None }		true
+ifinner	Right { pattern: None }		true
+ifmmode	Right { pattern: None }		true
+ifnum	Right { pattern: None }		true
+ifodd	Right { pattern: None }		true
+iftrue	Right { pattern: None }		true
+ifvbox	Right { pattern: None }		true
+ifvmode	Right { pattern: None }		true
+ifvoid	Right { pattern: None }		true
+ifx	Right { pattern: None }		true
+ignorespaces	Right { pattern: None }		true
+ignorespacesafterend	Right { pattern: None }		true
+iiint	Right { pattern: None }	integral.triple	true
+iint	Right { pattern: None }	integral.double	true
+Im	Right { pattern: None }	Im	true
+image	Right { pattern: None }	Im	true
+imageof	Right { pattern: None }	⊷	true
+imath	Right { pattern: None }	dotless.i	true
+impliedby	Right { pattern: None }	<==	true
+implies	Right { pattern: None }	==>	true
+in	Right { pattern: None }	in	true
+includegraphics	Right { pattern: Glob { pattern: GlobStr("{,b}t") } }	#miteximage	false
+inf	Right { pattern: None }	-	true
+infin	Right { pattern: None }	infinity	true
+infty	Right { pattern: None }	oo	true
+injlim	Right { pattern: None }	-	false
+InputIfFileExists	Right { pattern: None }		true
+int	Right { pattern: None }	integral	true
+intercal	Right { pattern: None }	⊺	true
+intop	Right { pattern: None }	integral	true
+iota	Right { pattern: None }	-	true
+Iota	Right { pattern: None }	-	true
+isin	Right { pattern: None }	in	true
+it	Right { pattern: Greedy }	mitexitalic	false
+item	Right { pattern: None }		false
+j	Right { pattern: None }	dotless.j	true
+jmath	Right { pattern: None }	dotless.j	true
+Join	Right { pattern: None }	join	true
+kappa	Right { pattern: None }	-	true
+Kappa	Right { pattern: None }	-	true
+KaTeX	Right { pattern: None }	-	false
+ker	Right { pattern: None }	-	true
+kern	Right { pattern: None }		true
+ket	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Ket	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+label	Right { pattern: FixedLenTerm { len: 1 } }	mitexlabel	true
+lambda	Right { pattern: None }	-	true
+Lambda	Right { pattern: None }	-	true
+land	Right { pattern: None }	and	true
+lang	Right { pattern: None }	angle.l	false
+langle	Right { pattern: None }	angle.l	false
+large	Right { pattern: None }		true
+Large	Right { pattern: None }		true
+LARGE	Right { pattern: None }		true
+larr	Right { pattern: None }	<-	true
+lArr	Right { pattern: None }	arrow.l.double	true
+Larr	Right { pattern: None }	arrow.l.double	true
+LaTeX	Right { pattern: None }	-	false
+lBrace	Right { pattern: None }	⦃	true
+lbrace	Right { pattern: None }	\\{	true
+lbrack	Right { pattern: None }	bracket.l	true
+lceil	Right { pattern: None }	⌈	true
+lcm	Right { pattern: None }	-	true
+ldotp	Right { pattern: None }	.	true
+ldots	Right { pattern: None }	dots.h	true
+le	Right { pattern: None }	<=	true
+leadsto	Right { pattern: None }	arrow.r.squiggly	true
+leftarrow	Right { pattern: None }	<-	true
+Leftarrow	Right { pattern: None }	arrow.l.double	true
+leftarrowtail	Right { pattern: None }	arrow.l.tail	true
+leftharpoondown	Right { pattern: None }	harpoon.lb	true
+leftharpoonup	Right { pattern: None }	harpoon.lt	true
+leftleftarrows	Right { pattern: None }	arrows.ll	true
+leftrightarrow	Right { pattern: None }	<->	true
+Leftrightarrow	Right { pattern: None }	<=>	true
+leftrightarrows	Right { pattern: None }	arrows.lr	true
+leftrightharpoons	Right { pattern: None }	harpoons.ltrb	true
+leftrightsquigarrow	Right { pattern: None }	arrow.l.r.wave	true
+leftthreetimes	Right { pattern: None }	times.three.l	true
+leq	Right { pattern: None }	<=	true
+leqq	Right { pattern: None }	lt.equiv	true
+leqslant	Right { pattern: None }	lt.eq.slant	true
+lessapprox	Right { pattern: None }	⪅	true
+lessdot	Right { pattern: None }	lt.dot	true
+lesseqgtr	Right { pattern: None }	lt.eq.gt	true
+lesseqqgtr	Right { pattern: None }	⪋	true
+lessgtr	Right { pattern: None }	lt.gt	true
+lesssim	Right { pattern: None }	lt.tilde	true
+lfloor	Right { pattern: None }	⌊	true
+lg	Right { pattern: None }	-	true
+lgroup	Right { pattern: None }	⟮	true
+lhd	Right { pattern: None }	triangle.stroked.l	true
+lim	Right { pattern: None }	-	true
+liminf	Right { pattern: None }	-	true
+limits	Left1	limits	true
+limsup	Right { pattern: None }	-	true
+ll	Right { pattern: None }	lt.double	true
+llbracket	Right { pattern: None }	bracket.l.double	false
+llcorner	Right { pattern: None }	⌞	true
+Lleftarrow	Right { pattern: None }	arrow.l.triple	true
+lll	Right { pattern: None }	lt.triple	true
+llless	Right { pattern: None }	<<<	true
+ln	Right { pattern: None }	-	true
+lnapprox	Right { pattern: None }	⪉	true
+lneq	Right { pattern: None }	⪇	true
+lneqq	Right { pattern: None }	lt.nequiv	true
+lnot	Right { pattern: None }	not	true
+lnsim	Right { pattern: None }	lt.ntilde	true
+LoadClass	Right { pattern: None }		true
+LoadClassWithOptions	Right { pattern: None }		true
+log	Right { pattern: None }	-	true
+longleftarrow	Right { pattern: None }	<--	true
+Longleftarrow	Right { pattern: None }	<==	true
+longleftrightarrow	Right { pattern: None }	<-->	true
+Longleftrightarrow	Right { pattern: None }	<==>	true
+longmapsto	Right { pattern: None }	arrow.r.long.bar	true
+longrightarrow	Right { pattern: None }	-->	true
+Longrightarrow	Right { pattern: None }	==>	true
+looparrowleft	Right { pattern: None }	arrow.l.loop	true
+looparrowright	Right { pattern: None }	arrow.r.loop	true
+lor	Right { pattern: None }	or	true
+lozenge	Right { pattern: None }	lozenge.stroked	true
+lparen	Right { pattern: None }	paren.l	true
+lq	Right { pattern: None }	quote.l.single	true
+lrarr	Right { pattern: None }	<->	true
+lrArr	Right { pattern: None }	<=>	true
+Lrarr	Right { pattern: None }	<=>	true
+lrcorner	Right { pattern: None }	⌟	true
+Lsh	Right { pattern: None }	↰	true
+lt	Right { pattern: None }	<	true
+ltimes	Right { pattern: None }	times.l	true
+lvert	Right { pattern: None }	|	true
+lVert	Right { pattern: None }	||	true
+maltese	Right { pattern: None }	maltese	true
+mapsto	Right { pattern: None }	|->	true
+mathbb	Right { pattern: FixedLenTerm { len: 1 } }	bb	true
+mathbf	Right { pattern: FixedLenTerm { len: 1 } }	mitexmathbf	false
+mathbin	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathcal	Right { pattern: FixedLenTerm { len: 1 } }	cal	true
+mathclap	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathclose	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathellipsis	Right { pattern: None }	...	true
+mathfrak	Right { pattern: FixedLenTerm { len: 1 } }	frak	true
+mathinner	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathit	Right { pattern: FixedLenTerm { len: 1 } }	italic	true
+mathnormal	Right { pattern: FixedLenTerm { len: 1 } }	italic	true
+mathop	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathopen	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathord	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathpunct	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathrel	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathring	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+mathrm	Right { pattern: FixedLenTerm { len: 1 } }	upright	true
+mathsf	Right { pattern: FixedLenTerm { len: 1 } }	sans	true
+mathsterling	Right { pattern: None }	pound	true
+mathstrut	Right { pattern: None }		true
+mathtt	Right { pattern: FixedLenTerm { len: 1 } }	mono	true
+max	Right { pattern: None }	-	true
+measuredangle	Right { pattern: None }	angle.arc	true
+medspace	Right { pattern: None }	med	true
+mho	Right { pattern: None }	ohm.inv	false
+mid	Right { pattern: None }	divides	true
+middle	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+midrule	Right { pattern: Glob { pattern: GlobStr("{,b}") } }	midrule	false
+min	Right { pattern: None }	-	true
+minuscolon	Right { pattern: None }	dash.colon	true
+minuscoloncolon	Right { pattern: None }	−::	true
+minuso	Right { pattern: None }	⦵	true
+mkern	Right { pattern: None }		true
+mod	Right { pattern: None }	mod	true
+models	Right { pattern: None }	models	true
+mp	Right { pattern: None }	minus.plus	true
+mskip	Right { pattern: None }		true
+mu	Right { pattern: None }	-	true
+Mu	Right { pattern: None }	-	true
+multimap	Right { pattern: None }	multimap	true
+N	Right { pattern: None }	NN	true
+nabla	Right { pattern: None }	nabla	true
+natnums	Right { pattern: None }	NN	true
+natural	Right { pattern: None }	♮	true
+ncong	Right { pattern: None }	tilde.equiv.not	true
+ne	Right { pattern: None }	!=	true
+nearrow	Right { pattern: None }	arrow.tr	true
+neg	Right { pattern: None }	not	true
+negmedspace	Right { pattern: None }	-	false
+negthickspace	Right { pattern: None }	-	false
+negthinmedspace	Right { pattern: None }	-	false
+negthinspace	Right { pattern: None }	-	false
+neq	Right { pattern: None }	!=	true
+newcommand	Right { pattern: None }		false
+newcommand*	Right { pattern: None }		false
+newcounter	Right { pattern: None }		true
+newenvironment	Right { pattern: None }		false
+newenvironment*	Right { pattern: None }		false
+newfont	Right { pattern: None }		true
+newlength	Right { pattern: None }		true
+newline	Right { pattern: None }	\\	true
+newsavebox	Right { pattern: None }		true
+newtheorem	Right { pattern: None }		true
+nexists	Right { pattern: None }	exists.not	true
+ngeq	Right { pattern: None }	gt.eq.not	true
+ngeqslant	Right { pattern: None }	gt.eq.not	true
+ngtr	Right { pattern: None }	gt.not	true
+ni	Right { pattern: None }	in.rev	true
+nLeftarrow	Right { pattern: None }	arrow.l.double.not	true
+nleftarrow	Right { pattern: None }	arrow.l.not	true
+nLeftrightarrow	Right { pattern: None }	arrow.l.r.double.not	true
+nleftrightarrow	Right { pattern: None }	arrow.l.r.not	true
+nleq	Right { pattern: None }	lt.eq.not	true
+nless	Right { pattern: None }	lt.not	true
+nmid	Right { pattern: None }	divides.not	true
+nobreak	Right { pattern: None }		true
+nobreakspace	Right { pattern: None }	space.nobreak	true
+noexpand	Right { pattern: None }		true
+nolimits	Left1	scripts	true
+nonumber	Right { pattern: None }		true
+normalsize	Right { pattern: None }		true
+not	Right { pattern: FixedLenTerm { len: 1 } }	cancel	true
+notag	Right { pattern: None }		true
+notin	Right { pattern: None }	in.not	true
+notni	Right { pattern: None }	in.rev.not	true
+nparallel	Right { pattern: None }	parallel.not	true
+nprec	Right { pattern: None }	prec.not	true
+npreceq	Right { pattern: None }	prec.eq.not	true
+nRightarrow	Right { pattern: None }	arrow.r.double.not	true
+nrightarrow	Right { pattern: None }	arrow.r.not	true
+nsim	Right { pattern: None }	tilde.not	true
+nsubseteq	Right { pattern: None }	subset.eq.not	true
+nsucc	Right { pattern: None }	succ.not	true
+nsucceq	Right { pattern: None }	succ.eq.not	true
+nsupseteq	Right { pattern: None }	supset.eq.not	true
+ntriangleleft	Right { pattern: None }	lt.tri.not	true
+ntrianglelefteq	Right { pattern: None }	lt.tri.eq.not	true
+ntriangleright	Right { pattern: None }	gt.tri.not	true
+ntrianglerighteq	Right { pattern: None }	gt.tri.eq.not	true
+nu	Right { pattern: None }	-	true
+Nu	Right { pattern: None }	-	true
+nVdash	Right { pattern: None }	⊮	true
+nVDash	Right { pattern: None }	⊯	true
+nvDash	Right { pattern: None }	tack.r.double.not	true
+nvdash	Right { pattern: None }	tack.r.not	true
+nwarrow	Right { pattern: None }	arrow.tl	true
+o	Right { pattern: None }	nothing	true
+O	Right { pattern: None }	nothing	true
+odot	Right { pattern: None }	dot.circle	false
+oe	Right { pattern: None }	œ	true
+OE	Right { pattern: None }	Œ	true
+oiiint	Right { pattern: None }	integral.vol	true
+oiint	Right { pattern: None }	integral.surf	true
+oint	Right { pattern: None }	integral.cont	true
+omega	Right { pattern: None }	-	true
+Omega	Right { pattern: None }	-	true
+omicron	Right { pattern: None }	-	true
+Omicron	Right { pattern: None }	-	true
+ominus	Right { pattern: None }	minus.circle	false
+operatorname	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+operatorname*	Right { pattern: FixedLenTerm { len: 1 } }	operatornamewithlimits	false
+operatornamewithlimits	Right { pattern: FixedLenTerm { len: 1 } }	operatornamewithlimits	false
+oplus	Right { pattern: None }	plus.circle	false
+origof	Right { pattern: None }	⊶	true
+oslash	Right { pattern: None }	⊘	true
+osplash	Right { pattern: None }	⊘	true
+otimes	Right { pattern: None }	times.circle	false
+over	InfixGreedy	frac	true
+overbrace	Right { pattern: FixedLenTerm { len: 1 } }	mitexoverbrace	false
+overbracket	Right { pattern: FixedLenTerm { len: 1 } }	mitexoverbracket	false
+overgroup	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+overleftarrow	Right { pattern: FixedLenTerm { len: 1 } }	arrow.l	true
+overleftharpoon	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+overleftrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+overline	Right { pattern: FixedLenTerm { len: 1 } }	-	true
+overlinesegment	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+overrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	arrow	true
+overrightharpoon	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+overset	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+owns	Right { pattern: None }	in.rev	true
+P	Right { pattern: None }	pilcrow	true
+parallel	Right { pattern: None }	parallel	true
+partial	Right { pattern: None }	diff	false
+PassOptionsToClass	Right { pattern: None }		true
+PassOptionsToPackage	Right { pattern: None }		true
+perp	Right { pattern: None }	perp	true
+phantom	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Phi	Right { pattern: None }	-	true
+phi	Right { pattern: None }	phi.alt	true
+pi	Right { pattern: None }	-	true
+Pi	Right { pattern: None }	-	true
+pitchfork	Right { pattern: None }	⋔	true
+plim	Right { pattern: None }	-	false
+plusmn	Right { pattern: None }	plus.minus	true
+pm	Right { pattern: None }	plus.minus	true
+pmb	Right { pattern: FixedLenTerm { len: 1 } }	bold	true
+pmod	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+pod	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+pounds	Right { pattern: None }	pound	true
+Pr	Right { pattern: None }	-	true
+prec	Right { pattern: None }	prec	true
+precapprox	Right { pattern: None }	prec.approx	true
+preccurlyeq	Right { pattern: None }	prec.eq	true
+preceq	Right { pattern: None }	prec.eq	true
+precnapprox	Right { pattern: None }	prec.napprox	true
+precneqq	Right { pattern: None }	prec.nequiv	true
+precnsim	Right { pattern: None }	prec.ntilde	true
+precsim	Right { pattern: None }	prec.tilde	true
+prime	Right { pattern: None }	prime	true
+ProcessOptions	Right { pattern: None }		true
+prod	Right { pattern: None }	product	true
+projlim	Right { pattern: None }	-	false
+propto	Right { pattern: None }	prop	true
+providecommand	Right { pattern: None }		false
+providecommand*	Right { pattern: None }		false
+ProvidesClass	Right { pattern: None }		true
+ProvidesFile	Right { pattern: None }		true
+ProvideTextCommand	Right { pattern: None }		false
+ProvideTextCommandDefault	Right { pattern: None }		true
+psi	Right { pattern: None }	-	true
+Psi	Right { pattern: None }	-	true
+Q	Right { pattern: None }	QQ	true
+qquad	Right { pattern: None }	wide	true
+quad	Right { pattern: None }	-	true
+r	Right { pattern: FixedLenTerm { len: 1 } }	circle	true
+R	Right { pattern: None }	RR	true
+raisebox	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+rang	Right { pattern: None }	angle.r	false
+rangle	Right { pattern: None }	angle.r	false
+rarr	Right { pattern: None }	->	true
+rArr	Right { pattern: None }	=>	true
+Rarr	Right { pattern: None }	=>	true
+ratio	Right { pattern: None }	:	true
+rBrace	Right { pattern: None }	⦄	true
+rbrace	Right { pattern: None }	\\}	true
+rbrack	Right { pattern: None }	bracket.r	true
+rceil	Right { pattern: None }	⌉	true
+Re	Right { pattern: None }	Re	true
+real	Right { pattern: None }	Re	true
+reals	Right { pattern: None }	RR	true
+Reals	Right { pattern: None }	RR	true
+ref	Right { pattern: FixedLenTerm { len: 1 } }	#mitexref	false
+relax	Right { pattern: None }		true
+renewcommand	Right { pattern: None }		false
+renewcommand*	Right { pattern: None }		false
+renewenvironment	Right { pattern: None }		false
+renewenvironment*	Right { pattern: None }		false
+RequirePackage	Right { pattern: None }		true
+RequirePackageWithOptions	Right { pattern: None }		true
+restriction	Right { pattern: None }	harpoon.tr	true
+rfloor	Right { pattern: None }	⌋	true
+rgroup	Right { pattern: None }	⟯	true
+rhd	Right { pattern: None }	triangle.stroked.r	true
+rho	Right { pattern: None }	-	true
+Rho	Right { pattern: None }	-	true
+rightarrow	Right { pattern: None }	->	true
+Rightarrow	Right { pattern: None }	=>	true
+rightarrowtail	Right { pattern: None }	arrow.r.tail	true
+rightharpoondown	Right { pattern: None }	harpoon.rb	true
+rightharpoonup	Right { pattern: None }	harpoon.rt	true
+rightleftarrows	Right { pattern: None }	arrows.rl	true
+rightleftharpoons	Right { pattern: None }	harpoons.rtlb	true
+rightrightarrows	Right { pattern: None }	arrows.rr	true
+rightsquigarrow	Right { pattern: None }	arrow.r.squiggly	true
+rightthreetimes	Right { pattern: None }	times.three.r	true
+risingdotseq	Right { pattern: None }	≓	true
+rm	Right { pattern: Greedy }	mitexupright	false
+rmoustache	Right { pattern: None }	⎱	true
+rparen	Right { pattern: None }	paren.r	true
+rq	Right { pattern: None }	'	true
+rrbracket	Right { pattern: None }	bracket.r.double	false
+Rrightarrow	Right { pattern: None }	arrow.r.triple	true
+Rsh	Right { pattern: None }	↱	true
+rtimes	Right { pattern: None }	times.r	true
+rvert	Right { pattern: None }	|	true
+rVert	Right { pattern: None }	||	true
+S	Right { pattern: None }	section	true
+scriptscriptstyle	Right { pattern: Greedy }	mitexsscript	false
+scriptsize	Right { pattern: None }		true
+scriptstyle	Right { pattern: Greedy }	mitexscript	false
+sdot	Right { pattern: None }	dot.c	true
+searrow	Right { pattern: None }	arrow.br	true
+sec	Right { pattern: None }	-	true
+sect	Right { pattern: None }	section	true
+section	Right { pattern: FixedLenTerm { len: 1 } }	#heading(level: 1)	true
+set	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Set	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+setminus	Right { pattern: None }	without	true
+sf	Right { pattern: Greedy }	mitexsans	false
+sh	Right { pattern: None }	-	false
+sharp	Right { pattern: None }	♯	true
+shortparallel	Right { pattern: None }	parallel	true
+sigma	Right { pattern: None }	-	true
+Sigma	Right { pattern: None }	-	true
+sim	Right { pattern: None }	tilde	true
+simcolon	Right { pattern: None }	tilde.op:	true
+simcoloncolon	Right { pattern: None }	tilde.op::	true
+simeq	Right { pattern: None }	tilde.eq	true
+sin	Right { pattern: None }	-	true
+sinh	Right { pattern: None }	-	true
+small	Right { pattern: None }		true
+smallint	Right { pattern: None }	-	false
+smallsetminus	Right { pattern: None }	without	true
+smallsmile	Right { pattern: None }	⌣	true
+smile	Right { pattern: None }	⌣	true
+sout	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+space	Right { pattern: None }	-	true
+spades	Right { pattern: None }	suit.spade	true
+spadesuit	Right { pattern: None }	suit.spade	true
+sphericalangle	Right { pattern: None }	angle.spheric	true
+sqcap	Right { pattern: None }	sect.sq	false
+sqcup	Right { pattern: None }	union.sq	true
+sqrt	Right { pattern: Glob { pattern: GlobStr("{,b}t") } }	mitexsqrt	false
+sqsubset	Right { pattern: None }	subset.sq	true
+sqsubseteq	Right { pattern: None }	subset.eq.sq	true
+sqsupset	Right { pattern: None }	supset.sq	true
+sqsupseteq	Right { pattern: None }	supset.eq.sq	true
+square	Right { pattern: None }	square.stroked	true
+ss	Right { pattern: None }	ß	true
+stackrel	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+star	Right { pattern: None }	star	true
+sub	Right { pattern: None }	subset	true
+sube	Right { pattern: None }	subset.eq	true
+subsection	Right { pattern: FixedLenTerm { len: 1 } }	#heading(level: 2)	true
+Subset	Right { pattern: None }	subset.double	true
+subset	Right { pattern: None }	subset	true
+subseteq	Right { pattern: None }	subset.eq	true
+subseteqq	Right { pattern: None }	⫅	true
+subsetneq	Right { pattern: None }	subset.neq	true
+subsetneqq	Right { pattern: None }	⫋	true
+substack	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+subsubsection	Right { pattern: FixedLenTerm { len: 1 } }	#heading(level: 3)	true
+succ	Right { pattern: None }	succ	true
+succapprox	Right { pattern: None }	succ.approx	true
+succcurlyeq	Right { pattern: None }	succ.eq	true
+succeq	Right { pattern: None }	succ.eq	true
+succnapprox	Right { pattern: None }	succ.napprox	true
+succneqq	Right { pattern: None }	succ.nequiv	true
+succnsim	Right { pattern: None }	succ.ntilde	true
+succsim	Right { pattern: None }	succ.tilde	true
+sum	Right { pattern: None }	-	true
+sup	Right { pattern: None }	-	true
+supe	Right { pattern: None }	supset.eq	true
+Supset	Right { pattern: None }	supset.double	true
+supset	Right { pattern: None }	supset	true
+supseteq	Right { pattern: None }	supset.eq	true
+supseteqq	Right { pattern: None }	⫆	true
+supsetneq	Right { pattern: None }	supset.neq	true
+supsetneqq	Right { pattern: None }	⫌	true
+surd	Right { pattern: None }	\\√	true
+swarrow	Right { pattern: None }	arrow.bl	true
+tag	Right { pattern: FixedLenTerm { len: 1 } }	mitexlabel	false
+tan	Right { pattern: None }	-	true
+tanh	Right { pattern: None }	-	true
+tau	Right { pattern: None }	-	true
+Tau	Right { pattern: None }	-	true
+tbinom	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+TeX	Right { pattern: None }	-	false
+text	Right { pattern: FixedLenTerm { len: 1 } }	#textmath	false
+textasciicircum	Right { pattern: None }	\\^	true
+textasciitilde	Right { pattern: None }	~	true
+textbackslash	Right { pattern: None }	\\\\	true
+textbar	Right { pattern: None }	\\|	true
+textbardbl	Right { pattern: None }	‖	true
+textbf	Right { pattern: FixedLenTerm { len: 1 } }	#textbf	false
+textbraceleft	Right { pattern: None }	{	true
+textbraceright	Right { pattern: None }	}	true
+textcolor	Right { pattern: FixedLenTerm { len: 2 } }	colortext	false
+textdagger	Right { pattern: None }	dagger	true
+textdaggerdbl	Right { pattern: None }	dagger.double	true
+textdegree	Right { pattern: None }	degree	true
+textdollarsign	Right { pattern: None }	\\$	true
+textellipsis	Right { pattern: None }	...	true
+textemdash	Right { pattern: None }	---	true
+textendash	Right { pattern: None }	--	true
+textgreater	Right { pattern: None }	gt	true
+textit	Right { pattern: FixedLenTerm { len: 1 } }	#textit	false
+textless	Right { pattern: None }	lt	true
+textmd	Right { pattern: FixedLenTerm { len: 1 } }	#textmd	false
+textnormal	Right { pattern: FixedLenTerm { len: 1 } }	#textnormal	false
+textquotedblleft	Right { pattern: None }	quote.l.double	true
+textquotedblright	Right { pattern: None }	quote.r.double	true
+textquoteleft	Right { pattern: None }	quote.l.single	true
+textquoteright	Right { pattern: None }	quote.r.single	true
+textregistered	Right { pattern: None }	®	true
+textrm	Right { pattern: FixedLenTerm { len: 1 } }	#textrm	false
+textsf	Right { pattern: FixedLenTerm { len: 1 } }	#textsf	false
+textsterling	Right { pattern: None }	pound	true
+textstyle	Right { pattern: Greedy }	mitexinline	false
+texttt	Right { pattern: FixedLenTerm { len: 1 } }	#texttt	false
+textunderscore	Right { pattern: None }	\\_	true
+textup	Right { pattern: FixedLenTerm { len: 1 } }	#textup	false
+textwidth	Right { pattern: None }	-	false
+tfrac	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+tg	Right { pattern: None }	tg	true
+th	Right { pattern: None }	-	false
+therefore	Right { pattern: None }	therefore	true
+theta	Right { pattern: None }	-	true
+Theta	Right { pattern: None }	-	true
+thetasym	Right { pattern: None }	theta.alt	true
+thickapprox	Right { pattern: None }	-	false
+thicksim	Right { pattern: None }	-	false
+thickspace	Right { pattern: None }	thick	true
+thinspace	Right { pattern: None }	thin	true
+tilde	Right { pattern: FixedLenTerm { len: 1 } }	tilde	true
+times	Right { pattern: None }	times	true
+tiny	Right { pattern: None }		true
+to	Right { pattern: None }	->	true
+top	Right { pattern: None }	top	true
+toprule	Right { pattern: Glob { pattern: GlobStr("{,b}") } }	toprule	false
+triangle	Right { pattern: None }	triangle.stroked.t	true
+triangledown	Right { pattern: None }	triangle.stroked.small.b	true
+triangleleft	Right { pattern: None }	triangle.stroked.small.l	true
+trianglelefteq	Right { pattern: None }	lt.tri.eq	true
+triangleq	Right { pattern: None }	eq.delta	true
+triangleright	Right { pattern: None }	triangle.stroked.small.r	true
+trianglerighteq	Right { pattern: None }	gt.tri.eq	true
+tt	Right { pattern: Greedy }	mitexmono	false
+twoheadleftarrow	Right { pattern: None }	arrow.l.twohead	true
+twoheadrightarrow	Right { pattern: None }	arrow.r.twohead	true
+u	Right { pattern: FixedLenTerm { len: 1 } }	breve	true
+uArr	Right { pattern: None }	arrow.t.double	true
+Uarr	Right { pattern: None }	arrow.t.double	true
+uarr	Right { pattern: None }	arrow.t	true
+ulcorner	Right { pattern: None }	⌜	true
+underbar	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+underbrace	Right { pattern: FixedLenTerm { len: 1 } }	mitexunderbrace	false
+underbracket	Right { pattern: FixedLenTerm { len: 1 } }	mitexunderbracket	false
+undergroup	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+underline	Right { pattern: FixedLenTerm { len: 1 } }	-	true
+underset	Right { pattern: FixedLenTerm { len: 2 } }	-	false
+unlhd	Right { pattern: None }	lt.tri.eq	true
+unrhd	Right { pattern: None }	gt.tri.eq	true
+Uparrow	Right { pattern: None }	arrow.t.double	true
+uparrow	Right { pattern: None }	arrow.t	true
+Updownarrow	Right { pattern: None }	arrow.t.b.double	true
+updownarrow	Right { pattern: None }	arrow.t.b	true
+upharpoonleft	Right { pattern: None }	harpoon.tl	true
+upharpoonright	Right { pattern: None }	harpoon.tr	true
+uplus	Right { pattern: None }	union.plus	true
+upsilon	Right { pattern: None }	-	true
+Upsilon	Right { pattern: None }	-	true
+upuparrows	Right { pattern: None }	arrows.tt	true
+urcorner	Right { pattern: None }	⌝	true
+v	Right { pattern: FixedLenTerm { len: 1 } }	caron	true
+varbeta	Right { pattern: None }	beta.alt	true
+varDelta	Right { pattern: None }	-	false
+varepsilon	Right { pattern: None }	epsilon	true
+varGamma	Right { pattern: None }	-	false
+varkappa	Right { pattern: None }	kappa.alt	true
+varLambda	Right { pattern: None }	-	false
+varnothing	Right { pattern: None }	nothing	true
+varOmega	Right { pattern: None }	-	false
+varPhi	Right { pattern: None }	-	false
+varphi	Right { pattern: None }	phi	true
+varPi	Right { pattern: None }	-	false
+varpi	Right { pattern: None }	pi.alt	true
+varpropto	Right { pattern: None }	prop	true
+varPsi	Right { pattern: None }	-	false
+varrho	Right { pattern: None }	rho.alt	true
+varSigma	Right { pattern: None }	-	false
+varsigma	Right { pattern: None }	sigma.alt	true
+varsubsetneq	Right { pattern: None }	subset.neq	true
+varsubsetneqq	Right { pattern: None }	⫋	true
+varsupsetneq	Right { pattern: None }	supset.neq	true
+varsupsetneqq	Right { pattern: None }	⫌	true
+varTheta	Right { pattern: None }	-	false
+vartheta	Right { pattern: None }	theta.alt	true
+vartriangle	Right { pattern: None }	triangle.stroked.small.t	true
+vartriangleleft	Right { pattern: None }	lt.tri	true
+vartriangleright	Right { pattern: None }	gt.tri	true
+varUpsilon	Right { pattern: None }	-	false
+varXi	Right { pattern: None }	-	false
+vcentcolon	Right { pattern: None }	:	true
+Vdash	Right { pattern: None }	⊩	true
+vDash	Right { pattern: None }	tack.r.double	true
+vdash	Right { pattern: None }	tack.r	true
+vdots	Right { pattern: None }	dots.v	true
+vec	Right { pattern: FixedLenTerm { len: 1 } }	arrow	true
+vee	Right { pattern: None }	or	true
+veebar	Right { pattern: None }	⊻	true
+vert	Right { pattern: None }	|	true
+Vert	Right { pattern: None }	||	true
+vline	Right { pattern: None }		true
+vphantom	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+vspace	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+Vvdash	Right { pattern: None }	⊪	true
+wedge	Right { pattern: None }	and	true
+weierp	Right { pattern: None }	℘	true
+widecheck	Right { pattern: FixedLenTerm { len: 1 } }	caron	true
+widehat	Right { pattern: FixedLenTerm { len: 1 } }	hat	true
+widetilde	Right { pattern: FixedLenTerm { len: 1 } }	tilde	true
+wp	Right { pattern: None }	℘	true
+wr	Right { pattern: None }	wreath	true
+xcancel	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xhookleftarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xhookrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xi	Right { pattern: None }	-	true
+Xi	Right { pattern: None }	-	true
+xleftarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xLeftarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xleftharpoondown	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xleftharpoonup	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xleftrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xLeftrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xleftrightharpoons	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xlongequal	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xmapsto	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xRightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xrightharpoondown	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xrightharpoonup	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xrightleftharpoons	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xtofrom	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xtwoheadleftarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+xtwoheadrightarrow	Right { pattern: FixedLenTerm { len: 1 } }	-	false
+yen	Right { pattern: None }	yen	true
+Z	Right { pattern: None }	ZZ	true
+zeta	Right { pattern: None }	-	true
+Zeta	Right { pattern: None }	-	true

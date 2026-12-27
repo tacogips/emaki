@@ -61,12 +61,14 @@ math_is_translated_from_both_front_ends :: proc(t: ^testing.T) {
 	// original: djot_embeds_and_literal_code
 	expect_body(t, .Typst_Math, "T = 2 pi sqrt(r^3 / (G M))", "$ T = 2 pi sqrt(r^3 / (G M)) $\n")
 	expect_body(t, .Typst_Math, "x^2", "$ x^2 $\n")
-	expect_body(t, .Latex_Math, "a = v^2/r", "$ a = v^2 / r $\n")
+	expect_body(t, .Latex_Math, "a = v^2/r", "$ a = v^2 \\/ r $\n")
 	expect_body(t, .Latex_Math, "F = G\\frac{m_1 m_2}{r^2}", "$ F = G frac(m_1 m_2, r^2) $\n")
 	expect_body(t, .Latex, "\\frac{1}{2} m v^2", "$ frac(1, 2) m v^2 $\n\n")
 	expect_body(t, .Latex_Math, "\\sqrt{x_i^{2}} + \\alpha \\cdot \\pi", "$ sqrt(x_i^(2)) + alpha dot pi $\n")
 	expect_body(t, .Latex_Math, "\\sum_{i=1}^{n} i \\leq \\infty", "$ sum_(i = 1)^(n) i <= infinity $\n")
 	expect_body(t, .Latex_Math, "x^10", "$ x^1 0 $\n")
+	// text in a formula is a string
+	expect_body(t, .Latex_Math, "\\text{no}", "$ \"no\" $\n")
 }
 
 @(test)
@@ -80,7 +82,7 @@ latex_document_is_translated_without_expansion :: proc(t: ^testing.T) {
 		.Latex,
 		source,
 		"= #\"Orbit\"\n#\"A \"#strong[#\"command\"]#\" and \"#emph[#\"environment\"]#\".\"#\" \"\n\n" +
-		"== #\"Gravity\"\n#\"The acceleration is \"$a = v^2 / r$#\".\"#\" \"\n\n$ F = G frac(m_1 m_2, r^2) $\n\n",
+		"== #\"Gravity\"\n#\"The acceleration is \"$a = v^2 \\/ r$#\".\"#\" \"\n\n$ F = G frac(m_1 m_2, r^2) $\n\n",
 	)
 	expect_body(t, .Latex, "\\begin{equation*}x^2\\end{equation*}", "$ x^2 $\n\n")
 	expect_body(t, .Latex, "50\\% of \\$5 \\& more", "#\"50\"#\"% of \"#\"$5 \"#\"& more\"\n\n")
@@ -154,7 +156,7 @@ rejected_inputs_never_reach_a_launch :: proc(t: ^testing.T) {
 	}
 	for src in ([]string {
 			"$x$", "a\\\\b", "\\frac{1", "\\frac{1}", "\\frac12", "\\sqrt", "\\left[ x \\right]", "x^", "^x", "x^^2",
-			"\\newcommand{\\a}{b}", "{x}", "x}", "\\text{no}", "a & b", "\\unknown", "()(", "\\frac{1,2}{3}", "",
+			"\\newcommand{\\a}{b}", "{x}", "x}", "a & b", "\\unknown", "()(", "\\frac{1,2}{3}", "",
 		}) {
 		expect_reject(t, .Latex_Math, src)
 	}

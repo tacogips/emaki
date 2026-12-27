@@ -1,0 +1,1 @@
+#figure(table(columns:1,[図]), caption: [表の説明])

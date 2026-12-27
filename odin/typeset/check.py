@@ -62,10 +62,13 @@ TESTS_PER_FILE = {
     "document_test.odin": 9,
     "document_raster_test.odin": 3,
     "spawn_test.odin": 1,
+    "confine_test.odin": 11,
+    "reason_test.odin": 8,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [
-    "budget.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
+    "budget.odin", "confine.odin", "coverage.odin", "coverage_table.odin", "diagnostic.odin", "latex_symbols.odin",
+    "source.odin", "tests/stall/main.odin", "confine_test.odin", "reason_test.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
     "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
     "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
     "cache_flight_test.odin", "png_format_test.odin", "multiline_test.odin",
@@ -316,8 +319,11 @@ def stage_preflight():
         fail(f"typst {COMPILER_VERSION} is required, found {version.strip()}")
     scratch = RUN_DIR / "scratch"
     scratch.mkdir()
+    # The program that the tests run in place of the compiler when they need a child.
+    stall = RUN_DIR / "stall"
+    run("odin", "build", PKG / "tests/stall", "-vet", "-o:none", f"-out:{stall}", label="build stall program")
     cfg = RUN_DIR / "typeset.cfg"
-    cfg.write_text(f"{typst}\n{scratch}\n")
+    cfg.write_text(f"{typst}\n{scratch}\n{stall}\n")
     CONFIG["path"], CONFIG["compiler"] = str(cfg), typst
     log(f"output {OUT}")
 

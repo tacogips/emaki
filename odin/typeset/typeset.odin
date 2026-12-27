@@ -1,13 +1,14 @@
 // Package typeset is the real typesetting provider for markup requests. It
-// parses the embedded Typst and LaTeX regions with a closed typed grammar in
-// Odin, re-emits only safe fixed syntax, runs one separately pinned Typst
-// compiler in a private scratch tree and publishes a page set only after
-// successful exit, reap, validation of every PNG and scratch cleanup.
+// hands a Typst region to one separately pinned Typst compiler as it is, and
+// translates a LaTeX region with a closed typed grammar first. The compiler
+// runs in a private scratch tree inside a sandbox profile and limits, and a
+// page set is published only after successful exit, reap, validation of every
+// PNG and scratch cleanup.
 //
 // Dependency direction is typeset -> markup_cache -> markup. Neither of those
-// packages learns about the compiler. The compiler is a trusted external
-// program supplied by absolute path. The closed grammar and the private
-// scratch tree are the controls here, not an operating system sandbox.
+// packages learns about the compiler, an external program supplied by
+// absolute path. What a document can reach is decided by the confinement of
+// confine.odin, not by what the source says.
 //
 // Ownership: the configuration and document are borrowed for the call. Scratch
 // storage comes from the caller's fallible allocator, which must support
@@ -40,32 +41,36 @@ Config :: struct {
 
 // render typesets request index of d directly. The returned Result is owned by
 // the caller and allocated from result. Transport errors return a zero Result.
+// detail, when given, is reset and then says why there are no pages.
 render :: proc(
 	cfg: ^Config,
 	d: ^m.Document,
 	index: int,
 	scratch: runtime.Allocator,
 	result: runtime.Allocator,
+	detail: ^Detail = nil,
 ) -> (
 	m.Result,
 	m.Error,
 ) {
-	return render_with(cfg, Hooks{}, d, index, scratch, result, nil)
+	return render_with(cfg, Hooks{}, d, index, scratch, result, nil, detail)
 }
 
 // render_cached typesets through a live cache. The returned Result is owned by
-// the caller and allocated from the cache allocator.
+// the caller and allocated from the cache allocator. A result without pages
+// that this call did not compute has the reason Not_Recorded.
 render_cached :: proc(
 	cfg: ^Config,
 	c: ^mc.Cache,
 	d: ^m.Document,
 	index: int,
 	scratch: runtime.Allocator,
+	detail: ^Detail = nil,
 ) -> (
 	m.Result,
 	mc.Failure,
 ) {
-	return render_cached_with(cfg, Hooks{}, c, d, index, scratch, nil)
+	return render_cached_with(cfg, Hooks{}, c, d, index, scratch, nil, detail)
 }
 
 // Image is a decoded page for consumers that verify rasters.
@@ -98,10 +103,14 @@ render_with :: proc(
 	scratch: runtime.Allocator,
 	result: runtime.Allocator,
 	info: ^Run_Info,
+	detail: ^Detail = nil,
 ) -> (
 	m.Result,
 	m.Error,
 ) {
+	if detail != nil {
+		detail^ = {}
+	}
 	f: Frame
 	frame_init(&f, cfg, scratch, hooks)
 	prov := m.Provider {
@@ -109,6 +118,7 @@ render_with :: proc(
 		typeset = direct_typeset,
 	}
 	res, err := m.render(d, index, prov, result)
+	final_detail(&f, d, index, &res, err, .None, detail)
 	frame_release(&f)
 	if info != nil {
 		info^ = f.info
@@ -127,10 +137,14 @@ render_cached_with :: proc(
 	index: int,
 	scratch: runtime.Allocator,
 	info: ^Run_Info,
+	detail: ^Detail = nil,
 ) -> (
 	m.Result,
 	mc.Failure,
 ) {
+	if detail != nil {
+		detail^ = {}
+	}
 	f: Frame
 	frame_init(&f, cfg, scratch, hooks)
 	prov := mc.Provider {
@@ -140,6 +154,7 @@ render_cached_with :: proc(
 		typeset    = cached_typeset,
 	}
 	res, failure := mc.render(c, d, index, prov)
+	final_detail(&f, d, index, &res, .None, failure, detail)
 	frame_release(&f)
 	if info != nil {
 		info^ = f.info
@@ -147,6 +162,33 @@ render_cached_with :: proc(
 		info.live_after = f.budget.live
 	}
 	return res, failure
+}
+
+// Settles the reason of this call and copies it to the caller.
+@(private)
+final_detail :: proc(
+	f: ^Frame,
+	d: ^m.Document,
+	index: int,
+	res: ^m.Result,
+	err: m.Error,
+	failure: mc.Failure,
+	out: ^Detail,
+) {
+	requests := m.requests(d)
+	body := requests[index].text if index >= 0 && index < len(requests) else ""
+	o := Outcome_Info {
+		error   = err,
+		failure = failure,
+		status  = m.view(res).status,
+		ran     = f.called,
+		index   = index,
+		body    = body,
+	}
+	settle_detail(&f.detail, o)
+	if out != nil {
+		out^ = f.detail
+	}
 }
 
 @(private)

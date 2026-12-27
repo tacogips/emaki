@@ -38,6 +38,9 @@ Emitter :: struct {
 	relative:  bool, // some dimension was a percentage
 	depth:     int, // inline nesting of spans and groups
 	tokens:    int, // punctuation tokens, charged with the nodes
+	// The command or character of the first refusal that has a place. It borrows
+	// from the request body, which outlives the emitter.
+	refused:   string,
 	allocator: runtime.Allocator,
 }
 
@@ -59,6 +62,14 @@ reject :: proc(e: ^Emitter) -> bool {
 		e.fail = .Reject
 	}
 	return false
+}
+
+// Refuses the request because of `what`, a slice of the source.
+reject_at :: proc(e: ^Emitter, what: string) -> bool {
+	if e.fail != .Oom && e.refused == "" {
+		e.refused = what
+	}
+	return reject(e)
 }
 
 oom :: proc(e: ^Emitter) -> bool {

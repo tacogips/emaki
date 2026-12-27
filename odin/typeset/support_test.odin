@@ -20,6 +20,10 @@ TYPESET_FIXTURES :: #config(TYPESET_FIXTURES, "tests/typeset/fixtures")
 g_comp_buf, g_root_buf: [PATH_CAP]u8
 @(private = "file")
 g_comp, g_root: string
+@(private = "file")
+g_stall_buf: [PATH_CAP]u8
+@(private = "file")
+g_stall: string
 
 // Loads the compiler and scratch root. A missing configuration fails the test,
 // it is never skipped.
@@ -33,12 +37,14 @@ real_config :: proc(t: ^testing.T) -> (cfg: Config, ok: bool) {
 		defer delete(data)
 		lines := strings.split_lines(string(data))
 		defer delete(lines)
-		if len(lines) < 2 || len(lines[0]) >= PATH_CAP || len(lines[1]) >= PATH_CAP {
+		if len(lines) < 3 || len(lines[0]) >= PATH_CAP || len(lines[1]) >= PATH_CAP || len(lines[2]) >= PATH_CAP {
 			testing.expect(t, false, "malformed compiler configuration")
 			return {}, false
 		}
 		copy(g_comp_buf[:], lines[0])
 		copy(g_root_buf[:], lines[1])
+		copy(g_stall_buf[:], lines[2])
+		g_stall = string(g_stall_buf[:len(lines[2])])
 		g_comp = string(g_comp_buf[:len(lines[0])])
 		g_root = string(g_root_buf[:len(lines[1])])
 	}
@@ -80,14 +86,21 @@ parse_text :: proc(t: ^testing.T, text: string, format := m.Format.Djot) -> (doc
 }
 
 Render :: struct {
-	res:  m.Result,
-	err:  m.Error,
-	info: Run_Info,
+	res:    m.Result,
+	err:    m.Error,
+	info:   Run_Info,
+	detail: Detail,
+}
+
+// Invariant P2: whoever refused, a result without pages has a reason.
+expect_reason :: proc(res: ^m.Result, detail: ^Detail, loc := #caller_location) {
+	assert(len(m.view(res).pages) > 0 || detail.reason != .None, "a result without pages has no reason", loc)
 }
 
 direct :: proc(cfg: ^Config, doc: ^m.Document, idx: int, hooks := Hooks{}) -> Render {
 	r: Render
-	r.res, r.err = render_with(cfg, hooks, doc, idx, context.allocator, context.allocator, &r.info)
+	r.res, r.err = render_with(cfg, hooks, doc, idx, context.allocator, context.allocator, &r.info, &r.detail)
+	expect_reason(&r.res, &r.detail)
 	return r
 }
 
@@ -180,23 +193,15 @@ stats_delta :: proc(before, after: Stats) -> Stats {
 // The provider reads the cancel flag, the deadline and a failed wait only while
 // its child runs, and a signal reaches only a child that has not exited. A loaded
 // machine can poll after the real compiler has finished a small page, so those
-// cases run this child, which cannot finish first. `name` keeps tests apart. The
-// file is a sibling of the scratch root, which must stay empty.
-stall_compiler :: proc(t: ^testing.T, cfg: Config, name: string) -> (path: string, ok: bool) {
-	path = strings.concatenate({cfg.scratch_root, "-stall-", name})
-	script := "#!/bin/sh\nexec /bin/sleep 30\n"
-	perm := os.Permissions_Read_All + {.Write_User, .Execute_User}
-	if err := os.write_entire_file(path, script, perm); err != nil {
-		testing.expectf(t, false, "cannot write %q: %v", path, err)
-		delete(path)
+// cases run this child, which cannot finish first. check.py builds it once from
+// tests/stall and writes its path as the third line of the configuration. The
+// path is shared, read only and borrowed.
+stall_compiler :: proc(t: ^testing.T, cfg: Config) -> (path: string, ok: bool) {
+	if _, loaded := real_config(t); !loaded || !os.exists(g_stall) {
+		testing.expectf(t, false, "no stall program at %q", g_stall)
 		return "", false
 	}
-	return path, true
-}
-
-remove_stall :: proc(path: string) {
-	os.remove(path)
-	delete(path)
+	return g_stall, true
 }
 
 page_png :: proc(res: ^m.Result, i: int) -> []u8 {

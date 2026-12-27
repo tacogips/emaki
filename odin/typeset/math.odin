@@ -17,12 +17,16 @@ Tk :: enum {
 	Open_Sqrt,
 	Comma,
 	Close,
+	Symbol, // a fixed operand from a table, emitted as written
+	Str, // a literal run of text, quoted and escaped
+	Open_Call, // a one argument function of a table
 }
 
 Frame_Kind :: enum u8 {
 	Plain,
 	Frac,
 	Sqrt,
+	Call,
 }
 
 Math :: struct {
@@ -131,28 +135,31 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 		if !m.have_operand || m.script_pending {
 			return reject(e)
 		}
-	case .Open, .Open_Frac, .Open_Sqrt, .Comma, .Close:
+	case .Open, .Open_Frac, .Open_Sqrt, .Comma, .Close, .Symbol, .Str, .Open_Call:
 	}
 
 	// Structure.
 	sign_in_script := m.script_pending && kind == .Op && (text == "-" || text == "+")
 	if m.script_pending && !sign_in_script {
 		switch kind {
-		case .Word, .Num, .Open:
+		case .Word, .Num, .Open, .Symbol, .Str, .Open_Call:
 		case .Op, .Script, .Open_Frac, .Open_Sqrt, .Comma, .Close:
 			return reject(e)
 		}
 	}
 	text_out := text
 	switch kind {
-	case .Open, .Open_Frac, .Open_Sqrt:
+	case .Open, .Open_Frac, .Open_Sqrt, .Open_Call:
 		if m.depth >= MAX_NEST {
 			return reject(e)
 		}
 		m.frames[m.depth] = .Plain
 		m.commas[m.depth] = 0
 		text_out = "("
-		if kind == .Open_Frac {
+		if kind == .Open_Call {
+			m.frames[m.depth] = .Call
+			text_out = text
+		} else if kind == .Open_Frac {
 			m.frames[m.depth] = .Frac
 			m.fracs += 1
 			text_out = "frac("
@@ -166,7 +173,7 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 		text_out = ","
 		if m.depth > 0 {
 			k := m.depth - 1
-			if m.frames[k] == .Sqrt {
+			if m.frames[k] == .Sqrt || m.frames[k] == .Call {
 				return reject(e)
 			}
 			m.commas[k] += 1
@@ -194,7 +201,7 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 		if is_big(text) {
 			m.bigs += 1
 		}
-	case .Num, .Op:
+	case .Num, .Op, .Symbol, .Str:
 	}
 
 	// Spacing, fixed by the previous and the current token kinds.
@@ -202,15 +209,21 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 	switch kind {
 	case .Script, .Close, .Comma:
 		space = false
-	case .Word, .Num, .Op, .Open, .Open_Frac, .Open_Sqrt:
+	case .Word, .Num, .Op, .Open, .Open_Frac, .Open_Sqrt, .Symbol, .Str, .Open_Call:
 	}
-	if m.prev == .Open || m.prev == .Open_Frac || m.prev == .Open_Sqrt {
+	if m.prev == .Open || m.prev == .Open_Frac || m.prev == .Open_Sqrt || m.prev == .Open_Call {
 		space = false
 	}
 	if space && !put_byte(e, ' ') {
 		return false
 	}
-	if !put(e, text_out) {
+	if kind == .Str {
+		if _, ok := put_literal(e, text_out); !ok {
+			return false
+		}
+	} else if !put(e, text_out) {
+		return false
+	} else if kind == .Open_Call && !put_byte(e, '(') {
 		return false
 	}
 
@@ -224,7 +237,7 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 		m.script_pending = true
 		m.have_operand = false
 		m.glue = true
-	case .Word, .Num:
+	case .Word, .Num, .Symbol, .Str:
 		m.script_pending = false
 		m.have_operand = true
 	case .Close:
@@ -237,7 +250,7 @@ math_tok :: proc(m: ^Math, kind: Tk, text: string) -> bool {
 			m.script_pending = false
 			m.have_operand = text == "'" || text == "!"
 		}
-	case .Open, .Open_Frac, .Open_Sqrt:
+	case .Open, .Open_Frac, .Open_Sqrt, .Open_Call:
 		m.script_pending = false
 		m.have_operand = false
 	case .Comma:
@@ -384,14 +397,16 @@ LFrame :: enum u8 {
 	Den,
 	Sqrt,
 	Group,
+	Arg,
 }
 
 @(private = "file")
 LATEX_WORDS := [?][2]string {
-	{"alpha", "alpha"}, {"beta", "beta"}, {"gamma", "gamma"}, {"delta", "delta"}, {"epsilon", "epsilon"},
+	{"alpha", "alpha"}, {"beta", "beta"}, {"gamma", "gamma"}, {"delta", "delta"}, {"epsilon", "epsilon.alt"},
+	{"varepsilon", "epsilon"}, {"varphi", "phi"},
 	{"zeta", "zeta"}, {"eta", "eta"}, {"theta", "theta"}, {"iota", "iota"}, {"kappa", "kappa"},
 	{"lambda", "lambda"}, {"mu", "mu"}, {"nu", "nu"}, {"xi", "xi"}, {"pi", "pi"}, {"rho", "rho"},
-	{"sigma", "sigma"}, {"tau", "tau"}, {"upsilon", "upsilon"}, {"phi", "phi"}, {"chi", "chi"}, {"psi", "psi"},
+	{"sigma", "sigma"}, {"tau", "tau"}, {"upsilon", "upsilon"}, {"phi", "phi.alt"}, {"chi", "chi"}, {"psi", "psi"},
 	{"omega", "omega"}, {"Gamma", "Gamma"}, {"Delta", "Delta"}, {"Theta", "Theta"}, {"Lambda", "Lambda"},
 	{"Xi", "Xi"}, {"Pi", "Pi"}, {"Sigma", "Sigma"}, {"Phi", "Phi"}, {"Psi", "Psi"}, {"Omega", "Omega"},
 	{"infty", "infinity"}, {"partial", "partial"}, {"nabla", "nabla"}, {"times", "times"}, {"cdot", "dot"},
@@ -403,9 +418,60 @@ LATEX_WORDS := [?][2]string {
 @(private = "file")
 LATEX_OPS := [?][2]string{{"leq", "<="}, {"geq", ">="}, {"neq", "!="}, {"to", "->"}, {"Rightarrow", "=>"}}
 
+// Commands with one argument and the Typst function of each.
+@(private = "file")
+LATEX_CALLS := [?][2]string {
+	{"hat", "hat"}, {"bar", "macron"}, {"vec", "arrow"}, {"dot", "dot"}, {"ddot", "dot.double"}, {"tilde", "tilde"},
+	{"widetilde", "tilde"}, {"widehat", "hat"}, {"overline", "overline"}, {"underline", "underline"}, {"mathbb", "bb"},
+	{"mathcal", "cal"}, {"mathfrak", "frak"}, {"mathrm", "upright"}, {"mathsf", "sans"}, {"mathtt", "mono"},
+	{"mathit", "italic"}, {"mathbf", "bold"},
+}
+
+latex_symbol :: proc "contextless" (name: string) -> (symbol: Latex_Symbol, ok: bool) {
+	lo, hi := 0, len(LATEX_SYMBOLS)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		switch {
+		case name < LATEX_SYMBOLS[mid].name:
+			hi = mid
+		case name > LATEX_SYMBOLS[mid].name:
+			lo = mid + 1
+		case:
+			return LATEX_SYMBOLS[mid], true
+		}
+	}
+	return {}, false
+}
+
+// The plain text of `\text{…}`. What TeX would change in it is refused.
+@(private = "file")
+text_argument :: proc "contextless" (t: string) -> (ok: bool, bad: int) {
+	for i in 0 ..< len(t) {
+		switch t[i] {
+		case '\\', '{', '}', '$', '%', '#', '&', '^', '_', '~', '`', '\'', '"', '\n':
+			return false, i
+		case '-':
+			if i + 1 < len(t) && t[i + 1] == '-' {
+				return false, i
+			}
+		}
+	}
+	return len(t) > 0, 0
+}
+
 // The LaTeX math front end without macro expansion. Groups are accepted only
-// as the arguments of \frac, \sqrt and scripts.
+// as the arguments of the listed commands, \frac, \sqrt and scripts.
 latex_math :: proc(m: ^Math, s: string) -> bool {
+	at := 0
+	if latex_math_at(m, s, &at) {
+		return true
+	}
+	return reject_at(m.e, latex_word(s, min(at, len(s) - 1)))
+}
+
+// at is the position of the token that is being read.
+@(private = "file")
+latex_math_at :: proc(m: ^Math, s: string, at: ^int) -> bool {
 	e := m.e
 	stack: [MAX_NEST]LFrame
 	sp := 0
@@ -422,6 +488,7 @@ latex_math :: proc(m: ^Math, s: string) -> bool {
 
 	for i < n {
 		c := s[i]
+		at^ = i
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			i += 1
@@ -495,7 +562,7 @@ latex_math :: proc(m: ^Math, s: string) -> bool {
 				}
 				stack[sp - 1] = .Den
 				i += 1
-			case .Den, .Sqrt, .Group:
+			case .Den, .Sqrt, .Group, .Arg:
 				if !math_tok(m, .Close, ")") {
 					return false
 				}
@@ -508,12 +575,27 @@ latex_math :: proc(m: ^Math, s: string) -> bool {
 				j += 1
 			}
 			if j == i + 1 {
-				// control symbols: only thin spaces are accepted
-				if j < n && (s[j] == ',' || s[j] == ';' || s[j] == '!' || s[j] == ' ') {
-					i = j + 1
-					continue
+				// control symbols: only the math spaces are accepted
+				space := ""
+				switch s[j] if j < n else 0 {
+				case ',':
+					space = "thin"
+				case ':':
+					space = "med"
+				case ';':
+					space = "thick"
+				case '!':
+					space = "#h(-0.1667em)"
+				case ' ':
+					space = "space"
+				case:
+					return reject(e)
 				}
-				return reject(e)
+				if !math_tok(m, .Symbol, space) {
+					return false
+				}
+				i = j + 1
+				continue
 			}
 			name := s[i + 1:j]
 			i = j
@@ -552,11 +634,44 @@ latex_math :: proc(m: ^Math, s: string) -> bool {
 					return reject(e)
 				}
 				i = k + 1
+			case "text":
+				k := skip_ws(s, i)
+				group, after, ok := read_group(e, s, k)
+				if !ok {
+					return false
+				}
+				if fine, _ := text_argument(group); !fine {
+					return reject(e)
+				}
+				if !math_tok(m, .Str, group) {
+					return false
+				}
+				i = after
 			case:
 				found := false
+				for pair in LATEX_CALLS {
+					if pair[0] == name {
+						k := skip_ws(s, i)
+						if k >= n || s[k] != '{' || sp >= MAX_NEST {
+							return reject(e)
+						}
+						stack[sp] = .Arg
+						sp += 1
+						if !math_tok(m, .Open_Call, pair[1]) {
+							return false
+						}
+						i = k + 1
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
 				for pair in LATEX_WORDS {
 					if pair[0] == name {
-						if !math_tok(m, .Word, pair[1]) {
+						kind := Tk.Word if word_ok(pair[1]) else Tk.Symbol
+						if !math_tok(m, kind, pair[1]) {
 							return false
 						}
 						found = true
@@ -575,15 +690,35 @@ latex_math :: proc(m: ^Math, s: string) -> bool {
 					}
 				}
 				if !found {
+					if symbol, ok := latex_symbol(name); ok {
+						if !math_tok(m, .Op if symbol.op else .Symbol, symbol.typst) {
+							return false
+						}
+						found = true
+					}
+				}
+				if !found {
 					return reject(e)
 				}
 			}
 		case:
-			if i + 1 < n && op_ok(s[i:i + 2]) && s[i] != '-' {
-				if !math_tok(m, .Op, s[i:i + 2]) {
+			// Signs written one after another stay separate signs, and a
+			// slash is a slash, not a fraction.
+			if c == '\'' {
+				// primes written together stay together
+				j := i + 1
+				for j < n && s[j] == '\'' {
+					j += 1
+				}
+				if !math_tok(m, .Symbol, s[i:j]) {
 					return false
 				}
-				i += 2
+				i = j
+			} else if c == '/' {
+				if !math_tok(m, .Symbol, "\\/") {
+					return false
+				}
+				i += 1
 			} else if op_ok(s[i:i + 1]) {
 				if !math_tok(m, .Op, s[i:i + 1]) {
 					return false

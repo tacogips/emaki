@@ -1,0 +1,1 @@
+#stack(dir: ltr, spacing: 4pt, rect[a], circle(radius: 5pt))

@@ -1,7 +1,8 @@
 #+private
 package typeset
 
-// The typed Typst grammar. Standalone documents additionally admit the markup
+// Unused by render since docs/migration/emaki-typeset-full.md; kept with its
+// tests. The typed Typst grammar. Standalone documents additionally admit the markup
 // of document.odin (document-grammar.md). A line oriented parser with a forward
 // only cursor admits headings, paragraphs with strong and emphasized spans and
 // inline math, display math lines, explicit page breaks and the six drawing

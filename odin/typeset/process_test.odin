@@ -428,22 +428,33 @@ rejected_inputs_remain_visible_without_launching :: proc(t: ^testing.T) {
 		return
 	}
 	before := stats_snapshot()
-	// originals: rejected_inputs_remain_visible
-	for src in ([]string{"#read(\"private.txt\")", "#import \"@preview/example:1.0.0\"", "#while true {}", "#eval(\"1+1\")", "#rect("}) {
-		doc, dok := parse_text(t, src, .Typst)
+	// originals: rejected_inputs_remain_visible. Typst is compiled, so a refusal
+	// is the compiler's and names its reason.
+	Refusal :: struct {
+		source: string,
+		reason: Reason,
+	}
+	for c in ([]Refusal {
+			{"#read(\"private.txt\")", .File_Access},
+			{"#import \"@preview/example:1.0.0\"", .File_Access},
+			{"#while true {}", .Compile_Error},
+			{"#rect(", .Compile_Error},
+		}) {
+		doc, dok := parse_text(t, c.source, .Typst)
 		if !dok {
 			continue
 		}
 		r := direct(&cfg, &doc, 0)
 		v := m.view(&r.res)
 		testing.expect_value(t, v.status, m.Status.Rejected)
-		testing.expect_value(t, v.text, src)
+		testing.expect_value(t, v.text, c.source)
 		testing.expect_value(t, len(v.pages), 0)
-		testing.expect_value(t, r.info.launched, false)
-		testing.expect_value(t, r.info.scratch_made, false)
+		testing.expect_value(t, r.detail.reason, c.reason)
 		m.result_destroy(&r.res)
 		m.destroy(&doc)
 	}
+	// LaTeX is still decided by its grammar, before any launch.
+	at := stats_snapshot()
 	latex := read_fixture("newcommand.tex")
 	defer delete(latex)
 	ldoc, lok := parse_text(t, latex, .Latex)
@@ -455,6 +466,9 @@ rejected_inputs_remain_visible_without_launching :: proc(t: ^testing.T) {
 		m.result_destroy(&r.res)
 		m.destroy(&ldoc)
 	}
+	latex_delta := stats_delta(at, stats_snapshot())
+	testing.expect_value(t, latex_delta.launches, u64(0))
+	testing.expect_value(t, latex_delta.dirs_made, u64(0))
 	// a broken region keeps the following block
 	bdoc, btext, bok := parse_fixture(t, "broken_div.dj")
 	if bok {
@@ -474,9 +488,7 @@ rejected_inputs_remain_visible_without_launching :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, after, "After survives at line 4")
 	}
-	delta := stats_delta(before, stats_snapshot())
-	testing.expect_value(t, delta.launches, u64(0))
-	testing.expect_value(t, delta.dirs_made, u64(0))
+	expect_clean(t, &cfg, before)
 }
 
 @(test)
@@ -603,11 +615,10 @@ deadline_kills_and_reaps_the_child_then_a_retry_succeeds :: proc(t: ^testing.T) 
 		return
 	}
 	defer m.destroy(&doc)
-	stall, sok := stall_compiler(t, cfg, "deadline")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	slow := cfg
 	slow.compiler = stall
 	slow.deadline_ms = 1
@@ -643,11 +654,10 @@ signal_death_wait_failure_scratch_and_cleanup_faults_are_temporary :: proc(t: ^t
 		return
 	}
 	defer m.destroy(&doc)
-	stall, sok := stall_compiler(t, cfg, "signal")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	stalled := cfg
 	stalled.compiler = stall
 	// a real signal death, not an injected event
@@ -798,9 +808,11 @@ corrupt_incomplete_or_linked_output_is_refused_atomically :: proc(t: ^testing.T)
 	}
 	defer delete(text)
 	defer m.destroy(&doc)
+	// A missing last page of a Typst document cannot be told from a shorter
+	// document: only a gap shows.
 	cases := []Tamper {
 		{kind = "signature", page = 1}, {kind = "truncated", page = 1}, {kind = "crc", page = 1}, {kind = "trailing", page = 1}, {kind = "extra", page = 1}, {kind = "gap", page = 1}, {kind = "missing", page = 1}, {kind = "symlink", page = 1},
-		{kind = "hardlink", page = 1}, {kind = "oversized", page = 1}, {kind = "missing", page = 2}, {kind = "truncated", page = 2}, {kind = "crc", page = 2}, {kind = "symlink", page = 2}, {kind = "fifo", page = 1}, {kind = "fifo", page = 2},
+		{kind = "hardlink", page = 1}, {kind = "oversized", page = 1}, {kind = "truncated", page = 2}, {kind = "crc", page = 2}, {kind = "symlink", page = 2}, {kind = "fifo", page = 1}, {kind = "fifo", page = 2},
 	}
 	for &c in cases {
 		rescue: Fifo_Rescue
@@ -837,9 +849,9 @@ fixed_size_checks_refuse_a_page_with_the_wrong_dimensions :: proc(t: ^testing.T)
 	if !ok {
 		return
 	}
-	// a request whose fixed layout is contradicted by the output: the second
-	// page of a two page document replaced by the first page of a tiny one
-	doc, text, pok := parse_fixture(t, "pagebreak.typ", .Typst)
+	// a request whose fixed layout is contradicted by the output: the page of a
+	// generated LaTeX source replaced by a tiny one
+	doc, text, pok := parse_fixture(t, "standalone.tex", .Latex)
 	if !pok {
 		return
 	}
@@ -894,11 +906,10 @@ cancellation_flag_kills_the_child_and_cancels :: proc(t: ^testing.T) {
 	}
 	defer m.destroy(&doc)
 	flag := i32(0)
-	stall, sok := stall_compiler(t, cfg, "cancel")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	cancel_cfg := cfg
 	cancel_cfg.compiler = stall
 	cancel_cfg.cancel = &flag
