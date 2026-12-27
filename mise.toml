@@ -323,7 +323,7 @@ description = "Run the whole suite in the default and optimized builds before a 
 run = "ODIN_CHECK_RELEASE=1 mise run test"
 
 [tasks.test]
-depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:code-pane", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:code-pane", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:rich-blocks", "verify:safety"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -2774,3 +2774,52 @@ python -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --po
 description = "Check the hidden native file window, its lifecycle proof, model replay and mutants in the selected build modes"
 depends = ["build:port-raven"]
 run = "python -B tests/file_window/check.py"
+
+[tasks."verify:rich-blocks"]
+description = "Verify the Rich toolbar, media blocks, picture loader and Reader quotes with mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B "$deps" odin/rich_media --require odin/page_images --require odin/rich_images --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/window --forbid vendor/gekko/gputest
+python3 -B "$deps" odin/rich_tools --require odin/widgets --require odin/rich_editor --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_media --forbid vendor/gekko/dialogs --forbid vendor/gekko/gputest
+python3 -B "$deps" odin/rich_tools/sheet --require odin/rich_tools --require vendor/gekko/dialogs/file_sheet --forbid odin/workspace_host --forbid vendor/gekko/gputest
+python3 -B "$deps" odin/rich_editor --forbid odin/rich_media --forbid odin/rich_tools --forbid vendor/gekko/dialogs --forbid vendor/gekko/gputest
+q=odin/rich_media/loader.qnt
+.raven/raven quint check "$q"
+mkdir -p "$d/traces"
+quint test "$q" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/traces/{test}.itf.json"
+for name in lateResultAfterDrop askAgainAfterDrop readyLimitReleases closeWhileLoading failureKeepsReason; do
+  test -s "$d/traces/${name}Test.itf.json"
+done
+RAVEN_RUNNER=odin/rich_media/replay .raven/raven quint replay "$d/traces"/*.itf.json
+RAVEN_RUNNER=odin/rich_media/replay .raven/raven quint test "$q" safe 100 60 12345
+suite() {
+  count=$1; log=$2; binary=$3; package=$4; tests=$5; shift 5
+  if ! odin build "$package" -build-mode:test "$@" -out:"$binary" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  if ! "$binary" -tests:"$tests" >>"$log" 2>&1; then cat "$log"; exit 1; fi
+  cat "$log"
+  grep -Eq "Finished $count tests? in" "$log"
+}
+media=rich_media.reasons,rich_media.picture_is_bounded,rich_media.unwanted_results_do_not_stall,rich_media.close_while_loading
+images=rich_images.adopt_limits
+tools=rich_tools.labels_follow_rust,rich_tools.rows_wrap,rich_tools.release_elsewhere,rich_tools.keyboard,rich_tools.composition_is_kept,rich_tools.choice_once
+editing=rich_editor.edit_without_focus,rich_editor.one_step_each,rich_editor.empty_drawing_saved,rich_editor.drawing_id_skips_anchor,rich_editor.copy_paste_is_text
+stage=main.rich_toolbar_at_1x,main.rich_toolbar_at_2x,main.rich_missing_image_label,main.rich_drawing_in_flight_close,main.rich_pdf_pages,main.rich_movie_mounts_on_insert,main.reader_quote_focuses_rich,main.reader_quote_waits_for_composition,main.scans_do_not_quote
+example=main.saved_blocks_reopen,main.rust_document_round_trip
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
+  set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  suite 4 "$d/media-$mode.log" "$d/media-$mode" odin/rich_media "$media" "$@"
+  suite 1 "$d/images-$mode.log" "$d/images-$mode" odin/rich_images "$images" "$@"
+  suite 6 "$d/tools-$mode.log" "$d/tools-$mode" odin/rich_tools "$tools" "$@"
+  suite 5 "$d/editing-$mode.log" "$d/editing-$mode" odin/rich_editor "$editing" "$@"
+  suite 9 "$d/stage-$mode.log" "$d/stage-$mode" odin/workspace_host/consumer "$stage" "$@"
+  suite 2 "$d/example-$mode.log" "$d/example-$mode" examples/rich_editor "$example" "$@"
+done
+odin test odin/rich_media -collection:emaki=odin -debug -o:none -sanitize:thread -define:ODIN_TEST_NAMES=rich_media.unwanted_results_do_not_stall,rich_media.close_while_loading -out:"$d/media-thread"
+python3 -B tests/rich_blocks/check.py "$d/check" "$d"
+'''

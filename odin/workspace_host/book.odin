@@ -221,7 +221,14 @@ book_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	}
 	defer rd.event_destroy(&out.event)
 	if out.err != .None {fail(b.ws,.Component)}
-	if ev.phase == .Up && out.consumed && !book_select(p,&out.event) {fail(b.ws,.Component)}
+	if ev.phase == .Up && out.consumed {
+		picked := out.event.kind == .Selection_Extracted
+		if !book_select(p,&out.event) {
+			fail(b.ws,.Component)
+		} else if picked && b.kind == .Reader {
+			quote_take(b.ws,p.selection.selection.text)
+		}
+	}
 	reply := sw.Reply{handled=out.consumed,damage=out.invalidate}
 	if ev.phase == .Down && out.consumed {reply.capture = .Acquire}
 	if ev.phase == .Up {reply.capture = .Release}

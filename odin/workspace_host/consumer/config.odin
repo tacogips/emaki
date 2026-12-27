@@ -20,6 +20,14 @@ consumer_config :: proc(title, movie: string, doc: ^pdf.Source, scan_pages: page
 	return cfg
 }
 
+// The interactive window also edits its Rich pane: toolbar, pictures, drawings and
+// quotes from the Reader. Scripted drivers keep the plain pane.
+interactive_config :: proc(title, movie: string, doc: ^pdf.Source, scan_pages: page.Page_Source) -> host.Config {
+	cfg := consumer_config(title, movie, doc, scan_pages)
+	cfg.rich_editing = true
+	return cfg
+}
+
 // An explicit book request must not fall back to another pane when the document
 // cannot open.
 book_requested :: proc(title: string) -> bool {

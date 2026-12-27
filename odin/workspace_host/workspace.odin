@@ -11,6 +11,7 @@ import "base:runtime"
 import "core:strings"
 import strip "../strip"
 import re "../rich_editor"
+import rt "../rich_tools"
 import carousel "../strip_controller"
 import sw "../strip_window"
 import hl "../highlight"
@@ -133,6 +134,10 @@ Config :: struct {
 	// Optional local movie shown in the Rich pane as an inline video element.
 	// init copies it. It needs a Rich pane. The caller validates the path.
 	video:           string,
+	// The Rich pane gets a toolbar, pictures, drawings and quotes from the Reader.
+	rich_editing:    bool,
+	// Borrow user until destroy. Unset selects the native file sheet in a window run.
+	rich_chooser:    rt.Chooser,
 }
 
 Window_Options :: struct {
@@ -241,6 +246,9 @@ Workspace :: struct {
 
 	text_client: Text_Client,
 	destroys:    int,
+
+	// A Reader selection not yet inserted into the Rich pane, owned.
+	quote: string,
 
 	// Rich IME state.
 	ime_pending_detach: bool,
@@ -403,6 +411,7 @@ init_unwind :: proc(ws: ^Workspace) {
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
+	quote_release(ws)
 	ws^ = Workspace{}
 }
 
@@ -465,6 +474,7 @@ destroy :: proc(ws: ^Workspace) -> Error {
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
+	quote_release(ws)
 	ws^ = Workspace{}
 	return .None
 }

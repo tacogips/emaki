@@ -35,6 +35,11 @@ video_mounted :: proc(ws: ^Workspace) -> ^wv.Mount {
 @(private)
 video_attach :: proc(b: ^Pane_Box) -> Error {
 	if len(b.ws.cfg.video) == 0 {return .None}
+	return video_mount(b)
+}
+
+@(private)
+video_mount :: proc(b: ^Pane_Box) -> Error {
 	mount, err := new(wv.Mount, b.allocator)
 	if err != nil || mount == nil {return .Allocation}
 	if !wv.attach(mount, &b.panel, b.allocator) {
@@ -56,9 +61,24 @@ video_release :: proc(b: ^Pane_Box, wait := false) -> bool {
 	return true
 }
 
+// The first movie in the visible part of the current layout, else the first one.
 @(private)
 video_element :: proc(b: ^Pane_Box) -> u64 {
-	for el in rich_editor.state(&b.panel).content.elements {
+	elements := rich_editor.state(&b.panel).content.elements
+	if view, ok := rich_editor.view(&b.panel); ok && b.panel.vp_valid {
+		bounds, clip := b.panel.vp.bounds, b.panel.vp.clip
+		visible := sw.rect_intersect(clip, bounds)
+		for placed in view.media {
+			slot := rp.irect_to_rect(placed.rect, {bounds.x, bounds.y})
+			if sw.rect_empty(sw.rect_intersect(slot, visible)) {continue}
+			for el in elements {
+				if el.id != placed.id {continue}
+				if _, movie := el.media.(rich.Video); movie {return el.id}
+				break
+			}
+		}
+	}
+	for el in elements {
 		if _, movie := el.media.(rich.Video); movie {return el.id}
 	}
 	return 0
