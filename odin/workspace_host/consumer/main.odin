@@ -112,7 +112,9 @@ run :: proc(args: []string) -> int {
 	}
 	smoke: Smoke
 	ws: host.Workspace
+	// The smoke run is a scripted driver and keeps the plain Rich pane.
 	cfg := consumer_config(opts.focus,opts.video,&doc,scan_pages)
+	if opts.mode != .Smoke {cfg = interactive_config(opts.focus,opts.video,&doc,scan_pages)}
 	cfg.user = &smoke
 	echo: Echo
 	echo_init(&echo,&ws)

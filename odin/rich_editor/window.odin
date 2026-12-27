@@ -66,10 +66,12 @@ Slot_Data :: struct {
 	inc:       u64,
 	epoch:     u32, // session epoch captured before encoding
 	seq:       u32, // Gekko submission sequence of this attempt
+	chrome:    bool, // the chrome encoded into this attempt and is owed `retired`
 }
 
 @(private)
 Up_Item :: enum u8 {
+	Chrome,
 	Layer,
 	Text_Painter,
 	Painter,
@@ -80,6 +82,7 @@ Up_Item :: enum u8 {
 @(private)
 Host :: struct {
 	layer: Window_Layer,
+	chrome: Window_Chrome,
 	quiesced: bool,
 	frame_debt: rp.Frame_Handle,
 	token_debt: rp.Token,
@@ -134,7 +137,7 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
 @(private)
-run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil) -> (window.Result, Error) {
+run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil, chrome := Window_Chrome{}) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -163,7 +166,8 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 	h.panel = p
 	h.client = client
 	h.layer = layer
-	h.frames.single = layer.open != nil
+	h.chrome = chrome
+	h.frames.single = layer.open != nil || chrome.open != nil
 	h.offscreen = config.backend != nil && layer.open != nil
 	h.read_key = read_key
 	h.session = sess
@@ -401,6 +405,13 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	if h.read_key == nil && !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
 		return false
 	}
+	if h.chrome.open != nil {
+		h.up += {.Chrome} // close runs even after a partial open
+		if !h.chrome.open(h.chrome.user, h.panel, w, renderer) {
+			h.err, h.failed = .GPU, true
+			return false
+		}
+	}
 	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
 		h.err = .Native
 		h.failed = true
@@ -566,6 +577,12 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		return
 	}
 	resample(h)
+	if h.chrome.pointer != nil {
+		if owned, taken := h.chrome.pointer(h.chrome.user, ev); owned {
+			settle(h, taken)
+			return
+		}
+	}
 	r := dispatch(h.panel, ev, h.bridge.clipboard)
 	settle(h, r)
 	if r.request_focus {
@@ -641,6 +658,7 @@ retire_slot :: proc(h: ^Host, i: int) {
 	if hs.block != nil {
 		hs.block->release()
 	}
+	if hs.chrome && h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
 	hs.data = {}
 	intrinsics.atomic_store_explicit(&hs.pending, nil, .Release)
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
@@ -848,12 +866,14 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
 		abort_slot(h,frame)
+		if h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		fail(h, .Overflow)
 		return false
 	}
 	hs.ticket = encoded.ticket
+	hs.chrome = h.chrome.encode != nil
 	hs.owed = frame
 	hs.gen = gen
 	hs.inc = h.frames.slots[idx].inc
@@ -920,6 +940,11 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		}
 		time.sleep(500 * time.Microsecond)
 	}
+	// Every attempt retired: the chrome can release its GPU parts while the view is alive.
+	if frames_drained(&h.frames) && !h.leaked && .Chrome in h.up {
+		h.up -= {.Chrome}
+		h.chrome.close(h.chrome.user)
+	}
 	if frames_drained(&h.frames) && !h.leaked && .Layer in h.up {
 		h.up -= {.Layer}
 		if e := h.layer.close(h.layer.user); e != .None {
@@ -962,6 +987,8 @@ timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.closing || h.failed {return false}
 	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
 	if h.layer.pending != nil {return true}
+	if .Chrome in h.up && h.chrome.pending(h.chrome.user) {return true}
+	if blocks_pending(h.panel) {return true}
 	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
 	p := h.panel
 	if p == nil || !p.media_attached || p.media_observer.needs_service == nil {return false}
@@ -995,6 +1022,11 @@ service_body :: proc(h: ^Host) {
 	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
+	// The chrome applies a waiting choice outside every callback and before the frame scope.
+	if !h.failed && .Chrome in h.up {
+		r := h.chrome.service(h.chrome.user)
+		if r.changed || r.selection_changed || r.input_changed || r.redraw || r.err != .None {settle(h, r)}
+	}
 	h.busy = true
 	defer h.busy = false
 	drain_slots(h)
@@ -1006,6 +1038,7 @@ service_body :: proc(h: ^Host) {
 	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
+	if !h.failed && !h.frames.closing {_ = service_blocks(h.panel)}
 	if !h.failed && h.win != nil {
 		// A parked window has dirty=true but is not queued. Only a new
 		// display request can wake it. Do not re-arm a wake already sent.
@@ -1231,10 +1264,10 @@ readline_key :: proc(h: ^Host, event: rawptr) -> bool {
 }
 
 @(private)
-route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Route {
+route_key :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> ime.Key_Route {
 	h := route_host(user)
 	context = h.ctx
-	if h.detach_pending || readline_key(h, event) {
+	if h.detach_pending || chrome_route(h, event, state) || readline_key(h, event) {
 		return .Consumed
 	}
 	return .Interpret
@@ -1242,12 +1275,13 @@ route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Rout
 
 // Command shortcuts arrive as key equivalents. Anything else belongs to the superclass.
 @(private)
-route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
+route_equivalent :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> bool {
 	h := route_host(user)
 	context = h.ctx
 	if h.detach_pending || h.bridge.in_delivery || h.failed {
 		return false
 	}
+	if chrome_route(h, event, state) {return true}
 	mods := window.modifiers_from_flags(intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags"))
 	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
 	if .Command not_in mods || chars == nil {

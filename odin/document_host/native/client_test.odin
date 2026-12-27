@@ -96,6 +96,9 @@ client_view_class :: proc(t: ^testing.T) -> NS.Class {
 // A never-ordered borderless 100x20 window at the screen origin.
 @(private)
 client_window :: proc(view: rawptr) -> rawptr {
+	// A regular application would make a later unattended test of this process refuse to start.
+	app := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSApplication")), "sharedApplication")
+	intrinsics.objc_send(bool, (^NS.Object)(app), "setActivationPolicy:", NS.Integer(1))
 	raw := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
 	win := intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {100, 20}}, NS.UInteger(0), NS.UInteger(2), bool(false))
 	intrinsics.objc_send(nil, (^NS.Object)(win), "setReleasedWhenClosed:", bool(false))

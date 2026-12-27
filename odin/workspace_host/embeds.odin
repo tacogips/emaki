@@ -5,6 +5,7 @@ import pb "../pdf_bridge"
 import rich "../rich"
 import rl "../rich_layout"
 import rp "../rich_paint"
+import re "../rich_editor"
 import gpu "../../vendor/gekko/gpu"
 
 // A bridge follows a physical ticket slot. Other in-flight draws retain
@@ -20,13 +21,17 @@ embed_media :: proc(b: ^Pane_Box, phys: int, elements: []rich.Rich_Element, view
 		}
 		b.embeds[phys] = bridge
 	}
-	media, status := pb.begin_media(b.embeds[phys],1,elements,view,bounds,clip,b.placement.logical,b.placement.pixels,{draw=embed_missing},b.doc_pages[:])
+	media, status := pb.begin_media(b.embeds[phys],1,elements,view,bounds,clip,b.placement.logical,b.placement.pixels,{user=b,draw=embed_missing},b.doc_pages[:])
 	return media,status == .None
 }
 
-embed_missing :: proc(_: rawptr, enc: ^gpu.Encoder, request: ^rp.Media_Draw) -> bool {
+// user is the pane box, or nil where only the plain quad is wanted.
+embed_missing :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^rp.Media_Draw) -> bool {
 	quad := gpu.Quad{bounds=request.slot,clip=request.clip,rgba={0.92,0.84,0.80,1}}
 	gpu.emit_quads(request.renderer,enc,request.logical,request.pixels,[]gpu.Quad{quad},nil)
+	if b := (^Pane_Box)(user); b != nil && b.kit != nil {
+		_ = re.label_media(&b.panel,"PDF page unavailable",enc,request)
+	}
 	return true
 }
 

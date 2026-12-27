@@ -18,7 +18,7 @@ import vsrc "../viewer_source"
 import window "../../vendor/gekko/window"
 
 pointer_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
-	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point) || canvas_tool_at(b,point) >= 0
+	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point) || canvas_tool_at(b,point) >= 0 || rich_band_at(b,point)
 }
 
 body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
@@ -153,6 +153,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			return code_key(b,ev)
 		case .Document: return document_key(b,ev)
 		case .Rich:
+			if reply, owned := rich_tools_key(b,ev); owned {return reply}
 			if lasso_escape(b,ev) {return {handled=true,damage=true}}
 			return rich_key(b,ev)
 		case .Draw, .Diagram: return canvas_key(b,ev)
@@ -214,6 +215,7 @@ replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u6
 
 component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	if reply, routed := lasso_control_pointer(b,ev); routed {return reply}
+	if reply, routed := rich_tools_pointer(b,ev); routed {return reply}
 	local := ev.window - [2]f64{b.body.x,b.body.y}
 	reply: sw.Reply
 	switch b.kind {

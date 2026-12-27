@@ -141,11 +141,11 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			ime_cancel(p, &r)
 		}
 	case .Toggle_Style:
-		if p.focused {
+		if input_open(p) {
 			format_selection(p, event.style, &r)
 		}
 	case .Align:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			if !resolve_composition(p, &r) {break}
 			applied, err := rc.set_block_align(&p.cmds, event.align)
@@ -153,7 +153,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			r.err = merge(r.err, command_error(err))
 		}
 	case .Insert_Element:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			if !resolve_composition(p, &r) {break}
 			applied, err := rc.insert_element(&p.cmds, event.media)

@@ -153,6 +153,7 @@ Host :: struct {
 	frames_ok:      int,
 	// input state
 	capture:        bool,
+	button:         input.Mouse_Button, // the button that owns the captured gesture
 	token:          u64,
 	swallow:        bool, // after a double click, ignore the rest of the press
 	space:          bool,
@@ -832,7 +833,12 @@ host_release_space :: proc(h: ^Host) {
 // ---- hooks: pointer ----------------------------------------------------------------------
 
 host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
-	h := (^Host)(user)
+	host_button((^Host)(user), .Left, e)
+}
+
+// One press, drag or release of either button. A press takes over from a live gesture of the
+// other button; a drag or release of a button that does not own the gesture is ignored.
+host_button :: proc(h: ^Host, button: input.Mouse_Button, e: window.Pointer) {
 	if !host_accepting(h) || !h.have_metrics || !metrics_ok(h.metrics) {
 		return
 	}
@@ -862,38 +868,39 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	switch e.kind {
 	case .Down:
 		if h.capture { // a lost release: close the old gesture first
-			_ = dispatch(h, input.Pointer_Exit{button = .Left, token = h.token})
+			_ = dispatch(h, input.Pointer_Exit{button = h.button, token = h.token})
 			h.capture = false
 		}
 		h.swallow = false
-		if e.click_count >= 2 {
+		if button == .Left && e.click_count >= 2 {
 			_ = dispatch(h, input.Double_Click{pos = pos})
 			h.swallow = true
 			return
 		}
-		st := dispatch(h, input.Pointer_Down{pos = pos, button = .Left, shift = shift})
+		st := dispatch(h, input.Pointer_Down{pos = pos, button = button, shift = shift})
 		if st == .Ok {
 			h.token = input.controller_token(&h.ctrl)
+			h.button = button
 			h.capture = true
 		}
 	case .Drag:
-		if !h.capture || h.swallow {
+		if !h.capture || h.swallow || button != h.button {
 			return
 		}
 		_ = dispatch(h, input.Pointer_Move{pos = pos, shift = shift, token = h.token})
 	case .Up:
-		if h.swallow {
+		if h.swallow && button == .Left {
 			h.swallow = false
 			return
 		}
-		if !h.capture {
+		if !h.capture || button != h.button {
 			return // orphan release
 		}
 		h.capture = false
 		if canvas_contains(pos.x, pos.y, h.metrics.width, h.metrics.height) {
-			_ = dispatch(h, input.Pointer_Up{button = .Left, pos = pos, shift = shift, token = h.token})
+			_ = dispatch(h, input.Pointer_Up{button = button, pos = pos, shift = shift, token = h.token})
 		} else {
-			_ = dispatch(h, input.Pointer_Exit{button = .Left, token = h.token})
+			_ = dispatch(h, input.Pointer_Exit{button = button, token = h.token})
 		}
 	case .Enter, .Leave, .Move:
 	}

@@ -72,7 +72,6 @@ checks](tests.md) cover the integrated behavior.
      recorded in `close_intent` (the decision being asked covers it). Gekko also stops asking
      once the window stops and would then let a quit terminate; no event is processed between
      the stop and the delegate detach on this window's blocking drain (read, not tested);
-   * `g_prev_win`/`g_prev_app` are cleared in `guard_uninstall` and `guard_release`;
    * `host_run_decision` applies what the modal alert queued (resize, blur, Space release,
      redraw, title) through `host_unwind`, shared with `host_leave`; a close intent queued by the
      alert is dropped (the decision it asks for was just made).

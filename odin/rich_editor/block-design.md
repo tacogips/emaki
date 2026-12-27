@@ -1,6 +1,6 @@
 # Editable Rich blocks
 
-Approved by the independent design review before implementation. The implementation awaits review. The [blocks.rs inventory](../../ODIN-PARITY.md#L157) remains open.
+Approved by the independent design review before implementation. The implementation awaits review. The [blocks.rs inventory](../../ODIN-PARITY.md#L157) remains open. Since 2026-12-28 the workspace Rich pane and `examples/rich_editor` attach these blocks ([design](../../docs/migration/emaki-rich-blocks.md)).
 
 ## Source comparison
 

@@ -125,6 +125,7 @@ Pane_Box :: struct {
 	destroyed:   bool,
 	video:       ^wv.Mount, // Rich pane with Config.video only
 	video_inserted: bool,
+	kit:         ^Rich_Kit, // Rich pane with Config.rich_editing only
 	slots:      [2]Ticket_Slot,
 	renderer:    ^gm.Renderer,
 	tp:          ^gtext.Painter,
@@ -287,6 +288,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 		}
 		// The panel stays alive while the movie still has outstanding work.
 		if !video_release(b, true) {return}
+		if !kit_close(b) {return}
 		rich_destroy_painters(b)
 		if b.panel_ready {
 			_ = rich_editor.destroy(&b.panel)
@@ -398,6 +400,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 	case .Stream:
 		if b.stream != nil {b.stream.drag = false}
 	case .Rich:
+		rich_tools_blur(b)
 		b.lasso.pressed = false
 		if b.lasso.up {_ = el.blur(&b.lasso.att)}
 		if b.panel_ready && !b.dead && !text_pinned(b) {
@@ -453,6 +456,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			request_text_detach(b)
 		}
 		if b.kind == .Rich && b.panel_ready {
+			rich_tools_blur(b)
 			if b.lasso.up {_ = el.blur(&b.lasso.att)}
 			if b.session_attached {request_text_detach(b)} else {
 				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
@@ -556,6 +560,7 @@ compute_bands :: proc(b: ^Pane_Box, pl: sw.Placement) {
 	b.status_rect = status
 	b.body = body
 	canvas_bands(b)
+	if b.kit != nil {kit_band(b)}
 	clip := dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height}
 	b.body_clip = dec.rect_intersect(b.body, clip)
 	b.layout_gen = pl.generation

@@ -15,11 +15,22 @@ TITLE :: "Emaki   ·   ⌘↩ Save a copy"
 App :: struct {
 	panel: editor.Panel,
 	directory: string,
+	toolbar: ^Toolbar, // window run only; too large for a stack
 }
 
-viewport :: proc(_: rawptr, metrics: window.Metrics, active: bool) -> editor.Viewport {
+// The panel starts below the toolbar.
+viewport :: proc(user: rawptr, metrics: window.Metrics, active: bool) -> editor.Viewport {
 	v := editor.reading_viewport(nil, metrics, active)
 	v.focused = active
+	app := (^App)(user)
+	top := toolbar_height(app.toolbar, metrics.width) if app != nil else 0
+	if top > v.bounds.y {
+		cut := min(top - v.bounds.y, v.bounds.height)
+		v.bounds.y += cut
+		v.bounds.height -= cut
+		v.clip.y += cut
+		v.clip.height = max(v.clip.height - cut, 0)
+	}
 	return v
 }
 
@@ -120,11 +131,14 @@ run :: proc(args: []string) -> bool {
 		free(app)
 		return false
 	}
-	result, e := editor.run_window(&app.panel,
+	app.toolbar = new(Toolbar)
+	result, e := editor.run_chrome_window(&app.panel,
 		{title=TITLE, width=820, height=720, activate=true},
-		{user=app, viewport=viewport, notify=notify})
+		{user=app, viewport=viewport, notify=notify},
+		chrome(app.toolbar))
 	if !window.result_ok(result) || e == .GPU {return false}
 	if editor.destroy(&app.panel) != .None {return false}
+	free(app.toolbar)
 	free(app)
 	return e == .None
 }

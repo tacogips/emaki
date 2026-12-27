@@ -265,6 +265,8 @@ poll_capture :: proc(m: ^Mount) {
 	} else {
 		_ = rp.abort(&m.painter, m.frame)
 	}
+	// The capture recorded the panel's drawings in this frame.
+	re.retire_block_frame(m.panel, m.frame)
 	observe(m)
 	accept := d.step(&m.decisions, {op = .Capture_Done, ok = status == 1}) == .Accept
 	if ev.finish_capture(&m.host, m.serial, m.frame, accept) != .None {

@@ -97,7 +97,6 @@ App :: struct {
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
 	native_callbacks: int, // installed-view selector sends observed in smoke
 	direct_dispatches: int, // direct host.dispatch calls (reported separately)
-	timer:       window.Service_Timer,
 }
 
 app: App
@@ -140,14 +139,12 @@ h_init :: proc(w: ^window.Window, user: rawptr, nat: window.Native, renderer: ^g
 	if native.client_attach(&a.client, rawptr(nat.view), &a.surface) != .None {
 		return false
 	}
-	return window.timer_start(&a.timer, 0.05, tick, a) == .None
+	return true
 }
 
 h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: window.Reason) {
 	a := (^App)(user)
 	a.closes += 1
-	window.timer_invalidate(&a.timer)
-	_ = window.timer_release(&a.timer) // refused from the tick: released after the run
 	a.win = nil
 	if a.stage != .Closing && reason != .Failure {
 		fmt.eprintfln("document_host smoke: closed early in stage %v", a.stage)
@@ -297,7 +294,8 @@ settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
 	return a.frames >= 1 && a.surface.draw.sequence == 0 && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
 }
 
-tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+// Unattended service hook: polled by Gekko, no timer and no visible window.
+tick :: proc(_: ^window.Window, user: rawptr) {
 	a := (^App)(user)
 	context = a.ctx
 	if a.win == nil || a.stage == .Closing || a.failed {
@@ -403,6 +401,10 @@ send_input :: proc(a: ^App) -> bool {
 		return false
 	}
 	cv := (^NS.Object)(a.client.view)
+	if !bool(intrinsics.objc_send(bool, (^NS.Object)(window.native_window(w)), "makeFirstResponder:", cv)) {
+		fail("the hidden view refused first responder")
+		return false
+	}
 	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
 	if !bool(intrinsics.objc_send(bool, cv, "performKeyEquivalent:", cmd_c)) {
 		fail("performKeyEquivalent: did not consume Cmd+C")
@@ -527,7 +529,7 @@ run_window :: proc(dog: Watchdog, run: Run_Window, user: rawptr) -> (res: window
 	wd := dog.start()
 	if wd == nil {return}
 	cfg := window.Config {
-		title = "document_host smoke", width = 320, height = 200, activate = false,
+		title = "document_host smoke", width = 320, height = 200, unattended = true,
 		key_mode = .Text_Client, installer = native.client_installer,
 	}
 	hooks := window.Hooks {
@@ -539,6 +541,7 @@ run_window :: proc(dog: Watchdog, run: Run_Window, user: rawptr) -> (res: window
 		focus   = h_focus,
 		draw    = h_draw,
 		close   = h_close,
+		unattended_service = tick,
 	}
 	res = run(cfg, hooks, user)
 	dog.stop(wd)
@@ -570,9 +573,6 @@ main :: proc() {
 		mem.tracking_allocator_destroy(&track)
 		fmt.eprintln("document_host smoke: could not start the watchdog")
 		os.exit(1)
-	}
-	if window.timer_release(&app.timer) != .None { // `app` is static storage
-		app.failed = true
 	}
 	context.allocator = parent
 	leaks := len(track.allocation_map)
