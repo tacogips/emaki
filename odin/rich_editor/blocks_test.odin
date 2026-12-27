@@ -460,7 +460,13 @@ custom_elements_run :: proc(t: ^testing.T, faults: Element_Faults, f: ^Fixture, 
 	if !testing.expect_value(t, eh.init(&registry, context.allocator), eh.Error.None) {return}
 	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
 	testing.expect_value(t, eh.register(&registry, "chart", &renderer), eh.Error.None)
-	config := Block_Config{registry = &registry, tokens = {&log, red_token}, label_user = &log, labeled = log_label}
+	// The pane keeps these pointers until the teardown below, which runs before both locals end.
+	config := Block_Config {
+		registry = (^eh.Registry)(rawptr(&registry)),
+		tokens = {rawptr(&log), red_token},
+		label_user = rawptr(&log),
+		labeled = log_label,
+	}
 	media := []rich.Media_Kind{rich.Custom{kind = "chart", payload = "1,2,3"}, rich.Custom{kind = "nope", payload = "x"}}
 	if !setup(t, f, b, config, media) {return}
 	// Armed until the explicit teardown below; runs before the registry and log are destroyed.
