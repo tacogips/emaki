@@ -822,16 +822,16 @@ containers_tables :: proc(t: ^testing.T) {
 			return
 		}
 		defer destroy(&d)
-		testing.expect_value(t, brief(&d), "P@0:a|b  |  x|y  |  c|d")
+		testing.expect_value(t, brief(&d), "P@0:a|b  |  [x  |  y](u)  |  c|d")
 	}
 	{
-		// Empty cell or unbounded line: ordinary prose.
+		// An empty first cell shows nothing.
 		d, ok := must_parse(t, "||a|")
 		if !ok {
 			return
 		}
 		defer destroy(&d)
-		testing.expect_value(t, brief(&d), "P@0:||a|")
+		testing.expect_value(t, brief(&d), "P@0:a")
 	}
 }
 
@@ -976,7 +976,7 @@ opaque_closers_nesting_and_hidden_images :: proc(t: ^testing.T) {
 			return
 		}
 		defer destroy(&d)
-		testing.expect_value(t, brief(&d), "P@0:" + "::: text")
+		testing.expect_value(t, brief(&d), "P@1:text")
 	}
 }
 

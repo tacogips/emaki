@@ -9,8 +9,11 @@ the first paired run.
 """
 
 FAMILIES = ("opacity", "nesting", "unicode", "lists", "tables", "links", "images", "escapes",
-            "delimiters", "autolinks", "headings", "footnotes")
-DIVERGENCES = tuple(f"D{n}" for n in range(1, 14))
+            "delimiters", "autolinks", "headings", "footnotes", "raw", "braced", "attributes", "divs",
+            "identifiers")
+DIVERGENCES = tuple(f"D{n}" for n in range(1, 13) if n != 10)
+
+import rest_cases
 
 
 def _hex(text):
@@ -209,8 +212,8 @@ CASES = [
         rust=record(block("paragraph", 0, run("a “b"))),
         odin=record(block("paragraph", 0, run("a \"b"))),
     ),
-    # D10 reference links
-    strict("d10_control", "links", "[a](u)\n", control="D10"),
+    # A direct link beside the references
+    strict("d10_control", "links", "[a](u)\n"),
 ]
 
 _S = {
@@ -378,7 +381,7 @@ _S = {
 CASES += [strict(i, f, s) for f, group in _S.items() for i, s in group.items()]
 CASES += [
     strict("d10_reference_link", "links", "[b][r]\n\n[r]: u\n"),
-    strict("d13_control", "links", "# A b\n\n[A c][]\n", control="D13"),
+    strict("d13_control", "links", "# A b\n\n[A c][]\n"),
     divergence("d7_empty_footnote", "D7", "footnotes", "[^a]:\n  text\n",
                rust=record(block("paragraph", 1, run("text"))),
                odin=record(block("paragraph", 0, run("[^a]:")), block("paragraph", 1, run("text")))),
@@ -388,16 +391,36 @@ CASES += [
     divergence("d9_double_tilde", "D9", "delimiters", "~~a~~\n",
                rust=record(block("paragraph", 0, run("a"))),
                odin=record(block("paragraph", 0, run("~~a~~")))),
-    divergence("d10_attribute", "D10", "delimiters", "{+x+}{.c}\n",
-               rust=record(block("paragraph", 0, run("x"))),
-               odin=record(block("paragraph", 0, run("x{.c}")))),
-    divergence("d10_unequal_delimiter", "D10", "tables", "| a | b |\n|:--|\n",
-               rust=record(block("paragraph", 0, run("a", "b"), run("  |  "), run("b", "b"))),
-               odin=record(block("paragraph", 0, run("a  |  b")), block("paragraph", 1, run(":–")))),
-    divergence("d10_empty_reference", "D10", "links", "[][r]\n\n[r]: u\n",
-               rust=record(),
-               odin=record(block("paragraph", 0, run("[][r]")))),
-    divergence("d13_heading_reference", "D13", "links", "# A b\n\n[A b][]\n",
-               rust=record(block("heading", 0, run("A b"), level=1), block("paragraph", 2, run("A b", href="#A-b"))),
-               odin=record(block("heading", 0, run("A b"), level=1), block("paragraph", 2, run("A b", href="A b")))),
+    strict("d10_attribute", "delimiters", "{+x+}{.c}\n"),
+    strict("d10_unequal_delimiter", "tables", "| a | b |\n|:--|\n"),
+    strict("d10_empty_reference", "links", "[][r]\n\n[r]: u\n"),
+    strict("d13_heading_reference", "links", "# A b\n\n[A b][]\n"),
+    divergence("d1_note_in_bare_div", "D1", "divs", "::::\n::: note\nx\n:::\ny\n::::\nz\n",
+               rust=record(block("paragraph", 2, run("x")), block("paragraph", 4, run("y")),
+                           block("paragraph", 6, run("z"))),
+               odin=record(block("code", 1, run("::: note\nx\n:::")), block("paragraph", 4, run("y")),
+                           block("paragraph", 6, run("z")))),
+    divergence("d1_typst_in_bare_div", "D1", "divs", ":::\n::: typst\nx\n:::\ny\n:::\nz\n",
+               rust=record(block("code", 1, run("::: typst\nx\n")), block("paragraph", 4, run("y ::: z"))),
+               odin=record(block("typeset", 1), block("paragraph", 4, run("y")), block("paragraph", 6, run("z")),
+                           calls=[("typst_fragment", 1, "x\n")])),
+    divergence("d7_div_on_item_line", "D7", "divs", "- :::\n  a\n  :::\n",
+               rust=record(block("list", 1, run("a"), marker="•")),
+               odin=record(block("list", 0, run("::: a :::"), marker="•"))),
+    divergence("d7_row_on_item_line", "D7", "tables", "- | a |\n",
+               rust=record(block("paragraph", 0, run("a"))),
+               odin=record(block("list", 0, run("| a |"), marker="•"))),
+    divergence("d8_invalid_link_attributes", "D8", "attributes", "[a](u){bad} c\n",
+               rust=record(block("paragraph", 0, run("a", href="u"), run("{bad} c"))),
+               odin=record(block("paragraph", 0, run("a", href="u"), run(" c")))),
+    divergence("d8_open_code_in_row", "D8", "tables", "| a | `b |\n",
+               rust=record(block("paragraph", 0, run("a"))),
+               odin=record(block("paragraph", 0, run("| a | "), run("`b |", "c")))),
+    divergence("d9_braced_runs", "D9", "braced", "{**a**}\n",
+               rust=record(block("paragraph", 0, run("a", "b"))),
+               odin=record(block("paragraph", 0, run("{**a**}")))),
+    divergence("d9_braced_over_bracket", "D9", "braced", "{_[_}\n",
+               rust=record(block("paragraph", 0, run("[", "i"))),
+               odin=record(block("paragraph", 0, run("{_[_}")))),
 ]
+CASES += [strict(i, f, s) for f, group in rest_cases.STRICT.items() for i, s in group.items()]

@@ -137,7 +137,14 @@ def contVectors : List String := Id.run do
               out := out ++ [s!"cont {an} {ae} {av} {bn} {be} {bv} {r}"]
   return out
 
+def attrCode (s : Attr) : Nat := Attr.all.findIdx (· == s)
+
+/-- The complete table of `attr_step`. -/
+def attrVectors : List String :=
+  Attr.all.flatMap (fun s => (List.range 256).map (fun c =>
+    s!"attr {attrCode s} {c} {attrCode (attrStep s c)}"))
+
 def main : IO Unit := do
   for l in stepVectors ++ budgetVectors ++ mergeVectors ++ lfVectors ++ splitVectors ++ docVectors ++
-      romanVectors ++ contVectors do
+      romanVectors ++ contVectors ++ attrVectors do
     IO.println l

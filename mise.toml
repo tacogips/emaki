@@ -323,7 +323,7 @@ description = "Run the whole suite in the default and optimized builds before a 
 run = "ODIN_CHECK_RELEASE=1 mise run test"
 
 [tasks.test]
-depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:document-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:workspace-panes", "verify:rich-blocks"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:document-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:workspace-panes", "verify:rich-blocks", "verify:djot-rest", "verify:stream-history"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -1411,6 +1411,15 @@ git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$
 python -B "$safety/check.py" --base "$base"
 python -B "$safety/test_check.py"
 python -B scripts/odin-build.py test "$safety/examples" -vet -vet-nil-deref -vet-uninitialized -vet-atomic-access -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+'''
+
+[tasks."verify:djot-rest"]
+description = "Verify raw inline, braced emphasis, attributes, divs and heading references against the frozen Rust reference with a model replay and mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+python3 -B tests/djot_rest/check.py "$RAVEN_RUN_DIR/djot-rest"
 '''
 
 [tasks."verify:packages"]
@@ -2760,6 +2769,51 @@ RAVEN_RUNNER="$p/players/replay" .raven/raven quint test "$q" safe 100 60 12345
 export DOCUMENT_BLOCKS_VECTORS="$d/access.tsv"
 python3 -B tests/document_blocks/suites.py "$d"
 python3 -B tests/document_blocks/controls.py "$d/controls" "$d/traces"
+'''
+
+[tasks."verify:stream-history"]
+description = "Verify history wrapping, selection, copy, lasso and hop of the composer: proof, model replay, limits, pixels and mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+h=odin/stream_history
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable stream_history
+python3 -B "$deps" "$h" --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid odin/workspace_host --forbid-tests-under odin
+python3 -B "$deps" odin/composer/native --collection emaki=odin --require odin/stream_history --require odin/code_rows --forbid odin/strip_window --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+.raven/raven lean prove "$h/proofs/History.lean"
+.raven/raven quint check "$h/history.qnt"
+mkdir -p "$d/traces"
+quint test "$h/history.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"
+for name in selectWhileStreaming dragHoldsView releaseAfterOutputStopsFollow submitScrolledUp hopHoldsView; do
+  test -s "$d/traces/${name}Test.itf.json"
+done
+odin build "$h/replay" -vet -vet-packages:main -o:none -out:"$d/replay"
+"$d/replay" "$d"/traces/*.itf.json
+RAVEN_RUNNER="$h/replay" .raven/raven quint test "$h/history.qnt" safe 100 60 12345
+suite() {
+  count=$1; log=$2; binary=$3; package=$4; tests=$5; shift 5
+  if ! odin build "$package" -build-mode:test "$@" -out:"$binary" >"$log" 2>&1; then cat "$log"; exit 1; fi
+  if ! "$binary" -tests:"$tests" >>"$log" 2>&1; then cat "$log"; exit 1; fi
+  cat "$log"
+  grep -Eq "Finished $count tests? in" "$log"
+}
+q=emaki_stream_history
+rows=$q.split_by_hand,$q.split_keeps_an_open_cr,$q.split_never_cuts_a_cluster,$q.sync_matches_cold,$q.sync_refused,$q.copy_is_stable,$q.clean_and_append_work
+n=composer_native
+view=$n.history_wraps_by_hand,$n.history_mixed_text,$n.history_selection_survives_output,$n.history_highlight_covers_clusters,$n.history_drag_holds_the_view,$n.history_keys_walk,$n.history_resize_keeps_the_top,$n.history_cache_is_bounded,$n.history_refusals
+stage=main.history_select_and_copy_at_1x,main.history_select_and_copy_at_2x,main.history_composition_survives,main.history_hop_reaches_text,main.history_lasso_copies,main.history_submit_scrolled_up
+modes=$(python3 -B scripts/check_modes.py)
+for mode in $modes; do
+  set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  suite 7 "$d/rows-$mode.log" "$d/rows-$mode" "$h" "$rows" "$@"
+  suite 9 "$d/view-$mode.log" "$d/view-$mode" odin/composer/native "$view" "$@"
+  suite 6 "$d/stage-$mode.log" "$d/stage-$mode" odin/workspace_host/consumer "$stage" "$@"
+done
+python3 -B tests/stream_history/check.py "$d/check" "$d"
 '''
 
 [tasks."verify:workspace-panes"]

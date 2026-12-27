@@ -7,7 +7,6 @@ import "core:testing"
 import composer ".."
 import ui "../../../vendor/gekko/ui"
 import win "../../../vendor/gekko/window"
-import text "../../../vendor/gekko/text"
 
 // These tests run without a window. They drive the adapter state that the native
 // callbacks use and cover both composer kinds.
@@ -296,11 +295,7 @@ native_history_scroll_moves_only_the_history_pane_for_both_kinds :: proc(t: ^tes
   testing.expect(t, configure_routing(&a, &scene, history, editor, 2, 400))
   a.editor_font_size = 10
   // Twenty shaped rows overflow the 130 point history pane.
-  total := 0.0
-  for i in 0 ..< 20 {
-   testing.expect_value(t, history_layout_shape_row(&a.history_layout, "row", 0, 3, 10, u64(i)), text.Error.None)
-   total += a.history_layout.rows[i].height
-  }
+  total := history_fill(t, &a, 20, 10)
   testing.expect(t, total > a.history_layout.history_height)
   limit := total - a.history_layout.history_height
   before := a.render.requested

@@ -684,7 +684,7 @@ layout_shortcuts_precede_physical_letters :: proc(t: ^testing.T) {
 }
 
 // Two panes stacked in one column with the first focused, mounted by one committed frame.
-rig_stack :: proc(t: ^testing.T, kinds: [2]ctl.Pane_Kind) -> ^Rig {
+rig_stack :: proc(t: ^testing.T, kinds: [2]ctl.Pane_Kind, claims: [2]bool = {}) -> ^Rig {
 	r := rig_new(t)
 	if r == nil {
 		return nil
@@ -696,7 +696,7 @@ rig_stack :: proc(t: ^testing.T, kinds: [2]ctl.Pane_Kind) -> ^Rig {
 		p.logs = make([dynamic]Probe_Log)
 		id, st := host_add_pane(
 			h,
-			Registration{kind = kind, title = "t", width = strip.proportion(1, 3), user = p, ops = probe_ops()},
+			Registration{kind = kind, title = "t", width = strip.proportion(1, 3), user = p, ops = probe_ops(), claims_cmd_j = claims[i]},
 			0,
 		)
 		testing.expect_value(t, st, Host_Status.Ok)
@@ -782,5 +782,35 @@ cmd_j_routes_to_code_editor_and_preserves_strip_elsewhere :: proc(t: ^testing.T)
 		before := probe_count(code, .Event)
 		testing.expect(t, host_key(h, cmd_j, 1))
 		testing.expect_value(t, probe_count(code, .Event), before)
+	}
+	{
+		r := rig_stack(t, {.Custom, .Custom}, {true, false})
+		if r == nil {
+			return
+		}
+		defer rig_free(r)
+		h, claimer := &r.host, &r.probes[0]
+		// A pane that claims the chord gets it and keeps focus even when it declines it.
+		before := probe_count(claimer, .Event)
+		testing.expect(t, !host_key(h, cmd_j, 1))
+		testing.expect_value(t, probe_count(claimer, .Event), before + 1)
+		testing.expect_value(t, h.fchild, r.ids[0])
+		// In the overview the strip takes it.
+		testing.expect(t, host_key(h, cmd_o, 2))
+		before = probe_count(claimer, .Event)
+		testing.expect(t, host_key(h, cmd_j, 3))
+		testing.expect_value(t, probe_count(claimer, .Event), before)
+		testing.expect(t, host_key(h, cmd_o, 4))
+		testing.expect_value(t, h.fchild, r.ids[1])
+		// So it does for a claimer that is off screen.
+		testing.expect_value(t, host_command(h, strip.cmd_focus_pane_step(-1), 5), Host_Status.Ok)
+		ri := find_rec(h, r.ids[0])
+		if !testing.expect(t, ri >= 0 && h.fchild == r.ids[0]) {
+			return
+		}
+		h.recs[ri].tier = .Offscreen
+		before = probe_count(claimer, .Event)
+		testing.expect(t, host_key(h, cmd_j, 6))
+		testing.expect_value(t, probe_count(claimer, .Event), before)
 	}
 }

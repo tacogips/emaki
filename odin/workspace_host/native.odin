@@ -21,6 +21,7 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 		spec := ws.specs[i]
 		id, st := sw.host_add_pane(&app.host, {
 			kind=Pane_Kind(spec.kind), title=spec.title, width=spec.width, user=box, ops=pane_ops(),
+			claims_cmd_j=box.kind == .Stream,
 		}, now)
 		if st != .Ok {return .Component}
 		box.host_id, box.registered = id, true

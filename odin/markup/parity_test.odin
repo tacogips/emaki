@@ -39,8 +39,8 @@ parity_typed_div_closes_at_its_own_fence_length :: proc(t: ^testing.T) {
 	expect_brief(t, ":::: typ\n::: a\nx\n:::\n::::\ny", "T@0:::: a\\nx\\n:::|P@5:y")
 	// A longer inner fence also closes the shorter typed div.
 	expect_brief(t, "::: typ\n:::: a\nx\n::::\n:::\ny", "T@0::::: a\\nx|P@5:y")
-	// Only a directly following bare fence is the orphaned closer.
-	expect_brief(t, "::: typ\n::: a\n:::\n\n:::\n", "T@0:::: a|P@4::::")
+	// A bare fence that closes nothing opens a div and shows nothing.
+	expect_brief(t, "::: typ\n::: a\n:::\n\n:::\n", "T@0:::: a")
 	expect_brief(t, "::: typ\n::: a\n:::\n:::x\n", "T@0:::: a|P@3::::x")
 	// Quoted regions follow the same rule.
 	expect_brief(t, "> ::: typ\n> ::: a\n> :::\n> :::\n\nz", "T@0:::: a|P@5:z")
@@ -52,11 +52,11 @@ parity_typed_div_closes_at_its_own_fence_length :: proc(t: ^testing.T) {
 parity_typed_div_orphans_are_bounded_and_adjacent :: proc(t: ^testing.T) {
 	// One closer per unmatched opener is consumed, and no more.
 	expect_brief(t, "::: typ\n::: a\n::: b\n:::\n:::\n:::\nz", "T@0:::: a\\n::: b|P@6:z")
-	expect_brief(t, "::: typ\n::: a\n:::\n:::\n:::\n", "T@0:::: a|P@4::::")
+	expect_brief(t, "::: typ\n::: a\n:::\n:::\n:::\n", "T@0:::: a")
 	// The typed div has ended, so a following image is discovered.
 	expect_brief(t, "::: typ\n::: a\nx\n:::\n![h](h.png)\n", "T@0:::: a\\nx|I@4:h", 1)
 	// A closer outside the quote is not an orphan of the quoted region.
-	expect_brief(t, "> ::: typ\n> ::: a\n> :::\n:::\n", "T@0:::: a|P@3::::")
+	expect_brief(t, "> ::: typ\n> ::: a\n> :::\n:::\n", "T@0:::: a")
 	// A closer shorter than the typed opener leaves the region unclosed.
 	expect_brief(t, ":::: typ\n:::\nx", "C@0::::: typ\\n:::\\nx")
 }
@@ -97,8 +97,8 @@ parity_table_blank_cells :: proc(t: ^testing.T) {
 	// No separator precedes the first text of a row.
 	expect_brief(t, "|  | b |", "P@0:b")
 	expect_brief(t, "|  |  |\nz", "P@1:z")
-	// Adjacent pipes and unbounded rows stay literal.
-	expect_brief(t, "| a ||", "P@0:| a ||")
+	// Adjacent pipes hold an empty cell. Unbounded rows stay literal.
+	expect_brief(t, "| a ||", "P@0:a  |  ")
 	expect_brief(t, "| a |  ", "P@0:a")
 	expect_brief(t, "| a |  b", "P@0:| a |  b")
 }
@@ -255,13 +255,13 @@ parity_short_table_separators :: proc(t: ^testing.T) {
 	testing.expect_value(t, styled(t, "| a | b |\n|--|--|\n"), "a:b|  |  :|b:b")
 	testing.expect_value(t, styled(t, "| 日 | é |\n|-| -- |\n"), "日:b|  |  :|é:b")
 	expect_brief(t, "> | a |\n> |-|\n\nc", "P@0:a|P@3:c")
-	// Alignment colons are part of a separator. Wrong cell count, other bytes
+	// Alignment colons are part of a separator. The cell count may differ. Other bytes
 	// and blank cells are not separators. styled puts nothing between the runs of different blocks.
-	testing.expect_value(t, styled(t, "| a | b |\n|--|"), "a  |  b:–:")
+	testing.expect_value(t, styled(t, "| a | b |\n|--|"), "a:b|  |  :|b:b")
 	testing.expect_value(t, styled(t, "| a |\n|-x|"), "a:-x:")
 	testing.expect_value(t, styled(t, "| a |\n|  |"), "a:")
 	testing.expect_value(t, styled(t, "| a |\n|:-:|"), "a:b")
-	testing.expect_value(t, styled(t, "| a |\n> |-|"), "a:-:")
+	testing.expect_value(t, styled(t, "| a |\n> |-|"), "a:")
 }
 
 @(test)

@@ -10,6 +10,7 @@ import ime "../../../vendor/gekko/ime"
 import composer ".."
 import stream "../../stream"
 import rich_commands "../../rich_commands"
+import sh "../../stream_history"
 import win "../../../vendor/gekko/window"
 import ui "../../../vendor/gekko/ui"
 
@@ -47,9 +48,18 @@ Adapter :: struct {
  input_events: u64,
  render: Render,
  // Embedded panes (embedded.odin) share a host's window. The origin places the
- // equal panes in that window and follow keeps history at its end.
- embedded, follow: bool,
+ // equal panes in that window.
+ embedded: bool,
  origin_x, origin_y: f64,
+ // Selection, holds and follow of the history (history_input.odin).
+ using history: sh.State,
+ history_cuts: [dynamic]sh.Cut,
+ history_hop: History_Hop,
+ history_lasso: History_Lasso,
+ history_goal: History_Goal,
+ // Windowed panes only: the host's clipboard for Command-C. nil refuses the chord.
+ clip_user: rawptr,
+ clip_write: proc(user: rawptr, value: string) -> bool,
 }
 
 // Install Gekko's text client on the window view class before registration.
@@ -89,8 +99,9 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
  a.user = user
  a.allocator = allocator
  a.dirty_ids = make([dynamic]u64, allocator)
+ a.history_cuts = make([dynamic]sh.Cut, allocator)
  history_layout_init(&a.history_layout, allocator)
- a.dirty_all = true
+ a.dirty_all, a.follow = true, true
  if a.editor_font_size <= 0 {a.editor_font_size = DEFAULT_FONT_SIZE}
  // Metrics not yet published arrive through the resize hook or the first frame.
  if metrics, ok := win.current_metrics(w); ok {apply_layout(a, metrics)}
@@ -136,7 +147,9 @@ detach :: proc(a: ^Adapter) -> bool {
  if marked {ime.discard_marked_text(view)} // unbound: late text reaches nothing
  ime.session_destroy(&a.session)
  render_close(a)
+ history_overlay_free(a)
  history_layout_destroy(&a.history_layout)
+ delete(a.history_cuts)
  delete(a.dirty_ids)
  a^ = {}
  return true
@@ -146,6 +159,7 @@ detach :: proc(a: ^Adapter) -> bool {
 // this pane refuses text.
 @(private)
 blur :: proc(a: ^Adapter) {
+ history_cancel(a)
  marked := composer.controller_marked(a.controller)
  composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
@@ -216,7 +230,7 @@ submit :: proc(a: ^Adapter) -> (composer.Submit_Result, composer.Edit_Error, boo
  result, event, err := composer.controller_submit(a.controller)
  if result == .Submitted && err == .None {
   mark_dirty(a, event.id)
-  if a.embedded {a.follow, a.editor_scroll_y = true, 0}
+  if a.embedded {a.editor_scroll_y = 0}
   if a.on_submitted != nil { a.on_submitted(a.user, event) }
   repaint(a)
  }
@@ -238,6 +252,8 @@ dirty_entries :: proc(a: ^Adapter) -> ([]u64, bool) {
 // Clear only after the renderer has successfully consumed the dirty entries.
 clear_dirty :: proc(a: ^Adapter) -> bool {
  if a == nil || a.busy { return false }
+ // The history has not seen these yet; it then looks at every entry.
+ if a.history_pending {a.history_rebuild = true}
  clear(&a.dirty_ids)
  a.dirty_all = false
  return true
@@ -265,6 +281,7 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  code := u16(ev->keyCode())
  if flags & COMMAND_MASK == 0 {return false}
  if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {_, _, _ = submit(a); return true}
+ if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
  if code == win.KEY_Z {
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
@@ -272,6 +289,24 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  }
  return false
 }
+// Command chords of the history of a windowed pane. Nothing is taken during a
+// composition, and Command-C and Command-A only while the history owns the keys.
+@(private)
+history_shortcut :: proc(a: ^Adapter, code: u16) -> bool {
+ if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
+ switch code {
+ case win.KEY_J:
+  return history_hop_start(a)
+ case win.KEY_A:
+  return a.history.active && history_key(a, .Select_All, false)
+ case win.KEY_C:
+  if !history_can_copy(a) || a.clip_write == nil {return false}
+  _, _ = history_copy(a, a.clip_user, a.clip_write)
+  return true
+ }
+ return false
+}
+
 // ---- route ----------------------------------------------------------------------------
 
 @(private)
@@ -297,9 +332,10 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
  #partial switch m.kind {
  case .Insert:
   a.text_receipts += 1
-  _ = embedded_insert(a, m.text, m.replacement)
+  if history_hop_text(a, m.text) {return .Handled}
+  if embedded_insert(a, m.text, m.replacement) == .Applied {history_leave(a)}
  case .Mark:
-  _ = embedded_mark(a, m.text, m.selected, m.replacement)
+  if embedded_mark(a, m.text, m.selected, m.replacement) == .Applied {history_leave(a)}
  case .Unmark:
   _ = embedded_unmark(a)
  case .Cancel:
@@ -318,6 +354,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
  if native_shortcut(a, event) || !native_focused(a) {return .Consumed}
  ev := (^AK.Event)(event)
  code := u16(ev->keyCode())
+ if history_route_key(a, code, transmute(u64)ev->modifierFlags()) {return .Consumed}
  if code == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
@@ -325,7 +362,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
   a.input_events += 1
   if !a.busy {
    a.text_receipts += 1
-   _ = embedded_insert(a, "\n", ime.MISSING)
+   if embedded_insert(a, "\n", ime.MISSING) == .Applied {history_leave(a)}
   }
   return .Consumed
  }
@@ -362,7 +399,8 @@ commit_dropped_key :: proc(a: ^Adapter, event: rawptr) {
  a.input_events += 1
  if a.busy || !native_focused(a) {return}
  a.text_receipts += 1
- _ = embedded_insert(a, string(text), ime.MISSING)
+ if history_hop_text(a, string(text)) {return}
+ if embedded_insert(a, string(text), ime.MISSING) == .Applied {history_leave(a)}
 }
 
 // The last use of the adapter in a callback: a deferred detach zeroes it.
@@ -400,4 +438,30 @@ route_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, ok: 
  local := ime.screen_to_view(rawptr(a.native.view), p) or_return
  hit := draft_hit_test(a, local.x, local.y) or_return
  return int(hit.byte_offset), true
+}
+
+// The history takes Escape and movement only while it owns the keys.
+@(private)
+history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
+ if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
+ if history_hop_active(a) {
+  if code == win.KEY_ESCAPE {_ = history_escape(a); return true}
+  return false // the label key arrives as text
+ }
+ if flags & (COMMAND_MASK | CONTROL_MASK) != 0 {return false}
+ if code == win.KEY_ESCAPE {return history_escape(a)}
+ if !a.history.active {return false}
+ key: History_Key
+ switch code {
+ case win.KEY_LEFT: key = .Left
+ case win.KEY_RIGHT: key = .Right
+ case win.KEY_UP: key = .Up
+ case win.KEY_DOWN: key = .Down
+ case win.KEY_HOME: key = .Home
+ case win.KEY_END: key = .End
+ case:
+  history_leave(a) // every other key is the input's
+  return false
+ }
+ return history_key(a, key, flags & SHIFT_MASK != 0)
 }

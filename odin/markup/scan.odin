@@ -4,7 +4,6 @@ package markup
 // prose lines. Every loop advances a monotone cursor by a positive width.
 
 import "base:runtime"
-import "core:strings"
 
 @(private)
 Seg :: struct {
@@ -54,6 +53,8 @@ Group :: struct {
 	foot:    bool,
 	ind:     int, // indentation of a footnote definition
 	footnote: string,
+	id:       string, // raw id of an attribute line before a heading
+	has_id:   bool,
 }
 
 @(private)
@@ -111,10 +112,19 @@ Parser :: struct {
 	parts:    [dynamic]Span, // continuation lines of one definition
 	tmp:      [dynamic]u8, // label and address assembly
 	link_seq: int,
+	attrs:    Pending,
+	divs:     [dynamic]Div,
+	heads:    [dynamic]Heading,
+	words:    [dynamic]u8, // heading texts
+	slug:     [dynamic]u8, // heading identifiers before numbering
+	ids:      [dynamic]u8, // numbered identifiers, reserved once
+	named:    bool,
+	scan_hi:  int, // end of the group or table cell being tokenized
+	quotes:   [2]int, // pending single and double quote tokens
 	cur:      Cur,
 	// inline emission state
 	bold, ital, del: int,
-	signs:           [4]int, // open Superscript, Subscript, Insert, Highlight
+	signs:           [6]int, // open braced and sign styles, see SIGN_FLAGS
 	link_ref:        int, // reference index plus one of the open link
 	footnote:        string, // label waiting for the first committed block
 	force_bold:      bool,
@@ -168,6 +178,11 @@ parser_destroy :: proc(p: ^Parser) {
 	delete(p.refs)
 	delete(p.parts)
 	delete(p.tmp)
+	delete(p.divs)
+	delete(p.heads)
+	delete(p.words)
+	delete(p.slug)
+	delete(p.ids)
 }
 
 @(private)
@@ -278,6 +293,11 @@ parse_djot :: proc(st: ^Document_Storage, limits: Limits) -> (err: Error) {
 	p.refs = make([dynamic]Ref, p.a)
 	p.parts = make([dynamic]Span, p.a)
 	p.tmp = make([dynamic]u8, p.a)
+	p.divs = make([dynamic]Div, p.a)
+	p.heads = make([dynamic]Heading, p.a)
+	p.words = make([dynamic]u8, p.a)
+	p.slug = make([dynamic]u8, p.a)
+	p.ids = make([dynamic]u8, p.a)
 	defer parser_destroy(&p)
 	run_blocks(&p)
 	if p.err != .None {
@@ -297,7 +317,9 @@ freeze :: proc(p: ^Parser) -> bool {
 		b.text = string(st.text[sp.tlo:sp.thi])
 		b.runs = st.runs[sp.rlo:sp.rhi]
 	}
-	resolve_refs(p)
+	if !resolve_refs(p) {
+		return false
+	}
 	for it in p.items {
 		start := p.lists[it.list].start
 		number := start + it.nth if it.nth <= max(u64) - start else max(u64)
@@ -362,7 +384,9 @@ syntax_start :: proc(p: ^Parser, ln: Line) -> int {
 pop_frames :: proc(p: ^Parser, ind: int) {
 	for len(p.frames) > 0 && p.frames[len(p.frames) - 1].content_col > ind {
 		pop(&p.frames)
+		forget_id(p)
 	}
+	settle_divs(p, p.frame_qd, ind)
 }
 
 @(private)
@@ -383,6 +407,8 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	}
 	rl, ind := indent_of(src, cp, ln.hi)
 	if rl >= ln.hi {
+		p.attrs = {}
+		settle_divs(p, qd, max(int))
 		if qd == 0 {
 			flush_group(p)
 			return
@@ -391,10 +417,14 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		return
 	}
 	if qd != p.frame_qd {
+		if len(p.frames) > 0 || qd < p.frame_qd {
+			forget_id(p)
+		}
 		clear(&p.frames)
 		p.frame_qd = qd
+		settle_divs(p, qd, max(int))
 	}
-	if len(p.frames) + qd > p.lim.depth {
+	if container_depth(p, qd) > p.lim.depth {
 		fail(p, .Depth_Limit)
 		return
 	}
@@ -404,10 +434,21 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	open_lo := syntax_start(p, ln)
 	c := src[rl]
 
+	if n := bare_colons(src, rl, ln.hi); n > 0 && div_fence(p, n, ind, qd) {
+		return
+	}
+	line := trim_ws(src, rl, ln.hi)
+	attributes := c == '{' && attr_line(p, src[line.lo:line.hi])
+	if attributes && !text_open(p, ind) {
+		attributes_line(p, ln, ind, qd, open_lo, src[line.lo:line.hi])
+		return
+	}
+	defer p.attrs.on = false
 	// Opaque regions, also after quote prefixes.
 	if op, ok := opaque_opener(src, rl, ln.hi); ok {
 		flush_group(p)
 		pop_frames(p, ind)
+		forget_id(p)
 		run_opaque(p, ln, rl, op, qd)
 		return
 	}
@@ -429,7 +470,11 @@ process_line :: proc(p: ^Parser, ln: Line) {
 				literal_paragraph(p, ln)
 				return
 			}
-			p.g = Group{active = true, kind = .Heading, level = min(cnt, 6), hashes = cnt, qd = qd, depth = frame_depth(p), cdepth = len(p.frames) + qd, open_lo = open_lo, line0 = ln.no}
+			lo, at := open_lo, ln.no
+			if container_depth(p, qd) > 0 {
+				lo, at = attr_start(p, qd, lo, at) // a section takes the attributes of a top level heading
+			}
+			p.g = Group{active = true, kind = .Heading, level = min(cnt, 6), hashes = cnt, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = lo, line0 = at, id = p.attrs.id, has_id = p.attrs.has_id}
 			add_line(p, sp.lo, sp.hi, ln.no)
 			return
 		}
@@ -438,6 +483,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	if (c == '-' || c == '*') && is_rule(src, rl, ln.hi, c) {
 		flush_group(p)
 		pop_frames(p, ind)
+		forget_id(p)
 		emit_rule(p, open_lo, ln, qd)
 		return
 	}
@@ -459,7 +505,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		if sp.lo < sp.hi {
 			flush_group(p)
 			pop_frames(p, ind)
-			p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = len(p.frames) + qd, open_lo = open_lo, line0 = ln.no}
+			p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no}
 			add_line(p, sp.lo, sp.hi, ln.no)
 			return
 		}
@@ -474,7 +520,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 				return
 			}
 			kind := Kind.Quote if qd > 0 else Kind.Paragraph
-			p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = len(p.frames) + qd, open_lo = open_lo, line0 = ln.no, foot = true, ind = ind, footnote = label}
+			p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no, foot = true, ind = ind, footnote = label}
 			add_line(p, content.lo, content.hi, ln.no)
 			return
 		}
@@ -485,19 +531,23 @@ process_line :: proc(p: ^Parser, ln: Line) {
 			return
 		}
 	}
-	sp := trim_ws(src, rl, ln.hi)
-	// Table row candidate
-	if c == '|' && sp.hi - sp.lo >= 3 && src[sp.hi - 1] == '|' && !escaped_at(src, sp.lo, sp.hi - 1) {
+	sp := line
+	// A delimiter line without a row above shows nothing.
+	if c == '|' && delimiter_line(src, sp.lo, sp.hi) && !text_open(p, ind) {
 		flush_group(p)
 		pop_frames(p, ind)
-		p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = len(p.frames) + qd, open_lo = open_lo, line0 = ln.no, row = true}
+		forget_id(p)
+		return
+	}
+	// Table row candidate
+	if c == '|' && sp.hi - sp.lo >= 2 && src[sp.hi - 1] == '|' && !escaped_at(src, sp.lo, sp.hi - 1) {
+		flush_group(p)
+		pop_frames(p, ind)
+		forget_id(p)
+		p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no, row = true}
 		add_line(p, sp.lo, sp.hi, ln.no)
 		flush_row(p, ln, qd)
 		return
-	}
-	// An attribute-like line ends a heading.
-	if heading && c == '{' && src[sp.hi - 1] == '}' && !strings.contains_rune("=+-^~*_'\"", rune(src[sp.lo + 1])) {
-		flush_group(p)
 	}
 	// Plain prose: lazy continuation or a new group.
 	if p.g.active && !p.g.row {
@@ -505,11 +555,13 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		return
 	}
 	pop_frames(p, ind)
+	forget_id(p)
 	kind := Kind.Paragraph
 	if qd > 0 {
 		kind = .Quote
 	}
-	p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = len(p.frames) + qd, open_lo = open_lo, line0 = ln.no}
+	lo, at := attr_start(p, qd, open_lo, ln.no)
+	p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = lo, line0 = at}
 	add_line(p, sp.lo, sp.hi, ln.no)
 }
 
@@ -730,6 +782,8 @@ start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
 		}
 		pop(&p.frames)
 	}
+	forget_id(p)
+	settle_divs(p, qd, ind)
 	if len(p.frames) > 0 && p.frames[len(p.frames) - 1].content_col > ind {
 		// sibling of the top frame
 		top := &p.frames[len(p.frames) - 1]
@@ -753,7 +807,7 @@ start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
 			top^ = f
 		}
 	} else {
-		if len(p.frames) + qd + 1 > p.lim.depth {
+		if container_depth(p, qd) + 1 > p.lim.depth {
 			fail(p, .Depth_Limit)
 			return
 		}
@@ -792,7 +846,7 @@ start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
 		active   = true,
 		kind     = .List_Item,
 		qd       = qd,
-		cdepth   = len(p.frames) + qd,
+		cdepth   = container_depth(p, qd),
 		depth    = len(p.frames) - 1,
 		marker   = marker,
 		open_lo  = open_lo,
@@ -924,9 +978,10 @@ emit_rule :: proc(p: ^Parser, open_lo: int, ln: Line, qd: int) {
 		fail(p, .Output_Limit)
 		return
 	}
+	lo, line := attr_start(p, qd, open_lo, ln.no)
 	b := Block {
 		kind        = .Rule,
-		at          = Anchor{bytes = {open_lo, hi}, line = ln.no},
+		at          = Anchor{bytes = {lo, hi}, line = line},
 		depth       = frame_depth(p),
 		quote_depth = qd,
 		request     = -1,

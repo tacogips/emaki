@@ -38,16 +38,18 @@ Display_Map :: struct {
 }
 
 // `source` is borrowed. `m` must be a zero record; on error it is left zero.
+// `start_column` is the column of the first scalar, for a row that continues a line.
 display_map_init :: proc(
 	m: ^Display_Map,
 	source: string,
 	omit_trailing_cr: bool,
 	allocator := context.allocator,
+	start_column := 0,
 ) -> Display_Error {
 	m^ = {}
 	n_scalars := 0
 	n_bytes := 0
-	column := 0
+	column := start_column
 	{
 		i := 0
 		for i < len(source) {
@@ -94,7 +96,7 @@ display_map_init :: proc(
 	}
 	di := 0
 	k := 1
-	column = 0
+	column = start_column
 	i := 0
 	for i < len(source) {
 		r, w := utf8.decode_rune_in_string(source[i:])

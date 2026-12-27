@@ -23,6 +23,7 @@ Stream_Box :: struct {
 	adapter:    cn.Adapter,
 	event:      composer.Submitted,
 	has_event, servicing, drag: bool,
+	history_drag: bool, // the capture belongs to the history
 	open:       bool, // adapter opened
 }
 
@@ -145,10 +146,10 @@ stream_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
 	a := &s.adapter
+	if reply, routed := stream_history_pointer(b, ev); routed {return reply}
 	switch ev.phase {
 	case .Down:
 		if !stream_layout(b) {return {}}
-		if !cn.embedded_input_hit(a, ev.window.x, ev.window.y) {return {handled = true}}
 		_ = cn.embedded_cancel(a)
 		_ = cn.embedded_place(a, ev.window.x, ev.window.y, .Shift in ev.mods)
 		s.drag = true
@@ -188,6 +189,7 @@ stream_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
 	a := &s.adapter
+	if reply, owned := stream_history_key(b, ev); owned {return reply}
 	// Native keys never get here while composing: client_key hands them to AppKit.
 	if composer.controller_marked(&s.controller) {
 		if ev.code == window.KEY_ESCAPE {_ = cn.embedded_cancel(a)}
@@ -228,12 +230,14 @@ stream_text :: proc(b: ^Pane_Box, value: string) -> sw.Reply {
 	s := b.stream
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
+	if cn.history_hop_text(&s.adapter, value) {return {handled = true, damage = true}}
 	switch cn.embedded_insert(&s.adapter, value, ime.MISSING) {
 	case .Refused: return {}
 	case .Failed:
 		fail(b.ws, .Component)
 		return {handled = true}
 	case .Applied:
+		cn.history_leave(&s.adapter)
 		cn.embedded_reveal(&s.adapter)
 	}
 	return {handled = true, damage = true}
@@ -366,6 +370,10 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	switch m.kind {
 	case .Mark, .Insert:
 		if !stream_admitted(b, self) {return}
+		if m.kind == .Insert && cn.history_hop_text(a, m.text) {
+			stream_damage(ws)
+			return
+		}
 		outcome = cn.embedded_mark(a, m.text, m.selected, m.replacement) if m.kind == .Mark else cn.embedded_insert(a, m.text, m.replacement)
 	case .Unmark:
 		outcome = cn.embedded_unmark(a)
@@ -386,6 +394,7 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 		fail(ws, .Component)
 		return
 	}
+	if outcome == .Applied {cn.history_leave(a)}
 	if outcome == .Applied || changed {
 		cn.embedded_reveal(a)
 		stream_damage(ws)

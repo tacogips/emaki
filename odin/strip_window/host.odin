@@ -88,6 +88,7 @@ Pane_Rec :: struct {
 	focused:    bool, // delivered focus state
 	has_placed: bool,
 	placed:     Placement,
+	claims_cmd_j: bool, // from the Registration
 }
 
 Frame_Meta :: struct {
@@ -778,6 +779,7 @@ host_add_pane :: proc(h: ^Host, reg: Registration, now: u64) -> (id: Pane_Id, st
 		kind = reg.kind,
 		user = reg.user,
 		ops  = reg.ops,
+		claims_cmd_j = reg.claims_cmd_j,
 	}
 	h.nrecs += 1
 	host_apply(h, &res)

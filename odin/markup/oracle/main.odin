@@ -15,6 +15,7 @@ package main
 //   roman HEX VALUE           markup.roman_value
 //   cont AN AE AV BN BE BV OK XN XV YN YV
 //                             markup.list_continues (numbering, enclosure, value)
+//   attr STATE BYTE NEXT      markup.attr_step, the complete table
 // Any mismatch, malformed line or empty family fails (exit 1). Allocations are tracked and any
 // leak or bad free fails.
 
@@ -27,7 +28,7 @@ import "core:strings"
 import markup ".."
 
 Counts :: struct {
-	step, budget, merge, lf, split, doc, roman, cont, bad: int,
+	step, budget, merge, lf, split, doc, roman, cont, attr, bad: int,
 }
 
 fail :: proc(c: ^Counts, line: string, why: string) {
@@ -183,6 +184,14 @@ main :: proc() {
 				delete(s, alloc)
 			}
 			c.doc += 1
+		case "attr":
+			v: [3]int
+			if !parse_ints(fields[1:], v[:]) || v[0] < 0 || v[0] >= len(markup.Attr_State) || v[1] < 0 || v[1] > 255 {
+				fail(&c, line, "malformed")
+			} else if int(markup.attr_step(markup.Attr_State(v[0]), u8(v[1]))) != v[2] {
+				fail(&c, line, "attr_step")
+			}
+			c.attr += 1
 		case "roman":
 			if len(fields) != 3 {
 				fail(&c, line, "malformed")
@@ -234,13 +243,13 @@ main :: proc() {
 		fmt.eprintfln("oracle: leaks=%d bad_frees=%d", leaks, bads)
 		c.bad += leaks + bads
 	}
-	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 || c.roman == 0 || c.cont == 0 {
+	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 || c.roman == 0 || c.cont == 0 || c.attr != len(markup.Attr_State) * 256 {
 		fmt.eprintln("oracle: an expected vector family is empty")
 		os.exit(1)
 	}
 	fmt.printfln(
-		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d roman=%d cont=%d bad=%d",
-		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.roman, c.cont, c.bad,
+		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d roman=%d cont=%d attr=%d bad=%d",
+		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.roman, c.cont, c.attr, c.bad,
 	)
 	if c.bad != 0 {
 		os.exit(1)

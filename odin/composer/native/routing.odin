@@ -56,9 +56,20 @@ route_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil {return}
  a.pointer_receipts += 1
- if e.kind != .Down {return}
+ if e.kind != .Down {
+  // A drag or a stroke that began in the history owns the pointer.
+  if a.history.held == .Drag || a.history.held == .Lasso {
+   if e.kind == .Up {_ = history_release(a, e.x, e.y)} else if e.kind == .Drag {_ = history_drag(a, e.x, e.y)}
+  }
+  return
+ }
+ if a.history_target != 0 && route_pick(a, e.x, e.y) == a.history_target {
+  _ = history_press(a, e.x, e.y, .Shift in e.modifiers, .Option in e.modifiers)
+  return
+ }
  if target := route_pick(a, e.x, e.y); target == ui.NO_ID || target != a.editor_target {return}
  if !set_focus(a, true) {return}
+ history_leave(a)
  hit, ok := draft_hit_test(a, e.x, e.y)
  if ok && !composer.controller_marked(a.controller) {
   composer.controller_set_selection(a.controller, document.selection_cursor(hit.byte_offset))
@@ -74,7 +85,8 @@ route_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
  target := route_pick(a, e.x, e.y)
  if target == ui.NO_ID {return}
  if target == a.history_target {
-  if history_scroll(&a.history_layout, e.dy, e.precise, a.editor_font_size) {repaint(a)}
+  step := e.dy if e.precise else e.dy * max(0, a.editor_font_size)
+  if history_wheel(a, -step) {repaint(a)}
  } else if target == a.editor_target {
   delta := e.dy
   if !e.precise {delta *= max(0, a.editor_font_size)}
