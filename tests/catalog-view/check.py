@@ -430,13 +430,15 @@ def stage_audit(g):
         if path.name != "nav_test.odin" and (len(lines) < 2 or lines[1].strip() != "#+build darwin"):
             raise Fail(f"{path.relative_to(ROOT)} lost its darwin guard")
     prod = [p for p in PKG.glob("*.odin") if not p.name.endswith("_test.odin")]
-    if {p.name for p in prod} != {"nav.odin", "view.odin"}:
+    if {p.name for p in prod} != {"nav.odin", "publish.odin", "view.odin"}:
         raise Fail(f"unexpected production sources: {sorted(p.name for p in prod)}")
     for path in prod:
         code = strip_comments_odin(path.read_text())
         for imp in re.findall(r'^[ \t]*import[ \t]+(?:\w+[ \t]+)?"([^"]+)"', code, flags=re.M):
             if imp not in PRODUCTION_IMPORT_ALLOW:
                 raise Fail(f"{path.name} imports {imp!r}, outside the allowlist")
+        if re.search(r"\bpc\s*\.\s*set_demand\b", code):
+            raise Fail(f"{path.name} replaces cache demand without the deferral guard (pc.replace_demand)")
         for banned in ("foreign ", "vendor/gekko/window", "gputest", "page_images", "core:sys/darwin"):
             if banned in code:
                 raise Fail(f"{path.name} contains {banned!r}")
@@ -709,6 +711,7 @@ def require_withdrawal_regressions(source):
         "test_deferred_cleanup_wakes_blocked_peer",
         "test_catalog_rotation_under_fixed_host_order",
         "test_catalog_turn_withdrawal_wakes_next",
+        "test_publication_that_drops_a_resident_keeps_a_peer_deferral",
     ):
         match = re.search(r"^@\(test\)\s*" + name + r"\s*::\s*proc\s*\([^)]*\)\s*\{", code, re.M)
         if not match:

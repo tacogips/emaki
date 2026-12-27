@@ -767,6 +767,8 @@ run = [
 [tasks."test:vim-route"]
 depends = ["build:port-raven"]
 run = [
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/vim_policy --forbid-tests-under odin --forbid odin/mac --forbid vendor/gekko",
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/code_editor --forbid-tests-under odin --forbid odin/mac",
   ".raven/raven lean prove odin/mac/proofs/VimRoute.lean",
   ".raven/raven quint check odin/mac/vim_route.qnt",
   "quint test odin/mac/vim_route.qnt --backend rust --seed=12345 --out-itf '.raven/vim-route-{test}.itf.json'",
@@ -1091,6 +1093,7 @@ run = [
   "$traces/replay" "$@"
   python -B tests/pdf_cache_oracle/mutations.py "$traces"
   ''',
+  'MTL_DEBUG_LAYER=1 python3 -B tests/catalog-view/publication.py "$RAVEN_RUN_DIR"',
   "RAVEN_RUNNER=odin/pdf_cache/replay .raven/raven quint test odin/pdf_cache/cache.qnt safe 100 60 12345",
   "quint run odin/pdf_cache/cache.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/pdf_cache -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-cache-debug",
@@ -2039,6 +2042,7 @@ run = '''
 set -eu
 mkdir -p .raven
 d="$RAVEN_RUN_DIR"
+python3 -B .agents/skills/odin-package-design/scripts/deps.py odin/chart_view --require odin/sprite_cache
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   for package in odin/chart_view odin/chart_view/tests/render_consumer odin/chart_view/example; do

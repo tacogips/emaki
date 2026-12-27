@@ -4536,3 +4536,50 @@ test_deferred_cleanup_wakes_blocked_peer :: proc(t: ^testing.T) {
 	if !paint(t, peer) || !settle(t, &env) {return}
 	testing.expect_value(t, pc.inspect(pc.cache_core(&env.cache), {FIX_ID, 4, .Thumbnail, 120}).lookup, pc.Lookup.Ready)
 }
+
+// A publication that would take a resident out of the union while a peer's key is deferred
+// is refused: losing the resident would reset the peer's retry state. The keys are handed to
+// publish directly, because a window change withdraws demand before the next publication.
+@(test)
+test_publication_that_drops_a_resident_keeps_a_peer_deferral :: proc(t: ^testing.T) {
+	env: Env
+	// One cache entry: the peer's thumbnail is refused while the resident is demanded.
+	if !env_init(t, &env, 12, false, 256 * 1024 * 1024, 1) {return}
+	defer env_destroy(t, &env)
+	first, second: Owner
+	h1, ok1 := open_example(t, &env, &first)
+	if !ok1 {return}
+	defer close(h1)
+	h2, ok2 := open_example(t, &env, &second)
+	if !ok2 {return}
+	defer close(h2)
+	if !testing.expect_value(t, set_range(h1, grid.Page_Range{7, 8}), Error.None) {return}
+	id, err := prepare(h1, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(id)) {return}
+	if !settle(t, &env) {return}
+	core := pc.cache_core(&env.cache)
+	v1 := view_of(h1)
+	if !testing.expect_value(t, len(v1.demand), 1) {return}
+	resident := v1.demand[0]
+	if !testing.expect_value(t, pc.inspect(core, resident).lookup, pc.Lookup.Ready) {return}
+	if !testing.expect_value(t, set_range(h2, grid.Page_Range{0, 1}), Error.None) {return}
+	id, err = prepare(h2, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(id)) {return}
+	if !settle(t, &env) {return}
+	v2 := view_of(h2)
+	if !testing.expect_value(t, len(v2.demand), 1) {return}
+	refused := v2.demand[0]
+	if !testing.expect_value(t, pc.inspect(core, refused).lookup, pc.Lookup.Deferred) {return}
+	other := resident
+	other.page = 9
+	jobs := pc.job_count(core)
+	testing.expect_value(t, publish(v1, []pc.Cache_Key{other}), Error.None)
+	testing.expect_value(t, pc.inspect(core, refused).lookup, pc.Lookup.Deferred)
+	testing.expect_value(t, pc.deferred_count(core), 1)
+	testing.expect_value(t, pc.job_count(core), jobs)
+	if testing.expect_value(t, len(v1.demand), 1) {
+		testing.expect_value(t, v1.demand[0], resident)
+	}
+}

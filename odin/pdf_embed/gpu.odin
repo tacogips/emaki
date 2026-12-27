@@ -276,21 +276,21 @@ prepare :: proc(e: ^Embeds, t: Token, ctx: eh.Context, params: rd.Frame_Params) 
 	f.slot_rect = s.slot_rect
 	f.clip = s.clip
 	f.content = s.content
-	switch {
-	case s.kind == .Pdf_Page:
+	switch s.state {
+	case .Page:
 		f.kind = .Page
 		err = prepare_page(e, f, ctx)
-	case s.has_catalog:
+	case .Catalog:
 		f.kind = .Catalog
 		id, cerr := cv.prepare(s.catalog, e.gpu)
 		err = catalog_error(cerr)
 		f.frame_id = id
-	case s.has_reader:
+	case .Reader:
 		f.kind = .Reader
 		ticket, rerr := rd.reader_prepare(&s.reader, e.gpu, params, e.allocator)
 		err = rd_error(rerr)
 		f.ticket = ticket
-	case:
+	case .Empty:
 		err = .Invalid
 	}
 	if err != .None {

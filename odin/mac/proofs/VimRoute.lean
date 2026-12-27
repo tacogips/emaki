@@ -1,7 +1,7 @@
 /-
   VimRoute.lean: the key-delivery decision of the opt-in Vim binding in the macOS editor.
 
-  Scope. A mathematical model of `decide` in odin/mac/vim_route/route.odin over its ten
+  Scope. A mathematical model of `decide` in odin/vim_policy/policy.odin over its ten
   independent Boolean facts, of the read-only allowlist `read_only_allows` over a finite
   classification of keys, of the Ex save eligibility of `classify_ex`, of the permission gate
   `text_permitted` in odin/mac/native.odin and of the damage rule `needs_damage`.

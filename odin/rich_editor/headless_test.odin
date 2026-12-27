@@ -5,6 +5,7 @@ package rich_editor
 // Deterministic headless dispatch over a real CoreText layout: keys, clipboard, history,
 // pointer, wheel, reveal, offsets and freshness. No window, no Metal device.
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -799,8 +800,13 @@ audit_retained_selection_and_scroll :: proc(tt: ^testing.T) {
    defer rl.frame_destroy(&held)
    testing.expect(tt, held_present && held_err == .None)
    // lifetime: an independent copy of the held targets, freed with this action.
-   held_copy := slice.clone(held.targets)
+   held_copy, held_copied := audit_copy_targets(held.targets, context.allocator)
    defer delete(held_copy)
+   if !testing.expect(tt, held_copied) {
+    fixture_destroy(tt, &f)
+    strings.builder_destroy(&b)
+    return
+   }
    scroll := state(&f.p).scroll_y
    f.p.work.audit_bytes, f.p.work.audit_decodes, f.p.work.audit_lines, f.p.work.audit_passes, f.p.work.audit_tables = 0, 0, 0, 0, 0
    r: Result
@@ -908,6 +914,76 @@ audit_retained_cold_controls :: proc(tt: ^testing.T) {
  }
 }
 
+// Independent copies of three retained tables, all or none.
+@(private = "file")
+audit_copy_three :: proc(x: []$X, y: []$Y, z: []$Z, a: runtime.Allocator) -> ([]X, []Y, []Z, bool) {
+ xs, xerr := slice.clone(x, a)
+ if xerr != nil {return nil, nil, nil, false}
+ ys, yerr := slice.clone(y, a)
+ if yerr != nil {
+  delete(xs, a)
+  return nil, nil, nil, false
+ }
+ zs, zerr := slice.clone(z, a)
+ if zerr != nil {
+  delete(xs, a)
+  delete(ys, a)
+  return nil, nil, nil, false
+ }
+ return xs, ys, zs, true
+}
+
+// An independent copy of held frame targets, or nothing.
+@(private = "file")
+audit_copy_targets :: proc(x: []$T, a: runtime.Allocator) -> ([]T, bool) {
+ xs, err := slice.clone(x, a)
+ if err != nil {return nil, false}
+ return xs, true
+}
+
+// Each refused clone reports failure and holds nothing; the retry copies all.
+@(test)
+audit_copies_unwind_each_refused_clone :: proc(tt: ^testing.T) {
+ x, y, z := [3]int{1, 2, 3}, [2]f32{4, 5}, [1]u8{6}
+ for ordinal in 1 ..= 3 {
+  // lifetime: fs outlives every copy taken through it.
+  fs := Fail_State{backing = context.allocator, fail_at = ordinal}
+  a := fail_allocator(&fs)
+  xs, ys, zs, ok := audit_copy_three(x[:], y[:], z[:], a)
+  testing.expectf(tt, !ok && xs == nil && ys == nil && zs == nil, "refused clone %d was accepted", ordinal)
+  fs.fail_at = 0
+  xs, ys, zs, ok = audit_copy_three(x[:], y[:], z[:], a)
+  testing.expect(tt, ok && slice.equal(xs, x[:]) && slice.equal(ys, y[:]) && slice.equal(zs, z[:]))
+  delete(xs, a)
+  delete(ys, a)
+  delete(zs, a)
+ }
+ f: Fixture
+ if !fixture_init(tt, &f, "first line\nsecond line") {return}
+ defer fixture_destroy(tt, &f)
+ // lifetime: the frame owns its targets until the deferred destroy.
+ held, present, err := plan_frame(&f.p)
+ defer rl.frame_destroy(&held)
+ if !testing.expect(tt, present && err == .None && len(held.targets) > 0) {return}
+ // lifetime: baseline is built without the copy under test and freed here.
+ baseline, berr := make([]rl.Target, len(held.targets))
+ defer delete(baseline)
+ if !testing.expect(tt, berr == nil) {return}
+ copy(baseline, held.targets)
+ revision, storage := held.revision, raw_data(held.targets)
+ // lifetime: fs outlives every copy taken through it.
+ fs := Fail_State{backing = context.allocator, fail_at = 1}
+ a := fail_allocator(&fs)
+ refused, ok := audit_copy_targets(held.targets, a)
+ testing.expect(tt, fs.count == 1 && fs.refused.line != 0)
+ testing.expect(tt, !ok && refused == nil, "a refused held copy was accepted")
+ testing.expect(tt, held.revision == revision && raw_data(held.targets) == storage && slice.equal(held.targets, baseline))
+ fs.fail_at = 0
+ retried, retried_ok := audit_copy_targets(held.targets, a)
+ defer delete(retried, a)
+ testing.expect(tt, retried_ok && slice.equal(retried, baseline) && raw_data(retried) != storage)
+}
+
 // Every required allocation and resize of both passes of a correcting Right
 // reveal fails in turn. The first pass stages, is discarded and moves the
 // scroll of the same owner before the second.
@@ -950,9 +1026,8 @@ audit_retained_failure_retry :: proc(tt: ^testing.T) {
   if !testing.expect_value(tt, rl.build(&snapshot, &w, rl.content(owner(&f.p)), build_options(&f.p)), rl.Error.None) {return}
   data := &f.p.plan.data
   // lifetime: independent copies of the retained measurements, freed below.
-  rows := slice.clone(data.measures.rows[:])
-  stops := slice.clone(data.measures.stops[:])
-  lines := slice.clone(data.measures.lines[:])
+  rows, stops, lines, copied := audit_copy_three(data.measures.rows[:], data.measures.stops[:], data.measures.lines[:], context.allocator)
+  if !testing.expect(tt, copied) {return}
   defer {delete(rows); delete(stops); delete(lines)}
   addresses := [?]rawptr{raw_data(data.view.text), raw_data(data.rows), raw_data(data.glyphs), raw_data(data.positions),
    raw_data(data.scalar_bytes), raw_data(data.measures.rows), raw_data(data.measures.stops), raw_data(data.measures.lines)}

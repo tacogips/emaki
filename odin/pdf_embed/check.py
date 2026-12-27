@@ -116,6 +116,10 @@ EXPECTED_TESTS = {
         "lasso_up_polygon_copy_out_of_memory_cancels_the_capture",
         "reentrant_source_callback_gets_busy_and_the_selection_is_unchanged",
         "reentrant_provider_acquire_gets_busy_and_the_mount_completes",
+        "a_mount_parses_its_spec_once_and_holds_one_lease_per_owner",
+        "a_refused_mount_allocation_releases_every_lease_and_the_retry_mounts",
+        "a_slot_names_its_child_with_one_state",
+        "a_cropped_child_closes_before_its_crop_lease_is_dropped",
     ),
     "fixture_test.odin": (),
     "gpu_test.odin": (
@@ -523,6 +527,12 @@ CONTROLS = (
     Control("cpu-overlay", "embed.odin", "for hl in s.highlights {", "for hl in s.highlights[:0] {",
             "page_frames_show_the_crop_and_matching_highlights_only", "embed_test.odin",
             (r"expected .+ to be 1, got 0",), (r"expected .+ to be 1, got 0",)),
+    Control("child-after-crop-lease", "embed.odin", "\tchild_close(s)\n\t// Closing", "\tcrop_release(s)\n\tchild_close(s)\n\t// Closing",
+            "a_cropped_child_closes_before_its_crop_lease_is_dropped", "failure_test.odin",
+            (r".*leases dropped while the child was live",), (r".*leases dropped while the child was live",)),
+    Control("wrong-child-closed", "embed.odin", "\tcase .Reader:\n\t\trd.reader_release(&s.reader)\n", "\tcase .Reader:\n\t\tcatalog_release(s)\n",
+            "a_cropped_child_closes_before_its_crop_lease_is_dropped", "failure_test.odin",
+            (r".*the child is still open",), (r".*the child is still open", r".*leases dropped while the child was live", r"\d+ leaked allocations", r"$"), True),
     # A frame of the old revision counts as fresh after the same element id got a newer revision,
     # so submit accepts it and the old pixels reach the offscreen target. The measured pixel is the
     # only accepted diagnostic: the status assertions run after it and are skipped on a mismatch.

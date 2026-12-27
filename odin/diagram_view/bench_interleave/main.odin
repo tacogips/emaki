@@ -1003,12 +1003,28 @@ write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pai
 		fmt.eprintfln("FAIL: cannot create raw CSV directory %s: %v", dir, err)
 		return false
 	}
-	path := fmt.tprintf("%s/%s-%dx.csv", dir, cname, scale_factor)
+	// Every part is checked before anything is written: a refused allocation would otherwise
+	// publish a shortened path or table.
+	digits: [32]u8
+	path, perr := strings.concatenate({dir, "/", cname, "-", strconv.write_int(digits[:], i64(scale_factor), 10), "x.csv"})
+	if perr != nil {
+		fmt.eprintfln("FAIL: out of memory for the raw CSV path of %s", cname)
+		return false
+	}
+	defer delete(path)
 	sb := strings.builder_make()
 	defer strings.builder_destroy(&sb)
-	strings.write_string(&sb, "pair,order,cpu_a_ms,cpu_b_ms,cpu_pct,gpu_a_ms,gpu_b_ms,gpu_pct\n")
+	RAW_HEADER :: "pair,order,cpu_a_ms,cpu_b_ms,cpu_pct,gpu_a_ms,gpu_b_ms,gpu_pct\n"
+	complete := strings.write_string(&sb, RAW_HEADER) == len(RAW_HEADER)
+	row: [4096]u8 // six f64 columns of at most 320 bytes each stay well inside
 	for r in recs {
-		fmt.sbprintfln(&sb, "%d,%s,%.6f,%.6f,%.4f,%.6f,%.6f,%.4f", r.idx, r.order, r.a.cpu_ms, r.b.cpu_ms, r.cpu_dp, r.a.gpu_ms, r.b.gpu_ms, r.gpu_dp)
+		if !complete {break}
+		line := fmt.bprintf(row[:], "%d,%s,%.6f,%.6f,%.4f,%.6f,%.6f,%.4f\n", r.idx, r.order, r.a.cpu_ms, r.b.cpu_ms, r.cpu_dp, r.a.gpu_ms, r.b.gpu_ms, r.gpu_dp)
+		complete = len(line) < len(row) && strings.write_string(&sb, line) == len(line)
+	}
+	if !complete {
+		fmt.eprintfln("FAIL: out of memory for raw CSV %s", path)
+		return false
 	}
 	if err := os.write_entire_file_from_string(path, strings.to_string(sb)); err != nil {
 		fmt.eprintfln("FAIL: cannot write raw CSV %s: %v", path, err)

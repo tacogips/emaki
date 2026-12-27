@@ -70,6 +70,12 @@ the adapter. Keep platform windows and Metal out of this conversion.
 Run `mise run verify:editor-boundary` to check these imports and the
 adapter tests. The integration suite also exercises the host.
 
+The portable Vim routing, decoding, dispatch and status policy lives in
+`odin/vim_policy`, which imports neither Mac packages nor Gekko; editor
+packages use it directly. `odin/mac/vim_route` aliases its names and keeps
+text-client settling and event delivery. `test:vim-route` checks both
+closures.
+
 The headless syntax formatter uses the highlighter's language enum.
 It borrows input, owns successful output and reports JSON diagnostics at
 UTF-8 byte offsets. The external comparison CLI may depend on the
@@ -146,7 +152,8 @@ release the Surface, then the Host, then the view. Run
 
 For rendered text, share admission, exact key matching, byte accounting and
 GPU pin lifetimes in `odin/sprite_cache`. The strip host submits several
-frames concurrently. The library window defers a frame while another is in
+frames concurrently. The chart and Bento painters keep one slot for their one
+in-flight frame. The library window defers a frame while another is in
 flight. The host chooses budgets and signals completion. Keep shaping and
 line breaking in `odin/text_cache` separate from final raster storage.
 Before switching Bukko, exercise both frame patterns and publish Emaki first.

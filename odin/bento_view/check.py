@@ -114,7 +114,8 @@ def verify():
         "--forbid-tests-under", "odin", *portable, "--forbid", "vendor/raven")
     run(sys.executable, deps, package / "replay", "--require", package / "interaction",
         *portable, "--forbid-tests-under", "odin")
-    run(sys.executable, deps, package, "--require", "vendor/gekko/shapes", "--require", "vendor/gekko/gpu",
+    run(sys.executable, deps, package, "--require", "odin/sprite_cache", "--require", "vendor/gekko/shapes",
+        "--require", "vendor/gekko/gpu",
         "--forbid", "vendor/gekko/window", "--forbid", "vendor/raven",
         "--forbid-tests-under", "odin/bento_view")
     run(sys.executable, deps, package / "example", "--require", "vendor/gekko/window",

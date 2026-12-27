@@ -35,7 +35,7 @@ ready_catalog :: proc(t: ^testing.T, env: ^Env, id: u64, laid_out: bool) -> (h: 
 // catalog_cell reads the pane local rectangle of an absolute page from the real child.
 catalog_cell :: proc(t: ^testing.T, env: ^Env, tok: Token, abs: u32) -> (r: pcat.Rect, ok: bool) {
 	s := slot_of(&env.e, tok)
-	if !testing.expect(t, s != nil && s.has_catalog, "catalog child is mounted") {
+	if !testing.expect(t, s != nil && s.state == .Catalog, "catalog child is mounted") {
 		return
 	}
 	st, err := cv.snapshot(s.catalog)
@@ -63,7 +63,7 @@ catalog_book_mounts_the_real_child_with_the_absolute_range :: proc(t: ^testing.T
 		return
 	}
 	s := slot_of(&env.e, tok)
-	testing.expect(t, s != nil && s.has_catalog && !s.has_reader, "a catalog slot hosts no reader")
+	testing.expect(t, s != nil && s.state == .Catalog, "a catalog slot hosts no reader")
 	st, err := cv.snapshot(s.catalog)
 	testing.expect_value(t, err, cv.Error.None)
 	testing.expect_value(t, st.doc.pages, pcat.Page_Range{CATALOG_FIRST, CATALOG_LAST + 1})

@@ -8,6 +8,7 @@ package bento_view
 import "core:testing"
 import gm "../../vendor/gekko/gpu"
 import bi "interaction"
+import sc "../sprite_cache"
 import gt "../../vendor/gekko/gputest"
 import rf "../../tests/render_frame"
 import NS "core:sys/darwin/Foundation"
@@ -276,4 +277,10 @@ test_sprite_cache_evicts_lru_and_pinned_set_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, sprites_pin_count(&p), u64(len(p.frame.pins)))
 	testing.expect_value(t, painter_close(&p, true), Status.Ok)
 	testing.expect_value(t, sprites_pin_count(&p), u64(0))
+}
+
+// One cache owns sprite keys, pins and eviction for every painter.
+@(test)
+painter_sprites_are_the_shared_cache :: proc(t: ^testing.T) {
+	testing.expect(t, typeid_of(type_of(Painter{}.sprites)) == typeid_of(sc.Cache), "the painter keeps its own sprite cache")
 }

@@ -266,7 +266,7 @@ cropped_reader_gesture_extracts_from_the_original_in_full_page_space :: proc(t: 
 	// by 12%..18% lies inside the word and inside the view. Without the map back to full
 	// page space it would hit no word at all.
 	s := slot_of(&env.e, r.token)
-	if !testing.expect(t, s != nil && s.has_reader, "the cropped book mounts a child reader") {
+	if !testing.expect(t, s != nil && s.state == .Reader, "the cropped book mounts a child reader") {
 		return
 	}
 	pr := rd.page_rect(&s.reader.hmap, s.reader.zoom, s.reader.scroll_y, 2, s.reader.bounds)

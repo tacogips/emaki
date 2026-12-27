@@ -14,6 +14,7 @@ import "core:unicode/utf8"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import ci "interaction"
+import sc "../sprite_cache"
 
 // ---------------------------------------------------------------------------
 // Lifetime
@@ -485,7 +486,7 @@ sprite_cache_pins_and_evicts :: proc(t: ^testing.T) {
 	a2, sa2 := sprite_get(p, "日", 12, white, {1, 1})
 	testing.expect_value(t, sa2, Status.Ok)
 	testing.expect(t, a == a2, "a hit returns the same entry")
-	testing.expect_value(t, a.pins, u32(2))
+	testing.expect_value(t, a.pins[0], u32(2))
 	// The scale and the color are part of the key.
 	b, sb := sprite_get(p, "日", 12, white, {2, 2})
 	testing.expect_value(t, sb, Status.Ok)
@@ -495,18 +496,20 @@ sprite_cache_pins_and_evicts :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc, Status.Busy)
 	testing.expect_value(t, sprites_len(p), 2)
 
-	sprite_unpin(a)
-	sprite_unpin(a2)
-	sprite_unpin(b)
+	sprite_unpin(p, a)
+	sprite_unpin(p, a2)
+	sprite_unpin(p, b)
 	testing.expect_value(t, sprites_pin_count(p), u64(0))
 	c, sd := sprite_get(p, "月", 12, white, {1, 1})
-	testing.expect_value(t, sd, Status.Ok)
+	if !testing.expect_value(t, sd, Status.Ok) {
+		return
+	}
 	testing.expect_value(t, sprites_len(p), 2)
 	testing.expect(t, p.stats.sprite_evictions >= 1)
-	sprite_unpin(c)
-
+	// The entry is borrowed only while pinned: read its metrics before the release.
 	// Distinct ink for distinct glyphs is checked against real pixels by render_consumer.
 	testing.expect(t, c.advance > 4 && c.ascent > 0)
+	sprite_unpin(p, c)
 }
 
 // ---------------------------------------------------------------------------
@@ -788,4 +791,133 @@ path_pool_exhaustion_is_counted_or_fails :: proc(t: ^testing.T) {
 	_, st2 := painter_prepare(p, Scene_Input{content_rev = 2, fills = fills[:MAX_PATHS], donuts = donuts}, target)
 	testing.expect_value(t, st2, Status.Limit)
 	testing.expect(t, painter_idle(p), "a Limit frame is retired, not left in flight")
+}
+
+// One cache owns sprite keys, pins and eviction for every painter.
+@(test)
+painter_sprites_are_the_shared_cache :: proc(t: ^testing.T) {
+	testing.expect(t, typeid_of(type_of(Painter{}.sprites)) == typeid_of(sc.Cache), "the painter keeps its own sprite cache")
+}
+
+// Held_Pins records every successful acquisition of a test, one element per occurrence,
+// so each is released exactly once on every exit.
+@(private = "file")
+Held_Pins :: struct {
+	p:       ^Painter, // borrowed: held_release runs before painter_destroy
+	entries: [4]^sc.Entry, // borrowed from p.sprites while pinned
+	count:   int,
+}
+
+@(private = "file")
+held_get :: proc(h: ^Held_Pins, text: string) -> (^sc.Entry, Status) {
+	e, st := sprite_get(h.p, text, 12, {1, 1, 1, 1}, {1, 1})
+	if st == .Ok && e != nil {
+		h.entries[h.count] = e
+		h.count += 1
+	}
+	return e, st
+}
+
+@(private = "file")
+held_drop :: proc(h: ^Held_Pins, e: ^sc.Entry) {
+	for i in 0 ..< h.count {
+		if h.entries[i] == e {
+			sprite_unpin(h.p, e)
+			h.count -= 1
+			h.entries[i] = h.entries[h.count]
+			return
+		}
+	}
+}
+
+@(private = "file")
+held_release :: proc(h: ^Held_Pins) {
+	for h.count > 0 {
+		held_drop(h, h.entries[h.count - 1])
+	}
+}
+
+// Acquires the two colliding keys in order. refuse_second makes the backend refuse the
+// second after the first is pinned; the pins stay in h either way.
+@(private = "file")
+held_pair :: proc(h: ^Held_Pins, refuse_second: bool) -> (a, b: ^sc.Entry, st: Status) {
+	a, st = held_get(h, "日")
+	if st != .Ok || a == nil {
+		return
+	}
+	if refuse_second {
+		h.p.native.painter = nil // the backend refuses before any upload
+	}
+	b, st = held_get(h, "月")
+	h.p.native.painter = &h.p.tp
+	return
+}
+
+// Equal hashes, a refused backend and pinned pressure: the whole key decides, and a refused
+// acquisition leaves residents, bytes, pins and eviction counts as they were.
+@(test)
+sprite_collisions_and_refusals_leave_residents :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	p, aerr := new(Painter)
+	if !testing.expect(t, aerr == nil) {
+		return
+	}
+	defer free(p)
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+	cfg.sprite_entries = 2
+	if !testing.expect_value(t, painter_init(p, &r, context.allocator, cfg), Status.Ok) {
+		return
+	}
+	defer painter_destroy(p)
+	p.sprites.hooks = {force_hash = true, hash = 7}
+
+	pins := Held_Pins{p = p}
+	defer held_release(&pins)
+
+	// A second miss that fails leaves the first pin, which is released before any retry.
+	first, none, refused := held_pair(&pins, true)
+	testing.expect(t, first != nil && none == nil)
+	testing.expect_value(t, refused, Status.Text_Failed)
+	testing.expect_value(t, sprites_pin_count(p), u64(1))
+	held_release(&pins)
+	if !testing.expect_value(t, sprites_pin_count(p), u64(0)) {
+		return
+	}
+
+	a, b, st_pair := held_pair(&pins, false)
+	if !testing.expect_value(t, st_pair, Status.Ok) || !testing.expect(t, a != nil && b != nil) {
+		return
+	}
+	testing.expect(t, a != b, "colliding hashes are told apart by the key")
+	again, st_again := held_get(&pins, "日")
+	if !testing.expect_value(t, st_again, Status.Ok) || !testing.expect(t, again == a) {
+		return
+	}
+	testing.expect_value(t, sprites_pin_count(p), u64(3))
+	bytes := sprites_bytes(p)
+
+	_, st := held_get(&pins, "火")
+	testing.expect_value(t, st, Status.Busy)
+	held_drop(&pins, b)
+	p.native.painter = nil // the backend refuses before any upload
+	_, st = held_get(&pins, "火")
+	p.native.painter = &p.tp
+	testing.expect_value(t, st, Status.Text_Failed)
+	_, st = sprite_get(p, "", -1, {1, 1, 1, 1}, {1, 1}) // an invalid key pins nothing
+	testing.expect_value(t, st, Status.Text_Failed)
+	testing.expect_value(t, sprites_len(p), 2)
+	testing.expect_value(t, sprites_bytes(p), bytes)
+	testing.expect_value(t, p.stats.sprite_evictions, u64(0))
+	testing.expect_value(t, sprites_pin_count(p), u64(2))
+
+	// Every occurrence is released once; a further release is refused by the cache.
+	held_drop(&pins, a)
+	held_drop(&pins, again)
+	sprite_unpin(p, a)
+	testing.expect_value(t, sprites_pin_count(p), u64(0))
 }

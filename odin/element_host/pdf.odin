@@ -22,6 +22,21 @@ Pdf_Slot :: struct {
 	crop:      Maybe(page.Norm_Rect),
 }
 
+// Pdf_Mounted describes one mount to a renderer that composes this one. Everything is
+// borrowed: source lives as long as the slot's lease, that is until retire. name is the
+// source name of the spec, a slice of the key payload given to the mount, and is valid only
+// as long as that payload is.
+Pdf_Mounted :: struct {
+	source:    page.Page_Source,
+	name:      string,
+	source_id: u64,
+	count:     u32,
+	lo, hi:    u32,
+	kind:      page.Embed_Kind,
+	view:      page.Embed_View,
+	crop:      Maybe(page.Norm_Rect),
+}
+
 // pdf_init embeds a stable Renderer in pdf. It allocates nothing and leaves pdf unchanged on
 // error. pdf and provider must stay valid until every registration ends.
 pdf_init :: proc(pdf: ^Pdf_Renderer, provider: Provider) -> Error {
@@ -90,19 +105,28 @@ resource_error :: proc(res: page.Resource_Error) -> Error {
 
 @(private)
 pdf_mount :: proc(user: rawptr, ctx: Context, allocator: runtime.Allocator) -> (rawptr, Error) {
-	pdf := cast(^Pdf_Renderer)user
+	handle, _, err := pdf_mount_described(cast(^Pdf_Renderer)user, ctx, allocator)
+	return handle, err
+}
+
+// pdf_mount_described is the mount of the renderer with its description. It parses the spec
+// once and acquires one lease, which retire drops. On error nothing is kept.
+pdf_mount_described :: proc(pdf: ^Pdf_Renderer, ctx: Context, allocator: runtime.Allocator) -> (handle: rawptr, mounted: Pdf_Mounted, err: Error) {
+	if pdf == nil || !pdf.ready {
+		return nil, {}, .Invalid
+	}
 	slot, merr := new(Pdf_Slot, allocator)
 	if merr != nil {
-		return nil, .Out_Of_Memory
+		return nil, {}, .Out_Of_Memory
 	}
 	spec, serr, res := page.pdf_embed_spec_parse_named(ctx.key.kind, ctx.key.payload, allocator)
 	if res != .None {
 		free(slot, allocator)
-		return nil, resource_error(res)
+		return nil, {}, resource_error(res)
 	}
 	if serr != .None {
 		free(slot, allocator)
-		return nil, .Invalid_Spec
+		return nil, {}, .Invalid_Spec
 	}
 	defer page.pdf_embed_spec_destroy(&spec)
 	lease, aerr := pdf.provider.acquire(pdf.provider.user, page.pdf_embed_spec_src(spec), allocator)
@@ -111,21 +135,21 @@ pdf_mount :: proc(user: rawptr, ctx: Context, allocator: runtime.Allocator) -> (
 			pdf.provider.drop(pdf.provider.user, lease.handle)
 		}
 		free(slot, allocator)
-		return nil, acquire_error(aerr)
+		return nil, {}, acquire_error(aerr)
 	}
 	if !lease_complete(lease) {
 		if lease.handle != nil {
 			pdf.provider.drop(pdf.provider.user, lease.handle)
 		}
 		free(slot, allocator)
-		return nil, .Invalid_Source
+		return nil, {}, .Invalid_Source
 	}
 	count := page.page_source_page_count(lease.source)
 	lo, hi, rerr := page.pdf_embed_spec_resolve(spec, count)
 	if rerr != .None || lo >= hi {
 		pdf.provider.drop(pdf.provider.user, lease.handle)
 		free(slot, allocator)
-		return nil, .Out_Of_Range
+		return nil, {}, .Out_Of_Range
 	}
 	slot.allocator = allocator
 	slot.lease = lease
@@ -143,7 +167,20 @@ pdf_mount :: proc(user: rawptr, ctx: Context, allocator: runtime.Allocator) -> (
 		slot.crop = b.crop
 	case nil:
 	}
-	return slot, .None
+	// The grammar keeps src verbatim as the start of the payload, so the name can be
+	// borrowed from the payload after the parsed spec is destroyed.
+	mounted = Pdf_Mounted {
+		source    = lease.source,
+		name      = ctx.key.payload[:len(page.pdf_embed_spec_src(spec))],
+		source_id = slot.source_id,
+		count     = count,
+		lo        = lo,
+		hi        = hi,
+		kind      = slot.kind,
+		view      = slot.view,
+		crop      = slot.crop,
+	}
+	return slot, mounted, .None
 }
 
 @(private)

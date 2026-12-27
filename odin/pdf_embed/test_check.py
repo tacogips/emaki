@@ -53,23 +53,30 @@ class ControlBuilds(unittest.TestCase):
         recorder = Recorder()
         judged = self.run_controls(recorder)
         names = [c.test for c in check.CONTROLS]
-        self.assertEqual((len(names), len(set(names))), (12, 12))
-        self.assertEqual(len(recorder.builds), 13)
+        ids = [c.name for c in check.CONTROLS]
+        self.assertEqual((len(ids), len(set(ids)), len(set(names))), (14, 14, 13))
+        shared = {t: [c.name for c in check.CONTROLS if c.test == t] for t in names if names.count(t) > 1}
+        self.assertEqual(shared, {"a_cropped_child_closes_before_its_crop_lease_is_dropped":
+                                  ["child-after-crop-lease", "wrong-child-closed"]})
+        self.assertEqual(len(recorder.builds), 15)
         self.assertEqual({kind for kind, *_ in recorder.builds}, {"build"})
         self.assertFalse(any(defines for *_, defines in recorder.builds), "tests are selected at run time")
         outs = [out for _, _, out, _ in recorder.builds]
-        self.assertEqual(len(set(outs)), 13, "no binary path is built twice")
+        self.assertEqual(len(set(outs)), 15, "no binary path is built twice")
         clean = outs[0]
         self.assertEqual(recorder.builds[0][1].parts[-3], "clean")
-        self.assertEqual(len(recorder.runs), 36)
-        expected = []
+        self.assertEqual(len(recorder.runs), 41)
+        expected, baselined = [], set()
         for index, c in enumerate(check.CONTROLS):
             mutant = outs[index + 1]
             self.assertEqual(recorder.builds[index + 1][1].parts[-3], c.name)
             selector = f"pdf_embed.{c.test}"
-            expected += [(clean, selector), (mutant, selector), (clean, selector)]
+            if selector not in baselined:  # one baseline per selector, shared by its controls
+                baselined.add(selector)
+                expected.append((clean, selector))
+            expected += [(mutant, selector), (clean, selector)]
         self.assertEqual(recorder.runs, expected)
-        self.assertEqual(judged.call_count, 12)
+        self.assertEqual(judged.call_count, 14)
 
     def rejected(self, after):
         with self.assertRaisesRegex(check.Failure, "drifted"):

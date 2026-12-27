@@ -6,11 +6,14 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:encoding/json"
 import "core:os"
+import "core:reflect"
 import "core:strconv"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gm "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
+import gtext "../../vendor/gekko/text"
+import rp "../rich_paint"
 
 // Two distinct Metal commands invoke the same block. Only the registered
 // command may discharge the pending obligation, even when the first callback
@@ -165,4 +168,142 @@ replay_completions :: proc(t: ^testing.T, commands: [3]^gm.Command) {
 			    "%s step %d action %s", path, step, op) {return}
 		}
 	}
+}
+
+// A slot owes at most one painter obligation: an open frame or a submitted token.
+@(test)
+a_slot_owes_one_painter_obligation :: proc(t: ^testing.T) {
+	for name in ([]string{"has_frame", "has_token", "frame", "token"}) {
+		testing.expectf(t, reflect.struct_field_by_name(Slot_Data, name).type == nil, "Slot_Data still keeps %s", name)
+	}
+	testing.expect(t, reflect.struct_field_by_name(Slot_Data, "owed").type != nil, "Slot_Data has no owed obligation")
+}
+
+// A Host over a real painter with one open ledger frame owed by slot idx.
+@(private = "file")
+Owed_Rig :: struct {
+	fx:  gt.Fixture,
+	doc: Fixture,
+	h:   Host,
+}
+
+@(private = "file")
+owed_rig_up :: proc(t: ^testing.T, r: ^Owed_Rig) -> bool {
+	if !fixture_init(t, &r.doc, "第一章", 1, false) {return false}
+	if !testing.expect_value(t, gt.init(&r.fx), gt.Status.Ok) {return false}
+	r.h.panel = &r.doc.p
+	r.h.allocator = context.allocator
+	if !testing.expect_value(t, gtext.painter_init(&r.h.tp, gt.renderer(&r.fx)), gtext.Error.None) {return false}
+	r.h.up += {.Text_Painter}
+	if !testing.expect_value(t, rp.painter_init(&r.h.painter, gt.renderer(&r.fx), &r.h.tp, context.allocator), rp.Error.None) {return false}
+	r.h.up += {.Painter}
+	r.doc.p.dirty, r.doc.p.acked = true, 0
+	return true
+}
+
+@(private = "file")
+owed_rig_down :: proc(t: ^testing.T, r: ^Owed_Rig) {
+	if .Painter in r.h.up {
+		testing.expect(t, rp.ledger_idle(&r.h.painter.ledger), "a pin outlived its slot")
+		testing.expect_value(t, rp.painter_destroy(&r.h.painter), rp.Error.None)
+	}
+	if .Text_Painter in r.h.up {gtext.painter_destroy(&r.h.tp)}
+	testing.expect_value(t, gt.destroy(&r.fx), gt.Status.Ok)
+	fixture_destroy(t, &r.doc)
+}
+
+@(private = "file")
+owed_encode :: proc(t: ^testing.T, r: ^Owed_Rig) -> (idx: int, ok: bool) {
+	frame, err := rp.ledger_begin(&r.h.painter.ledger)
+	if !testing.expect_value(t, err, rp.Error.None) {return}
+	idx, ok = frames_reserve(&r.h.frames)
+	gen := r.doc.p.generation
+	if !testing.expect(t, ok && frames_encoded(&r.h.frames, idx, 1, gen)) {return idx, false}
+	hs := &r.h.slots[idx]
+	hs.gen, hs.inc, hs.seq, hs.owed = gen, r.h.frames.slots[idx].inc, 1, frame
+	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	return idx, true
+}
+
+@(private = "file")
+owed_complete :: proc(r: ^Owed_Rig, idx: int) {
+	intrinsics.atomic_store_explicit(&r.h.slots[idx].state, SLOT_OK, .Release)
+}
+
+@(private = "file")
+expect_settled :: proc(t: ^testing.T, r: ^Owed_Rig, retired, aborted: u64, loc := #caller_location) {
+	testing.expect_value(t, r.h.painter.stats.retired, retired, loc = loc)
+	testing.expect_value(t, r.h.painter.stats.aborted, aborted, loc = loc)
+	testing.expect(t, frames_drained(&r.h.frames), "the slot is still occupied", loc = loc)
+	testing.expect(t, !r.h.leaked && r.h.frame_debt == {} && r.h.token_debt == {}, "a settlement was refused", loc = loc)
+}
+
+@(test)
+an_early_completion_transfers_and_settles_once :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Owed_Rig
+	if !owed_rig_up(t, &r) {return}
+	defer owed_rig_down(t, &r)
+	idx, ok := owed_encode(t, &r)
+	if !ok {return}
+	owed_complete(&r, idx)
+	drain_slots(&r.h)
+	reconcile(&r.h, 1)
+	drain_slots(&r.h)
+	expect_settled(t, &r, 1, 0)
+	testing.expect(t, !r.h.failed && !r.doc.p.dirty)
+}
+
+// A refused submit keeps the frame open and pinned while it may still execute; the
+// completion retries the one transfer and settles it.
+@(test)
+a_refused_submit_keeps_the_pins_until_completion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Owed_Rig
+	if !owed_rig_up(t, &r) {return}
+	defer owed_rig_down(t, &r)
+	idx, ok := owed_encode(t, &r)
+	if !ok {return}
+	r.h.painter.traversing = true // the painter refuses submit and abort
+	reconcile(&r.h, 1)
+	r.h.painter.traversing = false
+	_, open := r.h.slots[idx].owed.(rp.Frame_Handle)
+	testing.expect(t, open && !rp.ledger_idle(&r.h.painter.ledger), "the pins were released early")
+	testing.expect(t, r.h.frame_debt == {} && !r.h.leaked, "an abort was tried on a frame that may execute")
+	testing.expect(t, r.h.failed)
+	drain_slots(&r.h) // no completion yet: nothing settles
+	testing.expect(t, !rp.ledger_idle(&r.h.painter.ledger))
+	owed_complete(&r, idx)
+	drain_slots(&r.h)
+	drain_slots(&r.h)
+	expect_settled(t, &r, 1, 0)
+}
+
+@(test)
+an_abandoned_frame_is_aborted_once :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Owed_Rig
+	if !owed_rig_up(t, &r) {return}
+	defer owed_rig_down(t, &r)
+	if _, ok := owed_encode(t, &r); !ok {return}
+	reconcile(&r.h, 0)
+	reconcile(&r.h, 1)
+	drain_slots(&r.h)
+	expect_settled(t, &r, 0, 1)
+	testing.expect(t, r.doc.p.dirty && r.doc.p.acked == 0)
+}
+
+@(test)
+close_settles_a_completed_frame_once :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Owed_Rig
+	if !owed_rig_up(t, &r) {return}
+	defer owed_rig_down(t, &r)
+	idx, ok := owed_encode(t, &r)
+	if !ok {return}
+	owed_complete(&r, idx)
+	host_close(nil, &r.h, {}, .Native_Closed)
+	// Close destroys the painter only when nothing is pinned.
+	testing.expect(t, .Painter not_in r.h.up && !r.h.leaked && !r.h.failed)
+	testing.expect(t, frames_drained(&r.h.frames))
 }

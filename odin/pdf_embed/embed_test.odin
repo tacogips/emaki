@@ -163,6 +163,7 @@ Env :: struct {
 	acquired:  int,
 	dropped:   int,
 	deny:      bool,
+	order:     Drop_Order,
 }
 
 env_acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> (eh.Lease, eh.Error) {

@@ -2,7 +2,7 @@
 
 This file maps the Rust Code editor key dispatch onto the workspace host. It records behavior only and states no reviewer verdict.
 
-The production entry point is `sw.host_key`. It reaches `code_key` in `events.odin`, which sends Command chords to `code_shortcut`, Control chords to `code_readline` in `code_input.odin`, and Vim keys to `vim_route.dispatch_key`. Text events reach `code_modal` or `engine_insert_text`. Formatting runs in `code_format`.
+The production entry point is `sw.host_key`. It reaches `code_key` in `events.odin`, which sends Command chords to `code_shortcut`, Control chords to `code_readline` in `code_input.odin`, and Vim keys to `vim_policy.dispatch_key`. Text events reach `code_modal` or `engine_insert_text`. Formatting runs in `code_format`.
 
 ## Rust to Odin mapping
 
@@ -19,9 +19,9 @@ The production entry point is `sw.host_key`. It reaches `code_key` in `events.od
 | Ex `:format` formats and rejects arguments | `code_modal` with `allow_format` | `code_vim_format` |
 | Modal text gate and Ctrl-[ mapping | `code_key` gate on `engine_allows_text_input` | `code_readline_vim_precedence` |
 | Ex prompt text stays out of the document | `code_modal` | `code_vim_format` |
-| Escape and Command-Escape decoding | `vim_route.decide` | `odin/mac/vim_route/route_test.odin` through `test:vim-route` |
-| Modal gating and dd as one undo entry | `vim_route.dispatch_key`, engine | `tests/editor_integration/vim_test.odin` and `odin/editor/vim_binding_test.odin` |
-| A marked composition receives the first Escape | `vim_route.decide` | `odin/mac/vim_route/route_test.odin` |
+| Escape and Command-Escape decoding | `vim_policy.decide` | `odin/mac/vim_route/route_test.odin` through `test:vim-route` |
+| Modal gating and dd as one undo entry | `vim_policy.dispatch_key`, engine | `tests/editor_integration/vim_test.odin` and `odin/editor/vim_binding_test.odin` |
+| A marked composition receives the first Escape | `vim_policy.decide` | `odin/mac/vim_route/route_test.odin` |
 | Read-only denies edits and still consumes the shortcut | `code_shortcut`, `code_format` | `code_clipboard_transactions`, `code_format_undo` |
 
 ## Retired framework details

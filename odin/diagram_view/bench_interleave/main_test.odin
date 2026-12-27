@@ -42,6 +42,60 @@ raw_csv_export_reports_refusal :: proc(t: ^testing.T) {
 		testing.expect(t, err == nil)
 		testing.expect_value(t, string(got), want)
 	}
+
+	// Refuse each allocation of an export in turn: the path, the header and later growth.
+	// A refused export fails and leaves the earlier file as it was; the retry is identical.
+	many: [64]Pair_Record
+	for &r, i in many {r = recs[i % 2]}
+	grown := fmt.tprintf("%s/grown", root)
+	if !testing.expect(t, write_raw_csv(grown, 1, "case", many[:])) {return}
+	target := fmt.tprintf("%s/case-1x.csv", grown)
+	full, ferr := os.read_entire_file(target, context.temp_allocator)
+	if !testing.expect(t, ferr == nil) {return}
+	refused := 0
+	for n := 1; n < 100; n += 1 {
+		if !testing.expect(t, os.write_entire_file_from_string(target, "earlier") == nil) {return}
+		deny := Deny{backing = context.allocator, at = n}
+		ok: bool
+		{
+			context.allocator = runtime.Allocator{procedure = deny_proc, data = &deny}
+			ok = write_raw_csv(grown, 1, "case", many[:])
+		}
+		if !deny.denied {
+			testing.expect(t, ok)
+			break
+		}
+		refused += 1
+		got, err := os.read_entire_file(target, context.temp_allocator)
+		testing.expect(t, err == nil)
+		testing.expectf(t, !ok, "refusal %d was reported as success", n)
+		testing.expectf(t, string(got) == "earlier", "refusal %d published %d of %d bytes", n, len(got), len(full))
+		if testing.expect(t, write_raw_csv(grown, 1, "case", many[:])) {
+			got, err = os.read_entire_file(target, context.temp_allocator)
+			testing.expect(t, err == nil && string(got) == string(full), "the retry differs")
+		}
+	}
+	testing.expectf(t, refused >= 3, "only %d allocations were refused", refused)
+}
+
+// Deny refuses the at-th allocation or growth of its backing allocator.
+Deny :: struct {
+	backing: runtime.Allocator,
+	at, n:   int,
+	denied:  bool,
+}
+
+deny_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	d := (^Deny)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		d.n += 1
+		if d.n == d.at {
+			d.denied = true
+			return nil, .Out_Of_Memory
+		}
+	}
+	return d.backing.procedure(d.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
 // Headless stand-in for the fixture and color calls. Events record the order of the run.

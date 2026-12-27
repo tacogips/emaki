@@ -104,6 +104,15 @@ Choose :: enum u8 {
 	Deferred,
 }
 
+// Slot_State names the child of a mounted slot. It is published only once that child is set
+// up, and Empty is the state before that and after the child closed.
+Slot_State :: enum u8 {
+	Empty,
+	Page, // "pdf-page": no child
+	Reader, // "pdf-book": reader
+	Catalog, // "pdf-book" with view=catalog: catalog_owner and catalog
+}
+
 Slot :: struct {
 	e:             ^Embeds,
 	allocator:     runtime.Allocator,
@@ -116,7 +125,7 @@ Slot :: struct {
 	child_source:  page.Page_Source, // what a book child reads: source, or the crop adapter's
 	crop_adapter:  ^Crop_Adapter, // cropped book: one reference of the shared adapter
 	source_id:     u64, // the original source, also for a cropped book
-	kind:          page.Embed_Kind,
+	state:         Slot_State,
 	count:         u32,
 	lo, hi:        u32,
 	crop:          page.Norm_Rect,
@@ -132,10 +141,8 @@ Slot :: struct {
 	points:        [dynamic]page.Norm_Pt, // page tool: absolute page samples
 	highlights:    []page.Page_Highlight,
 	reader:        rd.Reader, // book: stable address, noncopyable
-	has_reader:    bool,
 	catalog_owner: cv.Owner, // book view=catalog: stable address inside the slot
 	catalog:       cv.Handle,
-	has_catalog:   bool,
 	catalog_cap:   cv.Capture_Id, // child capture of the active gesture
 	scale:         f64, // catalog book: device pixel ratio of the last layout
 	host_target:   Maybe(Host_Target), // catalog book: caller target frame of the last layout
@@ -159,8 +166,6 @@ Embeds :: struct {
 	adapters:    [dynamic]^Crop_Adapter, // shared crop adapters, see crop.odin
 	next_uid:    u64,
 	busy:        bool,
-	borrow:      eh.Lease,
-	has_borrow:  bool,
 	want_pixels: bool,
 	acquires:    int,
 	drops:       int,
@@ -181,10 +186,6 @@ fwd_acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> 
 	lease, err := e.user.acquire(e.user.user, src, allocator)
 	if lease.handle != nil {
 		e.acquires += 1
-	}
-	if err == .None {
-		e.borrow = lease
-		e.has_borrow = true
 	}
 	return lease, err
 }
@@ -225,8 +226,7 @@ resource_error :: proc(res: page.Resource_Error) -> eh.Error {
 @(private)
 cb_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) -> (rawptr, eh.Error) {
 	e := cast(^Embeds)user
-	e.has_borrow = false
-	handle, err := e.pdf.renderer.mount(e.pdf.renderer.user, ctx, allocator)
+	handle, mounted, err := eh.pdf_mount_described(&e.pdf, ctx, allocator)
 	if err != .None {
 		return nil, err
 	}
@@ -234,27 +234,9 @@ cb_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) ->
 	defer if retire_pdf {
 		e.pdf.renderer.retire(e.pdf.renderer.user, handle)
 	}
-	if !e.has_borrow {
-		return nil, .Invalid_Source
-	}
-	lease := e.borrow
-	e.has_borrow = false
-	t := lease.source.table
+	t := mounted.source.table
 	if t.text_layer == nil || t.image_regions == nil {
 		return nil, .Invalid_Source
-	}
-	spec, serr, res := page.pdf_embed_spec_parse_named(ctx.key.kind, ctx.key.payload, allocator)
-	if res != .None {
-		return nil, resource_error(res)
-	}
-	if serr != .None {
-		return nil, .Invalid_Spec
-	}
-	defer page.pdf_embed_spec_destroy(&spec)
-	count := page.page_source_page_count(lease.source)
-	lo, hi, rerr := page.pdf_embed_spec_resolve(spec, count)
-	if rerr != .None || lo >= hi {
-		return nil, .Out_Of_Range
 	}
 	s, merr := new(Slot, allocator)
 	if merr != nil {
@@ -265,39 +247,28 @@ cb_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) ->
 	s.host = ctx.host
 	s.element_id = ctx.key.id
 	s.pdf_mount = handle
-	s.source = lease.source
-	s.source_id = page.page_source_id(lease.source)
-	s.count = count
-	s.lo = lo
-	s.hi = hi
+	s.source = mounted.source
+	s.source_id = mounted.source_id
+	s.count = mounted.count
+	s.lo = mounted.lo
+	s.hi = mounted.hi
 	s.crop = FULL_CROP
 	s.host_visible = true
 	s.slot_visible = true
-	s.target_page = lo
+	s.target_page = mounted.lo
 	s.points = make([dynamic]page.Norm_Pt, 0, 0, allocator)
-	use_catalog := false
+	book := mounted.kind == .Pdf_Book
 	crop_book := false
-	switch b in spec.body {
-	case page.Pdf_Embed_Page:
-		s.kind = .Pdf_Page
-		if c, ok := b.crop.?; ok {
-			s.crop = c
-		}
-	case page.Pdf_Embed_Book:
-		s.kind = .Pdf_Book
-		use_catalog = b.view == .Catalog
-		if c, ok := b.crop.?; ok {
+	if c, ok := mounted.crop.?; ok {
+		s.crop = c
+		if book {
 			// A cropped book needs a derived source. Without one it fails visibly.
-			s.crop = c
 			crop_book = true
 			if e.derive.id == nil {
 				slot_free(s)
 				return nil, .Invalid_Spec
 			}
 		}
-	case nil:
-		slot_free(s)
-		return nil, .Invalid_Spec
 	}
 	if !crop_valid(s.crop) {
 		slot_free(s)
@@ -312,13 +283,15 @@ cb_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) ->
 		slot_free(s)
 		return nil, .Invalid_Source
 	}
-	if s.kind == .Pdf_Book {
+	if !book {
+		s.state = .Page
+	} else {
 		if e.reg == nil || e.cache == nil {
 			slot_free(s)
 			return nil, .Unavailable
 		}
 		if crop_book {
-			ad, aerr := crop_acquire(e, page.pdf_embed_spec_src(spec), lease.source, s.crop)
+			ad, aerr := crop_acquire(e, mounted.name, mounted.source, s.crop)
 			if aerr != .None {
 				slot_free(s)
 				return nil, aerr
@@ -326,44 +299,59 @@ cb_mount :: proc(user: rawptr, ctx: eh.Context, allocator: runtime.Allocator) ->
 			s.crop_adapter = ad
 			s.child_source = ad.source
 		}
-		if use_catalog {
-			if cerr := catalog_mount(s, e.reg, allocator); cerr != .None {
-				crop_release(s)
-				slot_free(s)
-				return nil, cerr
-			}
-		} else {
-			if rerr := rd.reader_init(&s.reader, e.cache, e.reg, s.child_source, allocator); rerr != .None {
-				crop_release(s)
-				slot_free(s)
-				if rerr == .Allocation {
-					return nil, .Out_Of_Memory
-				}
-				return nil, .Backend
-			}
-			s.has_reader = true
-			if rd.reader_set_range(&s.reader, lo, hi) != .None {
-				rd.reader_release(&s.reader)
-				crop_release(s)
-				slot_free(s)
-				return nil, .Backend
-			}
+		cerr := catalog_mount(s, e.reg, allocator) if mounted.view == .Catalog else reader_mount(s, allocator)
+		if cerr != .None {
+			crop_release(s)
+			slot_free(s)
+			return nil, cerr
 		}
 	}
 	e.next_uid += 1
 	s.uid = e.next_uid
 	s.igen = 1
 	if _, aerr := append(&e.slots, s); aerr != nil {
-		if s.has_reader {
-			rd.reader_release(&s.reader)
-		}
-		catalog_release(s)
+		child_close(s)
 		crop_release(s)
 		slot_free(s)
 		return nil, .Out_Of_Memory
 	}
 	retire_pdf = false
 	return s, .None
+}
+
+// reader_mount opens the Reader child over the leased source for the absolute range
+// [lo, hi). On failure nothing stays open.
+@(private)
+reader_mount :: proc(s: ^Slot, allocator: runtime.Allocator) -> eh.Error {
+	if rerr := rd.reader_init(&s.reader, s.e.cache, s.e.reg, s.child_source, allocator); rerr != .None {
+		return .Out_Of_Memory if rerr == .Allocation else .Backend
+	}
+	if rd.reader_set_range(&s.reader, s.lo, s.hi) != .None {
+		rd.reader_release(&s.reader)
+		return .Backend
+	}
+	s.state = .Reader
+	return .None
+}
+
+// child_close closes the child of the slot exactly once. It is the cache barrier of the
+// slot's crop reference, so it runs before crop_release.
+@(private)
+child_close :: proc(s: ^Slot) {
+	switch s.state {
+	case .Reader:
+		rd.reader_release(&s.reader)
+	case .Catalog:
+		catalog_release(s)
+	case .Empty, .Page:
+	}
+	s.state = .Empty
+}
+
+// slot_kind is the public kind of a published slot.
+@(private)
+slot_kind :: proc(s: ^Slot) -> page.Embed_Kind {
+	return .Pdf_Page if s.state == .Page else .Pdf_Book
 }
 
 @(private)
@@ -380,12 +368,8 @@ cb_retire :: proc(user: rawptr, slot_ptr: rawptr) {
 	s.uid = 0
 	s.igen += 1
 	s.cap_active = false
-	if s.has_reader {
-		rd.reader_release(&s.reader)
-		s.has_reader = false
-	}
-	catalog_release(s)
-	// Closing the children above is the cache barrier of this reference. The shared crop
+	child_close(s)
+	// Closing the child above is the cache barrier of this reference. The shared crop
 	// state is released only after it.
 	crop_release(s)
 	e.pdf.renderer.retire(e.pdf.renderer.user, s.pdf_mount)
@@ -399,7 +383,7 @@ cb_draw_element :: proc(user: rawptr, ctx: eh.Context, slot_ptr: rawptr, req: eh
 	if e.want_pixels {
 		return e.pdf.renderer.draw_element(e.pdf.renderer.user, ctx, s.pdf_mount, req)
 	}
-	if s.kind == .Pdf_Page {
+	if s.state == .Page {
 		if req.index != 0 {
 			return {}, .Out_Of_Range
 		}
@@ -682,7 +666,7 @@ resolve :: proc(e: ^Embeds, ctx: eh.Context, local: u64) -> Resolution {
 	}
 	return Resolution {
 		ok = true,
-		resolved = Resolved{token = Token{s.host, s.uid, s.igen}, kind = s.kind, element_id = s.element_id, source_id = s.source_id, lo = s.lo, hi = s.hi},
+		resolved = Resolved{token = Token{s.host, s.uid, s.igen}, kind = slot_kind(s), element_id = s.element_id, source_id = s.source_id, lo = s.lo, hi = s.hi},
 	}
 }
 
@@ -715,15 +699,15 @@ effective :: proc(s: ^Slot) -> bool {
 
 @(private)
 sync_visible :: proc(s: ^Slot) {
-	if s.has_catalog {
+	switch s.state {
+	case .Catalog:
 		catalog_sync_visible(s)
-		return
-	}
-	if s.has_reader {
+	case .Reader:
 		rd.reader_set_visible(&s.reader, effective(s))
 		if s.pending_target && effective(s) && s.has_layout {
 			apply_target(s)
 		}
+	case .Empty, .Page:
 	}
 }
 
@@ -731,11 +715,12 @@ sync_visible :: proc(s: ^Slot) {
 cancel_capture :: proc(s: ^Slot) {
 	s.cap_active = false
 	clear(&s.points)
-	if s.has_reader {
+	switch s.state {
+	case .Reader:
 		rd.reader_cancel_drag(&s.reader)
-	}
-	if s.has_catalog {
+	case .Catalog:
 		catalog_cancel(s)
+	case .Empty, .Page:
 	}
 }
 
@@ -771,13 +756,14 @@ set_tool :: proc(e: ^Embeds, t: Token, tool: rd.Tool) -> Error {
 	cancel_capture(s)
 	s.paint_gen += 1
 	s.tool = tool
-	if s.has_reader {
+	switch s.state {
+	case .Reader:
 		if rd.reader_set_tool(&s.reader, tool) != .None {
 			return .Backend
 		}
-	}
-	if s.has_catalog {
+	case .Catalog:
 		return catalog_set_tool(s, tool)
+	case .Empty, .Page:
 	}
 	return .None
 }
@@ -799,13 +785,13 @@ layout :: proc(e: ^Embeds, t: Token, slot: Rect, clip: Rect, scale: f64 = 1, hos
 		s.has_layout = false
 		return .Invalid
 	}
-	if s.kind == .Pdf_Book {
-		if s.has_layout && s.slot_rect == slot && s.clip == clip && (!s.has_catalog || (s.scale == scale && s.host_target == host)) {
+	if s.state != .Page {
+		if s.has_layout && s.slot_rect == slot && s.clip == clip && (s.state != .Catalog || (s.scale == scale && s.host_target == host)) {
 			return .None
 		}
 		cancel_capture(s)
 		v := rect_intersect(slot, clip)
-		if s.has_catalog {
+		if s.state == .Catalog {
 			s.paint_gen += 1 // a changed host target frame retires prepared frames
 			if cerr := catalog_layout(s, slot, clip, scale, host); cerr != .None {
 				return cerr
@@ -875,17 +861,18 @@ set_highlights :: proc(e: ^Embeds, t: Token, hs: []page.Page_Highlight) -> Error
 	defer if s.crop_adapter != nil {
 		free_copy(child_hs, s.allocator)
 	}
-	if s.has_reader {
+	switch s.state {
+	case .Reader:
 		if rd.reader_set_highlights(&s.reader, child_hs) != .None {
 			free_copy(fresh, s.allocator)
 			return .Backend
 		}
-	}
-	if s.has_catalog {
+	case .Catalog:
 		if cerr := catalog_highlights(s, child_hs); cerr != .None {
 			free_copy(fresh, s.allocator)
 			return cerr
 		}
+	case .Empty, .Page:
 	}
 	free_copy(s.highlights, s.allocator)
 	s.highlights = fresh
@@ -941,7 +928,7 @@ choose_page :: proc(e: ^Embeds, t: Token, local: u32) -> (Choose, Error) {
 	if s == nil {
 		return .Done, .Stale
 	}
-	if s.kind != .Pdf_Book {
+	if s.state == .Page {
 		if local != 0 {
 			return .Done, .Invalid
 		}
@@ -954,7 +941,7 @@ choose_page :: proc(e: ^Embeds, t: Token, local: u32) -> (Choose, Error) {
 	old_target, old_pending := s.target_page, s.pending_target
 	s.target_page = s.lo + local
 	s.pending_target = true
-	if s.has_catalog {
+	if s.state == .Catalog {
 		if !catalog_ready(s) {
 			return .Deferred, .None
 		}
@@ -974,7 +961,7 @@ choose_page :: proc(e: ^Embeds, t: Token, local: u32) -> (Choose, Error) {
 @(private)
 apply_target :: proc(s: ^Slot) -> (Choose, Error) {
 	s.paint_gen += 1
-	if s.has_catalog {
+	if s.state == .Catalog {
 		if err := catalog_apply_target(s); err != .None {
 			return .Done, err
 		}
@@ -996,11 +983,12 @@ apply_target :: proc(s: ^Slot) -> (Choose, Error) {
 
 @(private)
 slot_page :: proc(s: ^Slot) -> u32 {
-	if s.kind == .Pdf_Book && s.has_reader {
+	switch s.state {
+	case .Reader:
 		return rd.reader_snapshot(&s.reader).cur
-	}
-	if s.has_catalog {
+	case .Catalog:
 		return catalog_page(s)
+	case .Empty, .Page:
 	}
 	return s.lo
 }
@@ -1014,10 +1002,10 @@ can_scroll :: proc(e: ^Embeds, t: Token, dir: rd.Scroll_Dir) -> bool {
 	if s == nil || !effective(s) {
 		return false
 	}
-	if s.has_catalog {
+	if s.state == .Catalog {
 		return catalog_can_scroll(s, dir)
 	}
-	if !s.has_reader {
+	if s.state != .Reader {
 		return false
 	}
 	return rd.reader_can_scroll(&s.reader, dir)
@@ -1035,14 +1023,14 @@ scroll :: proc(e: ^Embeds, t: Token, delta_y: f32, unit: rd.Scroll_Unit) -> (out
 		out.err = .Stale
 		return
 	}
-	if s.has_catalog && effective(s) {
+	if s.state == .Catalog && effective(s) {
 		out = catalog_scroll(s, delta_y, unit)
 		if out.consumed {
 			s.paint_gen += 1
 		}
 		return
 	}
-	if !s.has_reader || !effective(s) {
+	if s.state != .Reader || !effective(s) {
 		return
 	}
 	r := rd.reader_scroll(&s.reader, delta_y, unit)
@@ -1087,7 +1075,7 @@ down :: proc(e: ^Embeds, t: Token, x, y: f32) -> (out: Input) {
 		return
 	}
 	// A catalog needs Browse presses to activate a page. Other children ignore them.
-	if !effective(s) || !s.has_layout || (s.tool == .Browse && !s.has_catalog) {
+	if !effective(s) || !s.has_layout || (s.tool == .Browse && s.state != .Catalog) {
 		return
 	}
 	if s.cap_active {
@@ -1097,10 +1085,10 @@ down :: proc(e: ^Embeds, t: Token, x, y: f32) -> (out: Input) {
 		out.err = .Overflow
 		return
 	}
-	if s.has_catalog {
+	if s.state == .Catalog {
 		return catalog_down(s, x, y)
 	}
-	if s.has_reader {
+	if s.state == .Reader {
 		r := rd.reader_mouse_down(&s.reader, {x, y})
 		out = from_reader(s, r)
 		if rd.reader_snapshot(&s.reader).drag_active {
@@ -1154,10 +1142,10 @@ move :: proc(e: ^Embeds, t: Token, c: Capture, x, y: f32) -> (out: Input) {
 		out.dirty = true
 		return
 	}
-	if s.has_catalog {
+	if s.state == .Catalog {
 		return catalog_move(s, x, y)
 	}
-	if s.has_reader {
+	if s.state == .Reader {
 		r := rd.reader_mouse_move(&s.reader, {x, y})
 		out = from_reader(s, r)
 		return
@@ -1205,7 +1193,7 @@ up :: proc(e: ^Embeds, t: Token, c: Capture, x, y: f32) -> (out: Input) {
 		cancel_capture(s)
 		return
 	}
-	if s.has_catalog {
+	if s.state == .Catalog {
 		if !page.finite_f32(x) || !page.finite_f32(y) {
 			cancel_capture(s)
 			out.consumed, out.dirty = true, true
@@ -1213,7 +1201,7 @@ up :: proc(e: ^Embeds, t: Token, c: Capture, x, y: f32) -> (out: Input) {
 		}
 		return catalog_up(s, x, y)
 	}
-	if s.has_reader {
+	if s.state == .Reader {
 		s.cap_active = false
 		if page.finite_f32(x) && page.finite_f32(y) {
 			rd.reader_mouse_move(&s.reader, {x, y})
@@ -1331,7 +1319,7 @@ snapshot :: proc(e: ^Embeds, t: Token) -> (snap: Snapshot, err: Error) {
 		return {}, .Stale
 	}
 	snap = Snapshot {
-		kind           = s.kind,
+		kind           = slot_kind(s),
 		element_id     = s.element_id,
 		source_id      = s.source_id,
 		lo             = s.lo,
@@ -1346,12 +1334,12 @@ snapshot :: proc(e: ^Embeds, t: Token) -> (snap: Snapshot, err: Error) {
 		content        = s.content,
 		visible_rect   = s.clip,
 	}
-	if s.has_reader {
+	#partial switch s.state {
+	case .Reader:
 		snap.points = len(rd.reader_snapshot(&s.reader).drag_points)
 		snap.can_scroll_up = rd.reader_can_scroll(&s.reader, .Up)
 		snap.can_scroll_down = rd.reader_can_scroll(&s.reader, .Down)
-	}
-	if s.has_catalog {
+	case .Catalog:
 		if st, serr := cv.snapshot(s.catalog); serr == .None {
 			snap.points = len(st.samples)
 		}
@@ -1402,7 +1390,7 @@ frame_prepare_locked :: proc(e: ^Embeds, t: Token, ctx: eh.Context, scale: f32) 
 	if s == nil {
 		return {}, .Stale
 	}
-	if s.kind != .Pdf_Page {
+	if s.state != .Page {
 		return {}, .Invalid
 	}
 	// The context must belong to the resolved slot, or its pixels would carry another element.

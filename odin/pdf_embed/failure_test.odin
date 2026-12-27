@@ -4,6 +4,7 @@ package pdf_embed
 
 import "base:runtime"
 import "core:mem"
+import "core:reflect"
 import "core:testing"
 import eh "../element_host"
 import page "../page"
@@ -366,4 +367,224 @@ reentrant_provider_acquire_gets_busy_and_the_mount_completes :: proc(t: ^testing
 		testing.expect_value(t, snap.element_id, u64(6))
 	}
 	testing.expect_value(t, release(&env.e, h), Error.None)
+}
+
+// ---------------------------------------------------------------------------
+// Mounting
+
+// Count_Alloc counts allocations of one byte size and refuses the fail_at-th allocation.
+Count_Alloc :: struct {
+	backing: runtime.Allocator,
+	size:    int,
+	matched: int,
+	calls:   int,
+	fail_at: int, // zero refuses nothing
+	refused: int,
+}
+
+count_alloc_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	c := cast(^Count_Alloc)data
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		c.calls += 1
+		if c.calls == c.fail_at {
+			c.refused += 1
+			return nil, .Out_Of_Memory
+		}
+		if size == c.size {
+			c.matched += 1
+		}
+	}
+	return c.backing.procedure(c.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// count_env_init is crop_env_init with the Embeds value behind a counting allocator. It
+// returns the setup error without failing the test, after unwinding every completed stage.
+// On success env_destroy tears the fixture down.
+count_env_init :: proc(t: ^testing.T, env: ^Env, c: ^Count_Alloc) -> Error {
+	env^ = {}
+	mem.tracking_allocator_init(&env.tr, context.allocator)
+	env.alloc = mem.tracking_allocator(&env.tr)
+	// lifetime: the caller owns env and c, both at stable addresses. The cache worker, the
+	// registry and e borrow env, and e borrows c, until env_destroy or the unwind below.
+	c.backing = env.alloc
+	fx_init(&env.fx)
+	err := Error.None
+	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, nil, env.alloc); res != .None {
+		err = .Out_Of_Memory
+	} else if rerr := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); rerr != .None {
+		err = .Backend
+	} else {
+		counted := runtime.Allocator{procedure = count_alloc_proc, data = c}
+		err = init(&env.e, counted, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg, Derive{id = crop_derive})
+	}
+	if err != .None {
+		pc.cache_shutdown(&env.cache) // wakes and joins the worker
+		rd.registry_destroy(&env.reg)
+		testing.expectf(t, len(env.tr.allocation_map) == 0, "failed setup: %d leaked allocations", len(env.tr.allocation_map))
+		testing.expectf(t, len(env.tr.bad_free_array) == 0, "failed setup: %d bad frees", len(env.tr.bad_free_array))
+		mem.tracking_allocator_destroy(&env.tr)
+	}
+	return err
+}
+
+// A source name whose length no other allocation of a mount has: a parse clones it once.
+COUNTED_SOURCE :: "a-source-name-that-is-counted-once-per-parse-of-the-spec-0123456789.pdf"
+
+Mount_Case :: struct {
+	kind, payload: string,
+	leases:        int,
+}
+
+MOUNT_CASES := [5]Mount_Case {
+	{"pdf-page", COUNTED_SOURCE + "#page=3", 1},
+	{"pdf-book", COUNTED_SOURCE + "#pages=1-2", 1},
+	{"pdf-book", COUNTED_SOURCE + "#pages=1-2&view=catalog", 1},
+	{"pdf-book", COUNTED_SOURCE + "#pages=1-2" + CROP_SPEC, 2},
+	{"pdf-book", COUNTED_SOURCE + "#pages=1-2&view=catalog" + CROP_SPEC, 2},
+}
+
+@(test)
+a_mount_parses_its_spec_once_and_holds_one_lease_per_owner :: proc(t: ^testing.T) {
+	for mc in MOUNT_CASES {
+		env: Env
+		c := Count_Alloc{size = len(COUNTED_SOURCE)}
+		if !testing.expect_value(t, count_env_init(t, &env, &c), Error.None) {
+			return
+		}
+		key := eh.Key{7, mc.kind, mc.payload}
+		h := host_with(t, &env, 1, []eh.Key{key})
+		c.matched = 0
+		_, ok := resolve_ok(t, &env, h, 1, key)
+		if ok {
+			testing.expectf(t, c.matched == 1, "%s: %d parses, want 1", mc.payload, c.matched)
+			testing.expect_value(t, env.acquired - env.dropped, mc.leases)
+		}
+		testing.expect_value(t, release(&env.e, h), Error.None)
+		testing.expect_value(t, env.acquired, env.dropped)
+		env_destroy(t, &env)
+	}
+}
+
+// Every allocation of a mount is refused in turn: after the lease, after the slot and after
+// the child. Each refusal leaves no lease and no adapter, and the same key then mounts.
+@(test)
+a_refused_mount_allocation_releases_every_lease_and_the_retry_mounts :: proc(t: ^testing.T) {
+	// Setup: each allocation of init, two route tables and two names, is refused in turn.
+	setup_refusals := 0
+	for n := 1; n < 20; n += 1 {
+		env: Env
+		c := Count_Alloc{fail_at = n}
+		err := count_env_init(t, &env, &c)
+		if c.refused == 0 {
+			if testing.expect_value(t, err, Error.None) {
+				env_destroy(t, &env)
+			}
+			break
+		}
+		setup_refusals += 1
+		testing.expect_value(t, c.refused, 1)
+		if !testing.expectf(t, err == .Out_Of_Memory, "setup refusal %d returned %v", n, err) {
+			if err == .None {
+				env_destroy(t, &env)
+			}
+			return
+		}
+		testing.expectf(t, env.cache.thread == nil, "setup refusal %d left the worker running", n)
+		testing.expectf(t, env.reg.self == nil, "setup refusal %d left the registry open", n)
+		c.fail_at = 0
+		if !testing.expect_value(t, count_env_init(t, &env, &c), Error.None) {
+			return
+		}
+		env_destroy(t, &env)
+	}
+	testing.expect_value(t, setup_refusals, 4)
+	for mc in MOUNT_CASES {
+		refusals := 0
+		for n := 1; n < 200; n += 1 {
+			env: Env
+			c := Count_Alloc{}
+			if !testing.expect_value(t, count_env_init(t, &env, &c), Error.None) {
+				return
+			}
+			key := eh.Key{7, mc.kind, mc.payload}
+			h := host_with(t, &env, 1, []eh.Key{key})
+			c.calls, c.fail_at = 0, n
+			res := resolve(&env.e, eh.Context{h, 1, key}, 0)
+			c.fail_at = 0
+			done := c.refused == 0
+			if !res.ok {
+				refusals += 1
+				testing.expectf(t, env.acquired == env.dropped, "%s refusal %d kept %d leases", mc.payload, n, env.acquired - env.dropped)
+				adapters, refs := crop_adapters(&env.e)
+				testing.expect_value(t, adapters, 0)
+				testing.expect_value(t, refs, 0)
+				res = resolve(&env.e, eh.Context{h, 1, key}, 0)
+			}
+			testing.expectf(t, res.ok, "%s does not mount after refusal %d: %v", mc.payload, n, res.fallback.err)
+			testing.expect_value(t, release(&env.e, h), Error.None)
+			env_destroy(t, &env)
+			if done {
+				break
+			}
+		}
+		testing.expectf(t, refusals > 0, "%s: no refusal reached the caller", mc.payload)
+	}
+}
+
+// One state names the child of a slot. A kind tag beside independent child flags has no
+// single meaning when they disagree.
+@(test)
+a_slot_names_its_child_with_one_state :: proc(t: ^testing.T) {
+	for name in ([]string{"kind", "has_reader", "has_catalog"}) {
+		field := reflect.struct_field_by_name(Slot, name)
+		testing.expectf(t, field.type == nil, "Slot still keeps %s", name)
+	}
+	field := reflect.struct_field_by_name(Slot, "state")
+	testing.expect(t, field.type != nil, "Slot has no state")
+}
+
+// Drop_Order records whether a lease was dropped while a child still read the derived source.
+// Each fixture holds its own record, so it names no fixture and outlives none.
+Drop_Order :: struct {
+	derived: u64,
+	drops:   int,
+	early:   int,
+}
+
+order_drop :: proc(user: rawptr, handle: rawptr) {
+	// lifetime: user is the Env that crop_env_init gave the provider. Each loop iteration of
+	// the test owns its Env until env_destroy returns, and no drop runs after that.
+	env := cast(^Env)user
+	env.order.drops += 1
+	if rd.registry_source_live(&env.reg, env.order.derived) {
+		env.order.early += 1
+	}
+	env_drop(user, handle)
+}
+
+// The child of a cropped book is closed before the shared crop lease is dropped, and closing
+// it is what takes the derived source out of the registry.
+@(test)
+a_cropped_child_closes_before_its_crop_lease_is_dropped :: proc(t: ^testing.T) {
+	for payload in ([]string{CROP_FIRST_BOOK, CROP_FIRST_CATALOG}) {
+		env: Env
+		if !crop_env_init(t, &env) {
+			return
+		}
+		key := eh.Key{9, "pdf-book", payload}
+		h := host_with(t, &env, 1, []eh.Key{key})
+		r, ok := resolve_ok(t, &env, h, 1, key)
+		if ok {
+			s := slot_of(&env.e, r.token)
+			env.order = Drop_Order{derived = page.page_source_id(s.child_source)}
+			testing.expect(t, rd.registry_source_live(&env.reg, env.order.derived), "the child reads the derived source")
+			env.e.user.drop = order_drop
+			testing.expect_value(t, release(&env.e, h), Error.None)
+			testing.expect_value(t, env.order.drops, 2)
+			testing.expectf(t, env.order.early == 0, "%s: %d leases dropped while the child was live", payload, env.order.early)
+			testing.expectf(t, !rd.registry_source_live(&env.reg, env.order.derived), "%s: the child is still open", payload)
+		}
+		env_destroy(t, &env)
+	}
 }

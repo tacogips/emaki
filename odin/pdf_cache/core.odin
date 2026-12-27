@@ -439,6 +439,46 @@ set_demand :: proc(c: ^Cache_Core, id: Consumer_Id, keys: []Cache_Key) -> page.R
 	return .None
 }
 
+// replace_demand is set_demand guarded for a consumer that shares the cache: it replaces only
+// when that cannot discard a deferral. A change clears deferrals of the old and new keys of this
+// consumer, and every deferral once a resident leaves the union. blocked reports that the
+// replacement would do either, and then nothing changes. A resident that leaves this consumer's
+// visible demand counts as leaving even if a peer also demands it. The same set in any order is
+// accepted without allocating. Nothing is dispatched. A resource error leaves the core
+// untouched. Unknown ids are no-ops.
+replace_demand :: proc(c: ^Cache_Core, id: Consumer_Id, keys: []Cache_Key) -> (blocked: bool, res: page.Resource_Error) {
+	idx := find_consumer(c, id)
+	if idx < 0 {
+		return false, .None
+	}
+	cons := &c.consumers[idx]
+	if len(c.deferred) > 0 {
+		for k in c.deferred {
+			if keys_contains(cons.demand, k) || slice.contains(keys, k) {
+				return true, .None
+			}
+		}
+		if cons.visible {
+			for old in cons.demand {
+				if find_entry(c, old) >= 0 && !slice.contains(keys, old) {
+					return true, .None
+				}
+			}
+		}
+	}
+	same := len(keys) == len(cons.demand)
+	for old in cons.demand {
+		if !same {
+			break
+		}
+		same = slice.contains(keys, old)
+	}
+	if same {
+		return false, .None
+	}
+	return false, set_demand(c, id, keys)
+}
+
 set_visible :: proc(c: ^Cache_Core, id: Consumer_Id, visible: bool) {
 	idx := find_consumer(c, id)
 	if idx < 0 {

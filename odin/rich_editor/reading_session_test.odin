@@ -1066,8 +1066,7 @@ session_drain_pin_damage :: proc(t: ^testing.T) {
 		hs.gen = gen
 		hs.inc = h.frames.slots[idx].inc
 		hs.seq = 1
-		hs.has_frame = true
-		hs.frame = {}
+		hs.owed = rp.Frame_Handle{}
 		hs.state = SLOT_OK
 		drain_slots(&h)
 		testing.expect(t, p.dirty)
@@ -1093,8 +1092,7 @@ session_drain_pin_damage :: proc(t: ^testing.T) {
 		hs.gen = gen
 		hs.inc = h.frames.slots[idx].inc
 		hs.seq = 2
-		hs.has_token = true
-		hs.token = {owner = 999999, slot = 77, gen = 13}
+		hs.owed = rp.Token{owner = 999999, slot = 77, gen = 13}
 		hs.state = SLOT_OK
 		drain_slots(&h)
 		testing.expect(t, p.dirty)

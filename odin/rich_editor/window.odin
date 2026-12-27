@@ -46,16 +46,22 @@ Host_Slot :: struct {
 	state:     u32, // atomic; written last by the completion block
 }
 
+// The painter obligation of a slot, settled by the owner thread. nil is Empty: nothing is
+// owed. An Open_Frame is pinned and not yet submitted; a Submitted_Token waits for the
+// completion. It is separate from the atomic command identity the callback claims.
+@(private)
+Obligation :: union {
+	rp.Frame_Handle, // open frame
+	rp.Token, // submitted token
+}
+
 // Owner-only fields can be reset together without a non-atomic write to
 // the fields observed by the Metal callback.
 @(private)
 Slot_Data :: struct {
 	ticket:    Layer_Ticket,
 	block:     ^NS.Block,
-	frame:     rp.Frame_Handle,
-	has_frame: bool, // open, pinned, not yet submitted
-	token:     rp.Token,
-	has_token: bool,
+	owed:      Obligation,
 	gen:       u64,
 	inc:       u64,
 	epoch:     u32, // session epoch captured before encoding
@@ -604,6 +610,30 @@ slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
+// transfer_pins turns the open frame of a slot into its submitted token and is the only
+// place that submits. finished says that execution is proven over (the completion arrived):
+// only then may a refused transfer abort the frame and release its pins. A frame that may
+// still execute stays open. Returns false when the painter refused.
+@(private)
+transfer_pins :: proc(h: ^Host, hs: ^Host_Slot, finished: bool) -> bool {
+	frame, open := hs.owed.(rp.Frame_Handle)
+	if !open {
+		return true
+	}
+	token, err := rp.submit(&h.painter, frame)
+	if err == .None {
+		hs.owed = token
+		return true
+	}
+	if finished {
+		// Release the pin instead of leaving the painter pinned for close.
+		abort_slot(h, frame)
+		hs.owed = nil
+	}
+	fail(h, .Paint)
+	return false
+}
+
 // Releases a slot after its obligation was settled; the atomic state is written last.
 @(private)
 retire_slot :: proc(h: ^Host, i: int) {
@@ -636,28 +666,17 @@ drain_slots :: proc(h: ^Host) {
 			continue
 		}
 		settled_ok := ok
-		if hs.has_frame {
-			token, err := rp.submit(&h.painter, hs.frame)
-			if err != .None {
-				// Execution is proven finished (the completion arrived): release the pin
-				// instead of leaving the painter pinned for close.
-				abort_slot(h,hs.frame)
-				settled_ok = false
-				fail(h, .Paint)
-			} else {
-				hs.token = token
-				hs.has_token = true
-			}
-			hs.has_frame = false
+		if !transfer_pins(h, hs, true) {
+			settled_ok = false
 		}
-		if hs.has_token {
-			if rp.complete(&h.painter, hs.token) != .None {
-				h.token_debt = hs.token
+		if token, submitted := hs.owed.(rp.Token); submitted {
+			if rp.complete(&h.painter, token) != .None {
+				h.token_debt = token
 				settled_ok = false
 				h.leaked = true
 				fail(h, .Paint)
 			} else {
-				retire_block_frame(h.panel, {hs.token.owner, hs.token.slot, hs.token.gen})
+				retire_block_frame(h.panel, {token.owner, token.slot, token.gen})
 			}
 		}
 		res := frames_complete(&h.frames, i, hs.inc)
@@ -697,21 +716,14 @@ reconcile :: proc(h: ^Host, submitted: u32) {
 	confirmed, abandoned := frames_reconcile(&h.frames, submitted)
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
-		if i in confirmed && hs.has_frame {
-			token, err := rp.submit(&h.painter, hs.frame)
-			if err == .None {
-				hs.has_frame = false
-				hs.token = token
-				hs.has_token = true
-			} else {
-				// The buffer may still execute: keep the frame pinned. drain_slots retries and,
-				// once the completion proves execution finished, aborts it.
-				fail(h, .Paint)
-			}
+		if i in confirmed {
+			// A refused transfer keeps the frame pinned: the buffer may still execute.
+			// drain_slots retries once the completion proves execution finished.
+			transfer_pins(h, hs, false)
 		}
 		if i in abandoned {
-			if hs.has_frame {
-				abort_slot(h,hs.frame)
+			if frame, open := hs.owed.(rp.Frame_Handle); open {
+				abort_slot(h, frame)
 			}
 			if h.session != nil {
 				session_on_abandon(&h.session.state, tickets[i])
@@ -842,8 +854,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	hs.ticket = encoded.ticket
-	hs.frame = frame
-	hs.has_frame = true
+	hs.owed = frame
 	hs.gen = gen
 	hs.inc = h.frames.slots[idx].inc
 	hs.epoch = sess_epoch

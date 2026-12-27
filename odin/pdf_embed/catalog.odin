@@ -67,19 +67,17 @@ catalog_mount :: proc(s: ^Slot, reg: ^rd.Registry, source_allocator: runtime.All
 		return .Backend
 	}
 	s.catalog = h
-	s.has_catalog = true
+	s.state = .Catalog
 	return .None
 }
 
-// catalog_release closes the child exactly once and drops every capture identity.
+// catalog_release closes the child and drops every capture identity. Only child_close calls
+// it, which keeps it to once.
 @(private)
 catalog_release :: proc(s: ^Slot) {
-	if s.has_catalog {
-		cv.close(s.catalog)
-		s.has_catalog = false
-		s.catalog = {}
-		s.catalog_cap = {}
-	}
+	cv.close(s.catalog)
+	s.catalog = {}
+	s.catalog_cap = {}
 }
 
 @(private)
@@ -93,7 +91,7 @@ catalog_mode :: proc(tool: rd.Tool) -> pcat.Mode {
 // catalog_ready tells whether a visible slot has a positive viewport.
 @(private)
 catalog_ready :: proc(s: ^Slot) -> bool {
-	return s.has_catalog && effective(s) && s.has_layout && rect_has_area(s.content)
+	return s.state == .Catalog && effective(s) && s.has_layout && rect_has_area(s.content)
 }
 
 // catalog_sync_visible mirrors the effective visibility. A failure fails closed through
@@ -324,7 +322,7 @@ key :: proc(e: ^Embeds, t: Token, k: Key, focused: bool) -> (out: Input) {
 		out.err = .Stale
 		return
 	}
-	if !s.has_catalog || !effective(s) {
+	if s.state != .Catalog || !effective(s) {
 		return
 	}
 	before := catalog_page(s)

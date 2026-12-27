@@ -192,16 +192,137 @@ prefix_guard_rejects :: proc(tt: ^testing.T, rig: ^Rig, editor: ^c.Rich_Commands
 	return testing.expect_value(tt, pending_commit(&pending, p), Error.None)
 }
 
-// Visible rows, runs and targets derived by intersecting every placed row and
-// run in order, sharing nothing with the candidate search.
+// Records every live block of the clipping reference, counts a free that states
+// another size and refuses the allocation or resize whose ordinal is fail_at.
+@(private = "file")
+Sized_Track :: struct {
+	backing: runtime.Allocator,
+	live:    map[rawptr]int, // on the backing allocator, not counted
+	count:   int,
+	fail_at: int,
+	short:   int,
+}
+
+@(private = "file")
+sized_track_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	state := (^Sized_Track)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		state.count += 1
+		if state.count == state.fail_at {return nil, .Out_Of_Memory}
+	}
+	held, known := state.live[old_memory]
+	if old_memory != nil && (!known || held != old_size) {state.short += 1}
+	out, err := state.backing.procedure(state.backing.data, mode, size, alignment, old_memory, held if known else old_size, loc)
+	if err != nil {return out, err}
+	#partial switch mode {
+	case .Free:
+		delete_key(&state.live, old_memory)
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		delete_key(&state.live, old_memory)
+		if out != nil {state.live[raw_data(out)] = size}
+	}
+	return out, err
+}
+
+// The linear reference releases every block at the size it took, stops at each
+// refusal holding nothing, and succeeds on the retry.
+@(test)
+the_clipping_reference_frees_exactly_and_unwinds_refusals :: proc(tt: ^testing.T) {
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	p: Plan
+	defer plan_destroy(&p)
+	if !build_text(tt, &p, &w, "x\ny\nz", test_options()) {return}
+
+	// lifetime: track and its map outlive every block the reference takes from it.
+	track := Sized_Track{backing = context.allocator}
+	track.live = make(map[rawptr]int)
+	defer delete(track.live)
+	a := runtime.Allocator{sized_track_proc, &track}
+	{
+		context.allocator = a
+		testing.expect(tt, clip_matches_linearly(tt, &p, "tracked", 3))
+	}
+	testing.expectf(tt, track.short == 0, "%d blocks were freed at another size", track.short)
+	testing.expect_value(tt, len(track.live), 0)
+
+	track.count = 0
+	expected, ok := clip_reference(view(&p), a)
+	total := track.count
+	clip_reference_destroy(&expected)
+	if !testing.expect(tt, ok && total > 0) {return}
+	for ordinal in 1 ..= total {
+		track.count, track.fail_at = 0, ordinal
+		refused, built := clip_reference(view(&p), a)
+		track.fail_at = 0
+		testing.expectf(tt, !built && raw_data(refused) == nil, "refusal %d of %d built a reference", ordinal, total)
+		testing.expectf(tt, len(track.live) == 0, "refusal %d left %d blocks", ordinal, len(track.live))
+		retry, again := clip_reference(view(&p), a)
+		testing.expect(tt, again && len(retry) == 3)
+		clip_reference_destroy(&retry)
+	}
+	testing.expect_value(tt, track.short, 0)
+	testing.expect_value(tt, len(track.live), 0)
+}
+
+// The visible rows and runs derived by intersecting every placed row and run in
+// order, sharing nothing with the candidate search. Each row owns an exact copy
+// of its runs; a refused allocation releases all of them and reports false.
+@(private = "file")
+clip_reference :: proc(v: View, a: runtime.Allocator) -> ([dynamic]Visual_Row, bool) {
+	expected: [dynamic]Visual_Row
+	expected.allocator = a
+	for row in v.rows {
+		if !clip_reference_row(&expected, row.visual, v.inputs.viewport, a) {
+			clip_reference_destroy(&expected)
+			return nil, false
+		}
+	}
+	return expected, true
+}
+
+// Appends the visible part of one row; a refusal leaves the rows as they were.
+@(private = "file")
+clip_reference_row :: proc(expected: ^[dynamic]Visual_Row, row: Visual_Row, viewport: IRect, a: runtime.Allocator) -> bool {
+	rect := intersect(row.rect, viewport)
+	if is_empty(rect) {return true}
+	count := 0
+	for run in row.runs {
+		if !is_empty(intersect(run.rect, viewport)) {count += 1}
+	}
+	runs, err := make([]Geom_Run, count, a)
+	if err != nil {return false}
+	at := 0
+	for run in row.runs {
+		visible := intersect(run.rect, viewport)
+		if is_empty(visible) {continue}
+		runs[at] = Geom_Run{run.bytes, visible, run.composing}
+		at += 1
+	}
+	visual := row
+	visual.rect, visual.runs = rect, runs
+	if !push(expected, visual) {
+		delete(runs, a)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+clip_reference_destroy :: proc(expected: ^[dynamic]Visual_Row) {
+	for row in expected {delete(row.runs, expected.allocator)}
+	delete(expected^)
+}
+
+// Visible rows, runs and targets of one publication against the linear reference.
 @(private = "file")
 clip_matches_linearly :: proc(tt: ^testing.T, p: ^Plan, label: string, want_rows: int) -> bool {
 	v := view(p)
-	expected := make([dynamic]Visual_Row)
-	defer {
-		for row in expected {delete(row.runs)}
-		delete(expected)
-	}
+	expected, built := clip_reference(v, context.allocator)
+	defer clip_reference_destroy(&expected)
+	if !testing.expect(tt, built) {return false}
 	blocks := make([dynamic]Block_Ref)
 	defer delete(blocks)
 	from: uint
@@ -209,21 +330,6 @@ clip_matches_linearly :: proc(tt: ^testing.T, p: ^Plan, label: string, want_rows
 		if !testing.expect(tt, push(&blocks, Block_Ref{u64(line), from})) {return false}
 		to, _ := next_line(v.text, from)
 		from = to + 1
-	}
-	for row in v.rows {
-		rect := intersect(row.visual.rect, v.inputs.viewport)
-		if is_empty(rect) {continue}
-		runs := make([dynamic]Geom_Run)
-		for run in row.visual.runs {
-			visible := intersect(run.rect, v.inputs.viewport)
-			if !is_empty(visible) {testing.expect(tt, push(&runs, Geom_Run{run.bytes, visible, run.composing}))}
-		}
-		visual := row.visual
-		visual.rect, visual.runs = rect, runs[:]
-		if !testing.expect(tt, push(&expected, visual)) {
-			delete(runs)
-			return false
-		}
 	}
 	if !testing.expectf(tt, len(expected) == want_rows, "%s: fixture has %d visible rows, not %d", label, len(expected), want_rows) {return false}
 	if !testing.expectf(tt, len(v.visible) == len(expected), "%s: %d visible rows, want %d", label, len(v.visible), len(expected)) {return false}
