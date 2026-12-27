@@ -11,14 +11,18 @@ mise exec -- odin run odin/workspace_host/consumer -collection:emaki=odin -vet -
 
 Pass an optional UTF-8 source file of at most 16 MiB to populate Code.
 The example edits in memory. Closing the window discards changes.
+Draw and Diagram keep separate histories, and their sample content is not an
+undo step. A gesture ends when its pane loses focus, scrolls away, is resized
+or closes. A pane with less than 120 points of canvas hides its tool band;
+the keys still work.
 
 | Pane | Interaction |
 | --- | --- |
 | Code | Press i to insert text and Escape to return to Vim normal mode. |
-| Document | Drag to select text and scroll with the wheel. Command-C copies the selection. The Lasso button turns drags into strokes; Command-C copies the pick and Escape clears it. |
+| Document | Drag to select text and scroll with the wheel. Command-J labels the visible words; type a label to move the caret, or press Escape. Command-C copies the selection. The Lasso button turns drags into strokes; Command-C copies the pick and Escape clears it. |
 | Rich | Type text and use Command-Z to undo an edit. |
-| Draw | Press 0 to select a shape or 1 to draw with the pen. |
-| Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
+| Draw | Pick Select, Pen, Rect, Ellipse, Line, Arrow, a colour, width, Undo, Redo or zoom in the tool band. 0 selects and 1 draws with the pen. Command-Z and Shift-Command-Z undo and redo, Escape cancels, and Space with drag pans. |
+| Diagram | The tool band inserts catalog shapes and connectors, flips, undoes and zooms. Drag to move, resize or rotate, double click to edit a label and press Return. Keys: 1 to 4 select a tool, [ and ] change the shape, H and V flip, Delete removes, - = 0 and F zoom or fit, Command-Z and Shift-Command-Z undo and redo, Escape cancels. Space with drag pans and the wheel zooms. |
 | Reader | Command-6 focuses the reader. Scroll or use Up and Down to navigate. Choose Browse, Text or Lasso (B, T or L). Command-C copies selected text and Escape clears the selection. |
 | Catalog | Command-7 focuses the thumbnails. Click a page or use arrows and Enter. |
 | Stream | The last pane of the interactive window. Type in the lower half, Command-Return sends, and the wheel scrolls the half under the pointer. A local echo streams the reply after 300 ms. |

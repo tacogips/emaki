@@ -4,7 +4,7 @@ package workspace_diagram
 
 import "core:testing"
 import dg "../../diagram"
-import cmd "../../diagram_command"
+import edit "../../diagram_edit"
 import input "../../diagram_input"
 import present "../../diagram_presenter"
 
@@ -15,7 +15,7 @@ flowchart :: proc(t: ^testing.T) {
 	p: Pane
 	defer destroy(&p)
 	if !testing.expect(t, init(&p, BATCH, 1)) {return}
-	s := cmd.session_snapshot(&p.session)
+	s := edit.snapshot(&p.session)
 	if !testing.expect(t, len(s.geo.elements) == 6 && len(s.geo.connectors) == 6) {return}
 	ids := [6]string{"start","input","valid","process","save","done"}
 	labels := [6]string{"Start","Read Input","Valid?","Process","Save DB","Done"}
@@ -93,4 +93,48 @@ overview_then_normal_tracks_fit_until_navigation :: proc(t: ^testing.T) {
 	ok,_ = event(&p,input.Key_Event{cmd=.Fit})
 	testing.expect(t,ok && input.controller_camera(&p.ctrl) == overview)
 	testing.expect(t,layout(&p,full) && input.controller_camera(&p.ctrl) == normal)
+}
+
+@(test)
+edits_undo_and_redo :: proc(t: ^testing.T) {
+	p: Pane
+	defer destroy(&p)
+	if !testing.expect(t, init(&p, BATCH, 3) && layout(&p, {520, 410})) {return}
+	elements :: proc(p: ^Pane) -> int {return len(edit.snapshot(&p.session).doc.elements)}
+	testing.expect_value(t, elements(&p), 6)
+	ok, _ := activate(&p, {.Shape, p.shape_index})
+	testing.expect(t, ok)
+	ok, _ = event(&p, input.Pointer_Down{button = .Left, pos = {20, 20}})
+	token := input.controller_token(&p.ctrl)
+	event(&p, input.Pointer_Move{pos = {90, 80}, token = token})
+	event(&p, input.Pointer_Up{button = .Left, pos = [2]f64{90, 80}, token = token})
+	testing.expect_value(t, elements(&p), 7)
+	event(&p, input.Key_Event{cmd = .Undo})
+	testing.expect_value(t, elements(&p), 6)
+	event(&p, input.Key_Event{cmd = .Redo})
+	testing.expect_value(t, elements(&p), 7)
+}
+
+@(test)
+seed_is_not_undoable :: proc(t: ^testing.T) {
+	p: Pane
+	defer destroy(&p)
+	if !testing.expect(t, init(&p, BATCH, 4) && layout(&p, {520, 410})) {return}
+	testing.expect_value(t, edit.history_info(&p.session, false).undo_depth, 0)
+	event(&p, input.Key_Event{cmd = .Undo})
+	testing.expect_value(t, len(edit.snapshot(&p.session).doc.elements), 6)
+}
+
+@(test)
+damage_only_on_change :: proc(t: ^testing.T) {
+	p: Pane
+	defer destroy(&p)
+	if !testing.expect(t, init(&p, BATCH, 5) && layout(&p, {520, 410})) {return}
+	// An Undo with an empty history and a move without a gesture change nothing.
+	_, changed := event(&p, input.Key_Event{cmd = .Undo})
+	testing.expect(t, !changed)
+	_, changed = event(&p, input.Pointer_Move{pos = {30, 30}})
+	testing.expect(t, !changed)
+	_, changed = event(&p, input.Wheel{pos = {82, 90}, delta = {0, 32}, zoom = true})
+	testing.expect(t, changed)
 }

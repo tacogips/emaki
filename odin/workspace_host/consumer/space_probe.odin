@@ -96,5 +96,5 @@ probe_space_release :: proc(ws: ^host.Workspace, b: ^host.Pane_Box, at: [2]f64) 
 	if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || !p.deferred || h.child_cap.active ||
 	   b.space.pending != 0 || b.graph.ctrl.space_held || counts.disarm != 2 {return false}
 	return p.ups == 1 && p.first_up == at && ws.st.count == 0 && ws.st.held == 0 &&
-	       ws.st.authorization.kind == 0 && ws.st.callback_borrow.kind == 0 && b.pan_token == 0
+	       ws.st.authorization.kind == 0 && ws.st.callback_borrow.kind == 0 && b.gesture.token == 0
 }

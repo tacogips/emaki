@@ -244,17 +244,8 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 	if targets, tok := host.hop_targets(s.host); tok && len(targets) > 0 {
 		label_buf: [64]u8
 		for ti := len(targets) - 1; ti >= 0; ti -= 1 {
-			tgt := targets[ti]
-			if tgt.depth <= 0 {
-				continue
-			}
-			label := hop_label_text(tgt, label_buf[:])
-			if label == "" {
-				continue
-			}
-			units := byte_to_units16(s.host, tgt.byte)
-			x0, y0, _, _, _, bok := surface_bounds16(s, {location = units, length = 0})
-			if !bok {
+			label, x0, y0, _, lok := surface_hop_label(s, ti, label_buf[:])
+			if !lok {
 				continue
 			}
 			e := overlay_sprite(s, label)
@@ -285,6 +276,28 @@ surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Targe
 		}
 	}
 	return true
+}
+
+// surface_hop_label places the label of the hop target at `index`: the text, written into
+// `buf`, and its position in surface points (x, and the top and bottom of its line).
+surface_hop_label :: proc(s: ^Surface, index: int, buf: []u8) -> (label: string, x, y0, y1: f64, ok: bool) {
+	if s == nil || s.host == nil {
+		return
+	}
+	targets, tok := host.hop_targets(s.host)
+	if !tok || index < 0 || index >= len(targets) || targets[index].depth <= 0 {
+		return
+	}
+	text_of_label := hop_label_text(targets[index], buf)
+	if text_of_label == "" {
+		return
+	}
+	units := byte_to_units16(s.host, targets[index].byte)
+	x0, top, _, bottom, _, bok := surface_bounds16(s, {location = units, length = 0})
+	if !bok {
+		return
+	}
+	return text_of_label, x0, top, bottom, true
 }
 
 // hop_label_text renders a target's visible suffix runes into caller

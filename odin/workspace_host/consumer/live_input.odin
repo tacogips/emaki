@@ -122,14 +122,14 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			s.fit = cam
 			if !win.send_synthetic_key(w,.Down,49," ") || !c.space_held ||
 			   !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind != .Pan ||
-			   b.pan_token == 0 || !h.child_cap.active {return false,false}
+			   b.gesture.token == 0 || !h.child_cap.active {return false,false}
 			return false,win.send_synthetic_mouse(w,.Drag,at.x+72,at.y+32) && h.child_cap.active &&
 			       navigation_check(ws,s,"drag",{pointer=2,key=1},{down=1,move=1,arm=1})
 		case 1:
 			z := dg.camera_zoom_f64(cam)
 			if cam.zoom != s.fit.zoom || abs(f64(cam.pan_x-s.fit.pan_x)+7200/z)>1 ||
 			   abs(f64(cam.pan_y-s.fit.pan_y)+3200/z)>1 {return false,false}
-			if !win.send_synthetic_mouse(w,.Up,at.x+72,at.y+32) || h.child_cap.active || b.pan_token != 0 {return false,false}
+			if !win.send_synthetic_mouse(w,.Up,at.x+72,at.y+32) || h.child_cap.active || b.gesture.token != 0 {return false,false}
 			return false,probe_space_release(ws,b,at) &&
 			       navigation_check(ws,s,"release",{pointer=4,key=4},{down=1,up=2,arm=1,disarm=2})
 		case 2:
@@ -139,7 +139,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			s.moved = cam
 			native,sent := win.send_synthetic_scroll(w,24,0,&at)
 			return false,sent && native.precise && native.dx == 0 &&
-			       navigation_check(ws,s,"zoom",{pointer=2,scroll=1},{zoom=1})
+			       navigation_check(ws,s,"zoom",{pointer=2,scroll=1},{down=1,up=1,zoom=1})
 		case 3:
 			if cam.zoom == s.moved.zoom ||
 			   dg.camera_screen_to_world(cam,{3000,1600}) != dg.camera_screen_to_world(s.moved,{3000,1600}) {return false,false}

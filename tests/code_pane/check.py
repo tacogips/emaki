@@ -45,7 +45,8 @@ def run(argv):
 
 def copy_tree(tree):
     for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
-        shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns(".git", ".raven"))
+        # odin/gekko stays a link: as a copy it would be a second Gekko in the same build.
+        shutil.copytree(ROOT / part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
 
 
 def build(tree, package, binary):

@@ -94,6 +94,12 @@ strip windows: reconciliation against the committed sequence and completion by
 incarnation. It returns release counts and the acknowledged serial and imports
 nothing. Each host keeps its damage, failure, wake, close and release rules.
 
+`odin/drawing_tools` owns the drawing tool list, colours, widths and key plan,
+and `odin/diagram_tools` owns the diagram key plan, tool actions and default
+shape. The standalone windows and the workspace Draw and Diagram panes use
+both, so a control is added in one place. Neither imports a window host.
+`mise run verify:workspace-panes` checks their tests and imports.
+
 Keep ordered columns, focus repair and integer viewport geometry together
 in `odin/strip`. The host translates pointer outcomes to commands. A drag
 can be cancelled or interrupted by a wheel event without editing the pane

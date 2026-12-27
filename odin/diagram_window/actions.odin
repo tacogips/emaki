@@ -10,6 +10,7 @@ package emaki_diagram_window
 
 import "core:strings"
 import catalog "../diagram_catalog"
+import tools "../diagram_tools"
 
 Action_Entry :: struct {
 	key:     string, // owned
@@ -87,16 +88,23 @@ host_action_menu :: proc(h: ^Host) -> (id: u64, ok: bool) {
 	h.menu.id = mid
 	h.menu.session_epoch = h.binding.session_epoch
 	h.menu.catalog_epoch = h.binding.catalog_epoch
-	good := menu_add(h, "select", "Select")
-	if !h.read_only {
-		for s in shape_defs(h) {
-			good = good && menu_add(h, s.id, s.id, true, "shape:")
+	good := true
+	for i in 0 ..< tools.action_count(h.active_cat) {
+		act := tools.action_at(h.active_cat, i)
+		if h.read_only && tools.action_plan(act).mutating {
+			continue
 		}
-		good = good && menu_add(h, "straight", "Straight") && menu_add(h, "orthogonal", "Orthogonal")
-		good = good && menu_add(h, "flip_h", "Flip H") && menu_add(h, "flip_v", "Flip V")
-		good = good && menu_add(h, "undo", "Undo") && menu_add(h, "redo", "Redo")
+		key, label, prefix := tools.action_key(act.kind), tools.action_label(h.active_cat, act), ""
+		#partial switch act.kind {
+		case .Shape:
+			// The menu shows the catalog id.
+			key = shape_defs(h)[act.shape].id
+			label, prefix = key, "shape:"
+		case .Zoom_Out:
+			label = "-"
+		}
+		good = good && menu_add(h, key, label, true, prefix)
 	}
-	good = good && menu_add(h, "zoom_out", "-") && menu_add(h, "zoom_in", "+") && menu_add(h, "fit", "Fit")
 	if !good {
 		action_menu_release(h)
 		return 0, false
@@ -130,35 +138,27 @@ host_action_invoke :: proc(h: ^Host, menu_id: u64, key: string) -> Action_Result
 		}
 		return .Unknown
 	}
-	switch key {
-	case "select":
-		host_set_tool(h, .Select)
-	case "straight":
-		host_set_tool(h, .Connect_Straight)
-	case "orthogonal":
-		host_set_tool(h, .Connect_Orthogonal)
-	case "flip_h":
-		_ = host_run_plan(h, command_plan(.Flip_H, true))
-	case "flip_v":
-		_ = host_run_plan(h, command_plan(.Flip_V, true))
-	case "undo":
-		_ = host_run_plan(h, command_plan(.Undo, true))
-	case "redo":
-		_ = host_run_plan(h, command_plan(.Redo, true))
-	case "zoom_out":
-		_ = host_run_plan(h, command_plan(.Zoom_Out, false))
-	case "zoom_in":
-		_ = host_run_plan(h, command_plan(.Zoom_In, false))
-	case "fit":
-		_ = host_run_plan(h, command_plan(.Fit, false))
-	case:
-		id := key[len("shape:"):]
-		idx, ok := catalog.find_index(h.active_cat, id)
+	if strings.has_prefix(key, "shape:") {
+		idx, ok := catalog.find_index(h.active_cat, key[len("shape:"):])
 		if !ok {
 			return .Stale
 		}
 		h.shape_idx = idx
 		host_set_tool(h, .Insert)
+		return .Done
+	}
+	for i in 0 ..< tools.action_count(h.active_cat) {
+		act := tools.action_at(h.active_cat, i)
+		if tools.action_key(act.kind) != key {
+			continue
+		}
+		plan := tools.action_plan(act)
+		if plan.kind == .Tool {
+			host_set_tool(h, plan.tool)
+		} else {
+			_ = host_run_plan(h, plan)
+		}
+		break
 	}
 	return .Done
 }

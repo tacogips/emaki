@@ -30,6 +30,7 @@ import codec "../diagram_io"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
+import tools "../diagram_tools"
 import watch "../diagram_watch"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
@@ -42,7 +43,7 @@ TICK_INTERVAL :: 0.02 // seconds, only while work is pending
 WATCH_IDLE_MAX_NS :: u64(1_000_000_000) // an idle watcher still compares the libraries this often
 CLOSE_WAIT_NS :: i64(3_000_000_000)
 BACKGROUND :: [4]f64{0.97, 0.97, 0.98, 1}
-BUILTIN_DEFAULT_SHAPE :: "flowchart/rect"
+BUILTIN_DEFAULT_SHAPE :: tools.DEFAULT_SHAPE
 
 SLOT_FREE :: u32(0)
 SLOT_PENDING :: u32(1)
@@ -542,13 +543,7 @@ shape_defs :: proc(h: ^Host) -> []dg.Shape_Def {
 }
 
 default_shape_index :: proc(h: ^Host) -> int {
-	shapes := shape_defs(h)
-	for i in 0 ..< len(shapes) {
-		if shapes[i].id == BUILTIN_DEFAULT_SHAPE {
-			return i
-		}
-	}
-	return 0
+	return tools.default_shape(h.active_cat)
 }
 
 // The binding and source designate one session and catalog with identical epochs.
@@ -1057,7 +1052,7 @@ host_cycle_shape :: proc(h: ^Host, delta: int) {
 	if n == 0 {
 		return
 	}
-	h.shape_idx = ((h.shape_idx + delta) % n + n) % n
+	h.shape_idx = tools.cycle_shape(h.shape_idx, delta, n)
 	if h.ctrl.tool == .Insert {
 		host_set_tool(h, .Insert)
 	} else {

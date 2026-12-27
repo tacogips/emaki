@@ -261,7 +261,7 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) || ws.closed || ws.failed {return false}
 	defer service_ensure(ws)
-	if key.kind == .Up && key.key_code == 49 {return diagram_space_up(ws)}
+	if key.kind == .Up && key.key_code == 49 {return space_up(ws)}
 	if dec.blocked(&ws.st) {return false}
 	service_space(ws)
 	defer service_space(ws)

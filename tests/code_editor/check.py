@@ -139,7 +139,7 @@ def run_controls(out, traces):
         raise AssertionError(f"named traces differ: {found}")
     tree = out / "mutation-tree"
     for part in ("odin", "vendor/gekko", "vendor/raven/quint-odin"):
-        shutil.copytree(part, tree / part, ignore=shutil.ignore_patterns(".git", ".raven"))
+        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
     clean = CleanRunner(tree, out)
     for trace in TRACES:
         done = clean.replay(traces / f"{trace}.itf.json")

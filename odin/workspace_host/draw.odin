@@ -30,7 +30,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	compute_bands(b, pl)
 	// Composition started since the last frame disarms the button before it paints.
 	lasso_yield(b)
-	if !paint_chrome(b, c, pl) {
+	if !paint_chrome(b, c, pl) || !canvas_tools_paint(b, c) {
 		return .Failed
 	}
 	switch b.kind {
@@ -91,6 +91,10 @@ rich_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 		return .Failed
 	}
 	if !fill_body_clip(b, pl, c, RICH_BG) {
+		return .Failed
+	}
+	// The toolbar stays when the pan has moved the text out of the clip.
+	if b.kit != nil && !kit_paint(b, c) {
 		return .Failed
 	}
 	if dec.rect_empty(b.body_clip) {
@@ -178,11 +182,24 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 		}
 		if !ok {
 			_ = rich_paint.abort(painter,handle)
+			rich_frame_retired(b, handle)
 			s.rp_open = false
 			return false
 		}
 	}
 	defer pb.end_media(b.embeds[s.phys])
+	if b.kit != nil {
+		// Blocks and the movie observer share one provider inside the editor.
+		gen, err := rich_editor.encode_embedded(&b.panel, painter, handle, enc, media)
+		if err != .None {
+			_ = rich_paint.abort(painter, handle)
+			rich_frame_retired(b, handle)
+			s.rp_open = false
+			return false
+		}
+		s.rp_gen, s.rp_ok = gen, true
+		return true
+	}
 	if b.video != nil {
 		scope = {box = b, fallback = media}
 		media = {user = &scope, draw = video_media}
@@ -223,12 +240,18 @@ rich_retire_proc :: proc(user: rawptr) {
 		} else {
 			_ = rich_paint.abort(painter, s.rp_frame)
 		}
+		rich_frame_retired(b, s.rp_frame)
 		s.rp_open = false
 		s.rp_ok = false
 	}
 	if b.has_tier && b.tier == .Offscreen {embed_drop(b,s.phys)}
 	if b.video != nil {wv.retire(b.video, s.phys, s.incarnation, outcome != .Discard, outcome == .Success)}
 	ticket_finish(b, s)
+}
+
+// A completed or aborted frame releases the drawings it recorded.
+rich_frame_retired :: proc(b: ^Pane_Box, frame: rich_paint.Frame_Handle) {
+	if b.kind == .Rich && b.kit != nil {rich_editor.retire_block_frame(&b.panel, frame)}
 }
 
 // ---- Draw ----
