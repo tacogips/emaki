@@ -26,7 +26,7 @@ half-open interval rule and the pixel-center rule.
 | `pixel_boxes_of_a_partition_tile_the_target_exactly` | property | Three adjacent rectangles cover each pixel exactly once at 1×, 2× and 4×, with cuts that often sit on ties. |
 | `pen_quantization_error_is_at_most_one_eighth_and_phase_is_in_range` | property | `whole + phase/4` is within 1/8 of the pen for 5000 pens, including negative ones. The tie at x.875 rolls into the next pixel. |
 | `glyph_box_contains_the_ink_for_every_phase_and_scale` | property | The padded device box contains the shifted ink on all four sides for all 16 phases at scales 1, 2 and 3. |
-| `glyph_box_limits_and_invalid_ink_are_explicit_errors` | boundary | NaN, infinity and negative ink → `.Native`. Over 16384 pixels or 1e7 offset → `.Limit`. Zero ink → no error. |
+| `glyph_box_limits_and_invalid_ink_are_explicit_errors` | boundary | Over 16384 pixels → `.Limit`. A bad font id, phase or scale → `.Bad_Input`. A space is an empty bitmap with no error. Gekko owns the box arithmetic, so a non-finite ink rectangle cannot be injected from here. |
 | `colors_accept_only_normalized_straight_rgba` | boundary | Range edges and NaN. |
 | `cache_keys_distinguish_every_raster_input` | boundary | Kind, font, glyph, both phases, both scales and every color channel each change the key. Round 3: the key holds the full f64 scale bits, so scales 1e-8 apart differ and `-0.0` equals `0.0`. |
 | `ledger_rejections_leave_every_counter_unchanged` | boundary | Foreign owner, bad slot, stale generation, out-of-range and duplicate pages, and a nil page set. No pins or panels are created by rejected calls. |

@@ -2,7 +2,10 @@
 #+test
 package main
 
+import "base:runtime"
 import "core:fmt"
+import "core:math"
+import "core:mem"
 import "core:os"
 import "core:testing"
 import "../../../vendor/gekko/gputest"
@@ -134,4 +137,94 @@ cleanup_refusals_fail_a_successful_run :: proc(t: ^testing.T) {
 	code, log = double_run(&partial)
 	testing.expect_value(t, code, 1)
 	testing.expect_value(t, log, "oAac")
+}
+
+// Refuses the allocation whose ordinal is fail_at.
+Refusing :: struct {
+	backing:        runtime.Allocator,
+	calls, fail_at: int,
+}
+
+refusing_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	f := (^Refusing)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		f.calls += 1
+		if f.calls == f.fail_at {return nil, .Out_Of_Memory}
+	}
+	return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// pairs known AB/BA samples: pair i takes A = 10 and B = 11 + i, on both clocks.
+fill_known :: proc(s: ^Samples, pairs: int) -> bool {
+	for p in 0 ..< pairs {
+		a := Sample{cpu_ms = 10, gpu_ms = 10}
+		b := Sample{cpu_ms = 11 + f64(p), gpu_ms = 11 + f64(p)}
+		if !samples_add(s, p, "AB" if p % 2 == 0 else "BA", a, b) {return false}
+	}
+	return true
+}
+
+@(test)
+refused_sample_storage_and_statistics_fail_and_retry :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	// lifetime: the samples keep pointing at counting until samples_destroy below.
+	counting := Refusing{backing = mem.tracking_allocator(&track)}
+	allocator := runtime.Allocator{refusing_proc, &counting}
+	PAIRS :: 5
+	// The record store and every series are refused alone.
+	storage := 1 + len(Series)
+	for ordinal in 1 ..= storage {
+		counting.calls, counting.fail_at = 0, ordinal
+		s: Samples
+		testing.expectf(t, !samples_init(&s, PAIRS, allocator), "storage %d was not refused", ordinal)
+		testing.expect(t, s.recs == nil && len(track.allocation_map) == 0)
+	}
+	counting.calls, counting.fail_at = 0, 0
+	s: Samples
+	if !testing.expect(t, samples_init(&s, PAIRS, allocator)) {return}
+	defer samples_destroy(&s)
+	testing.expect_value(t, counting.calls, storage)
+	testing.expect(t, fill_known(&s, PAIRS))
+	testing.expect_value(t, counting.calls, storage) // inserting allocates nothing
+
+	// Every scratch copy of the medians and the p95s is refused alone.
+	scratch := len(Series) + 4
+	live := len(track.allocation_map)
+	for ordinal in 1 ..= scratch {
+		counting.calls, counting.fail_at = 0, ordinal
+		_, ok := summarize(&s, allocator)
+		testing.expectf(t, !ok, "scratch %d was not refused", ordinal)
+		testing.expect_value(t, len(track.allocation_map), live)
+	}
+	counting.calls, counting.fail_at = 0, 0
+	stats, ok := summarize(&s, allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, counting.calls, scratch)
+	testing.expect_value(t, len(track.allocation_map), live)
+	// B = 11 ..= 15 against A = 10: 10, 20, 30, 40, 50 percent; AB holds the even pairs.
+	testing.expect_value(t, stats.median[.Cpu_A], 10)
+	testing.expect_value(t, stats.median[.Cpu_B], 13)
+	testing.expect_value(t, stats.p95[.Cpu_B], 15)
+	testing.expect_value(t, stats.median[.Cpu_Pct], 30)
+	testing.expect_value(t, stats.median[.Cpu_Pct_AB], 30)
+	testing.expect_value(t, stats.median[.Cpu_Pct_BA], 30)
+	testing.expect_value(t, stats.median[.Gpu_Pct_AB], 30)
+}
+
+// One pair has no BA sample: that group is empty, not an error, and copies nothing.
+@(test)
+single_pair_has_an_empty_reverse_group :: proc(t: ^testing.T) {
+	s: Samples
+	if !testing.expect(t, samples_init(&s, 1)) {return}
+	defer samples_destroy(&s)
+	testing.expect(t, fill_known(&s, 1))
+	counting := Refusing{backing = context.allocator}
+	stats, ok := summarize(&s, {refusing_proc, &counting})
+	testing.expect(t, ok)
+	testing.expect_value(t, counting.calls, len(Series) - 2 + 4)
+	testing.expect_value(t, stats.median[.Cpu_Pct_AB], 10)
+	testing.expect(t, math.is_nan(stats.median[.Cpu_Pct_BA]) && math.is_nan(stats.median[.Gpu_Pct_BA]))
 }

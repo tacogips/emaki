@@ -6,6 +6,10 @@ package rich_paint
 // caret / composition / decoration readback. Each test renders offscreen on the real device.
 
 import "core:testing"
+import CT "core:sys/darwin/CoreText"
+import CG "core:sys/darwin/CoreGraphics"
+import "core:mem"
+import "base:runtime"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
@@ -269,4 +273,46 @@ caret_composition_and_decorations_land_on_their_exact_pixels :: proc(tt: ^testin
 		testing.expect_value(tt, count_where(img, gpu.Pixel_Box{40 * s + 1, 0, 49 * s, img.h}, is_red), 0)
 		testing.expect(tt, is_black(pixel(img, 50 * s, 16 * s)), "caret left edge")
 	}
+}
+
+// A refused pixel allocation on an inked miss publishes nothing and strands nothing; the same
+// painter then draws the glyph, hits it and releases every byte through its own allocator.
+@(test)
+refused_glyph_pixels_publish_nothing_and_the_retry_is_cached :: proc(tt: ^testing.T) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	fa := Fail_Alloc{backing = mem.tracking_allocator(&track)}
+	rig: Rig
+	if !rig_init(tt, &rig, DEFAULT_LIMITS, runtime.Allocator{fail_alloc_proc, &fa}) {return}
+	p := &rig.painter
+	id, ferr := font_resolve(p, "Helvetica", 13, "")
+	chars := [?]u16{'H'}
+	glyphs: [len(chars)]CG.Glyph
+	if testing.expect_value(tt, ferr, Error.None) &&
+	   testing.expect(tt, bool(CT.FontGetGlyphsForCharacters(CT.FontRef(p.fonts[id].ref), &chars[0], &glyphs[0], len(chars)))) {
+		live := len(track.allocation_map)
+		fa.armed, fa.countdown = true, 1
+		e, err := cache_glyph(p, id, u16(glyphs[0]), {1, 2}, {2, 2}, Color{0, 0, 0, 1})
+		fa.armed = false
+		testing.expect_value(tt, fa.failed, 1)
+		testing.expect_value(tt, err, Error.Out_Of_Memory)
+		testing.expect(tt, e == nil)
+		testing.expect_value(tt, len(p.index), 0)
+		testing.expect_value(tt, len(track.allocation_map), live)
+		first, rerr := cache_glyph(p, id, u16(glyphs[0]), {1, 2}, {2, 2}, Color{0, 0, 0, 1})
+		testing.expect_value(tt, rerr, Error.None)
+		hits := p.stats.glyph_hits
+		again, herr := cache_glyph(p, id, u16(glyphs[0]), {1, 2}, {2, 2}, Color{0, 0, 0, 1})
+		testing.expect_value(tt, herr, Error.None)
+		testing.expect(tt, first != nil && first == again && first.width > 0)
+		testing.expect_value(tt, p.stats.glyph_hits, hits + 1)
+		testing.expect_value(tt, len(p.index), 1)
+		cache_release_holds(p)
+	}
+	rig_destroy(tt, &rig)
+	testing.expect_value(tt, len(track.allocation_map), 0)
+	testing.expect_value(tt, len(track.bad_free_array), 0)
 }

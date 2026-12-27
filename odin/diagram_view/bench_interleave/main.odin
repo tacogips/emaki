@@ -22,7 +22,6 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:os"
-import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -959,32 +958,6 @@ run_timed_sample :: proc(
 	return
 }
 
-percentile :: proc(sorted: []f64, q: f64) -> f64 {
-	if len(sorted) == 0 {return math.nan_f64()}
-	i := int(math.ceil(q * f64(len(sorted)))) - 1
-	return sorted[clamp(i, 0, len(sorted) - 1)]
-}
-
-median_of :: proc(vals: []f64) -> f64 {
-	if len(vals) == 0 {return math.nan_f64()}
-	cp := make([]f64, len(vals))
-	defer delete(cp)
-	copy(cp, vals)
-	slice.sort(cp)
-	n := len(cp)
-	if n % 2 == 1 {return cp[n / 2]}
-	return 0.5 * (cp[n / 2 - 1] + cp[n / 2])
-}
-
-p95_of :: proc(vals: []f64) -> f64 {
-	if len(vals) == 0 {return math.nan_f64()}
-	cp := make([]f64, len(vals))
-	defer delete(cp)
-	copy(cp, vals)
-	slice.sort(cp)
-	return percentile(cp, 0.95)
-}
-
 parse_args :: proc(cfg: ^Config) -> bool {
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
@@ -1280,24 +1253,13 @@ measure_scale :: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int 
 			}
 		}
 
-		// Measured pairs (alternating AB/BA).
-		recs := make([dynamic]Pair_Record, 0, cfg.pairs)
-		defer delete(recs)
-		cpu_a := make([dynamic]f64, 0, cfg.pairs)
-		cpu_b := make([dynamic]f64, 0, cfg.pairs)
-		gpu_a := make([dynamic]f64, 0, cfg.pairs)
-		gpu_b := make([dynamic]f64, 0, cfg.pairs)
-		cpu_dp_all := make([dynamic]f64, 0, cfg.pairs)
-		cpu_dp_ab := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-		cpu_dp_ba := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-		gpu_dp_all := make([dynamic]f64, 0, cfg.pairs)
-		gpu_dp_ab := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-		gpu_dp_ba := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-		defer {
-			delete(cpu_a); delete(cpu_b); delete(gpu_a); delete(gpu_b)
-			delete(cpu_dp_all); delete(cpu_dp_ab); delete(cpu_dp_ba)
-			delete(gpu_dp_all); delete(gpu_dp_ab); delete(gpu_dp_ba)
+		// Measured pairs (alternating AB/BA). All storage is reserved before the first one.
+		samples: Samples
+		if !samples_init(&samples, cfg.pairs) {
+			fmt.eprintfln("FAIL: cannot store %d pairs on %s %dx", cfg.pairs, cname, factor)
+			return 1
 		}
+		defer samples_destroy(&samples)
 
 		failures := 0
 		bad_ts := 0
@@ -1321,21 +1283,9 @@ measure_scale :: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int 
 				bad_ts += 1
 				continue
 			}
-			cdp := 100.0 * (sb.cpu_ms - sa.cpu_ms) / sa.cpu_ms
-			gdp := 100.0 * (sb.gpu_ms - sa.gpu_ms) / sa.gpu_ms
-			append(&recs, Pair_Record{idx = p, order = ord, a = sa, b = sb, cpu_dp = cdp, gpu_dp = gdp})
-			append(&cpu_a, sa.cpu_ms)
-			append(&cpu_b, sb.cpu_ms)
-			append(&gpu_a, sa.gpu_ms)
-			append(&gpu_b, sb.gpu_ms)
-			append(&cpu_dp_all, cdp)
-			append(&gpu_dp_all, gdp)
-			if ord == "AB" {
-				append(&cpu_dp_ab, cdp)
-				append(&gpu_dp_ab, gdp)
-			} else {
-				append(&cpu_dp_ba, cdp)
-				append(&gpu_dp_ba, gdp)
+			if !samples_add(&samples, p, ord, sa, sb) {
+				fmt.eprintfln("FAIL: cannot store pair %d on %s %dx", p, cname, factor)
+				return 1
 			}
 		}
 
@@ -1344,9 +1294,9 @@ measure_scale :: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int 
 		in_flight_after := h.view.current.in_flight
 		mem_drained := gputest.memory(&h.fixture)
 
-		if failures > 0 || bad_ts > 0 || len(recs) != cfg.pairs || in_flight_after != 0 {
+		if failures > 0 || bad_ts > 0 || len(samples.recs) != cfg.pairs || in_flight_after != 0 {
 			fmt.eprintfln("FAIL: case=%s scale=%dx failures=%d bad_ts=%d samples=%d/%d in_flight=%d",
-				cname, factor, failures, bad_ts, len(recs), cfg.pairs, in_flight_after)
+				cname, factor, failures, bad_ts, len(samples.recs), cfg.pairs, in_flight_after)
 			return 1
 		}
 		if !mem_after.device_valid || !mem_drained.device_valid {
@@ -1354,24 +1304,24 @@ measure_scale :: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int 
 			return 1
 		}
 
-		if !write_raw_csv(cfg.raw_dir, factor, cname, recs[:]) {return 1}
+		// Computed before anything is published: a refused copy leaves no partial report.
+		stats, summarized := summarize(&samples)
+		if !summarized {
+			fmt.eprintfln("FAIL: cannot compute statistics on %s %dx", cname, factor)
+			return 1
+		}
+		if !write_raw_csv(cfg.raw_dir, factor, cname, samples.recs[:]) {return 1}
 
-		c_a_med := median_of(cpu_a[:])
-		c_a_p95 := p95_of(cpu_a[:])
-		c_b_med := median_of(cpu_b[:])
-		c_b_p95 := p95_of(cpu_b[:])
-		c_dp_med := median_of(cpu_dp_all[:])
-		c_dp_ab := median_of(cpu_dp_ab[:])
-		c_dp_ba := median_of(cpu_dp_ba[:])
+		c_a_med, c_a_p95 := stats.median[.Cpu_A], stats.p95[.Cpu_A]
+		c_b_med, c_b_p95 := stats.median[.Cpu_B], stats.p95[.Cpu_B]
+		c_dp_med := stats.median[.Cpu_Pct]
+		c_dp_ab, c_dp_ba := stats.median[.Cpu_Pct_AB], stats.median[.Cpu_Pct_BA]
 		c_p95_dp := 100.0 * (c_b_p95 - c_a_p95) / c_a_p95
 
-		g_a_med := median_of(gpu_a[:])
-		g_a_p95 := p95_of(gpu_a[:])
-		g_b_med := median_of(gpu_b[:])
-		g_b_p95 := p95_of(gpu_b[:])
-		g_dp_med := median_of(gpu_dp_all[:])
-		g_dp_ab := median_of(gpu_dp_ab[:])
-		g_dp_ba := median_of(gpu_dp_ba[:])
+		g_a_med, g_a_p95 := stats.median[.Gpu_A], stats.p95[.Gpu_A]
+		g_b_med, g_b_p95 := stats.median[.Gpu_B], stats.p95[.Gpu_B]
+		g_dp_med := stats.median[.Gpu_Pct]
+		g_dp_ab, g_dp_ba := stats.median[.Gpu_Pct_AB], stats.median[.Gpu_Pct_BA]
 		g_p95_dp := 100.0 * (g_b_p95 - g_a_p95) / g_a_p95
 
 		fmt.printfln(
