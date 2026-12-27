@@ -42,7 +42,7 @@ def scan(suffix, source):
 
 
 def references():
-    for directory in ("odin", "tests", "bench", "examples", "cli", "src"):
+    for directory in ("odin", "tests", "bench", "examples", "src"):
         for path in sorted((ROOT / directory).rglob("*")):
             suffix = path.suffix.lower()
             if suffix not in SOURCE_EXTENSIONS and suffix not in SHADERS:

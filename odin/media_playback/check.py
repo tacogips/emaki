@@ -54,7 +54,7 @@ RANDOM_TRACES = 100
 MAX_STEPS = "40"
 MAX_SAMPLES = "2000"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-BUILD_PATHS = "cli/build_paths.py"
+BUILD_PATHS = "vendor/raven/cli/build_paths.py"
 ODIN_PATHS = "scripts/odin_paths.py"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 

@@ -551,7 +551,7 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        expected = Path(subprocess.check_output([sys.executable, str(ROOT / 'cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
+        expected = Path(subprocess.check_output([sys.executable, str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
         expected.parent.mkdir(parents=True)
         expected.write_text('preserve')
         with self.assertRaisesRegex(ValueError, 'reconcile existing output when idle'):
@@ -565,7 +565,7 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        helper = ROOT / 'cli/build_paths.py'
+        helper = ROOT / 'vendor/raven/cli/build_paths.py'
         expected = Path(subprocess.check_output([sys.executable, str(helper), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
         expected.mkdir(parents=True)
         (expected / '_apalache-out').write_text('preserve')
@@ -604,7 +604,7 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'external output'))
-        helper = ROOT / 'cli/build_paths.py'
+        helper = ROOT / 'vendor/raven/cli/build_paths.py'
         expected = subprocess.check_output(
             [sys.executable, str(helper), '--project', str(cwd), '--print-path'],
             env=env, text=True).removesuffix('\n')
@@ -741,7 +741,7 @@ exec(sys.argv.pop(1))
                 env.update(PATH=str(stub_dir) + os.pathsep + env['PATH'],
                            MISE_STUB_LOG=str(self.root / f'mise-log-{index}'),
                            MISE_STUB_PYTHON=sys.executable)
-                expected = Path(real_check([sys.executable, '-B', str(ROOT / 'cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
+                expected = Path(real_check([sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
                 if output_kind == 'internal':
                     (cwd / '.raven').mkdir()
                 elif output_kind in ('matching', 'wrong'):
@@ -854,7 +854,7 @@ exec(sys.argv.pop(1))
                     self.assertIn('Raven output conflict', str(error.exception))
                     self.assertIn(str(path), str(error.exception))
                     expected = Path(subprocess.check_output(
-                        [sys.executable, '-B', str(ROOT / 'cli/build_paths.py'), '--project', str(cwd), '--print-path'],
+                        [sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'],
                         text=True).removesuffix('\n'))
                     destination = expected if entry == '.raven' else expected / '_apalache-out'
                     self.assertIn(f'expected {destination}', str(error.exception))
@@ -1221,7 +1221,7 @@ exec(sys.argv.pop(1))
         source_graph['steps'].append(optimize_step)
         write(self.root / name / 'workflow.json', source_graph)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        output = subprocess.check_output([sys.executable, '-B', str(ROOT / 'cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip()
+        output = subprocess.check_output([sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip()
         for item in source_graph['nodes']:
             if item['id'] in ('implement', 'test', 'optimize'):
                 path = self.root / name / item['nodeFile']
@@ -1255,7 +1255,7 @@ exec(sys.argv.pop(1))
             (project / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
             env['RAVEN_BUILD_ROOT'] = str(self.root / 'output with spaces')
             if not expected_output:
-                helper = ROOT / 'cli/build_paths.py'
+                helper = ROOT / 'vendor/raven/cli/build_paths.py'
                 expected_output.append(Path(subprocess.check_output(
                     [sys.executable, '-B', str(helper), '--project', str(project), '--print-path'],
                     env=env, text=True).strip()))

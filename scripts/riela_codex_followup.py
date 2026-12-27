@@ -270,7 +270,7 @@ PROFILES = {
     }.items()},
 }
 
-BUILD_PATHS = Path(__file__).resolve().parents[1].joinpath('cli/build_paths.py').read_text()
+BUILD_PATHS = Path(__file__).resolve().parents[1].joinpath('vendor/raven/cli/build_paths.py').read_text()
 
 VERIFY = """import contextlib,errno,fcntl,hashlib,json,os,secrets,shutil,stat,subprocess,sys,tempfile,time,threading
 from pathlib import Path

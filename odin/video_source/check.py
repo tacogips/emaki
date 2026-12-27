@@ -32,7 +32,7 @@ REQUIRED = {
 }
 
 
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 
 PKG = ROOT / "odin/video_source"
 PYTHON = [sys.executable, "-B"]
@@ -88,7 +88,7 @@ def configured_raven_root(resolver=None, env=None):
     so a stale link cannot define the policy. The checkout directory is
     <root>/<name>-<hash>; its parent is what RAVEN_BUILD_ROOT must name.
     """
-    resolver = resolver or ROOT / "cli/build_paths.py"
+    resolver = resolver or ROOT / "vendor/raven/cli/build_paths.py"
     proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
                           capture_output=True, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT)
     value = proc.stdout.strip()

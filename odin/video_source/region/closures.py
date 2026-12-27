@@ -7,7 +7,7 @@ import sys
 
 from benchmark.inputs import PACKAGES, SHADERS, ROOT
 
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 from build_paths import active_home
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
 import check_jobs  # noqa: E402

@@ -82,14 +82,13 @@ class BuildOnce(unittest.TestCase):
         self.addCleanup(holder.cleanup)
         self.project = Path(holder.name).resolve()
         self.state = self.project / "state"
-        for part in ("state", "tools", "scripts", ".raven", "cli", "vendor/raven/cli",
+        for part in ("state", "tools", "scripts", ".raven", "vendor/raven/cli",
                      "vendor/raven/ir/args"):
             (self.project / part).mkdir(parents=True, exist_ok=True)
         if (ROOT / "scripts/build_once.py").exists():
             shutil.copy(ROOT / "scripts/build_once.py", self.project / "scripts")
-        for part in ("cli", "vendor/raven/cli"):
-            for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
-                (self.project / part / name).write_text(f"{part.split('/')[0]}-v1\n")
+        for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
+            (self.project / "vendor/raven/cli" / name).write_text("raven-v1\n")
         (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
         tool = self.project / "tools/odin"
         tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
@@ -137,8 +136,7 @@ class BuildOnce(unittest.TestCase):
         return subprocess.check_output([str(self.project / dest)], text=True, timeout=TIMEOUT).strip()
 
     def change(self, task, version):
-        part = "cli" if task == "build:cli" else "vendor/raven/cli"
-        (self.project / part / "main.odin").write_text(version + "\n")
+        (self.project / "vendor/raven/cli/main.odin").write_text(version + "\n")
 
     def wait_for(self, path):
         deadline = time.time() + TIMEOUT
@@ -179,6 +177,7 @@ class BuildOnce(unittest.TestCase):
     def test_replacement_keeps_the_running_image_and_reruns_compile_nothing(self):
         for task, dest in TASKS.items():
             with self.subTest(task):
+                self.change(task, "raven-v1")  # both tasks compile the same sources
                 self.build(task)
                 path = self.project / dest
                 old_bytes, old_inode = path.read_bytes(), path.stat().st_ino
@@ -209,6 +208,7 @@ class BuildOnce(unittest.TestCase):
     def test_failed_build_preserves_the_old_image(self):
         for task, dest in TASKS.items():
             with self.subTest(task):
+                self.change(task, "raven-v1")  # both tasks compile the same sources
                 self.build(task)
                 path = self.project / dest
                 old = path.read_bytes(), path.stat().st_ino

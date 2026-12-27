@@ -28,7 +28,7 @@ sys.path.append(str(REAL / "scripts"))
 import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
-COPIED = (GATE, "odin/media_playback/check.py", "cli/build_paths.py", "scripts/odin_paths.py",
+COPIED = (GATE, "odin/media_playback/check.py", "vendor/raven/cli/build_paths.py", "scripts/odin_paths.py",
           "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/quint_evaluator.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
@@ -185,7 +185,8 @@ class Placement(unittest.TestCase):
         self.evaluator = script(self.home / ".quint" / f"rust-evaluator-{RELEASE}" / "quint_evaluator",
                                 "exit 0")
 
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "cli/build_paths.py"], self.env())
+        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
+                        "--project", self.work], self.env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.raven = script(self.work / ".raven" / "raven", "exit 0")
 
@@ -306,7 +307,7 @@ class Placement(unittest.TestCase):
 
         shutil.rmtree(slot)
         slot.symlink_to(target, target_is_directory=True)
-        stub = self.work / "cli/build_paths.py"
+        stub = self.work / "vendor/raven/cli/build_paths.py"
         stub.write_text("import sys\n"
                         f"print({str(other)!r} if sys.argv[-1] == '--print-home' else {str(target)!r})\n",
                         encoding="utf-8")
@@ -316,7 +317,7 @@ class Placement(unittest.TestCase):
 
     def test_refuses_drift_under_private_home(self):
         target = str((self.work / ".raven").resolve())
-        (self.work / "cli/build_paths.py").write_text(
+        (self.work / "vendor/raven/cli/build_paths.py").write_text(
             "import os\n"
             f"same = os.environ['HOME'] == {str(self.home)!r}\n"
             f"print({target!r} if same else {str(self.base)!r})\n", encoding="utf-8")

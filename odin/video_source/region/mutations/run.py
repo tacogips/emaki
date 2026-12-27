@@ -170,7 +170,7 @@ def run(out):
 
 if __name__ == "__main__":
     root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
-    sys.path.insert(0, str(ROOT / "cli"))
+    sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
     from build_paths import active_home
     base = active_home(ROOT)
     base.mkdir(parents=True, exist_ok=True)

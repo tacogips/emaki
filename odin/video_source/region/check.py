@@ -17,7 +17,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 from build_paths import active_home
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
 import check_jobs  # noqa: E402

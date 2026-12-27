@@ -17,7 +17,7 @@ ROOT = check.ROOT
 
 # Configured placement as Raven reports it, resolved before any HOME change.
 expected = Path(subprocess.check_output(
-    [sys.executable, "-I", "-B", str(ROOT / "cli/build_paths.py"), "--project", str(ROOT), "--print-path"],
+    [sys.executable, "-I", "-B", str(ROOT / "vendor/raven/cli/build_paths.py"), "--project", str(ROOT), "--print-path"],
     text=True, cwd=ROOT, timeout=check_jobs.TIMEOUT).strip())
 assert expected.is_absolute()
 assert check.configured_raven_root() == expected.parent
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix="video env ") as scratch:
     assert env["HOME"] != real_home
     # The child resolver, run with the isolated environment, agrees with the configured path.
     child = subprocess.check_output(
-        [sys.executable, "-I", "-B", str(ROOT / "cli/build_paths.py"), "--project", str(ROOT), "--print-path"],
+        [sys.executable, "-I", "-B", str(ROOT / "vendor/raven/cli/build_paths.py"), "--project", str(ROOT), "--print-path"],
         text=True, cwd=ROOT, env=env, timeout=check_jobs.TIMEOUT).strip()
     assert child == str(expected), (child, expected)
 
