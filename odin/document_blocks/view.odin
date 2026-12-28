@@ -16,6 +16,7 @@ import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gimg "../../vendor/gekko/images"
 import gtext "../../vendor/gekko/text"
+import ui "../../vendor/gekko/ui"
 
 @(private)
 CANVAS_BAR :: 24.0
@@ -223,7 +224,7 @@ report_keys :: proc(b: ^Blocks, elements: []rich.Rich_Element) {
 
 @(private)
 inside :: proc(r: gpu.Rect, x, y: f64) -> bool {
-	return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+	return ui.area_contains(r, x, y)
 }
 
 @(private)

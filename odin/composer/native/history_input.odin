@@ -7,6 +7,7 @@ package composer_native
 import "../../lasso"
 import sh "../../stream_history"
 import stream "../../stream"
+import ui "../../../vendor/gekko/ui"
 
 History_Key :: enum u8 {
  Left,
@@ -44,7 +45,7 @@ history_commit :: proc(a: ^Adapter, next: sh.State) -> bool {
 
 @(private)
 history_inside :: proc(pane: Pane, x, y: f64) -> bool {
- return x >= pane.x && x < pane.x + pane.w && y >= pane.y && y < pane.y + pane.h
+ return ui.area_contains(pane, x, y)
 }
 
 // True when a hold starts: the host captures the pointer. option draws a lasso

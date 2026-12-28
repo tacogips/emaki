@@ -75,6 +75,7 @@ page_text :: proc(st: ^State, index: u32, allocator: runtime.Allocator) -> (text
 	if int(index) >= len(st.pages) {
 		return "", false, .None
 	}
+	if t, has, err, supplied := supplied_text(st, index, allocator); supplied {return t, has, err}
 	sync.mutex_lock(&st.kit_mu)
 	defer sync.mutex_unlock(&st.kit_mu)
 	pg := kit_page_locked(st, index)
@@ -95,6 +96,7 @@ region_text :: proc(st: ^State, index: u32, rect: page.Norm_Rect, allocator: run
 	if int(index) >= len(st.pages) || !page.norm_rect_has_area(rect) {
 		return "", false, .None
 	}
+	if t, has, err, supplied := supplied_text(st, index, allocator, rect, true); supplied {return t, has, err}
 	info := st.pages[index]
 	if !info.usable {
 		return "", false, .None
@@ -177,6 +179,7 @@ locate_matches :: proc(st: ^State, index: u32, query: string, allocator: runtime
 	if int(index) >= len(st.pages) || len(query) == 0 {
 		return nil, .None
 	}
+	if boxes, err, supplied := supplied_matches(st, index, query, allocator); supplied {return boxes, err}
 	info := st.pages[index]
 	if !info.usable {
 		return nil, .None
@@ -630,6 +633,7 @@ text_layer_lease :: proc(st: ^State, index: u32, allocator: runtime.Allocator) -
 	if int(index) >= len(st.pages) {
 		return {}, false, .None
 	}
+	if l, has, err, supplied := supplied_lease(st, index, allocator); supplied {return l, has, err}
 	info := st.pages[index]
 	sync.mutex_lock(&st.kit_mu)
 	defer sync.mutex_unlock(&st.kit_mu)

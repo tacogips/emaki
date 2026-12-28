@@ -19,10 +19,18 @@ import rp "../../rich_paint"
 import mv "../../markup_view"
 
 Surface :: struct {
+	ink: Ink,
+	has_ink: bool,
+	overlay_frame: Panel_Frame,
+	action_label: string, // lifetime: application owns label through safe close
+	action_rect: gpu.Rect,
+	action_stamp: dh.Stamp,
+	action_draw: text.Draw, // lifetime: the overlay cache pins the sprite until frame retirement
 	preview: rp.Media_Provider,
 	lasso_sink: Lasso_Sink,
-	// Only run_viewer installs this on a single, immutable text source.
+	// Legacy viewers retain picks through their copy sink. An action can retain them independently.
 	lasso_copy: dh.Copy_Sink,
+	retain_pick: bool,
 	picked: lasso.Selection,
 	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,

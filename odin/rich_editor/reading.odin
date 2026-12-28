@@ -11,7 +11,6 @@ import window "../../vendor/gekko/window"
 Reading_Key :: enum {Previous, Next, First, Last, Up, Down, Page_Up, Page_Down, Contents, Confirm, Cancel}
 Reading_Handler :: #type proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error
 
-@(private)
 reading_key :: proc(ev: window.Key) -> (Reading_Key,bool) {
 	if ev.kind != .Down || .Command in ev.modifiers || .Control in ev.modifiers || .Option in ev.modifiers {
 		return {},false

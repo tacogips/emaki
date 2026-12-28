@@ -24,6 +24,8 @@ Pollfd :: struct {
 
 @(default_calling_convention = "c")
 foreign libc {
+	@(link_name = "proc_pid_rusage")
+	c_pid_rusage :: proc(pid: i32, flavor: i32, buffer: rawptr) -> i32 ---
 	@(link_name = "pipe")
 	c_pipe :: proc(fds: ^[2]i32) -> i32 ---
 	@(link_name = "fcntl")
@@ -110,14 +112,14 @@ regular_size :: proc(path: cstring) -> (i64, bool) {
 	return i64(info.st_size), true
 }
 
-video_path_ok :: proc(path: string) -> bool {
+video_path_ok :: proc(path: string, limit := VIDEO_LIMIT) -> bool {
 	buf: [PATH_BUF]u8
 	c, ok := cpath(&buf, path)
 	if !ok {
 		return false
 	}
 	size, regular := regular_size(c)
-	return regular && size >= 1 && size <= VIDEO_LIMIT
+	return regular && size >= 1 && size <= limit
 }
 
 tool_path_ok :: proc(path: string) -> bool {
@@ -134,7 +136,7 @@ tool_path_ok :: proc(path: string) -> bool {
 // Arguments
 
 ARG_BYTES :: 2 * PATH_BUF + 1024
-ARG_COUNT :: 32
+ARG_COUNT :: 40
 
 // Pointers refer into text, so an Args value must not be copied after a push.
 Args :: struct {
@@ -166,10 +168,13 @@ args_push :: proc(a: ^Args, values: ..string) {
 // Children
 
 Child :: struct {
-	pid:   i32,
-	fd:    i32, // read end of stdout, -1 once closed
-	owned: bool, // true from spawn until the single successful reap
-	exit:  Exit,
+	pid:             i32,
+	fd:              i32, // read end of stdout, -1 once closed
+	owned:           bool, // true from spawn until the single successful reap
+	exit:            Exit,
+	group_signalled: bool,
+	memory_sample:   time.Tick,
+	over_memory:     bool,
 }
 
 @(private = "file")
@@ -238,6 +243,10 @@ child_spawn :: proc(p: ^Provider, args: ^Args) -> (Child, bool) {
 	if args.overflow || args.count == 0 {
 		return {}, false
 	}
+	// Recheck before launch because an installation may have been replaced.
+	if p.input == .Common && !mach_executable(string(args.ptrs[0])) {
+		return {}, false
+	}
 	fds: [2]i32
 	if c_pipe(&fds) != 0 {
 		return {}, false
@@ -277,6 +286,24 @@ record_unresolved :: proc(p: ^Provider, pid: i32) {
 @(private = "file")
 poll_exit :: proc(p: ^Provider, c: ^Child) {
 	for c.owned {
+		// Common mode observes a natural exit before reaping. The PID
+		// still identifies this group when we send its last signal.
+		if p.input == .Common && !c.group_signalled {
+			info: posix.siginfo_t
+			if posix.waitid(.P_PID, posix.id_t(c.pid), &info, {.EXITED, .NOHANG, .NOWAIT}) != 0 {
+				err := posix.errno()
+				if err == .EINTR {continue}
+				if err == .ECHILD {
+					c.owned = false
+					c.exit = .Failure
+					record_unresolved(p, c.pid)
+				}
+				// Otherwise keep ownership so timeout or close can kill and reap.
+				return
+			}
+			if info.si_pid == 0 {return}
+			stop_group(c)
+		}
 		status: i32
 		rc := c_waitpid(c.pid, &status, WNOHANG)
 		if rc == 0 {
@@ -298,6 +325,14 @@ poll_exit :: proc(p: ^Provider, c: ^Child) {
 	}
 }
 
+@(private = "file")
+stop_group :: proc(c: ^Child) {
+	if !c.group_signalled {
+		c_killpg(c.pid, SIGKILL)
+		c.group_signalled = true
+	}
+}
+
 // child_terminate closes the pipe, kills a still owned child and reaps it
 // within the reap deadline. A missed deadline is recorded and never counted as
 // a reap.
@@ -306,7 +341,7 @@ child_terminate :: proc(p: ^Provider, c: ^Child) {
 	if !c.owned || c.pid <= 1 {
 		return
 	}
-	c_killpg(c.pid, SIGKILL)
+	stop_group(c)
 	start := time.tick_now()
 	for {
 		poll_exit(p, c)
@@ -351,4 +386,30 @@ child_step :: proc(p: ^Provider, c: ^Child, dst: []u8, got: ^int) -> bool {
 	}
 	e := c_errno()^
 	return e != EINTR && e != EAGAIN
+}
+
+
+// Darwin rusage_info_v2 is a UUID followed by eighteen 64-bit counters.
+RUsage_V2 :: struct {
+	uuid:     [16]u8,
+	counters: [18]u64,
+}
+#assert(size_of(RUsage_V2) == 160)
+
+child_over_memory :: proc(p: ^Provider, c: ^Child) -> bool {
+	if p.memory_limit == 0 || !c.owned || c.pid <= 1 || c.over_memory {
+		return c.over_memory
+	}
+	now := time.tick_now()
+	if c.memory_sample != {} && time.tick_diff(c.memory_sample, now) < 20 * time.Millisecond {
+		return false
+	}
+	c.memory_sample = now
+	info: RUsage_V2
+	RUSAGE_INFO_V2 :: i32(2)
+	PHYS_FOOTPRINT :: 7
+	if c_pid_rusage(c.pid, RUSAGE_INFO_V2, &info) == 0 {
+		c.over_memory = info.counters[PHYS_FOOTPRINT] > p.memory_limit
+	}
+	return c.over_memory
 }

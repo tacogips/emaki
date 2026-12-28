@@ -6,8 +6,9 @@
 //
 // Thread model: see design.md. Any number of threads may call a live Source concurrently. CG
 // access (scanning, drawing) is serialized per source by cg_mu, PDFKit access (lazy creation,
-// pages, selections) by kit_mu; neither lock is held while taking the other. The owner stops
-// new calls and joins all users before close. Shared allocators must support concurrent use.
+// pages, selections) by kit_mu, and supplied text by text_mu. These locks are never nested.
+// The owner stops new calls and joins all users before close. Shared allocators must support
+// concurrent use. Allocators used while copying or querying text must not call back into it.
 package pdf_source
 
 import pdf "../../vendor/odin-pdf"
@@ -52,6 +53,9 @@ State :: struct {
 	outline_entered:   int,
 	kit_mu:    sync.Mutex,
 	kit_state: u8, // 0 untried, 1 available, 2 unavailable
+	text_mu: sync.Mutex,
+	supplied: []^Layer_Owner, // lifetime: state owns the table and each populated slot
+	text_rev: u64, // atomic; writes serialized by text_mu
 }
 
 @(private)
@@ -126,6 +130,10 @@ make_page_info :: proc(pg: Rawref) -> Page_Info {
 state_destroy :: proc(st: ^State) {
 	pdf.close(&st.document)
 	allocator := st.allocator
+	for o in st.supplied {
+		if o != nil {layer_owner_release(o)}
+	}
+	delete(st.supplied, allocator)
 	delete(st.pages, allocator)
 	free(st, allocator)
 }
@@ -257,7 +265,7 @@ cb_render :: proc(raw: rawptr, index, width_px, height_px: u32, cancel: ^page.Ca
 // ---------------------------------------------------------------------------------------
 // Public text helpers
 
-// Untrimmed PDFKit page text. A present empty string has no allocation. Nil or invalid
+// Untrimmed page text from the supplied layer or PDFKit. A present empty string has no allocation. Nil or invalid
 // encoding is absent. Delete a nonempty text with delete(text, allocator).
 extract_page_text :: proc(source: Source, index: u32, allocator := context.allocator) -> (text: string, present: bool, res: page.Resource_Error) {
 	if source.state == nil {
@@ -267,7 +275,7 @@ extract_page_text :: proc(source: Source, index: u32, allocator := context.alloc
 }
 
 // Text selected by a normalized top-left region, trimmed of Unicode whitespace; absent when
-// empty, malformed or zero-area rectangles, or unavailable PDFKit.
+// empty, malformed or zero-area rectangles, or unavailable native and supplied text.
 extract_region_text :: proc(source: Source, index: u32, rect: page.Norm_Rect, allocator := context.allocator) -> (text: string, present: bool, res: page.Resource_Error) {
 	if source.state == nil {
 		return "", false, .None

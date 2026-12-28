@@ -39,7 +39,7 @@ frame_custom :: proc(user: rawptr, request: ^Block_Request, custom: rich.Custom)
 }
 
 // frame_shot encodes the published surface into a private target of the given size.
-frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame_Rec, size: [2]int, frame: Panel_Frame, scale := 1) -> (img: Image, ok: bool) {
+frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame_Rec, size: [2]int, frame: Panel_Frame, scale := 1, clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	pixels := [2]int{size.x * scale, size.y * scale}
@@ -49,7 +49,6 @@ frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame
 	}
 	defer rf.release(tr)
 	rec.want_target = tr.target
-	clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
 	dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, pixels, {f64(size.x), f64(size.y)}}
 	seq, err := surface_encode_published(s, dst, clear, 1, frame)
 	if !testing.expectf(t, err == .None && seq != 0, "surface_encode_published: %v", err) {

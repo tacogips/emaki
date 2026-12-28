@@ -39,6 +39,7 @@ run_layer_window :: proc(p: ^Panel, config: window.Config, client: Client, layer
 
 @(private)
 host_encode :: proc(h: ^Host, f: window.Frame, logical: [2]f64) -> Layer_Result {
+	if h.reading != nil {return reading_encode(h, f, logical)}
 	if .Layer in h.up {
 		return h.layer.encode(h.layer.user,h.panel,&h.painter,f.command_buffer,f.pass,logical,h.client.media)
 	}

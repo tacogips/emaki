@@ -349,15 +349,24 @@ run_viewer :: proc(control: ^native.Viewer_Source, b: ^Blocks, initial: native.V
                    canvases: []d.Canvas_Doc, window: win.Config, sink: dh.Copy_Sink = {},
                    strokes: native.Lasso_Sink = {}, retain_lasso := false,
                    driver: native.Unattended_Driver = {}) -> native.Viewer_Result {
+	if control == nil {return {safe = true, window = {failure = .Bad_Config}}}
+	return run_viewer_with(control, b, initial, canvases, window,
+	                       {sink = sink, strokes = strokes, retain_lasso = retain_lasso, driver = driver})
+}
+
+run_viewer_with :: proc(control: ^native.Viewer_Source, b: ^Blocks, initial: native.Viewer_Update,
+                        canvases: []d.Canvas_Doc, window: win.Config, o: native.Viewer_Options) -> native.Viewer_Result {
 	refused: native.Viewer_Result
 	refused.safe = true
 	refused.window.failure = .Bad_Config
-	if b == nil || b.self != b || b.running || b.attached != nil {return refused}
+	if b == nil || b.self != b || b.running || b.attached != nil || o.blocks != {} {return refused}
 	set, ok := copy_canvases(b, canvases)
 	if !ok {return refused}
 	install_staged(b, set)
 	b.running = true
-	result := native.run_viewer_refreshable(control, initial, window, sink, strokes, retain_lasso, driver, {}, hooks(b))
+	options := o
+	options.blocks = hooks(b)
+	result := native.run_viewer_with(control, initial, window, options)
 	// An unsafe result means native still holds a Surface that may use b.
 	if result.safe {b.running = false}
 	return result

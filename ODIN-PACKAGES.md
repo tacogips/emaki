@@ -27,6 +27,12 @@ transport commands and rich layout have no decoder dependency. The Darwin
 video bridge owns the CoreVideo conversion and lease. Gekko owns texture
 import, command submission and all Metal resources.
 
+Darwin hosts may inject `ffmpeg_source/fallback.source` at the existing
+`media_playback.Source` boundary. The fallback composes `media_access`,
+AVFoundation via `media_playback/platform`, and `ffmpeg_source`. Keep it at a
+stable address until all sessions close. The playback contract imports neither
+decoder, and the direct platform source has no FFmpeg dependency.
+
 When adding Windows or Linux, implement the same source contract in a
 target-specific file, starting with RGBA frames. A native image requires
 a compatible target-specific bridge and Gekko importer. Never reinterpret
@@ -112,6 +118,11 @@ rich_paint, and input and frame orchestration in rich_editor. Gekko's atlas
 package handles uploads and ordered sprite draws. Require frame completion
 before reusing an atlas slot. The chart painter owns span order and clipping
 and uses Gekko's quad_store for persistent rectangle instances.
+
+`rich_editor` composes reading behavior and application controls through
+Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
+for the active renderer. Layered callers manage encoding and retirement.
+`verify:source-editor` checks its production import closure and behavior.
 
 Use gputest in test harnesses, benchmarks and replay tools. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced
@@ -272,6 +283,10 @@ PID, signals and reaping stay in each adapter.
 
 ## Mounted PDF panel
 
+`pdf_source` owns the retained PDF and copied page text. Applications provide
+OCR through `page.Text_Layer`. `pdf_reader` uses the page contract and accepts
+normalized destinations.
+
 `odin/document_pdf` mounts `pdf_embed` on the native document path. One Darwin `Panel` owns a
 `document_host` surface, the embed host and the draw state. It loads the Markdown "pdf-page" and
 "pdf-book" slots, lays them out in document coordinates and paints them through the custom
@@ -293,3 +308,8 @@ nothing from the host, playback or Gekko. `odin/media_access` decides which loca
 document string may open, and `odin/media_label` draws one line of text in a media slot for this
 owner and for `editor_video`. Read `docs/migration/emaki-document-blocks.md` for the contract and
 the Gekko gaps. Run `mise run verify:document-blocks` for the checks.
+
+`document_host/native.run_viewer_with` owns document geometry, input routing
+and the handover of the Gekko text view. Callers draw the pane and strip
+through Gekko. `document_blocks.run_viewer_with` installs the Blocks hooks.
+The portable document host keeps its existing import boundary.

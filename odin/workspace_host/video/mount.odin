@@ -20,6 +20,7 @@ import rp "../../rich_paint"
 import pb "../../pdf_bridge"
 import eh "../../element_host"
 import vs "../../video_source"
+import mp "../../media_playback"
 import gpu "../../../vendor/gekko/gpu"
 import surface "../../../vendor/gekko/surface"
 import gtext "../../../vendor/gekko/text"
@@ -88,14 +89,14 @@ Terminal :: enum u8 {
 
 // The allocator must support worker threads and outlive close. Posters are read
 // only below poster_roots; a folder that cannot serve as a root leaves the movie
-// without posters.
-attach :: proc(m: ^Mount, panel: ^re.Panel, allocator: runtime.Allocator, poster_roots: []string = nil) -> bool {
+// without posters. The caller owns source and keeps it alive through close.
+attach :: proc(m: ^Mount, panel: ^re.Panel, allocator: runtime.Allocator, poster_roots: []string = nil, source := mp.Source{}) -> bool {
 	if m == nil || m.self != nil || panel == nil || allocator.procedure == nil {return false}
 	m^ = {self = m, panel = panel, allocator = allocator, decisions = d.init()}
 	m.block = NS.Block_createLocalWithParam(m, capture_complete)
 	if m.block == nil {m^ = {}; return false}
-	attached := ev.attach(&m.host, panel, allocator, poster_roots = poster_roots)
-	if attached == .Invalid && len(poster_roots) > 0 {attached = ev.attach(&m.host, panel, allocator)}
+	attached := ev.attach(&m.host, panel, allocator, source = source, poster_roots = poster_roots)
+	if attached == .Invalid && len(poster_roots) > 0 {attached = ev.attach(&m.host, panel, allocator, source = source)}
 	if attached != .None {
 		m.block->release()
 		m^ = {}

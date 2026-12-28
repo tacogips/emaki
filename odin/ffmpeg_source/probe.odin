@@ -19,7 +19,7 @@ Field :: struct {
 @(private)
 Probe_Fields :: struct {
 	has_streams, has_format, has_video:               bool,
-	width, height, rate, stream_duration, format_duration: Field,
+	width, height, rate, stream_duration, format_duration, rotation: Field,
 }
 
 @(private = "file")
@@ -27,6 +27,7 @@ Role :: enum {
 	Root,
 	Stream,
 	Format,
+	Side_Data,
 	Skip,
 }
 
@@ -34,6 +35,7 @@ Role :: enum {
 Parser :: struct {
 	data: []u8,
 	at:   int,
+	rotation: bool,
 }
 
 @(private = "file")
@@ -261,6 +263,22 @@ parse_streams :: proc(p: ^Parser, depth: int, f: ^Probe_Fields) -> bool {
 }
 
 @(private = "file")
+parse_side_data :: proc(p: ^Parser, depth: int, f: ^Probe_Fields) -> bool {
+	if depth >= MAX_DEPTH || !take(p, '[') {return false}
+	if take(p, ']') {return true}
+	for {
+		skip_space(p)
+		if !f.rotation.present && p.at < len(p.data) && p.data[p.at] == '{' {
+			if !parse_object(p, depth + 1, .Side_Data, f) {return false}
+		} else if !skip_value(p, depth + 1, f) {
+			return false
+		}
+		if take(p, ']') {return true}
+		if !take(p, ',') {return false}
+	}
+}
+
+@(private = "file")
 parse_object :: proc(p: ^Parser, depth: int, role: Role, f: ^Probe_Fields) -> bool {
 	if depth >= MAX_DEPTH || !take(p, '{') {
 		return false
@@ -290,6 +308,15 @@ parse_object :: proc(p: ^Parser, depth: int, role: Role, f: ^Probe_Fields) -> bo
 			good = capture(p, inner, f, &f.rate)
 		case role == .Stream && key == "duration":
 			good = capture(p, inner, f, &f.stream_duration)
+		case role == .Stream && p.rotation && key == "side_data_list":
+			skip_space(p)
+			if p.at < len(p.data) && p.data[p.at] == '[' {
+				good = parse_side_data(p, inner, f)
+			} else {
+				good = skip_value(p, inner, f)
+			}
+		case role == .Side_Data && key == "rotation" && !f.rotation.present:
+			good = capture(p, inner, f, &f.rotation)
 		case role == .Format && key == "duration":
 			good = capture(p, inner, f, &f.format_duration)
 		case:
@@ -309,9 +336,10 @@ parse_object :: proc(p: ^Parser, depth: int, role: Role, f: ^Probe_Fields) -> bo
 
 // parse_probe accepts exactly one JSON object followed by optional whitespace.
 @(private)
-parse_probe :: proc(data: []u8) -> (f: Probe_Fields, ok: bool) {
+parse_probe :: proc(data: []u8, rotation := false) -> (f: Probe_Fields, ok: bool) {
 	p := Parser {
 		data = data,
+		rotation = rotation,
 	}
 	if !parse_object(&p, 0, .Root, &f) {
 		return {}, false
@@ -413,11 +441,11 @@ dimension :: proc(f: Field) -> (u32, bool) {
 // resolve_info applies duration precedence, average rate rules and the output
 // selection to a complete probe document.
 @(private)
-resolve_info :: proc(data: []u8, out: mp.Output) -> (mp.Info, mp.Error) {
+resolve_info :: proc(data: []u8, out: mp.Output, input := Input.Matroska) -> (mp.Info, mp.Error) {
 	if e := mp.output_valid(out); e != .None {
 		return {}, e
 	}
-	f, ok := parse_probe(data)
+	f, ok := parse_probe(data, input == .Common)
 	if !ok || !f.has_video {
 		return {}, .Probe
 	}
@@ -425,6 +453,12 @@ resolve_info :: proc(data: []u8, out: mp.Output) -> (mp.Info, mp.Error) {
 	h, h_ok := dimension(f.height)
 	if !w_ok || !h_ok {
 		return {}, .Metadata
+	}
+	if f.rotation.scalar {
+		switch f.rotation.text {
+		case "90", "-90", "270", "-270":
+			w, h = h, w
+		}
 	}
 	if _, _, e := mp.layout(w, h); e != .None {
 		return {}, e

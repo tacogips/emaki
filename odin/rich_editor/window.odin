@@ -81,6 +81,7 @@ Up_Item :: enum u8 {
 
 @(private)
 Host :: struct {
+	reading: ^Reading_Run, // lifetime: owned by run_reader_with until safe return
 	layer: Window_Layer,
 	chrome: Window_Chrome,
 	quiesced: bool,
@@ -137,7 +138,7 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
 @(private)
-run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil, chrome := Window_Chrome{}) -> (window.Result, Error) {
+run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil, chrome := Window_Chrome{}, run: ^Reading_Run = nil) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -168,7 +169,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 	h.layer = layer
 	h.chrome = chrome
 	h.frames.single = layer.open != nil || chrome.open != nil
-	h.offscreen = config.backend != nil && layer.open != nil
+	h.offscreen = config.backend != nil && (layer.open != nil || run != nil)
 	h.read_key = read_key
 	h.session = sess
 	h.unattended = config.unattended
@@ -194,6 +195,10 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		cfg.installer = nil
 		hooks.key = host_read_key
 		hooks.pointer = nil
+	}
+	if run != nil {
+		h.reading, run.entered = run, true
+		reading_hooks(&hooks)
 	}
 	result := window.run(cfg, hooks, h)
 	// Outside every tick now. A timer still held would borrow the Host, so it pins it.
@@ -412,7 +417,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 	}
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !(h.reading != nil && h.offscreen && native.window == nil) && !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
 		h.err = .Native
 		h.failed = true
 		return false
@@ -481,6 +486,7 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 		// New published geometry invalidates the epoch even at equal generation.
 		session_invalidate(&h.session.state)
 	}
+	if h.reading != nil && h.in_handler {return}
 	resample(h)
 	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
 		window.request_display(w)
@@ -1024,7 +1030,7 @@ service_body :: proc(h: ^Host) {
 	}
 	// The chrome applies a waiting choice outside every callback and before the frame scope.
 	if !h.failed && .Chrome in h.up {
-		r := h.chrome.service(h.chrome.user)
+		r := reading_chrome_service(h) if h.reading != nil else h.chrome.service(h.chrome.user)
 		if r.changed || r.selection_changed || r.input_changed || r.redraw || r.err != .None {settle(h, r)}
 	}
 	h.busy = true
@@ -1066,7 +1072,7 @@ service_body :: proc(h: ^Host) {
 
 @(private)
 timer_ensure :: proc(h: ^Host) {
-	if h.unattended || !timer_needed(h) {
+	if h.unattended || (h.reading != nil && h.offscreen) || !timer_needed(h) {
 		return
 	}
 	if window.timer_active(&h.timer) {

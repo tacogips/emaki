@@ -58,6 +58,7 @@ Panel_Frame :: struct {
 	origin:   [2]f64,
 	clip:     gpu.Rect,
 	has_clip: bool,
+	caret: Maybe(rp.Color),
 }
 
 Overlay_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool
@@ -106,7 +107,7 @@ encode_document_panels :: proc(
 			bounds      = bounds,
 			clip        = frame_clip.clip if frame_clip.has_clip else bounds,
 			composition = rp.Color{0.2, 0.2, 0.9, 1},
-			cursor      = rp.Color{0, 0, 0, 1},
+			cursor      = frame_clip.caret.? or_else rp.Color{0, 0, 0, 1},
 			content_key = pv.view.inputs.content_key,
 			font_key    = pv.view.inputs.font_key,
 			media       = media,

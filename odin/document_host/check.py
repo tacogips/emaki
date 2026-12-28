@@ -833,7 +833,7 @@ DRAW_TRACES_CACHE = None
 def mutations_native_overlay():
     """Require an intact baseline, then the precise missing-paint failure."""
     check_overlay_mutant("native_selection_bg", "native/published.odin",
-                         "color = rl.DEFAULT_SELECTION})", "color = rl.Color{0, 0, 0, 0}})",
+                         "color = color})", "color = rl.Color{0, 0, 0, 0}})",
                          r"published highlight covers ")
     check_overlay_mutant("native_lasso_preview", "native/overlay.odin",
                          "if !host.overlay_hit(s.host,b) {continue}",

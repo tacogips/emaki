@@ -33,6 +33,13 @@ Pass a `media_playback.Source` to inject a decoder, or omit it to use
 chooses AVFoundation. The default mode prefers native frames and permits an
 RGBA fallback. Use `platform.source(.Software)` to require RGBA frames.
 
+To enable other local containers, initialize the [FFmpeg fallback](../ffmpeg_source/fallback/README.md)
+with the allowed media roots and inject its `mp.Source`. Use its default
+software mode with `document_blocks.Config.source` or `.Prefer_Native` at
+`editor_video.attach`. The source asks AVFoundation first and reports
+whether `ffmpeg` or `ffprobe` is missing if it needs the second decoder.
+Keep the fallback alive through all session closes.
+
 To add an OS, provide its target-specific selector and implement the
 [Source contract](source.odin), including cancellation and frame release.
 Start with RGBA and a matching Gekko rendering backend. Enable native frames

@@ -110,15 +110,14 @@ next_run_id :: proc() -> u64 {
 // run_viewer with a replaceable source. The initial update commits its version
 // at startup. Idle runs do no extra work. map_allocator, when set, backs
 // heightmap storage for every Host of the run and must stay reliable.
-run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, driver: Unattended_Driver = {}, map_allocator: runtime.Allocator = {}, blocks: Block_Hooks = {}) -> Viewer_Result {
+run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, driver: Unattended_Driver = {}, map_allocator: runtime.Allocator = {}) -> Viewer_Result {
 	if control == nil {
 		r: Viewer_Result
 		r.safe = true
 		r.window.failure = .Bad_Config
 		return r
 	}
-	alloc := context.allocator
-	return viewer_run(control, initial, config, sink, strokes, retain_lasso, driver, alloc, map_allocator, blocks)
+	return viewer_run(control, initial, config, {sink = sink, strokes = strokes, retain_lasso = retain_lasso, driver = driver, map_allocator = map_allocator}, true)
 }
 
 @(private)
@@ -295,6 +294,9 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if outcome := stage_host(&cb.h, &old.h, u, &cb.m); outcome != .Committed {return outcome}
 	if surface_init(&cb.s, &cb.h) != .None {return .Staging_Failed}
 	if cb.m.ready && surface_set_markup(&cb.s, &cb.m) != .None {return .Staging_Failed}
+	if old.s.has_ink && surface_set_ink(&cb.s, old.s.ink) != .None {return .Staging_Failed}
+	cb.s.action_label = old.s.action_label
+	cb.s.retain_pick = old.s.retain_pick
 	cb.s.preview = u.provider
 	cb.s.fit = u.provider.draw != nil
 	cb.s.lasso_sink = a.strokes
@@ -315,7 +317,8 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if outcome := stage_position(&cb.s, anchor); outcome != .Committed {return outcome}
 
 	// Preflight the client binding and the old owner before any effect.
-	if a.client.view == nil || a.client.pending || a.client.surface != &old.s {return .Failed}
+	if !a.lent && (a.client.view == nil || a.client.pending || a.client.surface != &old.s) {return .Failed}
+	if a.lent && a.client.view != nil {return .Failed}
 	// Deliver any outstanding stroke cancellation once, still under the guard.
 	cancel_lasso(&old.s)
 	if a.src.phase != .Live || a.failed || a.closed || a.act != old || old.s.draw.sequence != 0 {return .Not_Live}
@@ -327,6 +330,7 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	// Callback-free switch: one owner, one client slot, one version.
 	a.client.surface = &cb.s
 	a.act = cb
+	a.place, a.place_wish, a.place_due = nil, nil, false
 	committed = true
 	// Release old borrows, plans and Surface before their Host.
 	if surface_destroy(&old.s) != .None {

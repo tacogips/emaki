@@ -20,6 +20,7 @@ import heightmap "../../heightmap"
 import lasso "../../lasso"
 import rich "../../rich"
 import rl "../../rich_layout"
+import rp "../../rich_paint"
 import t_ "../../typography"
 
 @(private)
@@ -446,9 +447,9 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 		}
 		slice.sort_by(spans[:], proc(a, b: Sel_Span) -> bool { return a.x0 < b.x0 })
 		mx0, mx1 := spans[0].x0, spans[0].x1
-		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64) -> bool {
+		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64, color: rl.Color) -> bool {
 			if x1 > x0 {
-				_, err := append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = rl.DEFAULT_SELECTION})
+				_, err := append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = color})
 				return err == nil
 			}
 			return true
@@ -457,11 +458,11 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 			if sp.x0 <= mx1 {
 				if sp.x1 > mx1 { mx1 = sp.x1 }
 			} else {
-				if !flush(&out, row, mx0, mx1) {return nil, false}
+				if !flush(&out, row, mx0, mx1, surface_ink(s).selection) {return nil, false}
 				mx0, mx1 = sp.x0, sp.x1
 			}
 		}
-		if !flush(&out, row, mx0, mx1) {return nil, false}
+		if !flush(&out, row, mx0, mx1, surface_ink(s).selection) {return nil, false}
 	}
 	complete = true
 	return out, true
@@ -1102,12 +1103,15 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	frame := frame
 	surface_begin_blocks(s)
 	panels, perr := surface_published_panels(s, frame)
 	if perr != .None {
 		return 0, perr
 	}
 	s.media_ctx.renderer = dst.renderer
+	if s.has_ink {frame.caret = rp.Color(s.ink.caret)}
+	s.overlay_frame = frame
 	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare, frame)
 	if err != .None {
 		if err == .Busy {

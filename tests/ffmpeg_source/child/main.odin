@@ -153,6 +153,14 @@ main :: proc() {
 			emit(2, noise)
 		}
 		emit(1, frame(2, 2, start))
+	case "hold":
+		bytes, err := make([]u8, 64 * 1024 * 1024)
+		if err != nil {os.exit(96)}
+		for i := 0; i < len(bytes); i += 4096 {
+			bytes[i] = 1
+		}
+		emit(2, bytes)
+		stall()
 	case "stall", "probestall":
 		stall()
 	case "partialstall":

@@ -21,6 +21,8 @@ Error :: enum u8 {
 	Cancelled,
 	No_Frames,
 	Invalid_Element,
+	Missing_FFmpeg,
+	Missing_FFprobe,
 }
 
 // error_text returns a static UTF-8 description. Provider text is never borrowed.
@@ -56,6 +58,10 @@ error_text :: proc(e: Error) -> string {
 		return "no video frames"
 	case .Invalid_Element:
 		return "invalid video element"
+	case .Missing_FFmpeg:
+		return "ffmpeg not found: needed for this video"
+	case .Missing_FFprobe:
+		return "ffprobe not found: needed for this video"
 	}
 	return "video error"
 }
