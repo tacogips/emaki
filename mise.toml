@@ -1518,14 +1518,13 @@ done
 for pkg in page pdf_viewport pdf_cache pdf_reader terminal/app strip_window strip_window/example strip_window/app; do
     python "$deps" "odin/$pkg" --forbid vendor/gekko/gputest --forbid-tests-under odin
 done
-python "$deps" tests/render_frame --require vendor/gekko/gputest --forbid odin
 for package in odin/hop odin/mac odin/metalview odin/rich_editor odin/bento_view; do
-    python "$deps" "$package" --require vendor/gekko --forbid tests/render_frame --forbid vendor/gekko/gputest
+    python "$deps" "$package" --require vendor/gekko --forbid vendor/gekko/gputest
 done
 for package in odin/drawing_view odin/drawing_window odin/diagram_view odin/diagram_window; do
-    python "$deps" "$package" --require vendor/gekko --forbid vendor/gekko/gputest --forbid tests/render_frame --forbid-tests-under "$package"
+    python "$deps" "$package" --require vendor/gekko --forbid vendor/gekko/gputest --forbid-tests-under "$package"
 done
-python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest --forbid tests/render_frame
+python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest
 python "$deps" odin/chart_view --require vendor/gekko/quad_store --forbid vendor/gekko/gputest --forbid-tests-under odin
 for package in format charts chart_view/interaction protocol diff; do
     python "$deps" "odin/$package" --forbid-tests-under odin

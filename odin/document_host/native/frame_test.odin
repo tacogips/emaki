@@ -14,7 +14,7 @@ import dv "../../document_view"
 import gpu "../../../vendor/gekko/gpu"
 import gt "../../../vendor/gekko/gputest"
 import text "../../../vendor/gekko/text"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 import rich "../../rich"
 
 Frame_Rec :: struct {

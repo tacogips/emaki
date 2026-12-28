@@ -14,7 +14,7 @@ import eh "emaki:element_host"
 import win "../../../vendor/gekko/window"
 import gt "../../../vendor/gekko/gputest"
 import gpu "../../../vendor/gekko/gpu"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 import NS "core:sys/darwin/Foundation"
 
 // Only the display loop is scripted. The editor host, command buffer,

@@ -856,7 +856,6 @@ def check_overlay_mutant(name, rel, old, new, diagnostic):
         shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                         ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
         (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
-        shutil.copytree(ROOT / "tests/render_frame", tree / "tests/render_frame", symlinks=True)
         if text is not None:
             (tree / PKG / rel).write_text(text)
         flags = ("-vet", COLL.replace("=odin", "=" + str(tree / "odin")), "-o:none", "-debug",

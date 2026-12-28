@@ -194,7 +194,7 @@ def run_test(work, suite, binary, test):
 def main():
     with tempfile.TemporaryDirectory(prefix="canvas-mutants.") as private:
         work = Path(private)
-        for tree in ("odin", "vendor", "tests/render_frame", "tests/rich_editor"):
+        for tree in ("odin", "vendor", "tests/rich_editor"):
             shutil.copytree(ROOT / tree, work / tree, symlinks=True)
         baselines = {}
         for suite, test in dict.fromkeys((m[4], m[5]) for m in MUTANTS):

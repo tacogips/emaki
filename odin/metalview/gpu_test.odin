@@ -18,7 +18,7 @@ import "../editor"
 import text "../../vendor/gekko/text"
 import gpu "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
 

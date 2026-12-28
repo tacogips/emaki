@@ -27,7 +27,7 @@ import f "../page_images/fixtures"
 import page "../page"
 import rich "../rich"
 import rp "../rich_paint"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gtext "../../vendor/gekko/text"
 

@@ -6,7 +6,7 @@ import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import f "../page_images/fixtures"
 import rp "../rich_paint"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gpu "../../vendor/gekko/gpu"
 

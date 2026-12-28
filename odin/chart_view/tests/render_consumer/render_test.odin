@@ -16,7 +16,7 @@ import gm "../../../../vendor/gekko/gpu"
 import paths "../../../../vendor/gekko/paths"
 import gt "../../../../vendor/gekko/gputest"
 import NS "core:sys/darwin/Foundation"
-import rf "../../../../tests/render_frame"
+import rf "../../../../vendor/gekko/gputest/frame"
 
 W :: 360
 H :: 260

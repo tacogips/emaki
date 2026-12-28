@@ -77,10 +77,9 @@ MUTANTS = (
 # (killed by the visible-quads assertion, not by emission). The
 # equal-revision damage drop is killed by a unit oracle instead (below),
 # because smoke_acted requests damage itself after every step.
-# The test-only imports (vendor/raven/quint-odin, tests/render_frame) are
-# required for `odin test odin/mac` to compile in the isolated copy; the
-# smoke build alone does not need them.
-MAC_COPY_DIRS = ('odin', 'vendor/gekko', 'vendor/raven/quint-odin', 'tests/render_frame')
+# The isolated `odin test odin/mac` build needs the test imports under
+# vendor/gekko/gputest and vendor/raven/quint-odin.
+MAC_COPY_DIRS = ('odin', 'vendor/gekko', 'vendor/raven/quint-odin')
 MAC_MUTANTS = (
     ('editor-status-stats-drop', 'odin/mac/frames.odin',
      'status = stats if has_status else {},', 'status = {},',

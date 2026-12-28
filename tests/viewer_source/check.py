@@ -437,9 +437,7 @@ def copy_project(scratch: Path, tag: str) -> Path:
     proj = scratch / tag
     (proj / "tests").mkdir(parents=True)
     shutil.copytree(ROOT / "odin", proj / "odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", "__pycache__"))
-    # Imported native test packages also compile the render_frame helper.
-    for package in ("document_viewer", "render_frame"):
-        shutil.copytree(ROOT / "tests" / package, proj / "tests" / package)
+    shutil.copytree(ROOT / "tests/document_viewer", proj / "tests/document_viewer")
     (proj / "vendor").symlink_to(ROOT / "vendor")
     return proj
 

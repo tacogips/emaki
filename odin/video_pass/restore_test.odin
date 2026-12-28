@@ -7,7 +7,7 @@ import NS "core:sys/darwin/Foundation"
 import gt "../../vendor/gekko/gputest"
 import gpu "../../vendor/gekko/gpu"
 import rp "../rich_paint"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 
 Restore_Double :: struct {
 	fail: bool,

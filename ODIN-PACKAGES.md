@@ -124,7 +124,8 @@ Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
 for the active renderer. Layered callers manage encoding and retirement.
 `verify:source-editor` checks its production import closure and behavior.
 
-Use gputest in test harnesses, benchmarks and replay tools. Run
+Use gputest in test harnesses, benchmarks and replay tools. Import
+`vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced
 atlas backends with identical Emaki sources. The baseline is reconstructed
 in `.raven/co-paint-base/atlas`. Run

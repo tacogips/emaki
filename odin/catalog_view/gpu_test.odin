@@ -22,7 +22,7 @@ import gfx "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 
 GCLEAR :: [4]u8{51, 102, 153, 255}
 

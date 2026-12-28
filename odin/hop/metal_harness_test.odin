@@ -13,7 +13,7 @@ import "core:testing"
 import "../editor"
 import mv "../metalview"
 import gt "../../vendor/gekko/gputest"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
 

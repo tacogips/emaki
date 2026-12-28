@@ -15,7 +15,7 @@ import strip "../strip"
 import gpu "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import gtext "../../vendor/gekko/text"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 
 Image :: struct {
 	w, h: int,

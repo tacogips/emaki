@@ -17,7 +17,7 @@ import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import NS "core:sys/darwin/Foundation"
 import term ".."
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 
 LW :: 400.0
 LH :: 300.0
