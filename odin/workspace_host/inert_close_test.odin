@@ -57,7 +57,7 @@ inert_close_exit :: proc(t: ^testing.T) {
 		rest := report
 		for line in strings.split_lines_iterator(&rest) {
 			at := strings.index(line, "WORKSPACE_INERT_VIOLATION phase=")
-			if at < 0 || !strings.contains(line, "first=Draw window=present native=present exists=true policy=2 ") {continue}
+			if at < 0 || !strings.contains(line, "first=Draw window=present native=present exists=true policy=0 ") {continue}
 			draw ||= strings.has_prefix(line[at:], "WORKSPACE_INERT_VIOLATION phase=Draw ")
 			close ||= strings.has_prefix(line[at:], "WORKSPACE_INERT_VIOLATION phase=Close ")
 		}
@@ -98,12 +98,12 @@ inert_close_child :: proc(t: ^testing.T) {
 		return inert_observation({exists = true, policy = probe_policy}, w != nil, native.window != nil, 0, {})
 	}
 
-	probe_policy = ACCESSORY_POLICY
+	probe_policy = win.UNATTENDED_POLICY_ACCESSORY
 	testing.expect(t, observe_inert(&ws, &w, close_native, .Init))
 	testing.expect(t, observe_inert(&ws, &w, close_native, .Service))
-	probe_policy = 2 if name == "reject" else ACCESSORY_POLICY
+	probe_policy = 0 if name == "reject" else 2
 	testing.expect_value(t, observe_inert(&ws, &w, close_native, .Draw), name != "reject")
-	probe_policy = ACCESSORY_POLICY
+	probe_policy = win.UNATTENDED_POLICY_ACCESSORY
 	// A latched reading ends the process here, before any release.
 	workspace_close(&w, &app, close_native, .Requested)
 	inert_verdict(&ws, {.Init, .Service, .Draw, .Close})
