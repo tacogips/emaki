@@ -1,0 +1,1 @@
+$class("normal", a / b c)^2$

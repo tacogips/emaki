@@ -1,0 +1,1 @@
+$x + class("normal", display(sum_i^n x)) + frac(inline(a), b) + display(1 / 2)$

@@ -1,0 +1,1 @@
+$binom(n, a / b) inline(a / b) display(frac(display(a / b), c))$

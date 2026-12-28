@@ -1,0 +1,1 @@
+$ mat(mat(delim: "[", 1; 2), a / b; zws, x\, y; 3)^top $

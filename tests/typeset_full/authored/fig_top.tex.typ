@@ -1,0 +1,1 @@
+#figure(caption: figure.caption(position: top)[題])[x]

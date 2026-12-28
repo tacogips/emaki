@@ -1,16 +1,48 @@
-align.tex	refused	Unsupported	1	1	\begin{align}
+accent_end.tex	refused	Unsupported	1	2	\hat
+accent_nested.tex	authored	accent_nested.tex.typ
+accents.tex	rust
+accents_left.tex	rust
+align.tex	authored	align.tex.typ
 align.typ	rust
-aligned.tex	refused	Unsupported	1	3	\begin{aligned}
+align_inline.tex	refused	Unsupported	1	2	\begin{align}
+align_ja.tex	authored	align_ja.tex.typ
+align_pairs.tex	authored	align_pairs.tex.typ
+aligned.tex	authored	aligned.tex.typ
+aligned_nested.tex	authored	aligned_nested.tex.typ
+amp_loose.tex	refused	Unsupported	1	4	&
+angle_nested.tex	authored	angle_nested.tex.typ
+angle_open.tex	refused	Unsupported	1	2	\left
 arabic.typ	rust
 array.typ	rust
+arrows.tex	rust
+arrows_script.tex	authored	arrows_script.tex.typ
+arrows_wrong.tex	refused	Unsupported	1	2	\implie
 bare.tex	rust
 bareja.tex	rust
+bars.tex	authored	bars.tex.typ
 binary.typ	native
-binom.tex	refused	Unsupported	1	2	\binom
+binom.tex	authored	binom.tex.typ
+binom_nested.tex	authored	binom_nested.tex.typ
+binom_one.tex	refused	Unsupported	1	2	\binom
+bold_cancel.tex	rust
 bom.typ	rust
-cases.tex	refused	Unsupported	1	7	\begin{cases}
+braces.tex	rust
+caption_out.tex	refused	Unsupported	2	1	\caption
+cases.tex	rust
+cases_cols.tex	refused	Unsupported	1	22	&
+cases_comma.tex	rust
+cases_ja.tex	authored	cases_ja.tex.typ
+cases_nested.tex	rust
+cases_open.tex	refused	Unsupported	1	3	\begin{cases}
+cases_script.tex	rust
+cases_text.tex	rust
+cases_trail.tex	rust
+cases_wrongend.tex	refused	Unsupported	1	17	\end{matrix}
 center.tex	refused	Unsupported	1	1	\begin{center}
 chem.tex	refused	Unsupported	1	2	\ce
+choose.tex	rust
+choose_nested.tex	authored	choose_nested.tex.typ
+choose_twice.tex	refused	Unsupported	1	14	\choose
 cite_missing.typ	refused	Compile_Error	1	5	label `<nope>` does not exist in the document
 closure.typ	native
 code.typ	native
@@ -22,26 +54,61 @@ comment.typ	rust
 context.typ	native
 crlf.typ	rust
 date.typ	native
+delims.tex	rust
+delims_angle.tex	authored	delims_angle.tex.typ
+delims_arrow.tex	authored	delims_arrow.tex.typ
+delims_nested.tex	rust
+dfrac_one.tex	refused	Unsupported	1	2	\dfrac
 display.tex	rust
-displaystyle.tex	refused	Unsupported	1	2	\displaystyle
+display_group.tex	authored	display_group.tex.typ
+displaystyle.tex	authored	displaystyle.tex.typ
+displaystyle_over.tex	refused	Unsupported	1	18	\over
 dollar2.tex	rust
+dollar_in_math.tex	rust
 emoji.typ	rust	notice	1	7	128512
+empty_args.tex	rust
 enum.typ	rust
 enumerate.tex	rust
 equation.tex	rust
 escape.typ	rust	notice	1	13	128512
 escapes.tex	authored	escapes.tex.typ
-figure.tex	refused	Unsupported	1	1	\begin{figure}
+fig_image.tex	refused	Unsupported	2	1	\includegraphics
+fig_ja.tex	rust
+fig_math.tex	rust
+fig_middle.tex	refused	Unsupported	3	1	\caption
+fig_nocap.tex	rust
+fig_top.tex	authored	fig_top.tex.typ
+fig_two.tex	authored	fig_two.tex.typ
+fig_twocap.tex	refused	Unsupported	4	1	\caption
+figure.tex	rust
 figure.typ	rust
+floor_cell.tex	refused	Unsupported	1	17	\lfloor
+floor_group.tex	refused	Unsupported	1	4	\lfloor
+floor_half.tex	authored	floor_half.tex.typ
+floor_over.tex	refused	Unsupported	1	2	\lfloor
 fontmissing.typ	rust
 fontname.typ	rust
-footnote.tex	refused	Unsupported	1	2	\footnote
+footnote.tex	authored	footnote.tex.typ
 footnote.typ	native
+footnote_head.tex	refused	Unsupported	1	11	\footnote
+footnote_ja.tex	authored	footnote_ja.tex.typ
+footnote_nested.tex	refused	Unsupported	1	13	\footnote
 for.typ	native
+frac_token.tex	rust
 funcs.tex	rust
 gather.tex	refused	Unsupported	1	1	\begin{gather}
 greek.tex	rust
 grid.typ	rust
+group_braces.tex	authored	group_braces.tex.typ
+group_close.tex	refused	Unsupported	1	3	}
+group_nested.tex	rust
+group_open.tex	refused	Unsupported	1	2	{
+group_paren.tex	rust
+group_script.tex	rust
+group_sign.tex	authored	group_sign.tex.typ
+group_tall.tex	authored	group_tall.tex.typ
+group_text.tex	rust
+group_unclosed.tex	refused	Unsupported	1	3	{
 hash.tex	refused	Unsupported	1	3	#
 hashread.tex	refused	Unsupported	1	1	\iftypst
 hat.tex	rust
@@ -49,12 +116,15 @@ heading.typ	rust
 hebrew.typ	rust
 hiddenimp.typ	refused	File_Access	1	15	packages are not available
 highlight.typ	native
-href.tex	refused	Unsupported	1	1	\href
+href.tex	authored	href.tex.typ
+href_ja.tex	authored	href_ja.tex.typ
+href_space.tex	refused	Unsupported	1	1	\href
 html.typ	refused	Compile_Error	1	2	unknown variable: html
 if.typ	rust
 image.typ	refused	File_Access	1	8	file not found
 import.typ	refused	File_Access	1	9	file not found
 input.tex	refused	Unsupported	1	1	\input
+interval.tex	rust
 itemize.tex	rust
 ja.tex	rust
 ja_doc.tex	rust
@@ -68,8 +138,19 @@ ja_mix.typ	rust
 ja_table.typ	rust
 ja_text.typ	rust
 ko.typ	authored	ko.typ.typ
+label_equation.tex	rust
+label_hash.tex	refused	Unsupported	1	3	\label
+label_ja.tex	authored	label_ja.tex.typ
+label_only.tex	rust
+label_words.tex	rust
+left_letter.tex	refused	Unsupported	1	2	\left
+left_open.tex	refused	Unsupported	1	2	\left
 let.typ	native
-limits.tex	refused	Unsupported	1	6	\limits
+limits.tex	rust
+limits_all.tex	rust
+limits_first.tex	refused	Unsupported	1	2	\limits
+limits_group.tex	rust
+limits_script.tex	refused	Unsupported	1	5	\limits
 linebreak.typ	rust
 link.typ	rust
 long.tex	rust
@@ -80,23 +161,48 @@ lr.tex	rust
 maketitle.tex	refused	Unsupported	1	1	\maketitle
 math.typ	rust
 math_code.typ	rust
+math_comment.tex	rust
 math_inline.tex	rust
 math_let.typ	native
 math_prime.typ	rust
 mathbb.tex	authored	mathbb.tex.typ
 mathrmword.tex	rust
+matrix_brace.tex	refused	Unsupported	1	20	&
+matrix_ja.tex	authored	matrix_ja.tex.typ
+matrix_kinds.tex	authored	matrix_kinds.tex.typ
+matrix_nested.tex	authored	matrix_nested.tex.typ
+matrix_skip.tex	refused	Unsupported	1	19	\\
 mbox.tex	refused	Unsupported	1	2	\mbox
 method.typ	native
 nest.tex	rust
 nested.typ	rust
 newcommand.tex	refused	Unsupported	1	1	\newcommand
-newline.tex	refused	Unsupported	1	3	\\
+newline.tex	rust
+newline_head.tex	refused	Unsupported	1	11	\\
+newline_ja.tex	authored	newline_ja.tex.typ
+newline_note.tex	authored	newline_note.tex.typ
+not.tex	rust
 num_big.typ	native
 num_ok.typ	rust
 numbering_fn.typ	rust
+one_token.tex	rust
+onetoken_wrong.tex	refused	Unsupported	1	2	\frac
+operator.tex	authored	operator.tex.typ
+operator_bad.tex	refused	Unsupported	1	2	\operatorname
+operator_frac.tex	authored	operator_frac.tex.typ
 ops.tex	rust
 outline.typ	native
-over.tex	refused	Unsupported	1	2	{
+over.tex	rust
+over_aligned.tex	authored	over_aligned.tex.typ
+over_angle.tex	authored	over_angle.tex.typ
+over_empty.tex	refused	Unsupported	1	2	\over
+over_frac.tex	rust
+over_pairs.tex	authored	over_pairs.tex.typ
+over_plain.tex	rust
+over_rows.tex	authored	over_rows.tex.typ
+over_sum.tex	rust
+over_sup.tex	rust
+over_twice.tex	refused	Unsupported	1	12	\over
 overline.tex	refused	Unsupported	1	30	\overbrace
 p32.typ	refused	Too_Large	0	0
 pad.typ	native
@@ -104,10 +210,11 @@ pagebreak.typ	rust
 par.tex	refused	Unsupported	1	1	\paragraph
 para.typ	rust
 paren.tex	rust
+paren_tall.tex	rust
 place.typ	native
 place2.typ	rust
 plain.tex	rust
-pmatrix.tex	refused	Unsupported	1	3	\begin{pmatrix}
+pmatrix.tex	authored	pmatrix.tex.typ
 polygon.typ	rust
 preamble.tex	rust
 prime.tex	rust
@@ -118,10 +225,19 @@ raw_block.typ	rust
 raw_call.typ	rust
 raw_inline.typ	rust
 read.typ	refused	File_Access	1	7	file not found
-ref.tex	refused	Unsupported	1	12	\label
+ref.tex	authored	ref.tex.typ
+ref_double.tex	refused	Unsupported	3	5	\ref
+ref_equation.tex	refused	Unsupported	4	5	\ref
+ref_missing.tex	refused	Unsupported	2	5	\ref
+ref_numbers.tex	authored	ref_numbers.tex.typ
+ref_orphan.tex	refused	Unsupported	2	5	\ref
+right_alone.tex	refused	Unsupported	1	4	\right
 rotate.typ	rust
 section.tex	rust
-section_star.tex	refused	Unsupported	1	1	\section
+section_star.tex	authored	section_star.tex.typ
+section_star_nested.tex	authored	section_star_nested.tex.typ
+section_star_quote.tex	refused	Unsupported	1	14	\section
+semicolon.tex	rust
 set_heading.typ	rust
 set_page.typ	rust
 set_par.typ	rust
@@ -129,8 +245,10 @@ set_text.typ	rust
 setunk.typ	native
 shorthand.typ	rust
 show.typ	native
+sign_quote.tex	refused	Unsupported	1	4	"
 slashfrac.tex	rust
 specials.tex	refused	Unsupported	1	7	_
+split.tex	authored	split.tex.typ
 sqrt.tex	refused	Unsupported	1	14	\sqrt
 stack.typ	rust
 strongcall.typ	rust
@@ -140,20 +258,35 @@ sum.tex	rust
 sym.typ	rust
 syntaxerr.typ	refused	Compile_Error	1	6	unclosed delimiter
 table.typ	rust
+table_cap.tex	authored	table_cap.tex.typ
 table_ja_fig.typ	rust
-tabular.tex	refused	Unsupported	1	1	\begin{tabular}
+tabular.tex	authored	tabular.tex.typ
+tabular_float.tex	authored	tabular_float.tex.typ
+tabular_hline.tex	refused	Unsupported	2	3	\hline
+tabular_ja.tex	authored	tabular_ja.tex.typ
+tabular_multi.tex	refused	Unsupported	2	1	\multicolumn
+tabular_nospec.tex	refused	Unsupported	1	1	\begin{tabular}
+tabular_p.tex	refused	Unsupported	1	18	p
+tabular_short.tex	authored	tabular_short.tex.typ
+tabular_wide.tex	refused	Unsupported	2	7	&
 terms.typ	rust
 text_in_math.tex	authored	text_in_math.tex.typ
 textbf.tex	rust
 textbf_math.tex	rust
-texttt.tex	refused	Unsupported	1	1	\texttt
+texttt.tex	authored	texttt.tex.typ
+texttt_cmd.tex	refused	Unsupported	1	11	\alpha
+texttt_ja.tex	authored	texttt_ja.tex.typ
 tilde.tex	authored	tilde.tex.typ
 type_err.typ	refused	Compile_Error	3	14	expected relative length or auto, found string
 unclosed.tex	refused	Unsupported	1	1	\frac
-underline.tex	refused	Unsupported	1	1	\underline
+underline.tex	authored	underline.tex.typ
+underline_nested.tex	authored	underline_nested.tex.typ
+underline_wrong.tex	refused	Unsupported	1	13	_
 unknown.tex	refused	Unsupported	1	1	\nosuch
 unknown.typ	refused	Compile_Error	1	2	unknown variable: nosuch
-url.tex	refused	Unsupported	1	1	\url
+url.tex	authored	url.tex.typ
+url_marks.tex	authored	url_marks.tex.typ
+url_space.tex	refused	Unsupported	1	1	\url
 verbatim.tex	refused	Unsupported	1	1	\begin{verbatim}
 weight.typ	rust
 zh.typ	authored	zh.typ.typ

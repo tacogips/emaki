@@ -41,6 +41,18 @@ Emitter :: struct {
 	// The command or character of the first refusal that has a place. It borrows
 	// from the request body, which outlives the emitter.
 	refused:   string,
+	// Bytes read by look-ahead and moved by insertions of the LaTeX front end.
+	work:      int,
+	// What \label and \ref of the LaTeX front end record (latex_refs.odin).
+	// lifetime: the names borrow from the request body, which outlives the emitter.
+	labels:    [dynamic]Label,
+	refs:      [dynamic]Ref,
+	target:    Target, // what \label names now
+	sections:  [3]int,
+	figures:   int,
+	tables:    int,
+	in_section: bool, // a numbered \section was seen
+	orphan:    bool, // a numbered subsection stands before the first \section
 	allocator: runtime.Allocator,
 }
 
@@ -49,11 +61,15 @@ emitter_init :: proc(e: ^Emitter, a: runtime.Allocator) {
 	e.allocator = a
 	e.buf = make([dynamic]u8, 0, 0, a)
 	e.est = make([dynamic]Node_Est, 0, 0, a)
+	e.labels = make([dynamic]Label, 0, 0, a)
+	e.refs = make([dynamic]Ref, 0, 0, a)
 }
 
 emitter_destroy :: proc(e: ^Emitter) {
 	delete(e.buf)
 	delete(e.est)
+	delete(e.labels)
+	delete(e.refs)
 	e^ = {}
 }
 
@@ -113,6 +129,25 @@ put_byte :: proc(e: ^Emitter, c: u8) -> bool {
 	if c == '\n' {
 		e.lines += 1
 	}
+	return true
+}
+
+// Inserts s, which holds no line end, before the output offset at. The bound is
+// charged before anything moves.
+insert_at :: proc(e: ^Emitter, at: int, s: string) -> bool {
+	if e.fail != .None {
+		return false
+	}
+	n := len(e.buf)
+	if at < 0 || at > n || !fits(u64(n), MAX_EMIT, u64(len(s))) {
+		return reject(e)
+	}
+	if err := resize(&e.buf, n + len(s)); err != nil {
+		return oom(e)
+	}
+	copy(e.buf[at + len(s):], e.buf[at:n])
+	copy(e.buf[at:], s)
+	e.work += n - at
 	return true
 }
 
@@ -225,6 +260,12 @@ put_literal :: proc(e: ^Emitter, s: string) -> (chars: int, ok: bool) {
 	if !put_byte(e, '"') {
 		return 0, false
 	}
+	chars = put_escaped(e, s) or_return
+	return chars, put_byte(e, '"')
+}
+
+// The inside of a string literal, without its quotes.
+put_escaped :: proc(e: ^Emitter, s: string) -> (chars: int, ok: bool) {
 	i := 0
 	for i < len(s) {
 		w := scalar_width(s, i)
@@ -252,7 +293,7 @@ put_literal :: proc(e: ^Emitter, s: string) -> (chars: int, ok: bool) {
 		chars += 1
 		i += w
 	}
-	return chars, put_byte(e, '"')
+	return chars, true
 }
 
 // A text run as markup content: #"literal".

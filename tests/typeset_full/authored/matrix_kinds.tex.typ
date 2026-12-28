@@ -1,0 +1,1 @@
+$ mat(delim: #none, 1, 2; 3, 4) mat(delim: "[", 1, 2; 3, 4) mat(delim: "{", 1, 2; 3, 4) mat(delim: "|", 1, 2; 3, 4) mat(delim: "‖", 1, 2; 3, 4) $

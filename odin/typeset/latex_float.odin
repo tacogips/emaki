@@ -1,0 +1,375 @@
+#+private
+package typeset
+
+// The figure and table floats and the tabular block of LaTeX. Every scan reads
+// its body once and adds what it read to Emitter.work.
+
+FIGURE_FLOAT :: "kind: image, supplement: [Figure]"
+TABLE_FLOAT :: "kind: table, supplement: [Table]"
+MAX_COLUMNS :: 64
+
+// The command at s[i], or "" when s[i] starts none.
+@(private = "file")
+command_at :: proc "contextless" (s: string, i: int) -> string {
+	if i >= len(s) || s[i] != '\\' {
+		return ""
+	}
+	j := i + 1
+	for j < len(s) && is_letter(s[j]) {
+		j += 1
+	}
+	return s[i + 1:j]
+}
+
+// Whether s holds more than blanks, comments, \centering and \label.
+@(private = "file")
+has_content :: proc(e: ^Emitter, s: string) -> bool {
+	i := 0
+	defer e.work += len(s)
+	for {
+		i = skip_blank(s, i)
+		if i >= len(s) {
+			return false
+		}
+		switch command_at(s, i) {
+		case "centering":
+			i += len("\\centering")
+		case "label":
+			k := i + len("\\label")
+			if k >= len(s) || s[k] != '{' {
+				return true
+			}
+			for k < len(s) && s[k] != '}' {
+				k += 1
+			}
+			i = k + 1
+		case:
+			return true
+		}
+	}
+}
+
+// The position of the one `\caption` of a float body, outside braces and
+// environments, or -1. A second one is refused.
+@(private = "file")
+find_caption :: proc(e: ^Emitter, s: string) -> (at: int, ok: bool) {
+	at = -1
+	braces, envs := 0, 0
+	defer e.work += len(s)
+	for k := 0; k < len(s); {
+		switch {
+		case has_at(s, k, "\\begin{"):
+			envs += 1
+		case has_at(s, k, "\\end{"):
+			envs -= 1
+		case s[k] == '{':
+			braces += 1
+		case s[k] == '}':
+			braces -= 1
+		case braces == 0 && envs == 0 && command_at(s, k) == "caption":
+			if at >= 0 {
+				return at, reject_at(e, latex_word(s, k))
+			}
+			at = k
+		}
+		k = skip_escaped(e, s, k)
+	}
+	return at, true
+}
+
+// `\begin{figure}` or `\begin{table}` at s[i], whose name ends before after.
+emit_float :: proc(e: ^Emitter, s: string, i, after: int, name: string, ctx: Blocks) -> (next: int, ok: bool) {
+	word := s[i:after]
+	table := name == "table"
+	end := env_end(e, s, after, name)
+	if ctx.float || end < 0 || e.depth >= MAX_NEST {
+		return i, reject_at(e, word)
+	}
+	k := after
+	for k < end && (s[k] == ' ' || s[k] == '\t') {
+		k += 1
+	}
+	if k < end && s[k] == '[' {
+		j := k + 1
+		for j < end && (is_letter(s[j]) || s[j] == '!') {
+			j += 1
+		}
+		if j >= end || s[j] != ']' {
+			return i, reject_at(e, latex_word(s, k))
+		}
+		k = j + 1
+	}
+	inner := s[k:end]
+	at := find_caption(e, inner) or_return
+	before, rest, caption := inner, "", ""
+	top := false
+	if at >= 0 {
+		open := skip_blank(inner, at + len("\\caption"))
+		arg, stop := read_group(e, inner, open) or_return
+		e.work += stop - open
+		before, rest, caption = inner[:at], inner[stop:], arg
+		has_before, has_after := has_content(e, before), has_content(e, rest)
+		if has_before && has_after {
+			return i, reject_at(e, latex_word(inner, at))
+		}
+		top = !has_before && has_after
+	}
+	sub := Blocks{lists = ctx.lists, nested = true, float = true}
+
+	put(e, "#figure(") or_return
+	put(e, TABLE_FLOAT if table else FIGURE_FLOAT) or_return
+	put(e, ", [\n") or_return
+	outer := e.target
+	e.target = {}
+	enter(e) or_return
+	parse_blocks(e, before, sub) or_return
+	if at >= 0 {
+		step_float(e, table)
+	}
+	parse_blocks(e, rest, sub) or_return
+	put_byte(e, ']') or_return
+	if at >= 0 {
+		put(e, ", caption: ") or_return
+		put(e, "figure.caption(position: top, [" if top else "[") or_return
+		para: Para
+		para_init(&para)
+		latex_inline(e, &para, caption, .Caption) or_return
+		inl_done(e, &para) or_return
+		put(e, "])" if top else "]") or_return
+	} else {
+		put(e, ", numbering: none") or_return
+	}
+	put(e, ")\n\n") or_return
+	leave(e)
+	e.target = outer
+	add_node(e, .Item, 0, 0) or_return
+	return end + len("\\end{") + len(name) + 1, true
+}
+
+@(private = "file")
+Separator :: enum u8 {
+	End,
+	Amp,
+	Row,
+}
+
+// The next `&` or `\\` of a row at or after from, outside braces, formulas and
+// environments.
+@(private = "file")
+next_separator :: proc(e: ^Emitter, s: string, from: int) -> (at: int, kind: Separator) {
+	at, kind = scan_separator(e, s, from)
+	e.work += at - from
+	return
+}
+
+@(private = "file")
+scan_separator :: proc(e: ^Emitter, s: string, from: int) -> (int, Separator) {
+	braces, envs := 0, 0
+	k := from
+	for k < len(s) {
+		outside := braces <= 0 && envs <= 0
+		switch {
+		case has_at(s, k, "\\\\") && outside:
+			return k, .Row
+		case has_at(s, k, "\\begin{"):
+			envs += 1
+		case has_at(s, k, "\\end{"):
+			envs -= 1
+		case has_at(s, k, "\\url{") || has_at(s, k, "\\href{"):
+			k = skip_escaped(e, s, k)
+			continue
+		case s[k] == '$' || has_at(s, k, "\\("):
+			closer := "$" if s[k] == '$' else "\\)"
+			j := math_end(e, s, k + (1 if s[k] == '$' else 2), closer)
+			// The cell keeps an unclosed formula, which the text then refuses.
+			if j < 0 {
+				return len(s), .End
+			}
+			k = j + len(closer)
+			continue
+		case s[k] == '{':
+			braces += 1
+		case s[k] == '}':
+			braces -= 1
+		case s[k] == '&' && outside:
+			return k, .Amp
+		}
+		k = skip_escaped(e, s, k)
+	}
+	return len(s), .End
+}
+
+// The cell between from and to without the blanks and comments at its ends.
+@(private = "file")
+trim_cell :: proc(e: ^Emitter, s: string, from, to: int) -> string {
+	a := skip_blank(s[:to], from)
+	last := a
+	for k := a; k < to; {
+		switch {
+		case s[k] == ' ' || s[k] == '\t' || s[k] == '\r' || s[k] == '\n':
+			k += 1
+		case s[k] == '%':
+			for k < to && s[k] != '\n' {
+				k += 1
+			}
+		case s[k] == '\\':
+			k = min(k + 2, to)
+			last = k
+		case:
+			k += 1
+			last = k
+		}
+	}
+	e.work += to - from
+	return s[a:last]
+}
+
+// The width of a horizontal rule command, or "" for any other command.
+@(private = "file")
+rule_stroke :: proc "contextless" (name: string) -> string {
+	switch name {
+	case "hline", "midrule":
+		return "0.5pt"
+	case "toprule", "bottomrule":
+		return "1pt"
+	}
+	return ""
+}
+
+@(private = "file")
+put_count :: proc(e: ^Emitter, n: int) -> bool {
+	return put_milli(e, u64(n) * 1000)
+}
+
+// `\begin{tabular}{SPEC}` at s[i], whose name ends before after.
+emit_tabular :: proc(e: ^Emitter, s: string, i, after: int) -> (next: int, ok: bool) {
+	word := s[i:after]
+	end := env_end(e, s, after, "tabular")
+	if end < 0 || after >= end || s[after] != '{' {
+		return i, reject_at(e, word)
+	}
+	columns := 0
+	aligns: [MAX_COLUMNS]u8
+	lines: [MAX_COLUMNS + 1]bool
+	k := after + 1
+	for k < end && s[k] != '}' {
+		switch s[k] {
+		case 'l', 'c', 'r':
+			if columns >= MAX_COLUMNS {
+				return i, reject_at(e, latex_word(s, k))
+			}
+			aligns[columns] = s[k]
+			columns += 1
+		case '|':
+			if lines[columns] {
+				return i, reject_at(e, latex_word(s, k))
+			}
+			lines[columns] = true
+		case ' ', '\t', '\r', '\n':
+		case:
+			return i, reject_at(e, latex_word(s, k))
+		}
+		k += 1
+	}
+	e.work += k - after
+	if k >= end || columns == 0 {
+		return i, reject_at(e, word)
+	}
+	body := s[k + 1:end]
+
+	put(e, "#table(columns: ") or_return
+	put_count(e, columns) or_return
+	put(e, ", align: (") or_return
+	for x in 0 ..< columns {
+		switch aligns[x] {
+		case 'l':
+			put(e, "left, ") or_return
+		case 'c':
+			put(e, "center, ") or_return
+		case:
+			put(e, "right, ") or_return
+		}
+	}
+	put(e, "), stroke: none, ") or_return
+	for x in 0 ..= columns {
+		if lines[x] {
+			put(e, "table.vline(x: ") or_return
+			put_count(e, x) or_return
+			put(e, ", stroke: 0.5pt), ") or_return
+		}
+	}
+
+	total := 0
+	c := 0
+	for {
+		// rules stand at the start of a row
+		rules := 0
+		for {
+			c = skip_blank(body, c)
+			name := command_at(body, c)
+			stroke := rule_stroke(name)
+			if stroke == "" {
+				break
+			}
+			if rules > 0 {
+				return i, reject_at(e, latex_word(body, c))
+			}
+			put(e, "table.hline(stroke: ") or_return
+			put(e, stroke) or_return
+			put(e, "), ") or_return
+			rules += 1
+			c += 1 + len(name)
+		}
+		if c >= len(body) {
+			break
+		}
+		cells := 0
+		for {
+			at, kind := next_separator(e, body, c)
+			cell := trim_cell(e, body, c, at)
+			if kind == .End && cells == 0 && cell == "" {
+				c = len(body)
+				break
+			}
+			put_byte(e, '[') or_return
+			para: Para
+			para_init(&para)
+			latex_inline(e, &para, cell, .Cell) or_return
+			inl_done(e, &para) or_return
+			put(e, "], ") or_return
+			charge_token(e) or_return
+			cells += 1
+			total += 1
+			c = at
+			if kind == .Amp {
+				if cells + 1 > columns {
+					return i, reject_at(e, latex_word(body, at))
+				}
+				c += 1
+				continue
+			}
+			if kind == .Row {
+				c += 2
+				if c < len(body) && (body[c] == '[' || body[c] == '*') {
+					return i, reject_at(e, latex_word(body, at))
+				}
+			}
+			break
+		}
+		if cells > 0 {
+			for n := cells; n < columns; n += 1 {
+				put(e, "[], ") or_return
+				charge_token(e) or_return
+			}
+		}
+		if c >= len(body) {
+			break
+		}
+	}
+	if total == 0 {
+		return i, reject_at(e, word)
+	}
+	put(e, ")\n\n") or_return
+	add_node(e, .Item, 0, 0) or_return
+	return end + len("\\end{tabular}"), true
+}

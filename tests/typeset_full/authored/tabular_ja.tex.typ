@@ -1,0 +1,1 @@
+#table(columns: 3, align: (left, center, right), stroke: none, inset: 5pt, table.vline(x: 0, stroke: .5pt), table.vline(x: 1, stroke: .5pt), table.vline(x: 3, stroke: .5pt), table.hline(stroke: .5pt), [品名], [数], [$x^2$], table.hline(stroke: .5pt), [りんご], [], [100%], [*a*], [], [], table.hline(stroke: .5pt))
