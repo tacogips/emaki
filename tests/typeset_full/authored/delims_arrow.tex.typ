@@ -1,0 +1,1 @@
+$lr(class("opening", arrow.t) a / b class("closing", arrow.b.double)) lr(class("opening", backslash) x class("closing", \/))$

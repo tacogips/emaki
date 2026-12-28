@@ -1,0 +1,1 @@
+$ op("sgn") x + op("arg" thin "max", limits: #true)_x f $

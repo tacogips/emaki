@@ -1,0 +1,1 @@
+$hat(arrow(x))$

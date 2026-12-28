@@ -1,0 +1,1 @@
+$ a &= b & wide c &= d \ a a a &= b b b & wide c c c &= d $

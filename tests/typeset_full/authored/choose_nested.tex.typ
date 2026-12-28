@@ -1,0 +1,1 @@
+$frac(binom(n, k), 2)$

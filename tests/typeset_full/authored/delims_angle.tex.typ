@@ -1,0 +1,1 @@
+$ lr(chevron.l a / b mid(|) c chevron.r) lr(|| a / b ||)_2 lr(a / b |)_(x = 0) chevron.l u, v chevron.r $

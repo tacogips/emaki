@@ -149,17 +149,30 @@ rejected_inputs_never_reach_a_launch :: proc(t: ^testing.T) {
 	}
 	for src in ([]string {
 			"\\input{x}", "\\include{x}", "\\def\\a{b}", "\\usepackage{x}", "\\write18{x}", "\\documentclass{book}\n\\begin{document}x\\end{document}",
-			"\\begin{document}x", "\\foo", "\\textbf{x", "\\textbf{\\unknown{x}}", "{x}", "$a$$b$", "\\section{}", "x & y",
-			"\\begin{tabular}{c}x\\end{tabular}", "\\section{A}\\section", "$$x", "\\[x", "\\(x",
+			"\\begin{document}x", "\\foo", "\\textbf{x", "\\textbf{\\unknown{x}}", "$a$$b$", "\\section{}", "x & y",
+			"\\section{A}\\section", "$$x", "\\[x", "\\(x",
 		}) {
 		expect_reject(t, .Latex, src)
 	}
 	for src in ([]string {
-			"$x$", "a\\\\b", "\\frac{1", "\\frac{1}", "\\frac12", "\\sqrt", "\\left[ x \\right]", "x^", "^x", "x^^2",
-			"\\newcommand{\\a}{b}", "{x}", "x}", "a & b", "\\unknown", "()(", "\\frac{1,2}{3}", "",
+			"$x$", "a\\\\b", "\\frac{1", "\\frac{1}", "\\sqrt", "x^", "^x", "x^^2",
+			"\\newcommand{\\a}{b}", "x}", "a & b", "\\unknown", "",
 		}) {
 		expect_reject(t, .Latex_Math, src)
 	}
+	// what the slice emaki-typeset-latex accepts
+	expect_body(t, .Latex, "{x}", "#\"x\"\n\n")
+	expect_body(
+		t,
+		.Latex,
+		"\\begin{tabular}{c}x\\end{tabular}",
+		"#table(columns: 1, align: (center, ), stroke: none, [#\"x\"], )\n\n",
+	)
+	expect_body(t, .Latex_Math, "\\left[ x \\right]", "$ lr(\\[ x \\]) $\n")
+	expect_body(t, .Latex_Math, "{x}", "$ class(\"normal\", x) $\n")
+	expect_body(t, .Latex_Math, "()(", "$ \\( \\) \\( $\n")
+	expect_body(t, .Latex_Math, "\\frac{1,2}{3}", "$ frac(1 \\, 2, 3) $\n")
+	expect_body(t, .Latex_Math, "\\frac12", "$ frac(1, 2) $\n")
 	for src in ([]string{"x^", "frac(1)", "frac(1, 2, 3)", "sqrt(1, 2)", "sqrt x", "foo(x)", "a ^ ^ b", "(x", "x)", "\"s\"", "#x", "x; y"}) {
 		expect_reject(t, .Typst_Math, src)
 	}

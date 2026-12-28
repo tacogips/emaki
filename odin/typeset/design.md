@@ -3,6 +3,8 @@
 > Superseded in part by [the full slice design](../../docs/migration/emaki-typeset-full.md). Typst input is no longer admitted by a closed
 > grammar: it reaches the compiler unchanged under a sandbox profile, the prelaunch layout estimates no longer apply to it, and results without
 > pages carry a `Detail` with a reason. See "Changed by the full slice" at the end.
+>
+> The LaTeX constructs and the files `inline.odin`, `latex_*.odin` are described in [the LaTeX structures design](../../docs/migration/emaki-typeset-latex.md).
 
 Proposed for independent review before implementation. Checked against the public Odin contracts and Rust revision `6937479572a8e8fa83aecd514469fa73a44d409d` by inspection only.
 

@@ -368,7 +368,7 @@ regenerates both tables and compares them, and fails when fewer than 40 Typst or
 
 ## 13. Left open
 
-1. `emaki-typeset-latex`: `cases`, matrices, `aligned`, `align`, `figure`, tables, `\over`, `\limits`, all delimiters, bare groups, remaining accents, `\ref`, `\footnote`, `\texttt`, `\url`, `\href`.
+1. `emaki-typeset-latex`: `cases`, matrices, `aligned`, `align`, `figure`, tables, `\over`, `\limits`, all delimiters, bare groups, remaining accents, `\ref`, `\footnote`, `\texttt`, `\url`, `\href`. Implemented in [emaki-typeset-latex](emaki-typeset-latex.md); what it leaves open is in its section 11.
 2. Glyphs made by code; emoji. Apple's emoji font was not tried.
 3. Reasons on a cache hit.
 4. Deleting the unused grammar, and Bukko's guard.
