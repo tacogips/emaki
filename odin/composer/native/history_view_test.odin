@@ -273,6 +273,12 @@ history_drag_holds_the_view :: proc(t: ^testing.T) {
  testing.expect_value(t, layout.scroll_y, offset)
  testing.expect(t, history_wheel(a, 100000))
  testing.expect(t, a.history.follow)
+ // The pane holds its left and top edge, not its right and bottom edge.
+ pane, shown := history_pane_rect(a)
+ testing.expect(t, shown)
+ testing.expect(t, history_press(a, pane.x, pane.y, false) && history_release(a, pane.x, pane.y), "left and top edge")
+ testing.expect(t, !history_press(a, pane.x + pane.w, pane.y, false), "right edge")
+ testing.expect(t, !history_press(a, pane.x, pane.y + pane.h, false), "bottom edge")
  add(t, a, "row")
  prepare(t, a)
  testing.expect_value(t, layout.scroll_y, sh.index_limit(&layout.index))

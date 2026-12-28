@@ -5,9 +5,9 @@ package composer_native
 // draft, mark or selection of the input, or the input method session.
 
 import "../../lasso"
+import ui "../../../vendor/gekko/ui"
 import sh "../../stream_history"
 import stream "../../stream"
-import ui "../../../vendor/gekko/ui"
 
 History_Key :: enum u8 {
  Left,
@@ -43,11 +43,6 @@ history_commit :: proc(a: ^Adapter, next: sh.State) -> bool {
  return true
 }
 
-@(private)
-history_inside :: proc(pane: Pane, x, y: f64) -> bool {
- return ui.area_contains(pane, x, y)
-}
-
 // True when a hold starts: the host captures the pointer. option draws a lasso
 // for this stroke only.
 history_press :: proc(a: ^Adapter, x, y: f64, extend: bool, option := false) -> bool {
@@ -55,7 +50,7 @@ history_press :: proc(a: ^Adapter, x, y: f64, extend: bool, option := false) -> 
  if a == nil || a.controller == nil || stream.stream_count(&a.controller.history) == 0 {return false}
  if !history_ready(a) || len(a.history_layout.chunks) == 0 {return false}
  pane, ok := history_pane_rect(a)
- if !ok || !history_inside(pane, x, y) {return false}
+ if !ok || !ui.area_contains(pane, x, y) {return false}
  history_hop_end(a)
  a.history_goal.set = false
  if a.history_lasso.on || option {return history_stroke_start(a, pane, x, y)}

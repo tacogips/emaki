@@ -223,11 +223,6 @@ report_keys :: proc(b: ^Blocks, elements: []rich.Rich_Element) {
 }
 
 @(private)
-inside :: proc(r: gpu.Rect, x, y: f64) -> bool {
-	return ui.area_contains(r, x, y)
-}
-
-@(private)
 panel_rect :: proc(x, y, w, h: i32) -> gpu.Rect {
 	return {f64(x), f64(y), f64(w), f64(h)}
 }
@@ -241,7 +236,7 @@ hook_press :: proc(user: rawptr, s: ^native.Surface, x, y: f64) -> bool {
 	if !ok {return false}
 	for published in s.pub_clip {
 		clip := panel_rect(published.rect.x, published.rect.y, published.rect.w, published.rect.h)
-		if !inside(clip, x, y) {continue}
+		if !ui.area_contains(clip, x, y) {continue}
 		slot := clip
 		for raw in s.pub_raw {
 			if raw.id == published.id {slot = panel_rect(raw.rect.x, raw.rect.y, raw.rect.w, raw.rect.h)}
@@ -255,7 +250,7 @@ hook_press :: proc(user: rawptr, s: ^native.Surface, x, y: f64) -> bool {
 			minus := gpu.Rect{slot.x + slot.width - 2 * CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
 			plus := gpu.Rect{slot.x + slot.width - CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
 			step: f32
-			if inside(minus, x, y) {step = -0.2} else if inside(plus, x, y) {step = 0.2} else {return false}
+			if ui.area_contains(minus, x, y) {step = -0.2} else if ui.area_contains(plus, x, y) {step = 0.2} else {return false}
 			doc := canvas_for(b, media.canvas_id, media.title)
 			if doc == nil {return false}
 			_ = d.set_zoom(&doc.camera, doc.camera.zoom + step)
