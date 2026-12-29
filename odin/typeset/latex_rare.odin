@@ -76,7 +76,7 @@ text_sign :: proc(name: string) -> (string, bool) {
 	return "", false
 }
 
-text_size :: proc(name: string) -> (string, bool) {
+text_size :: proc "contextless" (name: string) -> (string, bool) {
 	switch name {
 	case "tiny": return "7", true
 	case "scriptsize": return "9.8", true
@@ -92,7 +92,7 @@ text_size :: proc(name: string) -> (string, bool) {
 	return "", false
 }
 
-rare_nothing :: proc(name: string) -> bool {
+rare_nothing :: proc "contextless" (name: string) -> bool {
 	switch name {
 	case "relax", "nobreak", "ignorespaces", "ignorespacesafterend":
 		return true

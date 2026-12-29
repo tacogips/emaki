@@ -13,6 +13,7 @@ FAMILIES = ("opacity", "nesting", "unicode", "lists", "tables", "links", "images
             "identifiers")
 DIVERGENCES = tuple(f"D{n}" for n in range(1, 13) if n != 10)
 
+import line_cases
 import rest_cases
 
 
@@ -416,3 +417,18 @@ CASES += [
                odin=record(block("paragraph", 0, run("{_[_}")))),
 ]
 CASES += [strict(i, f, s) for f, group in rest_cases.STRICT.items() for i, s in group.items()]
+
+_LINE_FAMILIES = {
+    "sign": "delimiters", "quote": "nesting", "item": "lists",
+    "div": "divs", "reference": "links", "code": "delimiters",
+}
+for name, source in line_cases.SOURCES.items():
+    family = _LINE_FAMILIES[name.split("_", 1)[0]]
+    if name == "sign_long":
+        # Odin pairs only as many signs as its depth limit allows.
+        stars = "*" * 38
+        CASES.append(divergence(name, "D9", family, source,
+                                rust=record(block("paragraph", 0, run("a", "b"))),
+                                odin=record(block("paragraph", 0, run(stars), run("a", "b"), run(stars)))))
+    else:
+        CASES.append(strict(name, family, source))

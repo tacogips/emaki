@@ -29,10 +29,11 @@ PKG = Path("odin/typeset")
 TREES = ("odin/markup", "odin/markup_cache", "odin/typeset", "vendor/gekko/spawn_attrs", "tests/typeset_full/render")
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 COMPILER_VERSION = "0.15.1"
-WORKERS = 3
+WORKERS = check_jobs.workers()
 TIME_LIMIT = 1800
 W3 = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"
 W3_SHA256 = "833776a6fd68e2c71c0c52fd8041195bd3d0a336cdb278170b7ad71c7e1b3475"

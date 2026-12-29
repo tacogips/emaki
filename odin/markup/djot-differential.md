@@ -119,7 +119,7 @@ following.
 Both sides are therefore pinned. These cases are neither skipped nor expected
 failures, and they are never reported as parity.
 
-The entries below come from source inspection. The first paired run must confirm
+The entries below came from source inspection. The paired run checks
 each difference. An entry that shows no difference fails and needs review.
 
 | ID | Required Odin behavior and Rust contrast | Authority |
@@ -132,7 +132,7 @@ each difference. An entry that shows no difference fails and needs review.
 | D6 | A fragment resumed after display math takes its continuation line. If display math comes first, the text is an unmarked Paragraph. Rust can retain the earlier line or kind. | design.md lines 103 to 104 and 272 to 280 |
 | D7 | Odin treats `- a` followed directly by ` - b` as sibling items. Empty outer markers and block starters in footnote definitions stay visible. | design.md lines 249 to 270 and 404 to 407 |
 | D8 | Math and media inside labels or alt text stay literal, apart from the linked image form. Unbalanced media attributes and unmatched code openers stay visible. | design.md lines 285 to 309 |
-| D9 | A bracket is a style-pairing barrier. Intraword apostrophes and unmatched quotes stay literal. Runs pair sign by sign, so `**bold**` is bold in both parsers. | design.md lines 310 to 315 and 325 to 331 |
+| D9 | A bracket is a style-pairing barrier. Intraword apostrophes and unmatched quotes stay literal. The delimiter depth limit leaves outer signs visible in the 70-star case. | [Markup design](design.md), [rest markup migration](../../docs/migration/emaki-rest-markup.md) |
 | D11 | CRLF line endings lose their CR before recognition. A soft break is one space and a backslash before the line ending is one LF. Rust keeps the CR before the space and emits no hard break in the backslash case. | design.md lines 221 to 227 and 396 to 403, `lines_crlf_soft_breaks_and_anchors` in [markup_test.odin](markup_test.odin) |
 | D12 | A direct link destination keeps balanced nested parentheses. Rust ends it at the first `)` and leaves the rest as text. | design.md lines 288 to 289 and 411, `assets_follow_the_inline_grammar` in [markup_test.odin](markup_test.odin), the depth bounds in [review_test.odin](review_test.odin) |
 
@@ -205,7 +205,7 @@ and regressions in [parity_test.odin](parity_test.odin). Typed div closing,
 blank table cells, raw block line endings and undefined references were changed
 to match the observations. These design changes need independent review.
 
-The manifest declares 367 strict and 20 divergence cases, including the families
+The manifest declares 393 strict and 21 divergence cases, including the families
 `raw`, `braced`, `attributes`, `divs`, `identifiers`,
 `delimiters`, `autolinks`, `headings` and `footnotes`. Roman and enclosed list
 markers, ambiguous letters, alignment colons, defined, collapsed and image
@@ -213,16 +213,14 @@ references, autolinks, superscript, subscript, insert, highlight, footnote
 definitions and multi line headings are strict. New style flags and
 `Block.footnote` are outside this projection (the dumper masks the flags) and
 are tested by [the consumer tests](../../tests/djot_constructs/constructs_test.odin).
-The [design](../../docs/migration/emaki-djot-constructs.md) lists what stays
-open. These changes await independent review. A delimiter row with no preceding
-row stays visible text.
+The [constructs design](../../docs/migration/emaki-djot-constructs.md) lists
+the remaining gaps. The proof round ran the expanded frozen comparison in
+debug mode. See the [rest markup migration](../../docs/migration/emaki-rest-markup.md)
+for the reviewed additions.
 
-Two production changes come from the Djot syntax rules and still await the
-paired run. A closer now matches the innermost pending opener of its own kind
-outside brackets, so unmatched inner openers stay literal. This reads "top
-compatible opener" in design.md differently from the earlier code. Verbatim
-content drops one space that separates it from a backtick. Both need
-independent review.
+A closer matches the innermost pending opener of its own kind outside
+brackets, so unmatched inner openers stay literal. Verbatim content drops
+one space that separates it from a backtick.
 
 Source inspection found two more possible differences that no case declares.
 An empty fence gives an empty Code block in Odin and no block in Rust. A caption

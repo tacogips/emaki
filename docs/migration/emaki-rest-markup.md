@@ -1,13 +1,12 @@
 # Djot line forms and rare LaTeX commands as Rust accepted them
 
-Slice `emaki-rest-markup`, base `c32585cd`. The implementation is written, checked by the compiler, not run. The corpus regeneration and joined gate are pending. "Rust" is `git show main:crates/emaki-markup/src/{djot,typeset}.rs` over jotdown 0.10.0 and MiTeX 0.2.4, read in source. `NOTES/latex-commands.tsv` (the notes directory of this slice) is the exact command list.
+Slice `emaki-rest-markup`, base `c32585cd`. The focused Odin suite passed all 15 debug tests and four mutation controls. The Djot reference was regenerated offline and reviewed before promotion. The comparison now covers 393 strict cases and 21 divergences. The Rust Djot projection uses the pinned formatter and jotdown 0.10.0. The LaTeX inventory uses the earlier Rust and MiTeX 0.2.4 observations in the slice's `latex-commands.tsv`.
 
 ## 1. What Rust did
 
-**`**bold**` is bold.** jotdown's lexer (`lex.rs`, `b'*' => maybe_eat_close_brace(Sym(Asterisk), …)`) makes one token per star. In `parse_container` the second star finds only an empty container, so it opens another one. The third star closes the inner pair and the fourth the outer pair: `Strong(Strong("bold"))`. `djot.rs` sets `bold` twice, and no star is shown. No record exists for this exact input. The same rule gave the recorded `~~a~~` = `a` and `{**a**}` = bold `a` (`tests/markup_djot/reference.txt`, cases `d9_double_tilde`, `d9_braced_runs`).
-**Wrong documents:** `odin/markup/design.md:332` ("only runs of length one can pair"), D9 in `djot-differential.md`, `emaki-djot-constructs.md` ("matching the rule for `*`") and the pinned row `markup_test.odin:548`. `ODIN-PARITY.md`, which calls it a gap, is right.
+**`**bold**` is bold.** jotdown's lexer makes one token per star. The second star opens an inner container, the third closes it, and the fourth closes the outer pair. The Rust formatter projects the two nested strong spans as one bold run, recorded as `sign_bold` in `tests/markup_djot/reference.txt`. The same rule covers `d9_double_tilde` and `d9_braced_runs`.
 
-| Form | Odin now | Rust |
+| Form | Odin before this slice | Rust |
 |---|---|---|
 | runs of `* _ ^ ~` | `inline.odin`, `case '*', '_'`: `L != 1` is literal; the same for `^ ~` | every sign pairs alone |
 | quote without `>` | `scan.odin` `process_line`: a lower `qd` ends the quote | a line that starts no block goes on in the quote, also after a bare `>` |
@@ -56,7 +55,7 @@ In `process_line`, if `qd < lazy_qd` and `lazy_line(p, cp, hi)`, then `qd = lazy
 `bare_quote` also treats a following lazy line as quoted, so that `>` is not shown.
 
 **3.3 Items.** Split `process_line` after the depth check into `process_content(p, ln, rl, ind, qd, open_lo, inner)`. `start_item` no longer makes a group. It settles the frames, pushes its frame, stores `Parser.item = {on, marker, list, nth, qd, frames}` and returns the content position and column. `process_line` then calls `process_content` again, in a loop, with `inner = true`. Each round uses a marker or a `>` and the frames are bounded by `limits.depth`.
-- Prose, a caption, a term or a footnote definition becomes the `List_Item` if `item.on`, `item.frames == len(p.frames)` and `item.qd == qd`, and clears `item.on`. Headings, rules, rows, code and divs leave it set.
+- Prose, a caption, a term or a footnote definition becomes the `List_Item` if `item.on`, `item.frames == len(p.frames)` and `item.qd == qd`, and clears `item.on`. Headings, rules, rows, code, divs and link definitions leave it set.
 - `open_lo` is the line's syntax start for the block that takes the marker, else the first byte of the block.
 - With `inner`: an empty heading and a marker without content are prose (`- #` shows `#`), and `^ x` is prose. An outer marker without content stays the literal line it is today.
 - With `inner`, quote prefixes are taken off and counted in `Parser.item_quotes`. While the group is open, a later line with exactly `frame_qd + item_quotes` prefixes, right of the marker, continues it at `frame_qd`. Any other line resets the count. The count adds to the depth check.
@@ -85,7 +84,8 @@ Explicit reference labels skip `\x` and closed code spans and still stop at an i
 
 - A length is an optional sign, at most 3 digits, optionally `.` or `,` and at most 4 digits, and a unit. It is written anew digit by digit. A missing or other unit, or `plus`/`minus` after it, is refused at the command.
 - In text, a command without an argument also takes the blanks after it.
-- **Size scope.** `#set` lasts to the end of the enclosing Typst content, which is TeX's group. Only `{…}` and `\href` write no content brackets. For these keep `Para.bare` and `Para.sized`, saved around the group: the first size inside writes `#[` before `#set`, and the group's end writes `]`. Later sizes in the group write only `#set`.
+- **Size scope.** `#set` lasts to the end of the enclosing Typst content, which is TeX's group. Bare `{…}` groups and `\href` defer writing content brackets until the first size command. Later paragraphs in the same scope inherit the conservative size bounds. A size in a nested group contributes to the current paragraph's estimate and stays within that group.
+- **Math rows.** A pending row break followed by no-op commands remains pending until visible row content or the environment closer.
 - `detail_text :: proc(d: ^Detail, buf: []u8) -> string` (public, `diagnostic.odin`) writes into the caller's buffer, cut at a character: `Line 1, column 3: \mkern is not supported.` For names that load a file or package it says `… would load a file or package, which is not allowed.`, for definitions and conditions `… needs macros, which are not run.` Other reasons give the stored message. `Detail` itself does not change. No Emaki program shows a `Detail` yet; the host calls this procedure when it does.
 
 `latex_math.odin` has 995 lines and `latex.odin` 989. First move `Delim` and `delimiter` (now `delimiter(s, k)`) to `latex_delims.odin`, and `url_group`, `emit_url`, `emit_texttt` to `latex_address.odin`.
@@ -93,10 +93,11 @@ Explicit reference labels skip `\x` and closed code spans and still stop at an i
 ## 5. Differences from Rust that stay
 
 - A div with a class is one code block (D1). `- a` directly followed by ` - b` is two items; Rust joins the text (D7). Styles do not cross a bracket (D9).
+- Sign runs use Odin's existing depth budget. The 70-star case retains 38 literal stars on each side of the bold run. Rust consumes all of them (D9).
 - A fence on a marker line keeps the indentation of its body, as nested fences do today, and closes at its fence even at column 0. A block starter on a footnote line stays visible.
 - `\aa` is å, dashes are dashes, `\textasciitilde` is visible and `\-` draws nothing. Rust drew Å, minus signs, a blank and a minus. Sizes in text apply; Rust dropped them. In text Rust printed Typst names as words for many commands; Odin refuses those.
 
-## 6. Tests: write them, do not run them
+## 6. Tests and controls
 
 - `tests/markup_rest/rest_test.odin`, public consumer, one test per group: runs, quotes, items, divs, labels and code, limits, work (units `"**a "`, `"**a**"`, `"_a__"`, `"^^a"`, `"- - a\n"`, `"> a\nb\n\n"`), and allocation failure at each position. Expectations come from section 1:
 
@@ -114,19 +115,21 @@ Explicit reference labels skip `\x` and closed code spans and still stop at an i
 | `:::typst⏎x⏎:::`, `::: a b⏎x` | a request with body `x⏎`; Paragraph `::: a b x` |
 | `[x][a\*b]⏎⏎[a\*b]: u` | link to `u` |
 
-- `tests/markup_djot/cases.py`: `d9_double_tilde`, `d9_braced_runs`, `d7_div_on_item_line` and `d7_row_on_item_line` become `strict`; their Rust records are frozen already. Counts are then 367 and 20.
-  Put the sources of the table into the new `line_cases.py` as `PENDING`, not in `CASES`. The joined test step runs `regen.py`, reviews the candidate and moves them.
+- `tests/markup_djot/cases.py`: `d9_double_tilde`, `d9_braced_runs`, `d7_div_on_item_line` and `d7_row_on_item_line` use their original Rust records as strict cases. The reviewed `line_cases.py` records add 26 strict cases and the long-run D9 divergence.
+- The Djot and LaTeX scanner tests exercise 4,096 seeded short inputs each, with and without a final LF. LaTeX exercises text and math translation.
 - Changed pins: `markup_test.odin:548` becomes `a b c`; `parity_test.odin:44` ends in a Code block (`:::x` is an unclosed div, D2). Any other changed pin must follow from section 1 and be named in the notes.
 - `odin/typeset/latex_rare_test.odin`: every row of the list by name (added: exact Typst; refused: word, line, column), length bounds, size scope in groups, `detail_text` in short buffers. Add files and counts to `TESTS_PER_FILE` and `REQUIRED_FILES`.
 - `tests/typeset_full`: `authored` pages `rare_signs`, `rare_space`, `rare_size` and `refused` rows for `\RequirePackage`, `\iffalse`, `\hline`, with their lines in `constructs.tsv`.
 
 `tests/markup_rest/check.py OUT` takes modes from `check_modes`, runs the consumer and the new typeset unit tests, and builds these mutants on copies. Each must fail at the named test: `run_left` (`left` is 0: runs), `lazy_all` (`lazy_line` always true: quotes), `item_kept` (`item.on` never cleared: items), `mu_unit` (`/ 18` removed: lengths).
 
-## 7. Task (write it into NOTES, not into `mise.toml`), and `"verify:emaki-rest-markup"` in `[tasks.test] depends`
+## 7. Verification task
+
+`[tasks.test]` depends on `verify:emaki-rest-markup`.
 
 ```toml
 [tasks."verify:emaki-rest-markup"]
-description = "Verify sign runs, unmarked quote lines, blocks on item lines and rare LaTeX commands against hand-written results with mutation controls"
+description = "Verify Djot line forms and rare LaTeX commands with exact results, EOF scanner tests and mutation controls"
 depends = ["builds:prepare", "build:port-raven"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
@@ -135,14 +138,9 @@ python3 -B tests/markup_rest/check.py "$RAVEN_RUN_DIR/markup-rest"
 '''
 ```
 
-## 8. Steps. Run `typecheck.py` after each one
+## 8. Model and replay
 
-1. Make the file moves of sections 3 and 4, without other changes.
-2. Runs (3.1), then the small rules (3.4). 3. Quotes (3.2). 4. Items (3.3).
-5. Correct the documents of section 1, D7 and D9 in `djot-differential.md`, rules 2 to 6 of `design.md`, and `tests.md`.
-6. `blocks.qnt`: add `lz: int`. Blank sets 0. Tokens 1 and 7 use depth `max(0, lz)`, every other token its own, and that depth becomes `lz`. In `quoteScopeTest` the prose after the quote joins it: two divs, one block. Nothing in `blocks_replay` changes.
-7. `latex_rare.odin` with its table from `latex-commands.tsv`, the hooks, sizes, `detail_text`.
-8. Tests, corpus and `check.py`. 9. Run the safety check with `--base`. 10. Notes: what each test proves, "Shared lines", the task, the text for the Djot and typeset rows of `ODIN-PARITY.md`. Say "written, checked by the compiler, not run".
+`blocks.qnt` tracks the last effective quote depth in `lz`. A blank line resets it. Unmarked prose uses it, and other tokens set it to their own depth. In `quoteScopeTest` the prose after the quote keeps two divs open and joins the same block. The replay decoder requires the model's `lz` field and checks the resulting block kinds, line anchors, reference destinations and errors from production.
 
 ## 9. Left open, and Gekko gaps
 

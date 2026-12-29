@@ -27,7 +27,7 @@ Para :: struct {
 	// the blanks after \label only then.
 	blank:  bool,
 	bare:   bool, // LaTeX group whose brackets are deferred until a size change
-	sized:  bool,
+	sized:  bool, // the current LaTeX content scope contains an explicit size
 	sp:     int,
 	spans:  [MAX_NEST]Span_Kind,
 }

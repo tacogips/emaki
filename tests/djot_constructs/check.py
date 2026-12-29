@@ -8,7 +8,6 @@ Never runs Rust, writes an expectation or edits a tracked file.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import re
 import shutil
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests/markup_djot"))
 import compare  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = check_modes.modes()
@@ -107,9 +107,9 @@ def main():
             raise SystemExit(f"family {family} has {count} strict cases, expected at least {least}")
     reference, _, _ = compare.load_reference()
     (out / "cases.txt").write_text(compare.case_lines())
-    run([sys.executable, "-B", DEPS, "odin/markup", "--collection", "emaki=odin", "--forbid", "vendor/gekko",
+    run(["mise", "exec", "--", "python", "-B", DEPS, "odin/markup", "--collection", "emaki=odin", "--forbid", "vendor/gekko",
          "--forbid", "vendor/raven", "--forbid-tests-under", "odin"], out / "deps.log")
-    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         tests = [pool.submit(consumer, out, mode) for mode in MODES]
         parity = [pool.submit(differential, out, mode, reference) for mode in MODES]
         # Controls count only after the unmodified package passed.

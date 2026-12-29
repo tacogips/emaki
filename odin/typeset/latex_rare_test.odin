@@ -1,8 +1,10 @@
 #+test
 package typeset
 
+import "core:math/rand"
 import "core:strings"
 import "core:testing"
+import m "../markup"
 
 @(private = "file")
 rare_formula_rows := [?][2]string {
@@ -364,6 +366,8 @@ rare_refused_commands :: proc(t: ^testing.T) {
 
 @(test)
 rare_lengths :: proc(t: ^testing.T) {
+	expect_body(t, .Latex_Math, "\\begin{matrix}x\\cr \\relax\\end{matrix}", "$ mat(delim: #none, x) $\n")
+	expect_body(t, .Latex_Math, "\\begin{matrix}x\\cr \\large\\-\\mathstrut y\\end{matrix}", "$ mat(delim: #none, x; y) $\n")
 	expect_body(t, .Latex_Math, "x \\mkern -6mu y", "$ x #h(-6em / 18) y $\n")
 	expect_body(t, .Latex_Math, "x \\hskip +999,1234pt y", "$ x #h(999.1234pt) y $\n")
 	expect_body(t, .Latex_Math, "x \\mskip -.5mu y", "$ x #h(-0.5em / 18) y $\n")
@@ -388,6 +392,47 @@ rare_text_sizes :: proc(t: ^testing.T) {
 	expect_body(t, .Latex, "\\emph{\\small x}\\AA \\aa \\textemdash", "#emph[#set text(size: 12.6pt);#\"x\"]#\"Å\"#\"å\"#\"—\"\n\n")
 	expect_body(t, .Latex, "a\\newline b", "#\"a\"#linebreak()#\"b\"\n\n")
 	expect_body(t, .Latex, "a\\\nb", "#\"a\"#\" \"#\"b\"\n\n")
+	for row in ([]struct{source: string, width, height: u64}{
+		{"\\Huge a\n\nb", LATEX_SIZED_ADVANCE, LATEX_SIZED_LINE},
+		{"{\\Huge a}\n\nb", GLYPH_ADVANCE_PT, LINE_HEIGHT_PT},
+		{"\\emph{\\Huge a}\n\nb", GLYPH_ADVANCE_PT, LINE_HEIGHT_PT},
+	}) {
+		e: Emitter
+		emitter_init(&e, context.allocator)
+		defer emitter_destroy(&e)
+		if testing.expect(t, parse_blocks(&e, row.source, Blocks{})) &&
+			testing.expect_value(t, len(e.est), 2) {
+			testing.expect_value(t, e.est[1], Node_Est{kind = .Para, w = row.width, h = row.height})
+		}
+	}
+}
+
+@(test)
+scanner_eof_random :: proc(t: ^testing.T) {
+	alphabet := "a09{}\\^_&#\"$%~`'-[]()| \t\r\n"
+	state := rand.create(194)
+	// lifetime: state is owned by this test and used only by its local context.
+	context.random_generator = rand.default_random_generator(&state)
+	buf: [41]u8
+	for _ in 0 ..< 4096 {
+		n := rand.int_max(len(buf))
+		for &byte in buf[:n] {
+			byte = alphabet[rand.int_max(len(alphabet))]
+		}
+		if n > 0 && buf[n - 1] == '\n' {
+			buf[n - 1] = '\\'
+		}
+		buf[n] = '\n'
+		for size in n ..= n + 1 {
+			source := string(buf[:size])
+			for syntax in ([?]m.Syntax{.Latex, .Latex_Math}) {
+				f := Frame{a = context.allocator}
+				translated, fail := translate_latex(&f, syntax, source, source)
+				delete(translated.source, f.a)
+				testing.expectf(t, fail == .None || fail == .Reject, "%v %q: %v", syntax, source, fail)
+			}
+		}
+	}
 }
 
 @(test)

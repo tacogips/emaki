@@ -2,6 +2,7 @@
 package markup_rest
 
 import "base:runtime"
+import "core:math/rand"
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -87,6 +88,7 @@ rest_quotes :: proc(t: ^testing.T) {
 @(test)
 rest_items :: proc(t: ^testing.T) {
 	expect_blocks(t, "- # h\n\n  t", {{.Heading, "h", 0, 0, 0, ""}, {.List_Item, "t", 2, 0, 0, "•"}})
+	expect_blocks(t, "- [a]: u\n\n  t", {{.List_Item, "t", 2, 0, 0, "•"}})
 	expect_blocks(t, "1. - x\n2. y", {{.List_Item, "x", 0, 1, 0, "•"}, {.List_Item, "y", 1, 0, 0, "2."}})
 	expect_blocks(t, "- > q\n  > r", {{.List_Item, "q r", 0, 0, 0, "•"}})
 	expect_blocks(t, "- a\n\n - b", {{.List_Item, "a", 0, 0, 0, "•"}, {.List_Item, "b", 2, 1, 0, "•"}})
@@ -160,6 +162,31 @@ rest_work :: proc(t: ^testing.T) {
 		if testing.expect_value(t, parse_err, markup.Error.None) {
 			s := markup.stats(&d)
 			testing.expectf(t, s.scan_steps + s.probes <= 8 * len(src), "%q: %v", unit, s)
+		}
+	}
+}
+
+@(test)
+scanner_eof_random :: proc(t: ^testing.T) {
+	alphabet := "a09*_~^`{}[]()\\-+:>#!| \t\r\n"
+	state := rand.create(194)
+	// lifetime: state is owned by this test and used only by its local context.
+	context.random_generator = rand.default_random_generator(&state)
+	buf: [41]u8
+	for _ in 0 ..< 4096 {
+		n := rand.int_max(len(buf))
+		for &byte in buf[:n] {
+			byte = alphabet[rand.int_max(len(alphabet))]
+		}
+		if n > 0 && buf[n - 1] == '\n' {
+			buf[n - 1] = '\\'
+		}
+		buf[n] = '\n'
+		for size in n ..= n + 1 {
+			source := string(buf[:size])
+			d, err := markup.parse(source, context.allocator)
+			markup.destroy(&d)
+			testing.expectf(t, err == .None, "%q: %v", source, err)
 		}
 	}
 }

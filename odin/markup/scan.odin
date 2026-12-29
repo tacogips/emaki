@@ -584,9 +584,6 @@ process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner
 		if label, rest, ok := link_def(src, rl, ln.hi); ok {
 			flush_group(p)
 			pop_frames(p, ind)
-			if inner {
-				p.item.on = false
-			}
 			record_def(p, ln, qd, label, rest)
 			return
 		}

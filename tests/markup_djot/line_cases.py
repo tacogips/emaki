@@ -1,6 +1,6 @@
-"""Pending exact inputs for the joined Rust differential regeneration."""
+"""Exact inputs for sign runs, block starters and raw inline text."""
 
-PENDING = {
+SOURCES = {
     "sign_bold": "**bold**",
     "sign_with_prose": "a **b**c",
     "sign_nested": "*a **b** c*",
@@ -27,4 +27,5 @@ PENDING = {
     "reference_raw_escape": "[x][a\\*b]\n\n[a\\*b]: u",
     "reference_raw_code": "[x][a`b`]\n\n[a`b`]: u",
     "code_softbreak": "`a\nb`",
+    "item_definition": "- [a]: u\n\n  t\n",
 }

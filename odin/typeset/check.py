@@ -65,7 +65,7 @@ TESTS_PER_FILE = {
     "confine_test.odin": 11,
     "reason_test.odin": 8,
     "latex_test.odin": 8,
-    "latex_rare_test.odin": 5,
+    "latex_rare_test.odin": 6,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [

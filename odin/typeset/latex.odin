@@ -23,7 +23,12 @@ Blocks :: struct {
 	lists:  int,
 	nested: bool, // no heading here
 	float:  bool,
+	sized:  bool, // inherits an explicit size from the enclosing content
 }
+
+// Conservative bounds for the largest admitted text size (34.83 pt).
+LATEX_SIZED_ADVANCE :: 50
+LATEX_SIZED_LINE :: 70
 
 has_at :: proc "contextless" (s: string, i: int, lit: string) -> bool {
 	return i >= 0 && i + len(lit) <= len(s) && s[i:i + len(lit)] == lit
@@ -434,9 +439,11 @@ latex_command :: proc(
 		put(e, "#set text(size: ") or_return
 		put(e, points) or_return
 		put(e, "pt);") or_return
-		// 35pt is the largest admitted font size. Retain the maximum for layout.
-		p.adv = max(p.adv, 50)
-		p.line_h = max(p.line_h, 70)
+		p.adv = max(p.adv, LATEX_SIZED_ADVANCE)
+		p.line_h = max(p.line_h, LATEX_SIZED_LINE)
+		if !p.bare && p.sp == 0 && place == .Body {
+			p.sized = true
+		}
 		after, _, _ := blank_run(s, j)
 		return after, true
 	}
@@ -703,7 +710,7 @@ emit_list :: proc(e: ^Emitter, marker: string, body: string, ctx: Blocks) -> boo
 		stop := following if following >= 0 else len(body)
 		put(e, marker) or_return
 		put(e, " #[\n") or_return
-		parse_blocks(e, body[from:stop], Blocks{ctx.lists + 1, true, ctx.float}) or_return
+		parse_blocks(e, body[from:stop], Blocks{ctx.lists + 1, true, ctx.float, ctx.sized}) or_return
 		put(e, "]\n\n") or_return
 		at = following
 	}
@@ -750,7 +757,7 @@ emit_environment :: proc(e: ^Emitter, s: string, i: int, ctx: Blocks) -> (next: 
 		e.target = outer
 	case:
 		put(e, "#quote(block: true)[\n") or_return
-		parse_blocks(e, inner, Blocks{ctx.lists, true, ctx.float}) or_return
+		parse_blocks(e, inner, Blocks{ctx.lists, true, ctx.float, ctx.sized}) or_return
 		put(e, "]\n\n") or_return
 	}
 	add_node(e, .Item, 0, 0) or_return
@@ -759,7 +766,8 @@ emit_environment :: proc(e: ^Emitter, s: string, i: int, ctx: Blocks) -> (next: 
 
 // Paragraphs, headings, display formulas and environments of s. Headings are
 // only admitted at the top.
-parse_blocks :: proc(e: ^Emitter, body: string, ctx: Blocks) -> bool {
+parse_blocks :: proc(e: ^Emitter, body: string, scope: Blocks) -> bool {
+	ctx := scope
 	i := 0
 	n := len(body)
 	for {
@@ -863,9 +871,13 @@ parse_blocks :: proc(e: ^Emitter, body: string, ctx: Blocks) -> bool {
 			e.work += j - i
 			para: Para
 			para_init(&para)
+			if ctx.sized {
+				para.adv, para.line_h = LATEX_SIZED_ADVANCE, LATEX_SIZED_LINE
+			}
 			written := len(e.buf)
 			latex_inline(e, &para, body[i:j]) or_return
 			inl_done(e, &para) or_return
+			ctx.sized = ctx.sized || para.sized
 			// A paragraph of labels draws nothing and is no node.
 			if len(e.buf) != written || para.chars > 0 {
 				put(e, "\n\n") or_return

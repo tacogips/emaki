@@ -560,12 +560,18 @@ environment_end :: proc(l: ^LParser, i, cmd: int) -> (next: int, ok: bool) {
 	return after, pop(l)
 }
 
+@(private = "file")
+math_noop :: proc "contextless" (name: string) -> bool {
+	_, sized := text_size(name)
+	return sized || rare_nothing(name) || name == "mathstrut"
+}
+
 // Commands of letters. cmd is the position of the backslash and i the position
 // after the name.
 @(private = "file")
 command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool) {
 	s := l.s
-	if _, sized := text_size(name); sized || rare_nothing(name) || name == "mathstrut" {
+	if math_noop(name) {
 		return i, true
 	}
 	for row in FRACTIONS {
@@ -782,11 +788,15 @@ quiet :: proc "contextless" (s: string, i: int) -> bool {
 	if s[i] != '\\' {
 		return false
 	}
-	switch s[i + 1:name_end(s, i + 1)] {
+	if i + 1 < len(s) && (s[i + 1] == '*' || s[i + 1] == '-') {
+		return true
+	}
+	name := s[i + 1:name_end(s, i + 1)]
+	switch name {
 	case "end", "label", "nonumber", "notag":
 		return true
 	}
-	return false
+	return math_noop(name)
 }
 
 @(private = "file")
