@@ -1,0 +1,20 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "4480 carousel transitions.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/strip.rs": "07b948abde57442462593f3ef836c86200f3fa7a",
+  "crates/emaki-core/src/strip": "192a0281088231d02b58309c726fa4f77e94ab33"
+ },
+ "helper": {
+  "tests/strip_oracle/reference.rs": "99171038fe40a436273d88f8faaffe58c60ba23563f1d42a1716a56ac19c7822"
+ },
+ "files": {
+  "expected": {
+   "stored": "expected.xz",
+   "bytes": 363252,
+   "sha256": "b298ad69e28248067e4e1415d0586cc569361f55eacb466c28584bf1897f4ab0"
+  }
+ }
+}

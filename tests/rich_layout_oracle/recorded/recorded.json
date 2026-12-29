@@ -1,0 +1,20 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "1024 rich rows and 256 surface traces.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-gpui/src/kit/layout.rs": "9b15452d5ae03a032cc9038e252bbd820f5f953e",
+  "crates/emaki-gpui/src/kit/rich_editor": "848503c46200241658330cdaf03f5a2432bb83cf"
+ },
+ "helper": {
+  "tests/rich_layout_oracle/reference.rs": "b96e7a5a99070287fe7098a48f67ff7813963d410f6ae0868185fbdcaaa6c9f4"
+ },
+ "files": {
+  "cases": {
+   "stored": "cases.xz",
+   "bytes": 5057704,
+   "sha256": "a74a7b0962d3b14858e2a0a1eb43899959294c58c77f6c2fe19f3e3bf55be315"
+  }
+ }
+}

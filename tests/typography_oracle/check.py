@@ -1,18 +1,25 @@
-"""Compare Rust typography against both Odin builds."""
-from subprocess import check_output, run
-from reference import HERE, WORK, generate
-import sys
+"""Compare typography with the stored answers of the original Rust code."""
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
-import check_modes  # noqa: E402
+from subprocess import run
+import sys
+from tempfile import TemporaryDirectory
 
-cases = generate()
-tables = WORK / 'tables'
-run(['mise', 'x', 'rust@1.100.1', '--', 'rustc', '--edition=2024', '-O',
-     HERE / 'tables.rs', '-o', tables], check=True)
-if check_output([tables]) != (HERE.parents[1] / 'odin/typography/tables.odin').read_bytes():
-    raise RuntimeError(f'Unicode data differs. Regenerate with {tables} > odin/typography/tables.odin')
-for mode in check_modes.modes():
-    exe = WORK / f'odin-typography-{mode}'
-    run(['odin', 'build', HERE, '-vet', f'-o:{mode}', f'-out:{exe}'], check=True)
-    run([exe, cases], check=True)
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.append(str(ROOT / "scripts"))
+sys.path.append(str(ROOT / "tests"))
+import check_modes  # noqa: E402
+import recorded  # noqa: E402
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        files = recorded.unpack(HERE / "recorded", tmp)
+        cases = files['cases.bin']
+        assert files["tables.odin"].read_bytes() == (ROOT / "odin/typography/tables.odin").read_bytes(), "Unicode data differs"
+        for mode in check_modes.modes():
+            exe = Path(tmp) / f"compare-{mode}"
+            run(["odin", "build", HERE, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
+            run([exe, cases], check=True)
+        recorded.reject_changed_file(cases, 4, [exe, cases], 'transmute(u32)f == number(&data)')
+        recorded.reject_changed_file(cases, -1, [exe, cases], 'name == text(data)')

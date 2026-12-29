@@ -11,9 +11,9 @@ scripts/odin_paths.py, ODIN_BUILD_ROOT pinned below .raven) that is removed on
 exit. HOME is preserved so offline tool caches resolve.
 
 Stages, in order (a failure stops the run and the verdict is "fail"):
-  preflight   tool versions, evaluator cache, pinned Rust source object
+  preflight   tool versions and evaluator cache
   boundary    zero imports, deps.py closure sets, native tests, binaries
-  compare     Rust, Lean and Odin evaluated case by case against an
+  compare     stored Rust answers, Lean and Odin checked against an
               independent Python reference
   lean        proof audit, olean build, evaluated definitions
   quint       typecheck, directed runs, seeded exploration, replay, witnesses
@@ -35,15 +35,13 @@ import tempfile
 import time
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
+import recorded  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "odin" / "list_nav"
 RAVEN = ROOT / ".raven"
-PINNED_COMMIT = "6937479572a8e8fa83aecd514469fa73a44d409d"
-PINNED_PATH = "crates/emaki-gpui/src/kit/list_nav.rs"
-PINNED_SHA256 = "dbebf0db817f0b320bee16ea5a70fa4a716bd6f59117e4335328ce00709b417c"
-FROZEN_INPUT = ROOT / ".riela" / "workflows" / "list-nav" / "list_nav.rs.in"
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
 MODES = check_modes.modes()
 DIRECTED = ["composingTest", "staleEnterTest", "outdatedTest", "blankTest", "stepTest", "shrinkTest"]
@@ -169,10 +167,6 @@ def require_tools(g):
     if out.strip() != "0.35.0":
         raise Fail(f"Quint is not the pinned 0.35.0: {out.strip()}")
     g.facts["quint"] = out.strip()
-    _, out, err = g.run("version-rustc", ["mise", "x", "rust@1.100.1", "--", "rustc", "--version"])
-    if "1.100.1" not in out:
-        raise Fail(f"rustc is not 1.100.1: {out.strip()}")
-    g.facts["rustc"] = out.strip()
     _, out, err = g.run("version-mise", ["mise", "--version"])
     g.facts["mise"] = (out + err).strip()
     _, out, err = g.run("version-python", [sys.executable, "-B", "--version"])
@@ -192,41 +186,6 @@ def scratch_dir(g):
     for key in ("TMPDIR", "TMP", "TEMP"):
         g.env[key] = str(g.scratch)
     g.facts["scratch"] = str(g.scratch)
-
-
-def pinned_source(g):
-    """Resolves the original from history, never from a fallback."""
-    _, out, _ = g.run("git-commit", ["git", "rev-parse", "--verify", f"{PINNED_COMMIT}^{{commit}}"])
-    if out.strip() != PINNED_COMMIT:
-        raise Fail("pinned commit did not resolve to itself")
-    _, out, _ = g.run("git-blob", ["git", "rev-parse", "--verify", f"{PINNED_COMMIT}:{PINNED_PATH}"])
-    blob = out.strip()
-    proc = subprocess.run(["git", "cat-file", "blob", blob], cwd=ROOT, capture_output=True)
-    if proc.returncode != 0:
-        raise Fail("cannot read the pinned blob")
-    data = proc.stdout
-    frozen = FROZEN_INPUT.read_bytes()
-    if sha256(data) != PINNED_SHA256 or sha256(frozen) != PINNED_SHA256 or data != frozen:
-        raise Fail("pinned object and frozen workflow input differ or do not match the pinned SHA-256")
-    g.facts["original"] = {"commit": PINNED_COMMIT, "blob": blob, "path": PINNED_PATH, "sha256": PINNED_SHA256,
-                           "frozen_input": str(FROZEN_INPUT), "bytes": len(data)}
-    return data.decode("utf-8")
-
-
-def source_item(src, marker):
-    if src.count(marker) != 1:
-        raise Fail(f"original does not contain {marker!r} exactly once")
-    idx = src.index(marker)
-    start = src.rfind("\n", 0, idx) + 1
-    while start > 0:
-        prev_start = src.rfind("\n", 0, start - 1) + 1
-        line = src[prev_start:start - 1].strip()
-        if line.startswith("///") or line.startswith("#["):
-            start = prev_start
-        else:
-            break
-    end = src.index("\n}\n", idx) + 3
-    return src[start:end]
 
 
 # ---------------------------------------------------------------------------
@@ -356,26 +315,11 @@ class Cases:
             self.flags(rng.random() < 0.5, rng.random() < 0.5, cur, n)
             self.act(rng.randrange(len(QUERIES)), rng.randrange(len(QUERIES)), cur, n)
 
-    def rust_defined(self, item):
-        d, fam = item["desc"], item["fam"]
-        if fam == "K":
-            return True
-        if d["n"] < 0:
-            return False
-        sel = d.get("cur", d.get("sel"))
-        if fam == "S":
-            if sel is None:
-                return True
-            return sel >= 0 and (d["n"] == 0 or sel < d["n"] or d["fwd"])
-        return sel is None or sel >= 0
-
     def write(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
-        allp, rustp = directory / "all.txt", directory / "rust.txt"
-        allp.write_text("".join(i["line"] + "\n" for i in self.items.values()))
-        rust_ids = [cid for cid, i in self.items.items() if self.rust_defined(i)]
-        rustp.write_text("".join(self.items[c]["line"] + "\n" for c in rust_ids))
-        return allp, rustp, set(rust_ids)
+        path = directory / "all.txt"
+        path.write_text("".join(i["line"] + "\n" for i in self.items.values()))
+        return path
 
 
 def parse_results(text, ids, label):
@@ -485,34 +429,48 @@ def run_compare(g, name, binary, cases_path, cases, ids):
 
 
 def stage_compare(g, cases, bins):
-    allp, rustp, rust_ids = cases.write(g.evidence / "cases")
+    allp = cases.write(g.evidence / "cases")
     all_ids = set(cases.items)
-    g.facts["cases"] = {"total": len(all_ids), "rust_subset": len(rust_ids), "bits": cases.bits,
+    g.facts["cases"] = {"total": len(all_ids), "bits": cases.bits,
                         "families": {f: sum(1 for i in cases.items.values() if i["fam"] == f) for f in "KSAF"}}
     results = {}
     for mode in MODES:
         results[mode] = run_compare(g, f"odin-compare-{mode}", bins[mode]["compare"], allp, cases, all_ids)
         require_equal(cases, results[mode], f"odin-compare-{mode}")
-    original = pinned_source(g)
-    items = [source_item(original, m) for m in ("pub enum ListKey {", "pub fn list_key(", "pub fn step_index(", "pub fn activation_target(")]
-    template = (PKG / "compare" / "rust_driver.rs.in").read_text()
-    if template.count("// @@ORIGINAL@@") != 1:
-        raise Fail("rust_driver.rs.in must contain the original marker once")
-    rust_src = g.evidence / "rust" / "oracle.rs"
-    rust_src.parent.mkdir(exist_ok=True)
-    rust_src.write_text(template.replace("// @@ORIGINAL@@", "\n".join(items)))
-    g.facts["original"]["extracted_items_sha256"] = [sha256(i.encode()) for i in items]
-    rust_bin = g.evidence / "rust" / "oracle"
-    g.run("rustc-oracle", ["mise", "x", "rust@1.100.1", "--", "rustc", "--edition=2024", "-C", "overflow-checks=on",
-                           "-Adead_code", rust_src, "-o", rust_bin])
-    _, out, err = g.run("rust-oracle", [rust_bin, rustp])
-    rust_results = parse_results(out, rust_ids, "rust-oracle")
-    require_equal(cases, rust_results, "rust-oracle")
-    for cid in rust_ids:
-        if rust_results[cid] != results["none"][cid]:
-            raise Fail(f"Rust and Odin disagree on {cid}: {rust_results[cid]} vs {results['none'][cid]}")
-    g.facts["rust_compared"] = len(rust_ids)
+    if cases.bits != 64:
+        raise Fail(f"stored cases require 64-bit int, got {cases.bits}")
+    directory = g.evidence / "recorded"
+    files = recorded.unpack(PKG / "recorded", directory)
+    stored_lines = {line.split()[1]: line for line in files["cases.txt"].read_text().splitlines()}
+    stored_ids = set(stored_lines)
+    if len(stored_ids) != 12177:
+        raise Fail(f"expected 12177 stored cases, got {len(stored_ids)}")
+    expected = files["answers.txt"].read_bytes()
+    answers = parse_results(expected.decode(), stored_ids, "stored answers")
+    overlap = stored_ids & all_ids
+    if g.seed == 20261216 and overlap != stored_ids:
+        raise Fail(f"default corpus misses stored case {min(stored_ids - overlap)}")
+    for cid in sorted(overlap):
+        if cases.items[cid]["line"] != stored_lines[cid]:
+            raise Fail(f"{cid}: generated input differs from the stored input")
+        if results["none"][cid] != answers[cid]:
+            raise Fail(f"{cid}: generated answer differs from the stored answer")
+    for mode in MODES:
+        actual = run_compare(g, f"recorded-compare-{mode}", bins[mode]["compare"], files["cases.txt"], cases, stored_ids)
+        compare_recorded(expected, actual, stored_ids)
+    pattern = rb"^\S+ (\d)$"
+    first = re.search(pattern, expected, re.M)[0].split()[0].decode()
+    recorded.reject_changed_answer(lambda data: compare_recorded(data, actual, stored_ids), expected,
+                                   pattern, first)
+    g.facts["recorded_cases"] = {"total": len(stored_ids), "generated_overlap": len(overlap)}
     return results["none"], allp
+
+
+def compare_recorded(data, actual, ids):
+    expected = parse_results(data.decode(), ids, "stored answers")
+    for cid, want in expected.items():
+        if actual[cid] != want:
+            raise AssertionError(f"{cid}: stored {want}, Odin {actual[cid]}")
 
 
 def stage_lean(g, cases, allp):

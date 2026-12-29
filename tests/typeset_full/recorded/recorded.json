@@ -1,0 +1,15 @@
+{
+ "recorded": "2026-12-28",
+ "toolchain": "rustc 1.100.1",
+ "note": "Size and SHA-256 of every page the frozen Rust crate drew for the corpus, or - when it refused the document. Not run again when the Rust helpers were removed: the program was never part of the repository. The date is that of the last change of the file.",
+ "commit": "16213eef842c68324ef7a29f756c07482be73a17",
+ "sources": {},
+ "helper": {},
+ "files": {
+  "rust-digests.tsv": {
+   "stored": "rust-digests.tsv",
+   "bytes": 16030,
+   "sha256": "d7a8649efcbc37e3123e2c9fb5c5985abb07064edac21c102fa2862c5d132711"
+  }
+ }
+}

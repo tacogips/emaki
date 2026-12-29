@@ -1,0 +1,22 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Character classes of every Unicode scalar and the range table the helper printed.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {},
+ "helper": {
+  "tests/vim_oracle/unicode/reference.rs": "77910494c25a5e6c8344408c7e9e6941223e86dc129a065b9abab39d08aaf64c"
+ },
+ "files": {
+  "class.bin": {
+   "stored": "class.bin.xz",
+   "bytes": 1114112,
+   "sha256": "e5da3472e027dcc8fb0bf8c4bec246429ba72983ded50b4a5c094d816a0dcf72"
+  },
+  "unicode_ranges.odin": {
+   "stored": "unicode_ranges.odin",
+   "bytes": 18121,
+   "sha256": "b3deea2aadfa79af27886b1e8a6bcd2ee16bdea1d28fa87a24a249a6146414a5"
+  }
+ }
+}

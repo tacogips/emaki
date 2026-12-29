@@ -11,10 +11,8 @@ import codec "../../odin/rich_codec"
 import rich "../../odin/rich"
 import editor "../../odin/rich_editor"
 
-// Written by tests/rich_blocks/rust_document.py, which runs the Rust codec of
-// 6937479572a8e8fa83aecd514469fa73a44d409d through tests/codec_oracle/reference.rs:
-//   python3 -B tests/rich_blocks/rust_document.py WORK_DIRECTORY
-RUST_DOCUMENT :: string(#load("../../tests/rich_blocks/rust-document.json", []u8))
+// Provenance is in tests/rich_blocks/recorded/recorded.json.
+RUST_DOCUMENT :: string(#load("../../tests/rich_blocks/recorded/rust-document.json", []u8))
 
 @(private = "file")
 saved :: proc(t: ^testing.T, app: ^App) -> string {

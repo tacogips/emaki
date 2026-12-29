@@ -2,7 +2,8 @@
 set -eu
 raven_home=$(sh scripts/raven_home.sh)
 d=$(mktemp -d "$raven_home/gesture-parity.XXXXXXXX")
-sh tests/gesture_oracle/reference.sh "$d"
+trap 'rm -rf -- "$d"' EXIT
+python3 -B tests/recorded.py tests/gesture_oracle/recorded "$d"
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   odin build tests/gesture_oracle -vet -o:"$mode" -out:"$d/check"
@@ -15,3 +16,4 @@ if "$d/check" "$d/changed" "$d/placement" >"$d/rejection" 2>&1; then
   exit 1
 fi
 grep -Fq 'Odin phase' "$d/rejection"
+python3 -B tests/recorded.py --reject "$d/placement" '\A(?:-?\d+ ){6}(\d)' 'Unexpected movement or click validity' -- "$d/check" "$d/cases" "$d/placement"

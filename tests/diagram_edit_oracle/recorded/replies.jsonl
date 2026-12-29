@@ -1,0 +1,211 @@
+{"shapes":[{"id":"rect","name":"Rectangle","category":"basic","defaultSize":[100.0,100.0],"avLst":[],"ahLst":[],"ports":[{"hasSpan":false,"id":"p"}],"labelSlots":[]}]}
+{"changed":false,"canUndo":false,"canRedo":false}
+{"created":[[null,"abcdef-one"],[null,"abcdef-two"]],"touched":3,"canUndo":true,"canRedo":false}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":0.0,"panY":0.0,"zoom":2.0}
+{"panX":0.0,"panY":-16.66,"zoom":1.5}
+{"panX":-27.31,"panY":17.27,"zoom":3.3809}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @2,22 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":2.1,"y":22.2}],"rot":0.0,"shape":"rect","w":100.0,"x":2.0,"y":22.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":2,\"y\":22,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-14.5 5.5 111 101\"><path d=\"M2 22 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":1.0,"panY":-1.0,"zoom":2.0}
+{"panX":0.84,"panY":-17.66,"zoom":1.5}
+{"panX":-29.4,"panY":19.33,"zoom":3.4216}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-5,24 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-4.9,"y":24.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-5.0,"y":24.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-5,\"y\":24,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-21.5 7.5 118 99\"><path d=\"M-5 24 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":2.0,"panY":-2.0,"zoom":2.0}
+{"panX":1.67,"panY":-18.66,"zoom":1.5}
+{"panX":-30.99,"panY":21.38,"zoom":3.4634}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-11,26 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-10.9,"y":26.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-11.0,"y":26.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-11,\"y\":26,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-27.5 9.5 124 97\"><path d=\"M-11 26 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":3.0,"panY":-3.0,"zoom":2.0}
+{"panX":2.5,"panY":-19.66,"zoom":1.5}
+{"panX":-32.08,"panY":23.44,"zoom":3.5061}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-16,28 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-15.9,"y":28.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-16.0,"y":28.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-16,\"y\":28,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-32.5 11.5 129 95\"><path d=\"M-16 28 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":4.0,"panY":-4.0,"zoom":2.0}
+{"panX":3.34,"panY":-20.66,"zoom":1.5}
+{"panX":-32.67,"panY":25.5,"zoom":3.55}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-20,30 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-19.9,"y":30.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-20.0,"y":30.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-20,\"y\":30,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-36.5 13.5 133 93\"><path d=\"M-20 30 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":5.0,"panY":-5.0,"zoom":2.0}
+{"panX":4.17,"panY":-21.66,"zoom":1.5}
+{"panX":-32.76,"panY":27.55,"zoom":3.5949}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-23,32 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-22.9,"y":32.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-23.0,"y":32.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-23,\"y\":32,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-39.5 15.5 136 91\"><path d=\"M-23 32 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":6.0,"panY":-6.0,"zoom":2.0}
+{"panX":5.0,"panY":-22.66,"zoom":1.5}
+{"panX":-32.35,"panY":29.61,"zoom":3.641}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-25,34 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-24.9,"y":34.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-25.0,"y":34.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-25,\"y\":34,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-41.5 17.5 138 89\"><path d=\"M-25 34 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":7.0,"panY":-7.0,"zoom":2.0}
+{"panX":5.84,"panY":-23.66,"zoom":1.5}
+{"panX":-31.45,"panY":31.67,"zoom":3.6883}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-26,36 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-25.9,"y":36.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-26.0,"y":36.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-26,\"y\":36,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-42.5 19.5 139 87\"><path d=\"M-26 36 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":8.0,"panY":-8.0,"zoom":2.0}
+{"panX":6.67,"panY":-24.66,"zoom":1.5}
+{"panX":-30.29,"panY":33.54,"zoom":3.7281}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-26,38 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-25.9,"y":38.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-26.0,"y":38.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-26,\"y\":38,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-42.5 21.5 139 85\"><path d=\"M-26 38 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":9.0,"panY":-9.0,"zoom":2.0}
+{"panX":7.5,"panY":-25.66,"zoom":1.5}
+{"panX":-29.27,"panY":34.93,"zoom":3.7463}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-25,40 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-24.9,"y":40.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-25.0,"y":40.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-25,\"y\":40,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-41.5 23.5 138 83\"><path d=\"M-25 40 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":10.0,"panY":-10.0,"zoom":2.0}
+{"panX":8.34,"panY":-26.66,"zoom":1.5}
+{"panX":-27.23,"panY":36.71,"zoom":3.7832}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-23,42 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-22.9,"y":42.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-23.0,"y":42.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-23,\"y\":42,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-39.5 25.5 136 81\"><path d=\"M-23 42 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":11.0,"panY":-11.0,"zoom":2.0}
+{"panX":9.17,"panY":-27.66,"zoom":1.5}
+{"panX":-24.16,"panY":38.88,"zoom":3.84}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-20,44 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-19.9,"y":44.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-20.0,"y":44.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-20,\"y\":44,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-36.5 27.5 133 79\"><path d=\"M-20 44 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":12.0,"panY":-12.0,"zoom":2.0}
+{"panX":10.0,"panY":-28.66,"zoom":1.5}
+{"panX":-20.08,"panY":41.44,"zoom":3.9183}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-16,46 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-15.9,"y":46.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-16.0,"y":46.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-16,\"y\":46,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-32.5 29.5 129 77\"><path d=\"M-16 46 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":13.0,"panY":-13.0,"zoom":2.0}
+{"panX":10.84,"panY":-29.66,"zoom":1.5}
+{"panX":-15.5,"panY":44.0,"zoom":4.0}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-11,48 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-10.9,"y":48.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-11.0,"y":48.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-11,\"y\":48,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-27.5 31.5 124 75\"><path d=\"M-11 48 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":14.0,"panY":-14.0,"zoom":2.0}
+{"panX":11.67,"panY":-30.66,"zoom":1.5}
+{"panX":-11.09,"panY":46.06,"zoom":4.0571}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @-5,50 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":-4.9,"y":50.2}],"rot":0.0,"shape":"rect","w":100.0,"x":-5.0,"y":50.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":-5,\"y\":50,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-21.5 33.5 118 73\"><path d=\"M-5 50 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}
+{"created":[],"touched":1,"canUndo":true,"canRedo":false}
+{"changed":true,"canUndo":true,"canRedo":true}
+{"code":"not_found","op_index":1,"field":"ids","message":"could not resolve ID: missing","candidates":[]}
+{"changed":true,"canUndo":true,"canRedo":false}
+{"panX":15.0,"panY":-15.0,"zoom":2.0}
+{"panX":12.5,"panY":-31.66,"zoom":1.5}
+{"panX":-6.18,"panY":48.12,"zoom":4.1159}
+{"text":"document doc \"Example\"\n  scene main\n    rect abcdef-o \"\" @2,52 100x100\n    rect abcdef-t \"\" @80,90 100x100\n","elementCount":2,"connectorCount":0}
+{"adj":{},"effectiveStyle":{},"flipX":false,"flipY":false,"h":100.0,"hidden":false,"id":"abcdef-one","labels":{},"locked":false,"ports":[{"dir":0.0,"hasSpan":false,"id":"p","x":2.1,"y":52.2}],"rot":0.0,"shape":"rect","w":100.0,"x":2.0,"y":52.0,"z":""}
+{"code":"ambiguous_id","op_index":null,"field":"id","message":"could not resolve ID: abcdef","candidates":["abcdef-one","abcdef-two"]}
+{"code":"not_found","op_index":null,"field":"id","message":"could not resolve ID: missing","candidates":[]}
+{"jsonl":"{\"k\":\"doc\",\"v\":1,\"id\":\"doc\",\"title\":\"Example\",\"libraries\":[]}\n{\"k\":\"scene\",\"id\":\"main\",\"name\":\"図形\"}\n{\"k\":\"el\",\"id\":\"abcdef-one\",\"shape\":\"rect\",\"x\":2,\"y\":52,\"w\":100,\"h\":100,\"z\":\"\"}\n{\"k\":\"el\",\"id\":\"abcdef-two\",\"shape\":\"rect\",\"x\":80,\"y\":90,\"w\":100,\"h\":100,\"z\":\"\"}\n"}
+{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-14.5 35.5 111 71\"><path d=\"M2 52 \" fill=\"#ffffff\" stroke=\"#000000\"/><path d=\"M80 90 \" fill=\"#ffffff\" stroke=\"#000000\"/></svg>"}

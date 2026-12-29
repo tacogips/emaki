@@ -1,9 +1,8 @@
 // parity_test.odin: the acceptance matrix of design.md beyond the basic tests in svg_test.odin.
 //
 // Evidence kinds, strongest first:
-//   * Rust bytes. `testdata/rust_cases.txt` is the output of the original svg.rs `export_svg`
-//     for four scenes (the two Rust unit tests and a rich scene), produced by the driver kept as
-//     `testdata/rust_cases_driver.rs`. The f64 halfway values below are Rust `{}` output too.
+//   * Stored Rust bytes. See testdata/recorded/recorded.json for the original SVG exporter
+//     and its four scenes. The f64 halfway values below are Rust output too.
 //   * Independent reconstruction. Connector bytes and bounds are rebuilt from the diagram
 //     package (route_connector, arrowhead_geometry, flatten_cmds) and compared whole.
 //   * Structural parsing. A small well-formedness checker parses every escaped output.
@@ -70,7 +69,7 @@ expect_bytes :: proc(t: ^testing.T, got, want: string) {
 	)
 }
 
-RUST_CASES :: #load("testdata/rust_cases.txt", string)
+RUST_CASES :: #load("testdata/recorded/rust_cases.txt", string)
 
 golden_case :: proc(name: string) -> string {
 	prefix := strings.concatenate({name, ":"}, context.temp_allocator)

@@ -1,0 +1,20 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Canvas histories and camera transforms.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/palette.rs": "3462756c21b46abd4c5ef8177ec9d545fc2ff14d",
+  "crates/emaki-core/src/canvas.rs": "f553fcff4c5442a2196e8ee3707d1912c6b31373"
+ },
+ "helper": {
+  "tests/drawing_oracle/reference.rs": "ce1f50d60b225ac95914201ee907aa690b59697f0be868860f1fa27ee1a091aa"
+ },
+ "files": {
+  "cases.csv": {
+   "stored": "cases.csv.xz",
+   "bytes": 929239,
+   "sha256": "c27767d57f93ad34c709bddb26d8ea4a3c6942c81dcdaf28d4e486728a11fd0d"
+  }
+ }
+}

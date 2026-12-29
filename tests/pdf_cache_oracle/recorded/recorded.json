@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Cache policy traces.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-pdf-gpui/src/cache.rs": "b957c8f937140cc810915fe91be3ff6f66e8b347"
+ },
+ "helper": {
+  "tests/pdf_cache_oracle/reference.rs": "42df935fea4953fca2b97fd648255bfbe28237fee528b0ffb286c5711b023dd2"
+ },
+ "files": {
+  "cases.bin": {
+   "stored": "cases.bin.xz",
+   "bytes": 4083672,
+   "sha256": "7baa4b9a1b87f78664177e275a21dae73ac9db5c8a57b95f98f86b616a3453f9"
+  }
+ }
+}

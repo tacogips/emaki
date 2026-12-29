@@ -1,0 +1,25 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Typography cases, and the Unicode 18.0.0 tables the helper printed.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/typography.rs": "e6e17830f57c1f5fa3f1dbb82ce69f2c20e3e05d"
+ },
+ "helper": {
+  "tests/typography_oracle/reference.rs": "9e458fb09f9f5c56b2d852ef9ea12fb1d798697a16ecb2cb73bf2e95e931fb16",
+  "tests/typography_oracle/tables.rs": "ea791a30425118dd8da22a9ba693389a4aaf0543380c102f37fd31d02efaa2f9"
+ },
+ "files": {
+  "cases.bin": {
+   "stored": "cases.bin.xz",
+   "bytes": 468689,
+   "sha256": "268e3fa17cf7ffaa36ab7a1a2f3dac985a68780b520416244d85726d31df8526"
+  },
+  "tables.odin": {
+   "stored": "tables.odin",
+   "bytes": 42464,
+   "sha256": "05e27114922d4e8663e688b26ccde2b625d2229507d16f6dc3bf7dc3d86aeffd"
+  }
+ }
+}

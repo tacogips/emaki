@@ -1,10 +1,13 @@
 """Compare canonical bytes, rejection offsets and messages with Rust."""
 from subprocess import check_output, run
-from reference import HERE, WORK, generate, dump, envelope
+from tempfile import TemporaryDirectory
 import sys
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parents[1] / "scripts"))
+sys.path.append(str(HERE.parent))
 import check_modes  # noqa: E402
+import recorded  # noqa: E402
 
 
 def compare(wanted, actual):
@@ -18,33 +21,45 @@ def compare(wanted, actual):
             raise AssertionError((i, pos, left[area], right[area]))
 
 
-reference, source, expected = generate()
-for mode in check_modes.modes():
-    exe = WORK / f'odin-codec-{mode}'
-    run(['odin', 'build', HERE, '-vet', f'-o:{mode}', f'-out:{exe}'], check=True)
-    edited = check_output([exe, source, '--edit'])
-    original = source.read_bytes().split(b'\n', 1)[0]+b'\n'
-    compare(check_output([reference, '--edit'], input=original), edited)
-    compare(edited, check_output([reference], input=edited[3:]))
-    print(f'{mode}: live text insertion, arrow, undo, redo, save and reopen match Rust')
-    result = check_output([exe, source])
-    compare(expected.read_bytes(), result)
-    good = [r for r in result.split(b'\n') if r.startswith(b'ok\t')]
-    reopened = check_output([reference], input=b''.join(r[3:]+b'\n' for r in good))
-    compare(b''.join(r+b'\n' for r in good), reopened)
-    # Odin has an explicit number-token budget. Check the intentional
-    # difference at the first out-of-budget byte, including unknown keys.
-    base = dump(envelope()).encode()
-    limits = WORK / 'limits.jsonl'
-    probes = []
-    for marker in (b'"panX":', b'"unknown":'):
-        template = base if marker in base else b'{"unknown":1,' + base[1:]
-        offset = template.index(marker) + len(marker)
-        for n in (1025, 1500):
-            oversized = template[:offset] + b'1.' + b'0'*(n-2) + template[offset+1:]
-            probes.append((oversized, offset))
-    limits.write_bytes(base+b'\n'+b''.join(row+b'\n' for row, _ in probes))
-    assert check_output([reference], input=limits.read_bytes()).count(b'ok\t') == 5
-    rejected = check_output([exe, limits]).split(b'\n')[1:-1]
-    assert rejected == [f'error\t{offset}\tlimit exceeded'.encode() for _, offset in probes], rejected
-    print(f'{mode}: exact in-budget codec match, Rust reopen, four explicit budget rejections')
+def main():
+    with TemporaryDirectory() as tmp:
+        files = recorded.unpack(HERE / "recorded", tmp)
+        expected = files["expected.tsv"].read_bytes()
+        accepted = sum(row.startswith(b"ok\t") for row in expected.splitlines())
+        assert accepted >= 1041 and len(expected.splitlines()) - accepted > 60
+        limits = files["limits.tsv"].read_bytes().splitlines(keepends=True)
+        assert len(limits) == 5 and all(row.startswith(b"ok\t") for row in limits)
+        limit_answers = limits[0] + b"".join(
+            f"error\t{offset}\tlimit exceeded\n".encode() for offset in (1641, 1641, 11, 11))
+        rich = HERE.parent / "rich_blocks/recorded"
+        rich_source = Path(tmp) / "rich-blocks.jsonl"
+        rich_source.write_bytes(recorded.load(rich, "source.json") + b"\n")
+        rich_answer = b"ok\t" + recorded.load(rich, "rust-document.json") + b"\n"
+
+        for mode in check_modes.modes():
+            exe = Path(tmp) / f"codec-{mode}"
+            run(["odin", "build", HERE, "-vet", f"-o:{mode}", f"-out:{exe}"], check=True)
+            # The original decoder reopened these exact accepted and edited bytes during recording.
+            compare(files["edited.tsv"].read_bytes(), check_output([exe, files["source.jsonl"], "--edit"]))
+            actual = check_output([exe, files["source.jsonl"]])
+            compare(expected, actual)
+            compare(limit_answers, check_output([exe, files["limits.jsonl"]]))
+            compare(files["window.tsv"].read_bytes(), check_output([exe, files["window.jsonl"]]))
+            rich_actual = check_output([exe, rich_source])
+            compare_rich(rich_answer, rich_actual)
+            print(f"{mode}: {accepted} accepted documents, with edit, window, rich blocks and budget checks")
+        recorded.reject_changed_answer(lambda data: compare(data, actual), expected,
+                                       rb'\Aok\t\{"forma(t)', "(1, ")
+        recorded.reject_changed_answer(lambda data: compare_rich(b"ok\t" + data + b"\n", rich_actual),
+                                       rich_answer[3:-1], rb'\A\{"forma(t)', "rich_blocks document")
+
+
+def compare_rich(expected, actual):
+    try:
+        compare(expected, actual)
+    except AssertionError as error:
+        raise AssertionError(f"rich_blocks document: {error}") from error
+
+
+if __name__ == "__main__":
+    main()

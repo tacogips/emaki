@@ -1,7 +1,7 @@
 package main
 
-// External caller of emaki:machine. It prints the same vectors as the Rust
-// driver in tests/machine/vectors.rs; odin/machine/check.py compares them.
+// External caller of emaki:machine. odin/machine/check.py compares its
+// output with the vectors in tests/machine/recorded.
 // Build with -collection:emaki=odin.
 
 import "core:fmt"
