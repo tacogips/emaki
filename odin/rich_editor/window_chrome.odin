@@ -21,6 +21,7 @@ Window_Chrome :: struct {
 	service: proc(user: rawptr) -> Result,
 	pending: proc(user: rawptr) -> bool,
 	close:   proc(user: rawptr), // before the renderer and the view go away
+	movies:  Window_Movies,
 }
 
 // run_chrome_window is run_window with fixed controls. The panel, the chrome user and the
@@ -28,7 +29,7 @@ Window_Chrome :: struct {
 run_chrome_window :: proc(p: ^Panel, config: window.Config, client: Client, chrome: Window_Chrome) -> (window.Result, Error) {
 	if chrome.user == nil || chrome.open == nil || chrome.encode == nil || chrome.retired == nil ||
 	   chrome.pointer == nil || chrome.key == nil || chrome.service == nil || chrome.pending == nil ||
-	   chrome.close == nil {
+	   chrome.close == nil || !movies_valid(chrome.movies) {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
 	return run_window_impl(p, config, client, nil, nil, chrome = chrome)

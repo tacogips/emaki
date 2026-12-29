@@ -665,6 +665,7 @@ retire_slot :: proc(h: ^Host, i: int) {
 		hs.block->release()
 	}
 	if hs.chrome && h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
+	movies_retire_slot(h.chrome.movies, hs)
 	hs.data = {}
 	intrinsics.atomic_store_explicit(&hs.pending, nil, .Release)
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
@@ -808,6 +809,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, err)
 		return false
 	}
+	if movies_defer(h, f.renderer) {return window.defer_frame(w)}
 	idx, reserved := frames_reserve(&h.frames)
 	if !reserved {
 		if (h.session != nil || h.frames.single) && frames_occupied(&h.frames) == 0 {
@@ -870,9 +872,11 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, err)
 		return false
 	}
+	if movies_abandon(h, f, idx, frame, blk) {return window.defer_frame(w)}
 	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
 		abort_slot(h,frame)
 		if h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
+		movies_retired(h.chrome.movies, false, false)
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		fail(h, .Overflow)
@@ -1041,7 +1045,7 @@ service_body :: proc(h: ^Host) {
 		session_service(h)
 	}
 	before := h.panel.generation
-	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
+	if h.chrome.movies.gate == nil && !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
 	if !h.failed && !h.frames.closing {_ = service_blocks(h.panel)}

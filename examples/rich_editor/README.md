@@ -17,8 +17,12 @@ The toolbar above the text toggles styles, aligns the line and inserts an image,
 a video or an empty drawing. ⌥⌘T moves the keyboard to it: the arrows and Tab
 choose a button, Return or Space presses it and Escape returns to the text.
 Images are decoded beside the main loop, one file at a time, up to 16 MiB each.
-This window shows a video as a label with its file name; playback is available
-in the workspace.
+Use the controls in a video block to play, pause or seek. Up to four visible
+movies can play together. AVFoundation is tried first. Containers such as MKV,
+WebM and AVI can use FFmpeg and ffprobe when both are installed in
+`/opt/homebrew/bin`, `/usr/local/bin` or `/opt/local/bin`. Restart the editor
+after installing the tools. A movie that cannot open shows the reason in its
+slot.
 
 Press ⌘Return to save a new copy. The terminal prints its path. Finish any
 active IME composition first. **Closing the window discards unsaved edits.**

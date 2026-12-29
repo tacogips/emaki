@@ -14,6 +14,7 @@ import dh "../document_host"
 import d "../drawing"
 import dv "../drawing_view"
 import eh "../element_host"
+import fb "../ffmpeg_source/fallback"
 import ma "../media_access"
 import mp "../media_playback"
 import "../media_playback/platform"
@@ -40,7 +41,7 @@ Config :: struct {
 	roots:      []string,     // absolute directories; copied. The first resolves relative paths
 	registry:   ^eh.Registry, // borrowed until close; nil: all custom elements show a label
 	tokens:     Token_Painter,
-	source:     mp.Source, // zero: platform.source(.Software). Must yield RGBA frames
+	source:     mp.Source, // zero: platform and FFmpeg in software mode. Must yield RGBA frames
 	labeled:    proc(user: rawptr, id: u64, text: string), // optional; text valid for the call
 	label_user: rawptr,
 	allocator:  runtime.Allocator, // must be safe to use from several threads
@@ -127,6 +128,7 @@ Blocks :: struct {
 	tokens:    Token_Painter,
 	labeled:   proc(user: rawptr, id: u64, text: string),
 	label_user: rawptr,
+	movies:    fb.Fallback,
 	guard:     Guard,
 	guarded:   mp.Source,
 	loader:    rm.Loader,
@@ -212,9 +214,23 @@ open :: proc(b: ^Blocks, config: Config) -> Error {
 		b^ = {}
 		return .Root
 	}
+	if config.source == {} && len(config.roots) > 0 {
+		switch fb.init(&b.movies, {folders = config.roots, mode = .Software, allocator = config.allocator}) {
+		case .None:
+			// lifetime: b owns movies until all guarded sessions have joined.
+			source = fb.source(&b.movies)
+		case .Out_Of_Memory:
+			ma.roots_destroy(&b.roots)
+			b^ = {}
+			return .Out_Of_Memory
+		case .Invalid, .Folder:
+			// The existing document guard still confines native playback.
+		}
+	}
 	if b.registry != nil {
 		host, e := eh.open(b.registry)
 		if e != .None {
+			fb.destroy(&b.movies)
 			ma.roots_destroy(&b.roots)
 			b^ = {}
 			return .Out_Of_Memory if e == .Out_Of_Memory else .Registry
@@ -223,6 +239,7 @@ open :: proc(b: ^Blocks, config: Config) -> Error {
 	}
 	if !rm.open(&b.loader, config.allocator) {
 		if b.has_host {_ = eh.release(b.registry, b.host)}
+		fb.destroy(&b.movies)
 		ma.roots_destroy(&b.roots)
 		b^ = {}
 		return .Thread
@@ -248,6 +265,7 @@ close :: proc(b: ^Blocks) -> Error {
 	effects := pl.shut(&b.pool)
 	apply(b, effects)
 	if !join_all(b) {return .Busy}
+	fb.destroy(&b.movies)
 	drop_view(b)
 	rm.close(&b.loader)
 	release_gpu(b)

@@ -11,6 +11,7 @@ import d "decisions"
 import mp "../media_playback"
 import label "../media_label"
 import re "../rich_editor"
+import rich "../rich"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
 import gimg "../../vendor/gekko/images"
@@ -78,16 +79,20 @@ caption_line :: proc(h: ^Host, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, str: str
 @(private)
 CAPTION_NAME_BYTES :: 255
 
+@(private)
+caption_name :: proc(path: string) -> string {
+	name := re.file_name(path)
+	if len(name) <= CAPTION_NAME_BYTES {return name}
+	cut := CAPTION_NAME_BYTES
+	for cut > 0 && !utf8.rune_start(name[cut]) {cut -= 1}
+	return name[:cut]
+}
+
 // The words of a slot, borrowed from the resident. prefix and name make the title row.
 @(private)
 caption_words :: proc(s: ^Resident, pictured, failed: bool) -> (prefix, name, reason: string) {
 	if failed {
-		name = re.file_name(s.key.src)
-		if len(name) > CAPTION_NAME_BYTES {
-			cut := CAPTION_NAME_BYTES
-			for cut > 0 && !utf8.rune_start(name[cut]) {cut -= 1}
-			name = name[:cut]
-		}
+		name = caption_name(s.key.src)
 		return "Video unavailable: ", name, mp.error_text(s.failure)
 	}
 	if !pictured {prefix = "Video"}
@@ -121,4 +126,41 @@ draw_caption :: proc(h: ^Host, s: ^Resident, enc: ^gpu.Encoder, draw: ^rp.Media_
 	if err != nil {return}
 	defer delete(words, h.allocator)
 	caption_line(h, enc, draw, words, title)
+}
+
+@(private)
+unbound_words :: proc(h: ^Host, id, layout: u64) -> (name, reason: string, invalid: bool) {
+	for el in re.state(h.panel).content.elements {
+		if el.id != id {continue}
+		video, movie := el.media.(rich.Video)
+		if !movie {return "", "", false}
+		if !d.supported_key(video.src, video.poster.present, video.poster.value) {
+			return caption_name(video.src), mp.error_text(.Path), true
+		}
+		for &s in h.residents {
+			if s.layout != layout || layout == 0 {return "", "", false}
+		}
+		return "", "Video: plays when another leaves the view", false
+	}
+	return "", "", false
+}
+
+@(private)
+draw_unbound_caption :: proc(h: ^Host, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, layout: u64) {
+	name, words, invalid := unbound_words(h, draw.request.id, layout)
+	if words == "" {return}
+	content := content_rect(draw.slot)
+	title, reason := d.caption_rows({content.x, content.y, content.width, content.height}, true, invalid)
+	if !invalid {
+		caption_line(h, enc, draw, words, title)
+		return
+	}
+	caption_band(enc, draw, title)
+	caption_band(enc, draw, reason)
+	caption_line(h, enc, draw, words, reason)
+	if title.h <= 0 {return}
+	line, err := strings.concatenate({"Video unavailable: ", name}, h.allocator)
+	if err != nil {return}
+	defer delete(line, h.allocator)
+	caption_line(h, enc, draw, line, title)
 }
