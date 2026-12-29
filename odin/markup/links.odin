@@ -21,7 +21,7 @@ Ref :: struct {
 	block:    int, // image block, or -1
 }
 
-// `[label]:` with a nonempty label without brackets and no leading `^`.
+// `[label]:` with a nonempty label ending at the first closing bracket and no leading `^`.
 @(private)
 link_def :: proc(src: string, lo, hi: int) -> (label: string, rest: int, ok: bool) {
 	if lo >= hi || src[lo] != '[' {
@@ -31,7 +31,7 @@ link_def :: proc(src: string, lo, hi: int) -> (label: string, rest: int, ok: boo
 	if i < hi && src[i] == '^' {
 		return
 	}
-	for i < hi && src[i] != ']' && src[i] != '[' {
+	for i < hi && src[i] != ']' {
 		i += 1
 	}
 	if i + 1 >= hi || src[i] != ']' || src[i + 1] != ':' || i == lo + 1 {

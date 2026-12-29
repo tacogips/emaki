@@ -21,7 +21,8 @@ module blocks {
     n: int,
     divs: List[Div],
     item: bool,       // a list item is open, marker column 0, content column 2
-    fqd: int,         // quote depth of the item and the last line
+    fqd: int,         // quote depth of the item
+    lz: int,          // depth available to unmarked prose
     g: int,           // open text: 0 none, 1 paragraph, quote or item, 2 heading
     gqd: int,
     pend: bool,       // a set waits for the block that follows directly
@@ -43,7 +44,7 @@ module blocks {
   var a1: int
 
   pure val EMPTY: M = {
-    n: 0, divs: List(), item: false, fqd: 0, g: 0, gqd: 0, pend: false, pqd: 0, pln: 0,
+    n: 0, divs: List(), item: false, fqd: 0, lz: 0, g: 0, gqd: 0, pend: false, pqd: 0, pln: 0,
     id: false, heads: 0, last: -2, failed: false, blocks: List()
   }
 
@@ -61,9 +62,9 @@ module blocks {
     { ...s, divs: s.divs.slice(0, keep), id: s.id and keep == s.divs.length() }
   }
 
-  // A line left of the content column ends the item.
+  // A line at or left of the marker ends the item.
   pure def pop_item(s: M, ind: int): M =
-    settle(if (s.item and ind < 2) { ...s, item: false, id: false } else s, s.fqd, ind)
+    settle(if (s.item and ind <= 0) { ...s, item: false, id: false } else s, s.fqd, ind)
 
   // Every line that is not blank first settles its quote depth.
   pure def enter(s: M, qd: int): M = {
@@ -82,7 +83,7 @@ module blocks {
 
   // ---- lines --------------------------------------------------------------------------------------
 
-  pure def blank(s: M): M = { ...settle({ ...s, pend: false, id: false }, 0, FAR), g: 0 }
+  pure def blank(s: M): M = { ...settle({ ...s, pend: false, id: false }, 0, FAR), g: 0, lz: 0 }
 
   pure def prose(s: M, qd: int, ind: int): M =
     if (s.g != 0) { ...s, pend: false }
@@ -131,15 +132,16 @@ module blocks {
   pure def line(s: M, t: int): M =
     if (t == 0) blank(s)
     else {
-      val e = enter(s, if (t >= 9) 1 else 0)
+      val qd = if (t >= 9) 1 else if (t == 1 or t == 7) s.lz else 0
+      val e = { ...enter(s, qd), lz: qd }
       if (e.failed) e
-      else if (t == 1) prose(e, 0, 0)
+      else if (t == 1) prose(e, qd, 0)
       else if (t == 2) colons(e, 3, 0, 0)
       else if (t == 3) colons(e, 4, 0, 0)
       else if (t == 4) attributes(e)
       else if (t == 5) heading(e)
       else if (t == 6) list_item(e)
-      else if (t == 7) prose(e, 0, 2)
+      else if (t == 7) prose(e, qd, 2)
       else if (t == 8) colons(e, 3, 0, 2)
       else if (t == 9) prose(e, 1, 0)
       else colons(e, 3, 1, 0)
@@ -220,12 +222,12 @@ module blocks {
       .then(check_that(m.divs == List() and not(m.item)))
   }
 
-  // the quote ends its div, the outer one stays
+  // unmarked prose continues the quote and keeps its div open
   run quoteScopeTest = {
     init.then(app(2)).then(app(10)).then(app(9))
       .then(check_that(m.divs.length() == 2 and m.blocks == List({ k: 2, ln: 2 })))
       .then(app(1))
-      .then(check_that(m.divs.length() == 1 and m.blocks == List({ k: 2, ln: 2 }, { k: 1, ln: 3 })))
+      .then(check_that(m.divs.length() == 2 and m.blocks == List({ k: 2, ln: 2 })))
   }
 
   // the id passes into a div and to its heading, a blank line drops it

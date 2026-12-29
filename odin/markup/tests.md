@@ -364,3 +364,14 @@ The migration tests hand the pinned compiler a document written in the test with
 ## Integrated typeset mapping
 
 The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. The [review](review.md) records an independent approval of the process and cache tests. No review covers `migration_test.odin` yet.
+
+
+## Sign runs and less common lines
+
+[The consumer cases](../../tests/markup_rest/rest_test.odin) pin cooked text
+and source anchors for individual delimiters in a run, quote continuation,
+block starts on list marker lines, div classes, and raw reference labels.
+They also check work, depth, and allocation failure. Four frozen differential
+rows moved to strict classification. New inputs are pending regeneration in
+`tests/markup_djot/line_cases.py`. The new tests are written, checked by the
+compiler, not run.

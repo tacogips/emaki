@@ -29,7 +29,7 @@ CONSTRUCTS = (
     "signs", "groups", "comments", "over", "choose", "limits", "styles", "fractions", "binom", "operatorname",
     "angle", "accents", "names", "one-token", "delimiters", "middle", "cases", "matrix", "aligned", "split", "align",
     "text-group", "newline", "underline", "texttt", "url", "href", "footnote", "label", "ref", "section-star",
-    "figure", "table", "tabular",
+    "figure", "table", "tabular", "rare-signs", "rare-space", "rare-size",
 )
 
 # (name, file, old, new, detector): each row must no longer hold.

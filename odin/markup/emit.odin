@@ -640,7 +640,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			}
 		case .Code:
 			a, b := code_body(p, t)
-			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}) {
+			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}, false) {
 				return
 			}
 		case .Code_Rest:
@@ -890,7 +890,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 
 // Cooked text from [ta,tb) with the anchor of the whole token [lo,hi).
 @(private)
-piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style) -> bool {
+piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style, fix_lf := true) -> bool {
 	if tb <= ta {
 		return true
 	}
@@ -905,7 +905,7 @@ piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style) -> bool {
 		src_start(p, lo),
 		src_end(p, hi),
 		seg_line(p, lo),
-		true,
+		fix_lf,
 	)
 }
 

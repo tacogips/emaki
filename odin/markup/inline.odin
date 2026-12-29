@@ -157,7 +157,7 @@ last_closers :: proc(p: ^Parser, from: int) -> (last: [Open_Kind]int) {
 		}
 		if i + 1 < m && jb[i + 1] == '}' {
 			last[kind] = i
-		} else if (c == '^' || c == '~') && i > 0 && !is_ws(jb[i - 1]) && !(i + 1 < m && jb[i + 1] == c) && jb[i - 1] != c {
+		} else if (c == '^' || c == '~') && i > 0 && !is_ws(jb[i - 1]) {
 			last[.Sup if c == '^' else .Sub] = i
 		}
 	}
@@ -286,6 +286,7 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 	brk := 0
 	closers: [Open_Kind]int
 	closers_known := false
+	suffix: Run_Closers
 	i := from
 	for i < m {
 		c := jb[i]
@@ -354,7 +355,7 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 		case '[':
 			if i + 1 < m && jb[i + 1] == '^' {
 				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\n' && jb[j] != '\r' && jb[j] != '\\' && jb[j] != '`' {
+				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\n' && jb[j] != '\r' {
 					j += 1
 					p.st.stats.probes += 1
 				}
@@ -407,14 +408,26 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			if open_tok < 0 {
 				break
 			}
-			// `[text][label]` and `[text][]`, the text may be empty. Labels with
-			// escapes, backticks or brackets stay literal.
+			// Reference labels preserve their source bytes.
 			ref, q, qe, end := 0, 0, 0, 0
 			if i + 2 < m && jb[i + 1] == '[' && jb[i + 2] != '^' {
 				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\\' && jb[j] != '`' {
-					j += 1
+				for j < m && jb[j] != ']' && jb[j] != '[' {
 					p.st.stats.probes += 1
+					if jb[j] == '\\' && j + 1 < m {
+						j += 2
+						continue
+					}
+					if jb[j] == '`' {
+						width := run_of(js, j, m, '`')
+						close, ok := find_close(p, j + width, width)
+						if !ok {
+							break
+						}
+						j = close + width
+						continue
+					}
+					j += 1
 				}
 				if j < m && jb[j] == ']' {
 					ref = REF_COLLAPSED if j == i + 2 else REF_EXPLICIT
@@ -495,8 +508,13 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			}
 			w = end - i
 		case '*', '_':
-			L := run_of(js, i, m, c)
-			if L != 1 {
+			L := plain_run_width(js, i, m, c)
+			kind := Open_Kind.Star if c == '*' else Open_Kind.Under
+			tk := Tok_Kind.Star if c == '*' else Tok_Kind.Under
+			if L > 1 {
+				if !style_run(p, &suffix, kind, tk, i, i + L) {
+					return false
+				}
 				w = L
 				break
 			}
@@ -510,16 +528,10 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			}
 			can_open := i + 1 < m && !is_ws(jb[i + 1])
 			can_close := i > 0 && !is_ws(jb[i - 1])
-			kind := Open_Kind.Star if c == '*' else Open_Kind.Under
-			tk := Tok_Kind.Star if c == '*' else Tok_Kind.Under
 			if at := opener_of(p, kind, i); can_close && at >= 0 {
-				// The first pair to close wins. Openers inside it stay literal.
-				o := p.stk[at]
-				resize(&p.stk, at)
-				if !push(p, &p.toks, Tok{kind = tk, lo = i, hi = i + 1, partner = o.tok}) {
+				if !close_style(p, at, tk, i) {
 					return false
 				}
-				p.toks[o.tok].partner = len(p.toks) - 1
 			} else if can_open {
 				if p.cg.cdepth + len(p.stk) >= p.lim.depth {
 					return fail(p, .Depth_Limit)
@@ -540,7 +552,7 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 				w = j + 1 - i
 			}
 		case '^', '~', '+', '=':
-			L := run_of(js, i, m, c) if c == '^' || c == '~' else 1
+			L := plain_run_width(js, i, m, c) if c == '^' || c == '~' else 1
 			kind, _ := braced_kind(c)
 			if L == 1 && i + 1 < m && jb[i + 1] == '}' {
 				// Always a closing token, never a plain closer.
@@ -551,10 +563,16 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 				break
 			}
 			w = L
-			if L != 1 || (c != '^' && c != '~') {
+			if c != '^' && c != '~' {
 				break
 			}
 			kind = .Sup if c == '^' else .Sub
+			if L > 1 {
+				if !style_run(p, &suffix, kind, .Sign, i, i + L) {
+					return false
+				}
+				break
+			}
 			if at := opener_of(p, kind, i); at >= 0 && i > 0 && !is_ws(jb[i - 1]) {
 				if !close_sign(p, at, i, i + 1) {
 					return false

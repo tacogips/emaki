@@ -545,7 +545,7 @@ lines_breaks_escapes_and_literals :: proc(t: ^testing.T) {
 		{"a...b -- c --- d ---- e", "a…b – c — d ---- e"},
 		{"don't \"hi\" 'there'", "don't “hi” ‘there’"},
 		{"a[^1] :smile:", "a[1] :smile:"},
-		{"*a **b** c*", "a **b** c"}, // longer runs are literal; the outer pair still styles
+		{"*a **b** c*", "a b c"}, // every star can pair
 	}
 	for c in cases {
 		d, ok := must_parse(t, c.src)

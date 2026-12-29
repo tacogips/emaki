@@ -51,12 +51,16 @@ opaque_opener :: proc(src: string, rl, hi: int) -> (o: Opener, ok: bool) {
 			return
 		}
 		rest := rl + cnt
-		if rest >= hi || !is_hws(src[rest]) {
+		w := word_at(src, rest, hi)
+		if w.lo >= w.hi || !all_hws(src, w.hi, hi) {
 			return
 		}
-		w := word_at(src, rest, hi)
-		if w.lo >= w.hi {
-			return
+		for i in w.lo ..< w.hi {
+			d := src[i]
+			if !((d | 0x20) >= 'a' && (d | 0x20) <= 'z') &&
+			   !(d >= '0' && d <= '9') && d != ':' && d != '_' && d != '-' {
+				return
+			}
 		}
 		return Opener{div = true, ch = ':', cnt = cnt, lang = w}, true
 	}
@@ -319,6 +323,7 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	text_line := line + 1
 	alo, line = attr_start(p, qd, alo, line)
 	if closed {
+		p.lazy_qd = qd
 		p.skip_to = cl.next
 		p.skip_no = cl.no + 1
 		// Consume the closers of those nested openers when they directly follow.
@@ -385,6 +390,7 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 		return
 	}
 	// Unclosed: Code from the opener to the end of the region.
+	p.lazy_qd = 0
 	end_hi := n
 	if dropped {
 		p.skip_to = drop.lo

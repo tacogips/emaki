@@ -54,6 +54,8 @@ Math :: struct {
 	sqrts:          int,
 	bigs:           int,
 	scripts:        int,
+	extra_width:    u64,
+	extra_height:   u64,
 }
 
 math_init :: proc(m: ^Math, e: ^Emitter) {
@@ -319,8 +321,8 @@ math_insert :: proc(m: ^Math, at: int, s: string) -> bool {
 
 // Conservative extent of the emitted formula in points.
 math_extent :: proc(m: ^Math) -> (w, h: u64) {
-	w = 28 * u64(m.tokens)
-	h = 48 + 48 * u64(m.fracs + m.sqrts + m.bigs) + 24 * u64(m.scripts)
+	w = 28 * u64(m.tokens) + m.extra_width
+	h = 48 + 48 * u64(m.fracs + m.sqrts + m.bigs) + 24 * u64(m.scripts) + m.extra_height
 	return
 }
 

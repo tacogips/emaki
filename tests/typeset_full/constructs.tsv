@@ -32,3 +32,6 @@ section-star	section_star.tex	section_star_nested.tex	section_star_quote.tex	sec
 figure	figure.tex	fig_math.tex	fig_middle.tex	fig_ja.tex
 table	table_cap.tex	tabular_float.tex	fig_twocap.tex	tabular_float.tex
 tabular	tabular.tex	tabular_float.tex	tabular_wide.tex	tabular_ja.tex
+rare-signs	rare_signs.tex	rare_space.tex	rare_line.tex	-
+rare-space	rare_space.tex	rare_signs.tex	rare_condition.tex	-
+rare-size	rare_size.tex	rare_size.tex	rare_package.tex	-

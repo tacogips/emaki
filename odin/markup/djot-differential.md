@@ -130,9 +130,9 @@ each difference. An entry that shows no difference fails and needs review.
 | D4 | All requests are retained and the 64 limit applies at render time to the request ordinal, which counts inline math. Rust emits Code at parse time after 64 compiler calls. | design.md lines 164 to 167 and 217 to 219 |
 | D5 | Inline math is a Code run owning a request. Rust composes the callback text with inherited style only. | design.md lines 115 to 126 |
 | D6 | A fragment resumed after display math takes its continuation line. If display math comes first, the text is an unmarked Paragraph. Rust can retain the earlier line or kind. | design.md lines 103 to 104 and 272 to 280 |
-| D7 | List markers, nesting and other block starts follow the restricted line rules, including cases without a blank line that jotdown treats as continuation. An isolated empty marker stays literal. | design.md lines 249 to 270 and 404 to 407 |
+| D7 | Odin treats `- a` followed directly by ` - b` as sibling items. Empty outer markers and block starters in footnote definitions stay visible. | design.md lines 249 to 270 and 404 to 407 |
 | D8 | Math and media inside labels or alt text stay literal, apart from the linked image form. Unbalanced media attributes and unmatched code openers stay visible. | design.md lines 285 to 309 |
-| D9 | Only the listed delimiter and substitution forms apply. Intraword apostrophes and unmatched quotes stay literal. | design.md lines 310 to 315 and 325 to 331 |
+| D9 | A bracket is a style-pairing barrier. Intraword apostrophes and unmatched quotes stay literal. Runs pair sign by sign, so `**bold**` is bold in both parsers. | design.md lines 310 to 315 and 325 to 331 |
 | D11 | CRLF line endings lose their CR before recognition. A soft break is one space and a backslash before the line ending is one LF. Rust keeps the CR before the space and emits no hard break in the backslash case. | design.md lines 221 to 227 and 396 to 403, `lines_crlf_soft_breaks_and_anchors` in [markup_test.odin](markup_test.odin) |
 | D12 | A direct link destination keeps balanced nested parentheses. Rust ends it at the first `)` and leaves the rest as text. | design.md lines 288 to 289 and 411, `assets_follow_the_inline_grammar` in [markup_test.odin](markup_test.odin), the depth bounds in [review_test.odin](review_test.odin) |
 
@@ -146,16 +146,16 @@ case, even one with similar input. Add a strict control beside each divergence
 family, such as a recognized typed div beside D1 and a closed fence beside D2.
 
 The added constructs extend D7 (an empty footnote definition and a block starter
-on a footnote marker line stay visible) and D9 (`^` and `~` runs longer than one
-are literal).
+on a footnote marker line stay visible).
 
 [The rest contract](../../docs/migration/emaki-djot-rest.md) implemented the
 former D10 (attributes, classless divs, empty references, unequal delimiter
 rows) and D13 (heading references), so their cases are strict and the IDs are
 retired. It extends D1 (a div with a class inside a classless div stays opaque),
-D7 (a div or row on an item marker line stays visible), D8 (the link attribute
-rule and an unmatched code opener in a row) and D9 (runs of stars and closers
-across a bracket in braces).
+D8 (the link attribute rule and an unmatched code opener in a row) and D9
+(closers across a bracket in braces). See the [later migration](../../docs/migration/emaki-rest-markup.md)
+for the div and table row on item lines, and the tilde and braced star runs
+that moved to strict parity.
 
 Unimplemented Djot constructs remain open gaps on the
 Djot row of `ODIN-PARITY.md`. Implementing one requires a reviewed contract
@@ -205,7 +205,7 @@ and regressions in [parity_test.odin](parity_test.odin). Typed div closing,
 blank table cells, raw block line endings and undefined references were changed
 to match the observations. These design changes need independent review.
 
-The manifest declares 363 strict and 24 divergence cases, including the families
+The manifest declares 367 strict and 20 divergence cases, including the families
 `raw`, `braced`, `attributes`, `divs`, `identifiers`,
 `delimiters`, `autolinks`, `headings` and `footnotes`. Roman and enclosed list
 markers, ambiguous letters, alignment colons, defined, collapsed and image

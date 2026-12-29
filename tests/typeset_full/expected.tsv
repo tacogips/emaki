@@ -221,6 +221,12 @@ prime.tex	rust
 quote.tex	rust
 quote.typ	rust
 quotes.tex	authored	quotes.tex.typ
+rare_condition.tex	refused	Unsupported	1	3	\iffalse
+rare_line.tex	refused	Unsupported	1	3	\hline
+rare_package.tex	refused	Unsupported	1	3	\RequirePackage
+rare_signs.tex	authored	rare_signs.tex.typ
+rare_size.tex	authored	rare_size.tex.typ
+rare_space.tex	authored	rare_space.tex.typ
 raw_block.typ	rust
 raw_call.typ	rust
 raw_inline.typ	rust
