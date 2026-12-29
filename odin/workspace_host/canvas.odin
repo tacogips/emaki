@@ -10,8 +10,10 @@ import "core:math"
 import sw "../strip_window"
 import ui "../../vendor/gekko/ui"
 import window "../../vendor/gekko/window"
+import di "../diagram_input"
 import drawing_input "../drawing_input"
 import dtools "../drawing_tools"
+import catalog "../diagram_catalog"
 import gtools "../diagram_tools"
 import graph "./diagram_pane"
 import band "./tool_band"
@@ -22,6 +24,7 @@ Canvas_Route :: enum u8 {
 	Canvas,
 	Pan,
 	Button,
+	Middle,
 }
 
 Canvas_Gesture :: struct {
@@ -35,7 +38,7 @@ Canvas_Gesture :: struct {
 Canvas_Tools :: struct {
 	widths:   [band.MAX_TOOLS]f64, // measured once in canvas_tools_init
 	cells:    [band.MAX_TOOLS]dec.Rect, // relative to the band
-	count:    int,
+	count, measured_count: int,
 	height:   f64,
 	laid:     [2]f64, // body size the cells were laid out for
 	revision: u64, // advances with every layout
@@ -67,16 +70,23 @@ canvas_tools_init :: proc(b: ^Pane_Box) -> bool {
 		if len(DRAW_TOOLS) > band.MAX_TOOLS {return false}
 		t.count = len(DRAW_TOOLS)
 	case .Diagram:
-		t.count = gtools.action_count(&b.graph.catalog.catalog)
-		if t.count > band.MAX_TOOLS {return false}
+		t.count = min(band.MAX_TOOLS, gtools.action_count(graph.active_catalog(&b.graph)))
 	case:
 		return true
 	}
+	t.measured_count = t.count
 	for i in 0 ..< t.count {
 		label, chip := canvas_tool_label(b, i)
 		t.widths[i] = math.ceil(measure_text(label, TOOL_LABEL_SIZE)) + TOOL_LABEL_PAD + (TOOL_CHIP if chip else 0)
 	}
 	return true
+}
+
+canvas_diagram_action :: proc(cat: ^catalog.Catalog, i: int, count := band.MAX_TOOLS) -> gtools.Action {
+	shapes := len(catalog.view(cat).shapes)
+	fixed := len(gtools.Action_Kind) - 1
+	shown := min(shapes, max(0, count - fixed))
+	return gtools.action_at(cat, i + shapes - shown if i > shown else i)
 }
 
 // A label borrowed from the constants or from the pane's catalog.
@@ -85,19 +95,30 @@ canvas_tool_label :: proc(b: ^Pane_Box, i: int) -> (label: string, chip: bool) {
 		c := DRAW_TOOLS[i]
 		return dtools.ctl_label(c), is_swatch(c)
 	}
-	cat := &b.graph.catalog.catalog
-	return gtools.action_label(cat, gtools.action_at(cat, i)), false
+	cat := graph.active_catalog(&b.graph)
+	return gtools.action_label(cat, canvas_diagram_action(cat, i, b.tools.count)), false
 }
 
 // Takes the tool band off the top of the body. The cells are laid out again only when the
 // size of the body changes.
 canvas_bands :: proc(b: ^Pane_Box) {
 	t := &b.tools
-	if t.count == 0 {return}
+	if t.measured_count == 0 {return}
 	size := [2]f64{b.body.w, b.body.h}
 	if size != t.laid {
 		t.laid = size
+		t.count = t.measured_count
 		t.height = band.layout_band(t.widths[:t.count], size.x, size.y, t.cells[:t.count])
+		if b.kind == .Diagram && t.height == 0 {
+			// Remove shape cells first when the band would leave too little canvas.
+			fixed := len(gtools.Action_Kind) - 1
+			widths := t.widths
+			for t.count > fixed && t.height == 0 {
+				t.count -= 1
+				copy(widths[t.count - fixed + 1:t.count], t.widths[t.measured_count - fixed + 1:t.measured_count])
+				t.height = band.layout_band(widths[:t.count], size.x, size.y, t.cells[:t.count])
+			}
+		}
 		t.revision += 1
 	}
 	b.tool_rect = {b.body.x, b.body.y, b.body.w, t.height}
@@ -136,11 +157,12 @@ canvas_cancel :: proc(b: ^Pane_Box) {
 	case .None:
 		return
 	case .Button:
-	case .Canvas, .Pan:
+	case .Canvas, .Pan, .Middle:
+		if g.route == .Middle && b.ws.middle.key == b.ws.dec_keys[b.spec_index] {b.ws.middle = {}}
 		if b.kind == .Draw {
 			if b.draw_ready {_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})}
-		} else {
-			diagram_exit(b, g.token)
+		} else if g.route != .Middle || g.token != 0 {
+			diagram_exit(b, g.token, .Middle if g.route == .Middle else di.Mouse_Button.Left)
 		}
 	}
 	g^ = {}
@@ -239,7 +261,11 @@ canvas_text :: proc(b: ^Pane_Box, text: string) -> sw.Reply {
 // follows. A pressed tool is not a controller drag and stays.
 canvas_settle :: proc(b: ^Pane_Box) {
 	if b.kind != .Diagram {return}
-	if (b.gesture.route == .Canvas || b.gesture.route == .Pan) && b.graph.ctrl.drag.kind == .None {b.gesture = {}}
+	if b.gesture.route == .Middle && b.gesture.token == 0 && graph.drafting(&b.graph) {return}
+	if b.graph.ctrl.drag.kind == .None && b.gesture.route != .Button {
+		if b.gesture.route == .Middle {middle_cancel(b)}
+		b.gesture = {}
+	}
 }
 
 canvas_tool_state :: proc(b: ^Pane_Box, i: int) -> (enabled, active: bool) {
@@ -247,8 +273,8 @@ canvas_tool_state :: proc(b: ^Pane_Box, i: int) -> (enabled, active: bool) {
 		st := dtools.ctl_state(sketch_facts(b), DRAW_TOOLS[i])
 		return st.enabled, st.active
 	}
-	cat := &b.graph.catalog.catalog
-	st := gtools.action_state(cat, graph.facts(&b.graph), gtools.action_at(cat, i))
+	cat := graph.active_catalog(&b.graph)
+	st := gtools.action_state(cat, graph.facts(&b.graph), canvas_diagram_action(cat, i, b.tools.count))
 	return st.enabled, st.active
 }
 

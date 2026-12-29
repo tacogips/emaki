@@ -176,6 +176,7 @@ surface_resize :: proc(s: ^Surface, width, height: i32, scale: f32) -> Error {
 	if width < 0 || height < 0 || math.is_nan(scale) || math.is_inf(scale) || scale <= 0 {
 		return .Bad_Input
 	}
+	if width != s.width || height != s.height || scale != s.scale {_ = surface_pan(s, .Cancel, 0, 0)}
 	// A backing-scale or width change alone retires the Host publication
 	// and advances its geometry epoch (design.md): configure updates the
 	// metrics, bumps row_revision and invalidates the DV pair, so
@@ -417,6 +418,7 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 			return {consumed=true}
 		}
 	}
+	if phase == .Down {_ = surface_pan(s, .Cancel, 0, 0)}
 	if phase == .Down && !shift && s.blocks.press != nil && s.blocks.press(s.blocks.user, s, x, y) {
 		s.has_anchor = false
 		return {consumed = true, redraw = true}

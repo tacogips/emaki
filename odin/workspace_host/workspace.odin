@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import watch "../diagram_watch"
 import eh "../element_host"
 
 // Central workspace assembly: five core panes in one live Gekko strip window.
@@ -88,6 +89,7 @@ Pane_Spec :: struct {
 	doc_text:    string, // Document
 	doc_format:  Doc_Format, // Document
 	rich_text:   string, // Rich
+	diagram_libraries: []string, // Diagram: copied by init
 	diagram_ops: string, // Diagram: literal apply_ops batch JSON
 }
 
@@ -221,6 +223,9 @@ Workspace :: struct {
 	allocator: runtime.Allocator,
 	cfg:       Config,
 	specs:     []Pane_Spec,
+	middle: Middle_Pan,
+	pinch_owner: Pinch_Owner,
+	pinch_key: u64,
 	boxes:     [MAX_PANES]^Pane_Box,
 	nboxes:    int,
 	dec_storage: [MAX_PANES]dec.Pane,
@@ -305,6 +310,15 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if s.kind == .Diagram && len(s.diagram_ops) == 0 {
 			return .Invalid
 		}
+		if len(s.diagram_libraries) > 0 {
+			if s.kind != .Diagram || len(s.diagram_libraries) > watch.MAX_PATHS {return .Invalid}
+			for path, i in s.diagram_libraries {
+				if watch.validate_path(path) != .None {return .Invalid}
+				for previous in s.diagram_libraries[:i] {
+					if path == previous {return .Invalid}
+				}
+			}
+		}
 		if err := width_ok(s.width); err != .None {
 			return err
 		}
@@ -358,6 +372,15 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if !ok {
 			return .Allocation
 		}
+		if len(src.diagram_libraries) != 0 {
+			paths, err := make([]string, len(src.diagram_libraries), allocator)
+			if err != nil {return .Allocation}
+			dst.diagram_libraries = paths
+			for path, j in src.diagram_libraries {
+				paths[j], ok = clone_str(path, allocator)
+				if !ok {return .Allocation}
+			}
+		}
 		dst.diagram_ops, ok = clone_str(src.diagram_ops, allocator)
 		if !ok {
 			return .Allocation
@@ -408,6 +431,8 @@ init_unwind :: proc(ws: ^Workspace) {
 		delete(s.doc_text, ws.allocator)
 		delete(s.rich_text, ws.allocator)
 		delete(s.diagram_ops, ws.allocator)
+		for path in s.diagram_libraries {delete(path, ws.allocator)}
+		delete(s.diagram_libraries, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
@@ -471,6 +496,8 @@ destroy :: proc(ws: ^Workspace) -> Error {
 		delete(s.doc_text, ws.allocator)
 		delete(s.rich_text, ws.allocator)
 		delete(s.diagram_ops, ws.allocator)
+		for path in s.diagram_libraries {delete(path, ws.allocator)}
+		delete(s.diagram_libraries, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
@@ -484,6 +511,7 @@ close :: proc(ws: ^Workspace) {
 	if ws == nil || !ws.modal_ok || ws.closed {
 		return
 	}
+	middle_stop(ws)
 	ws.closed = true
 	ws.ime_pending_detach = true
 	if !validate_held_capture(ws) {fail(ws,.Component)}

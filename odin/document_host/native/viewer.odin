@@ -167,6 +167,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 	if o.retain_lasso {a.lasso_copy = sink}
 	hooks := win.Hooks{init=viewer_init,draw=viewer_draw,quiesce=viewer_quiesce,close=viewer_close,
 	                   pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
+                       button=viewer_button,pinch=viewer_pinch,
 	                   resize=viewer_resize}
 	if cfg.unattended {hooks.unattended_service = viewer_service}
 	out.window = win.run(cfg,hooks,a)
@@ -386,6 +387,7 @@ viewer_metrics :: proc(a: ^Viewer, m: win.Metrics) -> bool {
 @(private)
 viewer_resize :: proc(w:^win.Window,user:rawptr,m:win.Metrics) {
 	a := (^Viewer)(user)
+	_ = surface_pan(&a.act.s, .Cancel, 0, 0)
 	if !a.plain {
 		viewer_cancel_divider(a)
 		win.request_display(w)
@@ -405,6 +407,7 @@ viewer_focus :: proc(w:^win.Window,user:rawptr,active:bool) {
 	viewer_work(a,true)
 	defer viewer_work(a,false)
 	a.active = active
+	if !active {_ = surface_pan(&a.act.s, .Cancel, 0, 0)}
 	if !a.plain && !active {viewer_cancel_divider(a)}
 	if a.plain || a.at == .Document {viewer_document_focus(a, active)}
 	win.request_display(w)
@@ -436,6 +439,7 @@ viewer_pointer :: proc(w:^win.Window,user:rawptr,e:win.Pointer) {
 	a := (^Viewer)(user)
 	viewer_work(a,true)
 	defer viewer_work(a,false)
+	if e.kind == .Down {_ = surface_pan(&a.act.s, .Cancel, 0, 0)}
 	if !a.plain {viewer_route_pointer(a, e); return}
 	viewer_document_pointer(a, e)
 }

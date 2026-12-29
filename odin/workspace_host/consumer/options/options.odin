@@ -3,6 +3,7 @@ package workspace_options
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import watch "emaki:diagram_watch"
 import video "emaki:editor_video/decisions"
 
 Mode :: enum {Interactive, Offscreen, Smoke}
@@ -10,6 +11,8 @@ Options :: struct {
 	mode: Mode,
 	path, focus, video, images: string,
 	vim, wrap: bool,
+	libraries: [watch.MAX_PATHS]string, // borrowed from argv
+	library_count: int,
 }
 
 // Byte for byte equality without case, for ASCII names only, as Rust's
@@ -77,6 +80,14 @@ parse :: proc(args: []string) -> (opts: Options, ok: bool) {
 				value := args[i]
 				if strings.has_prefix(value, "-") || !movie_path(value) {return}
 				opts.video = value
+				continue
+			case "--library":
+				i += 1
+				if i >= len(args) || opts.library_count == len(opts.libraries) {return}
+				value := args[i]
+				if value == "" || strings.has_prefix(value, "-") || watch.validate_path(value) != .None {return}
+				opts.libraries[opts.library_count] = value
+				opts.library_count += 1
 				continue
 			case "--images":
 				i += 1

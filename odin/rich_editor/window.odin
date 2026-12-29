@@ -181,6 +181,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		init    = host_init,
 		resize  = host_resize,
 		pointer = host_pointer,
+		button = host_button, pinch = host_pinch,
 		scroll  = host_scroll,
 		focus   = host_focus,
 		draw    = host_draw,
@@ -583,6 +584,7 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		return
 	}
 	resample(h)
+	if ev.kind == .Down {settle(h, dispatch(h.panel, {kind = .Middle_Cancel}))}
 	if h.chrome.pointer != nil {
 		if owned, taken := h.chrome.pointer(h.chrome.user, ev); owned {
 			settle(h, taken)

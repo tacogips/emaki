@@ -252,6 +252,7 @@ history_overlay_cancel :: proc(a: ^Adapter) {
 }
 
 history_overlay_free :: proc(a: ^Adapter) {
+ history_vim_free(a)
  history_hop_end(a)
  history_stroke_cancel(a)
  lasso.controller_destroy(&a.history_lasso.stroke)
@@ -379,6 +380,7 @@ History_Under :: struct {
  pane: Pane,
  lo, hi: sh.Pos,
  boxes: [dynamic][2]f64,
+ hits: [dynamic][2]int,
  ok: bool,
 }
 
@@ -393,6 +395,7 @@ history_under_row :: proc(user: rawptr, r: Row_View) -> bool {
  a := p.a
  clip := history_row_clip(p.pane, r)
  x := p.pane.x + PANE_PAD
+ if !history_paint_search(p, r, clip) {p.ok = false; return false}
  if _, _, chosen := sh.selected(a.history); chosen {
   if !history_boxes(a, r, p.lo, p.hi, &p.boxes) {p.ok = false; return false}
   rgba := HISTORY_SELECTION if a.history.active else HISTORY_INACTIVE
@@ -442,6 +445,8 @@ history_paint_under :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
  p := History_Under{a = a, sink = sink, pane = pane, lo = lo, hi = hi, ok = true}
  p.boxes = make([dynamic][2]f64, a.allocator)
  defer delete(p.boxes)
+ p.hits = make([dynamic][2]int, a.allocator)
+ defer delete(p.hits)
  if !history_visit(a, &p, history_under_row) || !p.ok {return false}
  if a.history.active && !chosen && composer.controller_focused(a.controller) {
   if rect, found := history_caret(a, a.history.head); found {
@@ -465,6 +470,7 @@ history_paint_over :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
    if !history_segment(sink, pane, clip, poly[i - 1], poly[i]) {return false}
   }
  }
+ if !history_paint_replies(a, sink, pane) || !history_paint_vim(a, sink, pane) {return false}
  if !history_hop_active(a) {return true}
  h := &a.history_hop
  // The last rank first, so that the nearest label paints last.

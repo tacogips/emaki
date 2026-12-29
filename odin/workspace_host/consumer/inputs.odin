@@ -54,7 +54,7 @@ and add a question to guide your next visit.
 `
 
 // The caller retains scratch until host.init has copied the pane seeds.
-pane_inputs :: proc(opts: opt.Options, scratch: []u8) -> (specs: [5]host.Pane_Spec, err: opt.Read_Error) {
+pane_inputs :: proc(opts: opt.Options, scratch: []u8, libraries: []string = nil) -> (specs: [5]host.Pane_Spec, err: opt.Read_Error) {
 	text, lang := string(SAMPLE), hl.Language_Id.Rust
 	if opts.path != "" {
 		text, err = opt.read_source(opts.path, scratch)
@@ -69,7 +69,7 @@ pane_inputs :: proc(opts: opt.Options, scratch: []u8) -> (specs: [5]host.Pane_Sp
 		{kind = .Document, title = "Document", width = width, doc_text = ARTICLE},
 		{kind = .Rich, title = "Rich", width = width, rich_text = "Field notes\n\n観察したこと\n\nNext visit — résumé"},
 		{kind = .Draw, title = "Draw", width = width},
-		{kind = .Diagram, title = "Diagram", width = width, diagram_ops = FLOWCHART},
+		{kind = .Diagram, title = "Diagram", width = width, diagram_ops = FLOWCHART, diagram_libraries = libraries},
 	}
 	return
 }

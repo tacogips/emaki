@@ -75,10 +75,14 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			if !resolve_composition(p, &r) {break}
 			insert_text(p, event.text, &r)
 		}
+	case .Middle_Down, .Middle_Drag, .Middle_Up, .Middle_Cancel:
+		middle_event(p, event, &r, &media_changed)
+	case .Pinch:
+		pinch_event(p, event, &r, &media_changed)
 	case .Down:
 		pointer_down(p, event, &r, &media_changed)
 	case .Drag:
-		if gesture_live(p) {
+		if gesture_live(p) && !p.blocks.gesture.stamp.free {
 			r.handled = true
 			held := p.blocks.gesture.stamp // the callee may clear the held storage
 			media_changed, r.err = blocks_drag(p, held, event.x, event.y)
@@ -88,7 +92,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	case .Up:
 		r.handled = true
 		p.dragging = false
-		if gesture_live(p) {
+		if gesture_live(p) && !p.blocks.gesture.stamp.free {
 			// Events carry no capture identity: native order is assumed.
 			published: bool
 			held := p.blocks.gesture.stamp // the release clears the held storage

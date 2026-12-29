@@ -228,7 +228,7 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 	case .Stream:
 		err = stream_init(b)
 	case .Diagram:
-		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
+		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a, libraries = spec.diagram_libraries) {err = .Component}
 	}
 	if err == .None && !canvas_tools_init(b) {err = .Component}
 	if err != .None {
@@ -243,6 +243,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 	if b == nil {
 		return
 	}
+	middle_cancel(b)
 	a := b.allocator
 	switch b.kind {
 	case .Code:
@@ -392,6 +393,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 }
 
 pane_cancel_local :: proc(b: ^Pane_Box) {
+	middle_cancel(b)
 	switch b.kind {
 	case .Draw, .Diagram:
 		canvas_cancel(b)
@@ -430,6 +432,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	}
 	was := b.focused
 	b.focused = active
+	if !active && was {middle_cancel(b)}
 	if !active && was && (b.kind == .Draw || b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog || b.kind == .Scans) {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
 	// The Document host admits keys only while focused. Blur ends a live stroke
@@ -493,6 +496,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
 	book_visibility(b,false)
+	middle_cancel(b)
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
 	if b.space.active {space_disarm(b,true)}
@@ -579,6 +583,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 	b.has_placement = true
 	before := b.body
 	compute_bands(b, pl)
+	if before != b.body {middle_cancel(b)}
 	switch b.kind {
 	case .Code:
 		// A resize moves the text band, so the published layout is void. An
@@ -735,6 +740,11 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		if b.kind == .Code {
 			if note := code_format_note(b); len(note) > 0 {
 				hint, color = note, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
+			}
+		}
+		if b.kind == .Diagram {
+			if warning := graph.libraries_warning(&b.graph); warning != "" {
+				hint, color = warning, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
 			}
 		}
 		if book_is_reader(b) {

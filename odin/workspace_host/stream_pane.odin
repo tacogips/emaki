@@ -230,7 +230,7 @@ stream_text :: proc(b: ^Pane_Box, value: string) -> sw.Reply {
 	s := b.stream
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
-	if cn.history_hop_text(&s.adapter, value) {return {handled = true, damage = true}}
+	if cn.history_hop_text(&s.adapter, value) || cn.history_vim_key(&s.adapter, 0, value, false, false, false) {return {handled = true, damage = true}}
 	switch cn.embedded_insert(&s.adapter, value, ime.MISSING) {
 	case .Refused: return {}
 	case .Failed:
@@ -370,7 +370,7 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	switch m.kind {
 	case .Mark, .Insert:
 		if !stream_admitted(b, self) {return}
-		if m.kind == .Insert && cn.history_hop_text(a, m.text) {
+		if m.kind == .Insert && (cn.history_hop_text(a, m.text) || cn.history_vim_key(a, 0, m.text, false, false, false)) {
 			stream_damage(ws)
 			return
 		}
@@ -380,6 +380,7 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	case .Cancel:
 		changed = cn.embedded_cancel(a)
 	case .Command:
+		if cn.history_vim_live(a) {return}
 		name := ime.selector_name(m.selector)
 		marked := composer.controller_marked(&b.stream.controller)
 		switch {

@@ -3,6 +3,7 @@
 package emaki_workspace_host
 
 import "core:testing"
+import graph "./diagram_pane"
 import "base:intrinsics"
 import dg "../diagram"
 import di "../diagram_input"
@@ -121,7 +122,7 @@ draw_tool :: proc(b: ^Pane_Box, c: dtools.Ctl) -> [2]f64 {
 }
 
 diagram_tool :: proc(b: ^Pane_Box, kind: gtools.Action_Kind, shape := "") -> [2]f64 {
-	cat := &b.graph.catalog.catalog
+	cat := graph.active_catalog(&b.graph)
 	for i in 0 ..< gtools.action_count(cat) {
 		a := gtools.action_at(cat, i)
 		if a.kind != kind {continue}
@@ -132,7 +133,7 @@ diagram_tool :: proc(b: ^Pane_Box, kind: gtools.Action_Kind, shape := "") -> [2]
 }
 
 edit_shape_id :: proc(b: ^Pane_Box, index: int) -> string {
-	return b.graph.catalog.catalog.dg_catalog.shapes[index].id
+	return graph.active_catalog(&b.graph).dg_catalog.shapes[index].id
 }
 
 click :: proc(ws: ^Workspace, at: [2]f64) {

@@ -57,6 +57,7 @@ Adapter :: struct {
  history_hop: History_Hop,
  history_lasso: History_Lasso,
  history_goal: History_Goal,
+ history_vim: History_Vim,
  // Windowed panes only: the host's clipboard for Command-C. nil refuses the chord.
  clip_user: rawptr,
  clip_write: proc(user: rawptr, value: string) -> bool,
@@ -160,6 +161,7 @@ detach :: proc(a: ^Adapter) -> bool {
 @(private)
 blur :: proc(a: ^Adapter) {
  history_cancel(a)
+ history_vim_blur(a)
  marked := composer.controller_marked(a.controller)
  composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
@@ -173,6 +175,7 @@ blur :: proc(a: ^Adapter) {
 // Dirty tracking is conservative if allocating an ID fails.
 @(private)
 mark_dirty :: proc(a: ^Adapter, id: u64) {
+ a.history_vim.stale = true
  a.history_pending = true
  for existing in a.dirty_ids { if existing == id { return } }
  _, err := append(&a.dirty_ids, id)
@@ -190,6 +193,7 @@ repaint :: proc(a: ^Adapter) {
 // The next successful refresh rebuilds the rows before clearing the dirty flag.
 history_changed :: proc(a: ^Adapter) -> bool {
  if a == nil || a.controller == nil {return false}
+ a.history_vim.stale = true
  a.dirty_all = true
  a.history_pending, a.history_rebuild = true, true
  repaint(a)
@@ -271,6 +275,7 @@ native_focused :: proc(a: ^Adapter) -> bool {
 // AppKit modifier masks and macOS virtual key codes.
 @(private) COMMAND_MASK :: u64(1 << 20)
 @(private) CONTROL_MASK :: u64(1 << 18)
+@(private) OPTION_MASK :: u64(1 << 19)
 @(private) SHIFT_MASK :: u64(1 << 17)
 
 @(private)
@@ -280,9 +285,10 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  flags := transmute(u64)ev->modifierFlags()
  code := u16(ev->keyCode())
  if flags & COMMAND_MASK == 0 {return false}
- if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {_, _, _ = submit(a); return true}
+ if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {history_leave(a); _, _, _ = submit(a); return true}
  if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
  if code == win.KEY_Z {
+  history_leave(a)
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
   return true
@@ -332,7 +338,7 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
  #partial switch m.kind {
  case .Insert:
   a.text_receipts += 1
-  if history_hop_text(a, m.text) {return .Handled}
+  if history_hop_text(a, m.text) || history_vim_key(a, 0, m.text, false, false, false) {return .Handled}
   if embedded_insert(a, m.text, m.replacement) == .Applied {history_leave(a)}
  case .Mark:
   if embedded_mark(a, m.text, m.selected, m.replacement) == .Applied {history_leave(a)}
@@ -354,7 +360,19 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
  if native_shortcut(a, event) || !native_focused(a) {return .Consumed}
  ev := (^AK.Event)(event)
  code := u16(ev->keyCode())
- if history_route_key(a, code, transmute(u64)ev->modifierFlags()) {return .Consumed}
+ flags := transmute(u64)ev->modifierFlags()
+ if history_route_key(a, code, flags) {return .Consumed}
+ if history_vim_live(a) && flags & (COMMAND_MASK | CONTROL_MASK) == 0 {
+  chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
+  if chars != nil {
+   value, err := ime.ns_to_utf8(chars, a.allocator)
+   if err == .None {
+    defer delete(value, a.allocator)
+    _ = history_vim_key(a, code, string(value), flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
+   }
+  }
+  return .Consumed
+ }
  if code == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
@@ -399,7 +417,7 @@ commit_dropped_key :: proc(a: ^Adapter, event: rawptr) {
  a.input_events += 1
  if a.busy || !native_focused(a) {return}
  a.text_receipts += 1
- if history_hop_text(a, string(text)) {return}
+ if history_hop_text(a, string(text)) || history_vim_key(a, 0, string(text), false, false, false) {return}
  if embedded_insert(a, string(text), ime.MISSING) == .Applied {history_leave(a)}
 }
 
@@ -440,7 +458,7 @@ route_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, ok: 
  return int(hit.byte_offset), true
 }
 
-// The history takes Escape and movement only while it owns the keys.
+// Route named keys before taking printable characters from the event.
 @(private)
 history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
  if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
@@ -448,9 +466,15 @@ history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
   if code == win.KEY_ESCAPE {_ = history_escape(a); return true}
   return false // the label key arrives as text
  }
- if flags & (COMMAND_MASK | CONTROL_MASK) != 0 {return false}
- if code == win.KEY_ESCAPE {return history_escape(a)}
- if !a.history.active {return false}
+ if !a.history.active {return code == win.KEY_ESCAPE && history_escape(a)}
+ if flags & (COMMAND_MASK | CONTROL_MASK) != 0 {
+  if flags & COMMAND_MASK == 0 && code == win.KEY_LEFT_BRACKET {
+   return history_vim_key(a, code, "[", false, true, false)
+  }
+  history_leave(a)
+  return false
+ }
+ if code == win.KEY_ESCAPE && history_escape_overlay(a) {return true}
  key: History_Key
  switch code {
  case win.KEY_LEFT: key = .Left
@@ -459,9 +483,10 @@ history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
  case win.KEY_DOWN: key = .Down
  case win.KEY_HOME: key = .Home
  case win.KEY_END: key = .End
- case:
-  history_leave(a) // every other key is the input's
-  return false
+ case win.KEY_ESCAPE, win.KEY_RETURN, win.KEY_KEYPAD_ENTER, win.KEY_DELETE:
+  return history_vim_key(a, code, "", flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
+ case: return false
  }
- return history_key(a, key, flags & SHIFT_MASK != 0)
+ _ = history_key(a, key, flags & SHIFT_MASK != 0)
+ return true
 }

@@ -78,13 +78,14 @@ Kind :: enum u8 {
 	Align,
 	Insert_Element,
 	Invalidate,
+	Middle_Down, Middle_Drag, Middle_Up, Middle_Cancel, Pinch,
 }
 
 Event :: struct {
 	kind:             Kind,
 	key, text:        string,
 	mods:             window.Modifiers,
-	x, y, dy:         f64,
+	x, y, dy, change:         f64,
 	precise:          bool,
 	target, relative: rc.Optional_Range,
 	style:            rc.Inline_Style,

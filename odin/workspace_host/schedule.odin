@@ -119,7 +119,7 @@ has_ime_pin :: proc(ws: ^Workspace) -> bool {
 
 service_needed :: proc(ws: ^Workspace) -> bool {
 	if book_busy(&ws.book) || book_busy(&ws.scans) || sw.host_needs_service(&ws.app.host) || ws.schedule.consumer || ws.schedule.wake.due ||
-	   ws.st.count != 0 || ws.retry_display || ws.ime_pending_detach || video_demand(ws) || stream_demand(ws) || rich_tools_demand(ws) {return true}
+	   ws.st.count != 0 || ws.retry_display || ws.ime_pending_detach || video_demand(ws) || stream_demand(ws) || rich_tools_demand(ws) || diagram_library_demand(ws) {return true}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil && b.dead && !b.cleanup_failed {return true}
 	}
@@ -247,6 +247,7 @@ schedule_dispatch :: proc(ws: ^Workspace, app: ^sw.App, w: ^win.Window, timer: ^
 	service_text_client(ws)
 	if !schedule_live(ws) {return}
 	stream_service_panes(ws,sw.now_ms(app))
+	diagram_library_service(ws)
 	if !schedule_live(ws) {return}
 	if ws.retry_display && !has_ime_pin(ws) {
 		when TEARDOWN_FIXTURE {

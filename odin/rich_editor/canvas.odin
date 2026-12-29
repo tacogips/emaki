@@ -124,6 +124,7 @@ Canvas_Stamp :: struct {
 	element, canvas:              u64,
 	press, token:                 u64, // token is the controller capture of a drag
 	route:                        Canvas_Route,
+	free:                         bool,
 	cell:                         Canvas_Cell, // meaningful on the Cell route
 }
 
@@ -144,6 +145,7 @@ same_stamp :: proc(a, b: Canvas_Stamp) -> bool {
 		a.press == b.press &&
 		a.token == b.token &&
 		a.route == b.route &&
+		a.free == b.free &&
 		a.cell == b.cell \
 	)
 }
@@ -167,7 +169,7 @@ canvas_current :: proc(p: ^Panel, incoming: Canvas_Stamp) -> (^Canvas_Block, boo
 	if incoming.attachment != b.attachment {return nil, false}
 	if incoming.document != b.document {return nil, false}
 	if incoming.layout != p.layout_gen {return nil, false}
-	if !p.focused || !anchor_present(p, incoming.element, incoming.canvas) {return nil, false}
+	if (!p.focused && !incoming.free) || !anchor_present(p, incoming.element, incoming.canvas) {return nil, false}
 	block := canvas_block(b, incoming.canvas)
 	if block == nil {return nil, false}
 	held := di.state(&block.control)
@@ -249,9 +251,11 @@ canvas_hit :: proc(p: ^Panel, x, y: f64) -> (req: rp.Media_Request, canvas: u64,
 
 // A visible canvas slot consumes the press.
 @(private)
-blocks_press :: proc(p: ^Panel, x, y: f64) -> (handled, changed: bool, err: Error) {
+blocks_press :: proc(p: ^Panel, x, y: f64, free := false) -> (handled, changed: bool, err: Error) {
 	req, canvas, hit := canvas_hit(p, x, y)
 	if !hit {return}
+	layout := canvas_layout(req.slot)
+	if free && !ui.area_contains(rp.rect_intersect(layout.body, req.clip), x, y) {return}
 	handled = true
 	b := p.blocks
 	block := canvas_block(b, canvas)
@@ -267,8 +271,8 @@ blocks_press :: proc(p: ^Panel, x, y: f64) -> (handled, changed: bool, err: Erro
 		element = req.id,
 		canvas = canvas,
 		press = p.block_presses + 1,
+		free = free,
 	}
-	layout := canvas_layout(req.slot)
 	if cell, on_cell := cell_at(layout, req.clip, x, y); on_cell {
 		if !cell_enabled(block, cell) {return}
 		stamp.route, stamp.cell = .Cell, cell
@@ -285,12 +289,13 @@ blocks_press :: proc(p: ^Panel, x, y: f64) -> (handled, changed: bool, err: Erro
 		err = drawing_error(set.err)
 		return
 	}
-	button := di.Button.Middle if block.pan else di.Button.Left
+	middle := free || block.pan
+	button := di.Button.Middle if middle else di.Button.Left
 	result := di.dispatch(&block.control, di.Down{button = button, position = {f32(x), f32(y)}})
 	err = drawing_error(result.err)
 	held := di.state(&block.control)
-	stamp.route = .Middle if block.pan else .Left
-	stamp.token = held.middle if block.pan else held.left
+	stamp.route = .Middle if middle else .Left
+	stamp.token = held.middle if middle else held.left
 	if stamp.token != 0 {
 		p.block_presses = stamp.press
 		b.gesture = {true, stamp}

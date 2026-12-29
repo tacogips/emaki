@@ -138,6 +138,7 @@ Blocks :: struct {
 	epoch:     u64,
 	running:   bool,
 
+	pan: Canvas_Pan,
 	current:   Canvas_Set,
 	staged:    Maybe(Canvas_Set),
 
@@ -341,6 +342,7 @@ hooks :: proc(b: ^Blocks) -> native.Block_Hooks {
 		begin = hook_begin,
 		detach = hook_detach,
 		press = hook_press,
+		pan = hook_pan, pinch = hook_pinch,
 		turn = hook_turn,
 	}
 }

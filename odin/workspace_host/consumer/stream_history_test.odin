@@ -26,7 +26,7 @@ HISTORY_KEY_O :: 31
 HISTORY_KEY_H :: 4
 HISTORY_KEY_ESCAPE :: 53
 
-@(private = "file")
+@(private)
 history_reply :: proc(t: ^testing.T, s: ^Stage, index: int, content: string) {
 	key := s.ws.dec_keys[index]
 	id, err := host.stream_start(&s.ws, key)
@@ -38,14 +38,14 @@ history_reply :: proc(t: ^testing.T, s: ^Stage, index: int, content: string) {
 }
 
 // The window point of a history position, in the middle of its row.
-@(private = "file")
+@(private)
 history_point :: proc(t: ^testing.T, b: ^host.Pane_Box, pos: sh.Pos, loc := #caller_location) -> [2]f64 {
 	caret, ok := cn.history_caret(&b.stream.adapter, pos)
 	testing.expect(t, ok, "no history caret", loc = loc)
 	return {caret.x + 0.1, caret.y + caret.height / 2}
 }
 
-@(private = "file")
+@(private)
 history_gesture :: proc(s: ^Stage, from, to: [2]f64, token: u64) {
 	lasso_pointer_at(s, .Down, from, token)
 	lasso_pointer_at(s, .Move, to, token)
