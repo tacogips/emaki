@@ -94,7 +94,7 @@ Line :: struct {
 	text: string,
 }
 
-@(private = "file")
+@(private)
 Fix :: struct {
 	gpu:    gt.Fixture,
 	tp:     gtext.Painter,
@@ -153,7 +153,7 @@ count_colour :: proc(img: Image, r, g, b: int) -> (n: int) {
 	return
 }
 
-@(private = "file")
+@(private)
 open_dirs :: proc(t: ^testing.T, x: ^Fix, name: string) -> bool {
 	exe, err := os.get_executable_path(context.temp_allocator)
 	if !testing.expect(t, err == nil) {return false}
@@ -179,7 +179,7 @@ cat_png :: proc() -> []u8 {
 }
 
 // Every element on its own line, then the given text.
-@(private = "file")
+@(private)
 bind :: proc(t: ^testing.T, x: ^Fix, items: []rich.Rich_Element, tail := "end") -> bool {
 	body := strings.builder_make(context.temp_allocator)
 	for &item in items {
@@ -197,7 +197,7 @@ bind :: proc(t: ^testing.T, x: ^Fix, items: []rich.Rich_Element, tail := "end") 
 	return testing.expect_value(t, dh.bind(&x.h, dv.Rich_Source{text = text, store = &store}).err, dh.Error.None)
 }
 
-@(private = "file")
+@(private)
 element :: proc(id: u64, media: rich.Media_Kind, w, h: f32) -> rich.Rich_Element {
 	return {id = id, media = media, metrics = {width = w, height = h}}
 }
@@ -250,7 +250,7 @@ blocks_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
 	return testing.expect_value(t, open(&x.b, config), Error.None)
 }
 
-@(private = "file")
+@(private)
 fix_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
 	if !device_open(t, x) {return false}
 	if !testing.expect_value(t, dh.host_init(&x.h), dh.Error.None) {return false}
@@ -274,7 +274,7 @@ blocks_close :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) {
 	testing.expect_value(t, len(x.memory.track.bad_free_array), 0, loc)
 }
 
-@(private = "file")
+@(private)
 fix_close :: proc(t: ^testing.T, x: ^Fix) {
 	blocks_close(t, x)
 	dh.host_destroy(&x.h)
@@ -317,7 +317,7 @@ turn :: proc(x: ^Fix) -> (redraw, again: bool) {
 }
 
 // Draw and pump until nothing is pending, as the viewer does. The last frame.
-@(private = "file")
+@(private)
 settled :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) -> (img: Image, ok: bool) {
 	img, _, ok = frame(t, x, loc = loc)
 	if !ok {return}
@@ -335,7 +335,7 @@ settled :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) -> (img: Image,
 	return img, false
 }
 
-@(private = "file")
+@(private)
 slot_of :: proc(t: ^testing.T, x: ^Fix, id: u64, loc := #caller_location) -> (x0, y0, w, h: int) {
 	slots, ok := dh.media_slots(&x.h)
 	top, _ := dh.scroll_top(&x.h)
@@ -560,7 +560,7 @@ platform_source :: proc() -> mp.Source {
 	return platform.source(.Software)
 }
 
-@(private = "file")
+@(private)
 red_canvas :: proc(t: ^testing.T, c: ^d.Canvas_Doc, id: u64) -> bool {
 	if !testing.expect_value(t, d.canvas_init(c, id, "Sketch"), d.Error.None) {return false}
 	c.active_color = {1, 0, 0, 1}

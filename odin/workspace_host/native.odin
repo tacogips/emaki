@@ -82,6 +82,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	ws := (^Workspace)(app.cfg.user)
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
+	if changed {middle_stop(ws)}
 	valid := workspace_metrics(ws,m)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
@@ -177,6 +178,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	ws := (^Workspace)(app.cfg.user)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
+	if !active {middle_stop(ws); ws.pinch_owner = .None}
 	if ws.st.stopped || ws.closed || ws.failed {return}
 	defer service_ensure(ws)
 	sw.host_focus(&app.host,active,sw.now_ms(app))

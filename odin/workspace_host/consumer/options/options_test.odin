@@ -208,3 +208,21 @@ focus_ignores_ascii_case :: proc(t: ^testing.T) {
 	wide, wide_ok := parse([]string{"--focus", "ＲＥＡＤＥＲ"})
 	testing.expect(t, wide_ok && wide.focus == "ＲＥＡＤＥＲ")
 }
+
+@(test)
+library_switch :: proc(t: ^testing.T) {
+	opts, ok := parse({"--library", "one.jsonl", "--library", "two.jsonl", "file.md"})
+	testing.expect(t, ok && opts.library_count == 2 && opts.path == "file.md")
+	testing.expect_value(t, string(opts.libraries[0]), "one.jsonl")
+	testing.expect_value(t, string(opts.libraries[1]), "two.jsonl")
+	for bad in ([][]string{{"--library"}, {"--library", ""}, {"--library", "--vim"}, {"--library", "bad\x00file"}}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	args: [2 * len(opts.libraries) + 2]string
+	for i in 0 ..< len(args) / 2 {
+		args[2*i], args[2*i + 1] = "--library", "shapes.jsonl"
+	}
+	_, accepted := parse(args[:])
+	testing.expect(t, !accepted)
+}

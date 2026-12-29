@@ -12,6 +12,7 @@ import gtools "../../diagram_tools"
 import strip "../../strip"
 import sw "../../strip_window"
 import gtext "../../../vendor/gekko/text"
+import graph "../diagram_pane"
 import host ".."
 import q "../../../vendor/raven/quint-odin"
 
@@ -73,7 +74,7 @@ start :: proc(s: ^Run, row: q.Row) -> bool {
 	if !publish(s) {return false}
 	// Each canvas drag then adds one shape: Pen in Draw, the rectangle in Diagram.
 	diagram := s.ws.boxes[1]
-	cat := &diagram.graph.catalog.catalog
+	cat := graph.active_catalog(&diagram.graph)
 	for i in 0 ..< gtools.action_count(cat) {
 		a := gtools.action_at(cat, i)
 		if a.kind == .Shape && a.shape == gtools.default_shape(cat) {
@@ -217,6 +218,7 @@ route_name :: proc(r: host.Canvas_Route) -> string {
 	case .Canvas: return "canvas"
 	case .Pan: return "pan"
 	case .Button: return "button"
+	case .Middle: return "middle"
 	}
 	return ""
 }

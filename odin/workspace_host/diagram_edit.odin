@@ -17,8 +17,8 @@ diagram_viewport :: proc(b: ^Pane_Box) -> bool {
 }
 
 // Ends a controller gesture by releasing it outside the canvas.
-diagram_exit :: proc(b: ^Pane_Box, token: u64) {
-	graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = token})
+diagram_exit :: proc(b: ^Pane_Box, token: u64, button: di.Mouse_Button = .Left) {
+	graph.event(&b.graph, di.Pointer_Exit{button = button, token = token})
 }
 
 diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
@@ -96,8 +96,8 @@ diagram_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 // The tool at `i` was released over itself.
 diagram_activate :: proc(b: ^Pane_Box, i: int) {
 	if !diagram_viewport(b) {return}
-	cat := &b.graph.catalog.catalog
-	a := gtools.action_at(cat, i)
+	cat := graph.active_catalog(&b.graph)
+	a := canvas_diagram_action(cat, i, b.tools.count)
 	if !gtools.action_state(cat, graph.facts(&b.graph), a).enabled {return}
 	#partial switch a.kind {
 	case .Undo, .Redo:

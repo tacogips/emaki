@@ -10,12 +10,16 @@ import NS "core:sys/darwin/Foundation"
 import win "../../../vendor/gekko/window"
 
 // All calls are synchronous on the main thread. user outlives the Surface's detach.
+Block_Pan :: enum u8 {Begin, Move, End, Cancel}
+
 Block_Hooks :: struct {
 	user:      rawptr,
 	providers: Providers, // providers.user is ignored; user above is installed
 	begin:     proc(user: rawptr, s: ^Surface), // before each encode, no draw outstanding
 	detach:    proc(user: rawptr, s: ^Surface), // GPU objects of s must be released now; last call for s
 	press:     proc(user: rawptr, s: ^Surface, x, y: f64) -> bool, // true consumes the press
+	pan: proc(user: rawptr, s: ^Surface, phase: Block_Pan, x, y: f64) -> bool,
+	pinch: proc(user: rawptr, s: ^Surface, x, y, change: f64) -> bool,
 	turn:      proc(user: rawptr) -> (redraw, again: bool),
 }
 
@@ -87,4 +91,13 @@ viewer_blocks_stop :: proc(a: ^Viewer) {
 	a.blocks_timer->invalidate()
 	a.blocks_timer->release()
 	a.blocks_timer = nil
+}
+
+// These coordinates use the same window-space points as surface_pointer.
+surface_pan :: proc(s: ^Surface, phase: Block_Pan, x, y: f64) -> bool {
+	return s != nil && s.ready && s.blocks.pan != nil && s.blocks.pan(s.blocks.user, s, phase, x, y)
+}
+
+surface_pinch :: proc(s: ^Surface, x, y, change: f64) -> bool {
+	return s != nil && s.ready && s.blocks.pinch != nil && s.blocks.pinch(s.blocks.user, s, x, y, change)
 }

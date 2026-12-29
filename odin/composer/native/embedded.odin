@@ -96,7 +96,10 @@ embedded_layout :: proc(a: ^Adapter, x, y, w, h: f64) -> bool {
 // Losing focus discards an unfinished mark and nothing else.
 embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if !embedded_ready(a) {return false}
- if !focused {composer.controller_cancel_preedit(a.controller)}
+ if !focused {
+  history_vim_blur(a)
+  composer.controller_cancel_preedit(a.controller)
+ }
  composer.controller_set_focus(a.controller, focused)
  repaint(a)
  return true
@@ -411,6 +414,7 @@ embedded_mark :: proc(a: ^Adapter, value: string, selected, r: ime.Range) -> Edi
   from, to, valid = preview_range(composer.controller_preview(a.controller), r)
   if !valid {return .Refused}
  }
+ history_vim_boundary(a)
  e := composer.controller_set_marked(a.controller, value, document.Selection{anchor = lo, head = hi}, explicit, from, to)
  return edit_outcome(a, e == .None, e)
 }
