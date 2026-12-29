@@ -114,7 +114,7 @@ emit_float :: proc(e: ^Emitter, s: string, i, after: int, name: string, ctx: Blo
 		}
 		top = !has_before && has_after
 	}
-	sub := Blocks{lists = ctx.lists, nested = true, float = true}
+	sub := Blocks{lists = ctx.lists, nested = true, float = true, sized = ctx.sized}
 
 	put(e, "#figure(") or_return
 	put(e, TABLE_FLOAT if table else FIGURE_FLOAT) or_return

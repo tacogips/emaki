@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 from check import Failed, ROOT, HERE, PKG  # noqa: E402
 
-WORKERS = 3
 MIN_RAN, MIN_PAGES = 160, 110
 TEST_FILE = "latex_test.odin"
 
@@ -105,7 +104,7 @@ def checks(run_dir):
     if not names:
         raise Failed(f"{TEST_FILE} has no test")
     failures = []
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+    with concurrent.futures.ThreadPoolExecutor(check.WORKERS) as pool:
         for mode, flags in check.MODES:
             render = run_dir / f"render-{mode}"
             check.run(["odin", "build", HERE / "render", "-vet", *flags, f"-out:{render}"])

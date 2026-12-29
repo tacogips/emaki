@@ -3037,7 +3037,7 @@ python3 -B tests/rich_blocks/check.py "$d/check" "$d"
 '''
 
 [tasks."verify:emaki-rest-markup"]
-description = "Verify sign runs, unmarked quote lines, blocks on item lines and rare LaTeX commands against hand-written results with mutation controls"
+description = "Verify Djot line forms and rare LaTeX commands with exact results, EOF scanner tests and mutation controls"
 depends = ["builds:prepare", "build:port-raven"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''

@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 TIMEOUT = 1800
 TESTS = {
@@ -44,7 +45,7 @@ def build(tree, output, suite, mode):
     pkg, _ = TESTS[suite]
     exe = output / "tests"
     log = output / "build.log"
-    code, _ = run(["odin", "build", pkg, "-build-mode:test", "-vet", f"-o:{mode}",
+    code, _ = run(["odin", "build", pkg, "-build-mode:test", "-thread-count:1", "-debug", "-vet", f"-o:{mode}",
                    "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1",
                    f"-out:{exe}"], tree, log)
     if code != 0:
@@ -95,7 +96,7 @@ def mutation(out, mutant):
 
 def main(out):
     out.mkdir(parents=True, exist_ok=True)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         checks = [pool.submit(baseline, out, suite, mode) for mode in check_modes.modes() for suite in TESTS]
         for job in checks:
             print(job.result(), flush=True)

@@ -36,7 +36,7 @@ State :: struct {
 }
 
 VARS := []string{"m", "op", "a1"}
-M_FIELDS := []string{"n", "divs", "item", "fqd", "g", "gqd", "pend", "pqd", "pln", "id", "heads", "last", "failed", "blocks"}
+M_FIELDS := []string{"n", "divs", "item", "fqd", "lz", "g", "gqd", "pend", "pqd", "pln", "id", "heads", "last", "failed", "blocks"}
 
 cov: struct {
 	states, failures, explicit, numbered, moved: int,
@@ -62,6 +62,9 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	q.require_exact_fields(row, VARS) or_return
 	m := q.expect_record(q.field_value(row, "m")) or_return
 	q.require_exact_fields(m, M_FIELDS) or_return
+	// The retained quote depth is internal to the model. Subsequent blocks
+	// exercise it through their kinds and line anchors.
+	_ = int_of(m, "lz") or_return
 	r.n = int_of(m, "n") or_return
 	r.last = int_of(m, "last") or_return
 	r.failed = q.expect_bool(q.field_value(m, "failed")) or_return
