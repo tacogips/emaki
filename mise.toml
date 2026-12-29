@@ -389,7 +389,7 @@ python -B tests/source_editor/check.py "$RAVEN_RUN_DIR"
 '''
 
 [tasks.test]
-depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex"]
+depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -3034,4 +3034,58 @@ for mode in $modes; do
 done
 odin test odin/rich_media -collection:emaki=odin -debug -o:none -sanitize:thread -define:ODIN_TEST_NAMES=rich_media.unwanted_results_do_not_stall,rich_media.close_while_loading -out:"$d/media-thread"
 python3 -B tests/rich_blocks/check.py "$d/check" "$d"
+'''
+
+[tasks."verify:emaki-rest-markup"]
+description = "Verify sign runs, unmarked quote lines, blocks on item lines and rare LaTeX commands against hand-written results with mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+python3 -B tests/markup_rest/check.py "$RAVEN_RUN_DIR/markup-rest"
+'''
+
+[tasks."verify:emaki-rest-media"]
+description = "Verify movies: MKV, WebM and AVI in the workspace, several pictures at once, reload after the end, the example, and mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B "$deps" odin/workspace_host/video --require odin/ffmpeg_source/fallback --forbid odin/media_playback/fixture_gen --forbid vendor/gekko/gputest
+python3 -B "$deps" odin/document_blocks --require odin/ffmpeg_source/fallback --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python3 -B "$deps" odin/media_playback/platform --forbid odin/ffmpeg_source --forbid-tests-under odin
+python3 -B tests/emaki_rest_media/check.py "$RAVEN_RUN_DIR/emaki-rest-media"
+'''
+
+[tasks."verify:emaki-rest-panes"]
+description = "Verify middle pan and pinch on drawings, own shape files, and the mark, search and Vim keys of the Stream history, with mutation controls"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu; d="$RAVEN_RUN_DIR"
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B "$deps" odin/stream_history --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid-tests-under odin
+python3 -B "$deps" odin/composer/native --collection emaki=odin --require odin/vim --require odin/vim_policy --forbid odin/strip_window --forbid odin/workspace_host --forbid-tests-under odin
+python3 -B "$deps" odin/workspace_host/diagram_pane --require odin/diagram_watch --forbid odin/diagram_window --forbid odin/strip_window --forbid-tests-under odin
+modes=$(python3 -B scripts/check_modes.py)
+suite() { count=$1; name=$2; package=$3; tests=$4; mode=$5
+  odin build "$package" -build-mode:test -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$name-$mode"
+  "$d/$name-$mode" -tests:"$tests" >"$d/$name-$mode.log" 2>&1 || { cat "$d/$name-$mode.log"; exit 1; }
+  cat "$d/$name-$mode.log"; grep -Eq "Finished $count tests? in" "$d/$name-$mode.log"
+}
+w=emaki_workspace_host; g=workspace_diagram; n=composer_native; for mode in $modes; do
+  suite 1 zoom odin/drawing drawing.zoom_at_by_hand $mode
+  suite 3 rich odin/rich_editor rich_editor.middle_pans_embedded,rich_editor.left_and_middle_exclude,rich_editor.pinch_keeps_the_point $mode
+  suite 3 blocks odin/document_blocks document_blocks.pan_moves_the_copy_only,document_blocks.bar_does_not_pan,document_blocks.replace_drops_the_pan $mode
+  suite 5 pane odin/workspace_host $w.middle_pans_draw_and_diagram,$w.middle_ends,$w.middle_keeps_focus,$w.pinch_has_one_owner,$w.crowded_toolbar_keeps_undo $mode
+  suite 6 libraries odin/workspace_host/diagram_pane $g.own_shapes_appear,$g.bad_file_keeps_the_old,$g.changed_during_verify_is_rejected,$g.draft_defers_the_poll,$g.removed_tool_selects,$g.missing_file_starts_builtin $mode
+  suite 1 search odin/stream_history emaki_stream_history.hits_by_hand $mode
+  suite 6 vim odin/composer/native $n.vim_walks,$n.vim_never_edits,$n.reply_grows_under_visual,$n.search_after_append,$n.i_returns_the_keys,$n.mark_follows_streaming $mode
+  suite 1 stage odin/workspace_host/consumer main.stream_vim_keeps_the_draft $mode
+  suite 1 options odin/workspace_host/consumer/options workspace_options.library_switch $mode
+done
+python3 -B tests/emaki_rest_panes/check.py "$d/check" "$d"
 '''
