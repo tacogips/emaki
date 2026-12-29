@@ -2,6 +2,8 @@
 package ffmpeg_fallback
 
 import "base:runtime"
+import "core:strings"
+import "core:unicode/utf8"
 import ff ".."
 import ma "../../media_access"
 import mp "../../media_playback"
@@ -11,6 +13,7 @@ Error :: enum u8 {None, Invalid, Folder, Out_Of_Memory}
 
 Config :: struct {
 	folders:      []string, // copied by init
+	any_local:    bool, // mutually exclusive with folders
 	tool_folders: []string, // searched only during init; trusted host configuration
 	mode:         platform.Mode,
 	primary:      mp.Source, // zero selects platform.source(mode)
@@ -24,6 +27,7 @@ Fallback :: struct {
 	secondary: mp.Source,
 	absent:    mp.Error,
 	allocator: runtime.Allocator,
+	any_local: bool,
 	ready:     bool,
 }
 
@@ -31,7 +35,7 @@ Fallback :: struct {
 // leaves it zero. Missing tools are reported only if the primary refuses a file.
 init :: proc(f: ^Fallback, config: Config) -> Error {
 	if f == nil || f.ready || config.allocator.procedure == nil ||
-	   len(config.folders) == 0 || len(config.folders) > ma.MAX_ROOTS {
+	   config.any_local == (len(config.folders) > 0) || len(config.folders) > ma.MAX_ROOTS {
 		return .Invalid
 	}
 	primary := config.primary
@@ -40,9 +44,11 @@ init :: proc(f: ^Fallback, config: Config) -> Error {
 	for folder in config.folders {
 		if len(folder) == 0 || folder[0] != '/' {return .Folder}
 	}
-	roots_error := ma.roots_init(&f.roots, config.folders, config.allocator)
-	if roots_error != .None {
-		return .Out_Of_Memory if roots_error == .Out_Of_Memory else .Folder
+	if !config.any_local {
+		roots_error := ma.roots_init(&f.roots, config.folders, config.allocator)
+		if roots_error != .None {
+			return .Out_Of_Memory if roots_error == .Out_Of_Memory else .Folder
+		}
 	}
 
 	tools: ff.Tools
@@ -61,6 +67,7 @@ init :: proc(f: ^Fallback, config: Config) -> Error {
 	}
 	f.allocator = config.allocator
 	f.primary = primary
+	f.any_local = config.any_local
 	f.ready = true
 	return .None
 }
@@ -92,9 +99,17 @@ retryable :: proc(e: mp.Error) -> bool {
 	return false
 }
 
-// Returns an owned canonical path. Allocation failures are final as well.
+// Returns an owned path. Allocation failures are final as well.
 @(private)
 checked_path :: proc(f: ^Fallback, path: string) -> (string, mp.Error) {
+	if f.any_local {
+		if len(path) == 0 || len(path) > mp.MAX_PATH_BYTES || path[0] != '/' ||
+		   strings.has_prefix(path, "//") || strings.contains(path, "://") ||
+		   strings.index_byte(path, 0) >= 0 || !utf8.valid_string(path) {return "", .Path}
+		checked, err := strings.clone(path, f.allocator)
+		if err != nil {return "", .Allocation}
+		return checked, .None
+	}
 	checked, refusal := ma.check(&f.roots, path, f.allocator)
 	switch refusal {
 	case .None:
@@ -127,7 +142,7 @@ probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> (mp.I
 @(private)
 Wrapped :: struct {
 	owner:     ^Fallback, // lifetime: the caller keeps Fallback live until close
-	path:      string, // owned canonical path
+	path:      string, // owned path
 	info:      mp.Info,
 	start:     u64,
 	inner:     mp.Stream,

@@ -26,22 +26,15 @@ equal_ascii_fold :: proc(a, b: string) -> bool {
 	return true
 }
 
-// A local MOV or MP4 name, absolute or relative to the working directory. A
+// A local movie name, absolute or relative to the working directory. A
 // name with a scheme stays refused. The caller checks the file itself.
 movie_path :: proc(path: string) -> bool {
 	if len(path) > 0 && path[0] != '/' {
 		if strings.contains(path, "://") {return false}
 		absolute, err := strings.concatenate({"/", path}, context.temp_allocator)
-		return err == nil && absolute_movie(absolute)
+		return err == nil && video.supported_key(absolute, false, "")
 	}
-	return absolute_movie(path)
-}
-
-@(private)
-absolute_movie :: proc(path: string) -> bool {
-	if !video.supported_key(path, false, "") || len(path) < 4 {return false}
-	suffix := path[len(path)-4:]
-	return strings.equal_fold(suffix, ".mov") || strings.equal_fold(suffix, ".mp4")
+	return video.supported_key(path, false, "")
 }
 
 // Borrow argv. The caller resolves the exact title against live panes.

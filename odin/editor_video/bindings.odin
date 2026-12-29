@@ -16,6 +16,8 @@ import vs "../video_source"
 import pb "../../vendor/gekko/pixel_buffer"
 import "../media_playback/platform"
 
+MAX_MOVIES :: d.MAX_RESIDENTS
+
 Binding :: struct {
 	lifetime,incarnation,id,layout: u64,
 	slot: int,
@@ -50,7 +52,7 @@ Host :: struct {
 	output: mp.Output,
 	posters: []Preloaded_Poster,
 	allocator: runtime.Allocator,
-	residents: [2]Resident,
+	residents: [MAX_MOVIES]Resident,
 	capture: Capture,
 	// Poster files are opened only below these folders, on one loader worker, and
 	// painted with one painter of each kind.
@@ -251,11 +253,11 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 	// Exhaustion is permanent for this host, including snapshots with no
 	// demand. Never restore authority after an identity could not be issued.
 	if h.serials.exhausted {return}
-	keys: [2]d.Resident_Key
+	keys: [MAX_MOVIES]d.Resident_Key
 	for &s,i in h.residents {s.layout = 0;keys[i] = s.key}
-	selected: [2]d.Demand_Key
-	requests: [2]rp.Media_Request
-	elements: [2]r.Rich_Element
+	selected: [MAX_MOVIES]d.Demand_Key
+	requests: [MAX_MOVIES]rp.Media_Request
+	elements: [MAX_MOVIES]r.Rich_Element
 	count,matched := 0,0
 	for raw,i in view.raw_media {
 		for prior in view.raw_media[:i] {if prior.id == raw.id {return}}
@@ -276,7 +278,7 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 		if index < 0 {return}
 		el := items[index]
 		v,video := el.media.(r.Video)
-		if !video || count == 2 || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
+		if !video || count == MAX_MOVIES || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
 		req,valid,visible := request_for_slot(view,vp,raw,view.media[published])
 		if !valid {return}
 		if !visible {continue}
@@ -309,6 +311,24 @@ binding :: proc(h: ^Host,id: u64) -> (Binding,bool) {
 		}
 	}
 	return {},false
+}
+
+// Live bindings in the current layout. The result borrows the caller's out.
+visible :: proc(h: ^Host, out: ^[MAX_MOVIES]Binding) -> []Binding {
+	if !available(h) || h.closing || h.invalid || out == nil {return nil}
+	count := 0
+	for &s, i in h.residents {
+		if s.key.state != .Live || s.layout == 0 {continue}
+		out[count] = {h.lifetime, s.incarnation, s.key.id, s.layout, i}
+		count += 1
+	}
+	return out[:count]
+}
+
+failure_of :: proc(h: ^Host, id: u64) -> (mp.Error, bool) {
+	b, found := binding(h, id)
+	if !found || h.residents[b.slot].key.state != .Failed {return .None, false}
+	return h.residents[b.slot].failure, true
 }
 
 current :: proc(h: ^Host,b: Binding) -> bool {

@@ -250,10 +250,9 @@ def consumer_cases(gate, work, flags):
         fail("a missing relative movie must be refused before mounting")
     for argv in (["--video", clip, "--video", clip], ["--video", clip, "--smoke"],
                  ["--offscreen", "--focus", "Reader", "--video", clip, "--smoke"],
-                 ["--smoke", "--video", clip, "--focus", "Catalog", "--offscreen"],
-                 ["--video", clip.with_suffix(".avi")]):
+                 ["--smoke", "--video", clip, "--focus", "Catalog", "--offscreen"]):
         gate.run([app, *argv], expect=2, timeout=60)
-    for name in ("missing.mov", "final.mov", "folder.mov"):
+    for name in ("missing.mov", "final.mov", "folder.mov", "clip.avi"):
         if "cannot open video" not in gate.run([app, "--offscreen", "--video", base / name], expect=1, timeout=60):
             fail(f"{name} must be refused before mounting")
     gate.run([app, "--offscreen", "--video", base / "corrupt.mov"], expect=1, timeout=60)

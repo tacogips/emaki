@@ -1,7 +1,7 @@
 #+build darwin
-// Package workspace_video mounts one inline movie over an editable Rich panel.
+// Package workspace_video mounts inline movies over an editable Rich panel.
 // It owns the editor_video host, a private scratch capture that only obtains a
-// placement token, and the single region receipt appended to a caller's frame
+// placement tokens, and the batch of region receipts appended to a caller's frame
 // command. Authority and debt decisions come from ./decisions. See design.md.
 //
 // The Mount stays at one address. All calls run on the owner thread outside
@@ -19,12 +19,11 @@ import re "../../rich_editor"
 import rp "../../rich_paint"
 import pb "../../pdf_bridge"
 import eh "../../element_host"
-import vs "../../video_source"
+import fb "../../ffmpeg_source/fallback"
 import mp "../../media_playback"
 import gpu "../../../vendor/gekko/gpu"
 import surface "../../../vendor/gekko/surface"
 import gtext "../../../vendor/gekko/text"
-import gpb "../../../vendor/gekko/pixel_buffer"
 
 // One scratch capture target of BGRA pixels.
 MAX_CAPTURE_BYTES :: u64(64 << 20)
@@ -50,6 +49,7 @@ Mount :: struct {
 	self:      ^Mount,
 	decisions: d.State,
 	host:      ev.Host,
+	movies:    fb.Fallback,
 	panel:     ^re.Panel,
 	element:   u64,
 	allocator: runtime.Allocator,
@@ -68,8 +68,9 @@ Mount :: struct {
 	serial:        u64,
 	frame:         rp.Frame_Handle,
 
-	// The one region receipt and the strip slot that carries it.
-	handle:      ev.Region_Handle,
+	// The receipts and the window slot that carries the batch.
+	regions:     [ev.MAX_MOVIES]Region,
+	publishable: bool,
 	slot:        int,
 	incarnation: u64,
 	terminal:    Terminal,
@@ -93,11 +94,22 @@ Terminal :: enum u8 {
 attach :: proc(m: ^Mount, panel: ^re.Panel, allocator: runtime.Allocator, poster_roots: []string = nil, source := mp.Source{}) -> bool {
 	if m == nil || m.self != nil || panel == nil || allocator.procedure == nil {return false}
 	m^ = {self = m, panel = panel, allocator = allocator, decisions = d.init()}
+	// lifetime: the pane or toolbar owns m until its capture has retired.
 	m.block = NS.Block_createLocalWithParam(m, capture_complete)
 	if m.block == nil {m^ = {}; return false}
-	attached := ev.attach(&m.host, panel, allocator, source = source, poster_roots = poster_roots)
-	if attached == .Invalid && len(poster_roots) > 0 {attached = ev.attach(&m.host, panel, allocator, source = source)}
+	decoder := source
+	if decoder == {} {
+		if fb.init(&m.movies, {any_local = true, mode = .Prefer_Native, allocator = allocator}) == .None {
+			// lifetime: m owns movies until ev.close joins every session.
+			decoder = fb.source(&m.movies)
+		} else {
+			report(m, "FFmpeg fallback could not initialize")
+		}
+	}
+	attached := ev.attach(&m.host, panel, allocator, source = decoder, poster_roots = poster_roots)
+	if attached == .Invalid && len(poster_roots) > 0 {attached = ev.attach(&m.host, panel, allocator, source = decoder)}
 	if attached != .None {
+		fb.destroy(&m.movies)
 		m.block->release()
 		m^ = {}
 		return false
@@ -165,9 +177,12 @@ gate :: proc(m: ^Mount, eligible, visible: bool, renderer: ^gpu.Renderer, tp: ^g
 	settle(m)
 	poll_capture(m)
 	observe(m)
-	_, current := placement(m)
-	shown := visible && m.element != 0
-	if shown {_, shown = ev.binding(&m.host, m.element)}
+	bindings: [ev.MAX_MOVIES]ev.Binding
+	movies := ev.visible(&m.host, &bindings)
+	shown, current := visible && len(movies) > 0, true
+	for b in movies {
+		if _, placed := ev.placement(&m.host, b.id); !placed {current = false}
+	}
 	if m.terminal != .None {
 		// The receipt is still ours. Reserve nothing until it is accepted.
 		m.decisions.owed = true
@@ -290,73 +305,6 @@ candidate :: proc(m: ^Mount) -> (Box, bool) {
 	return {i64(c.x), i64(c.y), i64(c.x + c.width), i64(c.y + c.height)}, true
 }
 
-// Append the region to a command whose strip encoder has ended. True means the
-// whole command must be abandoned because it carries an unusable receipt.
-append_region :: proc(m: ^Mount, renderer: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target,
-                      covered: bool, slot: int, incarnation: u64) -> bool {
-	if !live(m) || m.terminal != .None {return false}
-	observe(m)
-	token, current := placement(m)
-	if d.step(&m.decisions, {op = .Append, current = current, clear = current && !covered}) != .Encode {
-		return false
-	}
-	handle, result, encoded := ev.encode_region(&m.host, token, renderer, cmd, target)
-	receipt := result.phase != vs.Phase.Vacant || result.receipt != {}
-	eligible := receipt && encoded && ev.can_submit(&m.host, handle)
-	if m.refuse_receipt && receipt {
-		m.refuse_receipt, eligible = false, false
-	}
-	effect := d.step(&m.decisions, {op = .Encoded, receipt = receipt, eligible = eligible})
-	if receipt {
-		m.handle, m.slot, m.incarnation = handle, slot, incarnation
-		m.counts.regions += 1
-	}
-	if effect == .Abandon {
-		m.counts.abandoned += 1
-		return true
-	}
-	return false
-}
-
-// The strip retired the slot that may carry the region.
-retire :: proc(m: ^Mount, slot: int, incarnation: u64, submitted, success: bool) {
-	if !live(m) || m.decisions.region != .Appended || m.terminal != .None ||
-	   slot != m.slot || incarnation != m.incarnation {
-		return
-	}
-	m.terminal = .Discarded if !submitted else .Success if success else .Failure
-	settle(m)
-}
-
-// Deliver a retained disposition and poll. Busy keeps the record for service.
-@(private)
-settle :: proc(m: ^Mount) {
-	if !live(m) || m.panel.busy != 0 {return}
-	observe(m)
-	switch m.terminal {
-	case .None:
-	case .Discarded:
-		if ev.report_region(&m.host, m.handle, .Discarded) != gpb.Status.Ok {return}
-		d.step(&m.decisions, {op = .Retire})
-		m.counts.discarded += 1
-		m.terminal = .None
-	case .Success, .Failure:
-		// A repeated Submitted report is refused, which is harmless here.
-		_ = ev.report_region(&m.host, m.handle, .Submitted)
-		disposition := ev.Disposition.Completed if m.terminal == .Success else ev.Disposition.Failed
-		if ev.report_region(&m.host, m.handle, disposition) != gpb.Status.Ok {return}
-		d.step(&m.decisions, {op = .Retire, submitted = true, success = m.terminal == .Success})
-		m.terminal = .None
-	}
-	if m.decisions.region == .Completed || m.decisions.region == .Failed {
-		status, publish := ev.poll_region(&m.host, m.handle)
-		done := status == .Ok || status == .GPU_Error
-		if d.step(&m.decisions, {op = .Poll, ok = done, eligible = publish}) == .Released && publish {
-			m.counts.published += 1
-		}
-	}
-}
-
 // One eligible service turn. True means the panel's picture changed.
 service :: proc(m: ^Mount) -> bool {
 	if !live(m) {return false}
@@ -369,7 +317,16 @@ service :: proc(m: ^Mount) -> bool {
 		changed = re.state(m.panel).generation != before
 		observe(m)
 	}
-	if failed(m) {report(m, "movie unavailable")}
+	if !m.reported {
+		if view, ok := re.view(m.panel); ok {
+			for media in view.media {
+				if failure, failed := ev.failure_of(&m.host, media.id); failed {
+					report(m, mp.error_text(failure))
+					break
+				}
+			}
+		}
+	}
 	return changed
 }
 
@@ -423,6 +380,7 @@ close :: proc(m: ^Mount) -> bool {
 	}
 	if !idle(m) || !release_renderer(m) {return false}
 	if live(m) && ev.close(&m.host) != .None {return false}
+	fb.destroy(&m.movies)
 	m.block->release()
 	m^ = {}
 	return true

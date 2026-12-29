@@ -99,10 +99,10 @@ invalid_snapshot_revokes_existing_residents :: proc(t: ^testing.T) {
 	h.self = &h
 	h.thread = int(sync.current_thread_id())
 	h.blocked = true
-	h.residents[0].key.state = .Live
-	h.residents[0].layout = 4
-	h.residents[1].key.state = .Failed
-	h.residents[1].layout = 4
+	for &resident, i in h.residents {
+		resident.key.state = .Live if i % 2 == 0 else .Failed
+		resident.key.id, resident.layout = u64(i + 1), 4
+	}
 	// Duplicate raw IDs make the layout snapshot inconsistent.
 	media := [?]rl.Media{{id = 3}, {id = 3}}
 	observe(&h, rl.View{raw_media = media[:]}, nil, re.Viewport{}, 5)

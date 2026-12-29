@@ -7,6 +7,10 @@ package main
 // The buttons get no native accessibility elements: Gekko's accessibility bridge
 // subclasses the view, after which Gekko's ime no longer finds the text client.
 
+import "core:fmt"
+import "core:os"
+import ev "../../odin/editor_video"
+import wv "../../odin/workspace_host/video"
 import decor "../../odin/decor"
 import editor "../../odin/rich_editor"
 import rm "../../odin/rich_media"
@@ -19,7 +23,6 @@ import gtext "../../vendor/gekko/text"
 import window "../../vendor/gekko/window"
 
 LABEL_SIZE :: 14.0
-VIDEO_HINT :: "Playback is available in the workspace"
 
 // Zero initialize. Lives in App, whose address is stable.
 Toolbar :: struct {
@@ -33,6 +36,8 @@ Toolbar :: struct {
 	window:  ^window.Window,
 	logical: [2]f64,
 	scale:   int,
+	movies:  wv.Mount,
+	movie_frame: u64,
 }
 
 measure :: proc(_: rawptr, label: string) -> widgets.Metric {
@@ -62,9 +67,10 @@ open :: proc(user: rawptr, p: ^editor.Panel, w: ^window.Window, r: ^gm.Renderer)
 	config := editor.Block_Config {
 		pictures     = rm.source(&bar.loader),
 		label_videos = true,
-		video_hint   = VIDEO_HINT,
+		video_hint   = "Playback could not start",
 	}
 	if editor.attach_blocks(p, &bar.blocks, config) != .None {return false}
+	_ = wv.attach(&bar.movies, p, context.allocator)
 	bar.sheet = {user = bar, number = window_number}
 	if !rt.open(&bar.tools, p, sheet.chooser(&bar.sheet), measure, nil, context.allocator) {return false}
 	if decor.palette_init_default(&bar.palette) != .None {return false}
@@ -155,19 +161,25 @@ service :: proc(user: rawptr) -> editor.Result {
 	bar := (^Toolbar)(user)
 	r := rt.service(&bar.tools)
 	if editor.service_blocks(bar.tools.panel) {r.redraw = true}
+	if wv.service(&bar.movies) {r.redraw = true}
+	if wv.wake(&bar.movies) {r.redraw = true}
 	return r
 }
 
 @(private = "file")
 pending :: proc(user: rawptr) -> bool {
 	bar := (^Toolbar)(user)
-	return rt.pending(&bar.tools) || editor.blocks_pending(bar.tools.panel)
+	return rt.pending(&bar.tools) || editor.blocks_pending(bar.tools.panel) || wv.needs_service(&bar.movies)
 }
 
 // Also after a partial open. Frames are already retired.
 @(private = "file")
 close :: proc(user: rawptr) {
 	bar := (^Toolbar)(user)
+	if !wv.close_wait(&bar.movies) {
+		fmt.eprintln("Video playback could not drain while closing the editor")
+		os.exit(1)
+	}
 	rt.close(&bar.tools)
 	if bar.blocks.self != nil {_ = editor.close_blocks(bar.blocks.panel)}
 	rm.close(&bar.loader)
@@ -179,5 +191,30 @@ chrome :: proc(bar: ^Toolbar) -> editor.Window_Chrome {
 	return {
 		user = bar, open = open, encode = encode, retired = retired, pointer = pointer,
 		key = key, service = service, pending = pending, close = close,
+		movies = {user = bar, gate = movie_gate, append = movie_append, retired = movie_retired},
 	}
+}
+
+@(private)
+movie_gate :: proc(user: rawptr, p: ^editor.Panel, renderer: ^gm.Renderer, painter: ^gtext.Painter) -> bool {
+	bar := (^Toolbar)(user)
+	return wv.gate(&bar.movies, p.vp_valid, p.vp_valid, renderer, painter, {})
+}
+
+@(private)
+movie_append :: proc(user: rawptr, renderer: ^gm.Renderer, cmd: ^gm.Command, target: ^gm.Target) -> bool {
+	bar := (^Toolbar)(user)
+	if bar.movie_frame == max(u64) {return false}
+	bar.movie_frame += 1
+	areas: [ev.MAX_MOVIES]wv.Area
+	show: [ev.MAX_MOVIES]u64
+	visible := wv.areas(&bar.movies, &areas)
+	for area, i in visible {show[i] = area.id}
+	return wv.append_regions(&bar.movies, renderer, cmd, target, show[:len(visible)], 0, bar.movie_frame)
+}
+
+@(private)
+movie_retired :: proc(user: rawptr, submitted, success: bool) {
+	bar := (^Toolbar)(user)
+	wv.retire(&bar.movies, 0, bar.movie_frame, submitted, success)
 }

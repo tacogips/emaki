@@ -21,6 +21,7 @@ import dh "../document_host"
 import d "../drawing"
 import dv "../document_view"
 import eh "../element_host"
+import fb "../ffmpeg_source/fallback"
 import mp "../media_playback"
 import fg "../media_playback/fixture_gen"
 import f "../page_images/fixtures"
@@ -206,6 +207,7 @@ Setup :: struct {
 	items:    []rich.Rich_Element,
 	canvases: []d.Canvas_Doc,
 	source:   mp.Source,
+	default_source: bool,
 	registry: ^eh.Registry,
 	tokens:   Token_Painter,
 	tail:     string,
@@ -239,7 +241,8 @@ surface_open :: proc(t: ^testing.T, x: ^Fix, attach_blocks: bool, canvases: []d.
 
 @(private = "file")
 blocks_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
-	source := o.source if o.source != {} else stub_source(&x.stub)
+	source := o.source
+	if source == {} && !o.default_source {source = stub_source(&x.stub)}
 	config := Config {
 		roots = {x.dir}, registry = o.registry, tokens = o.tokens, source = source,
 		labeled = labeled, label_user = x, allocator = {memory_proc, &x.memory},
@@ -906,4 +909,32 @@ attach_without_draw :: proc(t: ^testing.T) {
 	testing.expect_value(t, attach(&x.b, &x.s, nil), Error.None)
 	testing.expect_value(t, close(&x.b), Error.Busy)
 	blocks_close(t, x)
+}
+
+@(test)
+default_source_names_missing_or_plays :: proc(t: ^testing.T) {
+	path := os.get_env("EMAKI_REST_MEDIA_MKV", context.temp_allocator)
+	if path == "" {return} // Fixture supplied by verify:emaki-rest-media.
+	bytes, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if !testing.expect(t, err == nil && len(bytes) > 0) {return}
+	x, alloc := new(Fix)
+	if !testing.expect(t, alloc == nil && x != nil) {return}
+	defer free(x)
+	if !open_dirs(t, x, "fallback") {return}
+	put(t, x.dir, "clip.mkv", bytes)
+	if !fix_open(t, x, {items = {element(3, rich.Video{src = "clip.mkv"}, 100, 80)}, default_source = true}) {return}
+	defer fix_close(t, x)
+	_, ok := settled(t, x)
+	if !ok {return}
+	if missing := fb.missing(&x.b.movies); missing != .None {
+		testing.expect(t, said(x, 3, mp.error_text(missing)))
+		testing.expect_value(t, stats(&x.b).textures, 0)
+		return
+	}
+	if !testing.expect_value(t, stats(&x.b).live, 1) {return}
+	_, y, w, h := slot_of(t, x, 3)
+	testing.expect(t, press(x, 24 + (w-24)/2, y+h-10).consumed)
+	img, ready := settled(t, x)
+	if !ready || !testing.expect_value(t, stats(&x.b).textures, 1) {return}
+	testing.expectf(t, near(pixel(img, w/2, y+20), 140, 140, 140, 16), "MKV midpoint: %v", pixel(img, w/2, y+20))
 }
