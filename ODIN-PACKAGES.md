@@ -288,6 +288,12 @@ PID, signals and reaping stay in each adapter.
 OCR through `page.Text_Layer`. `pdf_reader` uses the page contract and accepts
 normalized destinations.
 
+`page_source_text_boxes` accepts a whole copy of a page's extracted text or of
+one text-layer block, with a half-open UTF-8 byte range in that copy. The
+characters must match in order after ignoring Unicode whitespace. A source
+that leaves the optional slot nil returns `Unsupported`. Sources with supplied
+word boxes can use the allocation-free `layer_text_boxes` helper.
+
 `odin/document_pdf` mounts `pdf_embed` on the native document path. One Darwin `Panel` owns a
 `document_host` surface, the embed host and the draw state. It loads the Markdown "pdf-page" and
 "pdf-book" slots, lays them out in document coordinates and paints them through the custom

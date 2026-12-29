@@ -1,6 +1,6 @@
 #+build darwin
 // Package pdf_source is a native macOS PDF page source built from CoreGraphics (document
-// bytes, geometry, raster, image placements) and PDFKit (page and region text, match and word
+// bytes, geometry, raster, image placements) and PDFKit (page and region text, match, text range and word
 // geometry). It implements Emaki's page.Page_Source callbacks. Only Odin and public system
 // frameworks are used.
 //
@@ -86,6 +86,9 @@ Hooks :: struct {
 	fail_kit_create:  bool,
 	after_lock:       proc(), // render: after the CG lock and the second cancellation check
 	after_draw:       proc(), // render: after drawing, before the last cancellation check
+	range_step:       proc(),
+	// lifetime: the calling test owns this rendezvous until the worker has joined.
+	range_before_lock: ^sync.Wait_Group,
 	fail_scan_nil:    bool, // scan: behave as if CGPDFOperatorTableCreate returned nil
 }
 
@@ -199,6 +202,7 @@ open_bytes :: proc(bytes: []u8, allocator := context.allocator) -> (source: Sour
 		text_layer    = cb_text_layer,
 		image_regions = cb_image_regions,
 		render        = cb_render,
+		text_boxes    = cb_text_boxes,
 	}
 	return Source{state = st}, .None, .None
 }
@@ -302,4 +306,10 @@ snapshot_bytes :: proc(source: Source) -> string {
 	bytes := CFDataGetBytePtr(data)
 	if bytes == nil || n <= 0 { return "" }
 	return string(bytes[:n])
+}
+
+@(private)
+cb_text_boxes :: proc(raw: rawptr, index: u32, place: page.Text_Place, out: []page.Norm_Rect,
+	cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (int, page.Boxes_Status, page.Resource_Error) {
+	return range_boxes(state_of(raw), index, place, out, cancel, allocator)
 }

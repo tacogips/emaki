@@ -108,6 +108,7 @@ The proposed signatures below use result notation. A denotes a caller allocator.
 | text_layer(page u32, A) | optional immutable layer lease or resource error |
 | image_regions(page u32, A) | immutable region slice lease, possibly empty, or resource error |
 | render(page, width_px, height_px all u32, cancel pointer, A) | owned RgbaBitmap or RenderError or resource error |
+| text_boxes(page u32, Text_Place, []Norm_Rect, cancel pointer, A) | box count, status and resource error. A nil slot returns `Unsupported`. |
 
 Bukko keeps state and table alive for all calls and permits concurrent calls
 as required by Send + Sync. A lease contains the view, opaque owner and release
@@ -146,6 +147,15 @@ after success. Release leases on every exit, free temporary spans per block,
 and unwind partial output on any failure. Return a separate resource status
 for size overflow or allocator failure, never a truncated success or a fake
 domain error. Empty queries and invalid polygons need no allocations.
+
+## Text range and supplied-layer outline contract
+
+The optional outline accepts half-open UTF-8 byte offsets in the caller's
+whole copy of page text or of one block identified by ID. Compare all
+non-whitespace scalars in order before emitting any geometry. Supplied word
+boxes can outline the matching ink across visual lines without allocating.
+See the [PDF text range design](../../docs/migration/emaki-pdf-outline.md) for
+the status precedence, space mapping and buffer limits.
 
 ## Search
 

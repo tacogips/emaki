@@ -57,7 +57,7 @@ src_render :: proc(raw: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, alloc
 	return bm, {}, res
 }
 
-table := page.Page_Source_Table{src_id, src_count, src_meta, src_text, src_regions, src_render}
+table := page.Page_Source_Table{src_id, src_count, src_meta, src_text, src_regions, src_render, nil}
 
 acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> (eh.Lease, eh.Error) {
 	state.acquired += 1
