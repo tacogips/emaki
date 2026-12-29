@@ -1,6 +1,5 @@
 """Observe Gekko's blocking drain with one outstanding submission in a child."""
 import json
-import ctypes
 import os
 from pathlib import Path
 import re
@@ -20,14 +19,8 @@ LATE = DEBT + ["fault.complete", "fault.close", "fault.close_return", "fault.nat
 
 
 def clocks():
-    class Timebase(ctypes.Structure):
-        _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
-    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    lib.mach_absolute_time.restype = ctypes.c_uint64
-    info = Timebase()
-    require(lib.mach_timebase_info(ctypes.byref(info)) == 0 and info.denom, "mach timebase")
-    ticks = lib.mach_absolute_time()
-    return {"mach_ns": ticks * info.numer // info.denom, "realtime_ns": time.time_ns(),
+    # Match the Darwin clock used by the child's Odin time.tick_now().
+    return {"mach_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW), "realtime_ns": time.time_ns(),
             "monotonic_ns": time.monotonic_ns()}
 
 

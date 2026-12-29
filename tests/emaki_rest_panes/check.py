@@ -71,7 +71,7 @@ def run_control(out, suites, mode, mutation):
         for part in ROOT.iterdir():
             if part.name == "odin":
                 shutil.copytree(part, tree / part.name, symlinks=True)
-            elif part.name != ".git":
+            elif part.name in ("tests", "vendor"):
                 (tree / part.name).symlink_to(part, target_is_directory=part.is_dir())
         path = tree / file
         source = path.read_text()

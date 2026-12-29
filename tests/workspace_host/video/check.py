@@ -132,7 +132,7 @@ def lean(gate):
 
 
 def unit_tests(gate):
-    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 11)):
+    for package, count in ((TESTS / "decisions", 4), (Path("odin/workspace_host/consumer/options"), 12)):
         for mode, flags in MODES.items():
             output = gate.run(["odin", "test", package, "-collection:emaki=odin", "-vet", *flags,
                                "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",

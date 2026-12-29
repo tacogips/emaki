@@ -103,14 +103,15 @@ two_movies_one_command :: proc(t: ^testing.T) {
 }
 
 @(private)
-batch_wait_idle :: proc(t: ^testing.T, m: ^Mount) -> bool {
+batch_wait_idle :: proc(t: ^testing.T, m: ^Mount, loc := #caller_location) -> bool {
 	start := time.tick_now()
 	for time.tick_since(start) < 10*time.Second {
 		_ = service(m)
 		if idle(m) && !working(m) {return true}
 		time.sleep(time.Millisecond)
 	}
-	return testing.expect(t, false, "video service did not settle")
+	return testing.expectf(t, false, "video service did not settle (working=%v, decisions=%v, counts=%v)",
+	                       working(m), m.decisions, m.counts, loc = loc)
 }
 
 @(private)

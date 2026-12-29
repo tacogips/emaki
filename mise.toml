@@ -3053,10 +3053,10 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python3 -B "$deps" odin/workspace_host/video --require odin/ffmpeg_source/fallback --forbid odin/media_playback/fixture_gen --forbid vendor/gekko/gputest
-python3 -B "$deps" odin/document_blocks --require odin/ffmpeg_source/fallback --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
-python3 -B "$deps" odin/media_playback/platform --forbid odin/ffmpeg_source --forbid-tests-under odin
-python3 -B tests/emaki_rest_media/check.py "$RAVEN_RUN_DIR/emaki-rest-media"
+python -B "$deps" odin/workspace_host/video --require odin/ffmpeg_source/fallback --forbid odin/media_playback/fixture_gen --forbid vendor/gekko/gputest
+python -B "$deps" odin/document_blocks --require odin/ffmpeg_source/fallback --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python -B "$deps" odin/media_playback/platform --forbid odin/ffmpeg_source --forbid-tests-under odin
+python -B tests/emaki_rest_media/check.py "$RAVEN_RUN_DIR/emaki-rest-media"
 '''
 
 [tasks."verify:emaki-rest-panes"]
@@ -3067,10 +3067,10 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu; d="$RAVEN_RUN_DIR"
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python3 -B "$deps" odin/stream_history --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid-tests-under odin
-python3 -B "$deps" odin/composer/native --collection emaki=odin --require odin/vim --require odin/vim_policy --forbid odin/strip_window --forbid odin/workspace_host --forbid-tests-under odin
-python3 -B "$deps" odin/workspace_host/diagram_pane --require odin/diagram_watch --forbid odin/diagram_window --forbid odin/strip_window --forbid-tests-under odin
-modes=$(python3 -B scripts/check_modes.py)
+python -B "$deps" odin/stream_history --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid-tests-under odin
+python -B "$deps" odin/composer/native --collection emaki=odin --require odin/vim --require odin/vim_policy --forbid odin/strip_window --forbid odin/workspace_host --forbid-tests-under odin
+python -B "$deps" odin/workspace_host/diagram_pane --require odin/diagram_watch --forbid odin/diagram_window --forbid odin/strip_window --forbid-tests-under odin
+modes=$(python -B scripts/check_modes.py)
 suite() { count=$1; name=$2; package=$3; tests=$4; mode=$5
   odin build "$package" -build-mode:test -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$name-$mode"
   "$d/$name-$mode" -tests:"$tests" >"$d/$name-$mode.log" 2>&1 || { cat "$d/$name-$mode.log"; exit 1; }
@@ -3087,5 +3087,5 @@ w=emaki_workspace_host; g=workspace_diagram; n=composer_native; for mode in $mod
   suite 1 stage odin/workspace_host/consumer main.stream_vim_keeps_the_draft $mode
   suite 1 options odin/workspace_host/consumer/options workspace_options.library_switch $mode
 done
-python3 -B tests/emaki_rest_panes/check.py "$d/check" "$d"
+python -B tests/emaki_rest_panes/check.py "$d/check" "$d"
 '''

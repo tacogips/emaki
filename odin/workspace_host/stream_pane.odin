@@ -230,7 +230,8 @@ stream_text :: proc(b: ^Pane_Box, value: string) -> sw.Reply {
 	s := b.stream
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
-	if cn.history_hop_text(&s.adapter, value) || cn.history_vim_key(&s.adapter, 0, value, false, false, false) {return {handled = true, damage = true}}
+	if cn.history_hop_text(&s.adapter, value) {return {handled = true, damage = true}}
+	if cn.history_vim_key(&s.adapter, 0, value, false, false, false) {return {handled = true, damage = true}}
 	switch cn.embedded_insert(&s.adapter, value, ime.MISSING) {
 	case .Refused: return {}
 	case .Failed:

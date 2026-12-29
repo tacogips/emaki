@@ -80,8 +80,7 @@ caption_line :: proc(h: ^Host, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, str: str
 CAPTION_NAME_BYTES :: 255
 
 @(private)
-caption_name :: proc(path: string) -> string {
-	name := re.file_name(path)
+clamp_caption_name :: proc(name: string) -> string {
 	if len(name) <= CAPTION_NAME_BYTES {return name}
 	cut := CAPTION_NAME_BYTES
 	for cut > 0 && !utf8.rune_start(name[cut]) {cut -= 1}
@@ -92,7 +91,8 @@ caption_name :: proc(path: string) -> string {
 @(private)
 caption_words :: proc(s: ^Resident, pictured, failed: bool) -> (prefix, name, reason: string) {
 	if failed {
-		name = caption_name(s.key.src)
+		name = re.file_name(s.key.src)
+		name = clamp_caption_name(name)
 		return "Video unavailable: ", name, mp.error_text(s.failure)
 	}
 	if !pictured {prefix = "Video"}
@@ -135,7 +135,7 @@ unbound_words :: proc(h: ^Host, id, layout: u64) -> (name, reason: string, inval
 		video, movie := el.media.(rich.Video)
 		if !movie {return "", "", false}
 		if !d.supported_key(video.src, video.poster.present, video.poster.value) {
-			return caption_name(video.src), mp.error_text(.Path), true
+			return clamp_caption_name(re.file_name(video.src)), mp.error_text(.Path), true
 		}
 		for &s in h.residents {
 			if s.layout != layout || layout == 0 {return "", "", false}

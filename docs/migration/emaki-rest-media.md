@@ -1,6 +1,6 @@
 # Movies play as in Rust
 
-Design of slice `emaki-rest-media`, base `c32585cd`. Rust paths are below `crates/emaki-gpui/src`. Code facts were read, not run.
+Design of slice `emaki-rest-media`, base `c32585cd`. Rust paths are below `crates/emaki-gpui/src`.
 
 ## 1. Gap found in the code
 
@@ -97,12 +97,13 @@ Imports added: `workspace_host/video` and `document_blocks` → `ffmpeg_source/f
 8. `document_blocks/blocks.odin` as in section 4. The present tests inject a source and keep their texts; add `default_source_names_missing_or_plays`.
 9. `rich_editor/window_movies.odin`: type, validity check (called in `run_chrome_window`), and three small procedures `movies_defer`, `movies_append`, `movies_retired` that do nothing for a zero value. In `window.odin`, one line each: `host_draw` after `layout` and before `frames_reserve` (gate: `return window.defer_frame(w)`); `host_draw` after a successful `host_encode` and before `frames_encoded` (append; on abandon: `abort_slot`, `chrome.retired`, `movies_retired(false,false)`, release the block, `frames_cancel`, `frames.deferred = true`, defer); the failed `frames_encoded` branch; `retire_slot` before the state is cleared (`submitted` = state OK or ERR, `success` = OK); `service_body` skips its own `service_media` when `movies.gate` is set, because the mount decides when playback advances (I4). Keep the anchor that `tests/reading_session/check.py:342` replaces.
 10. `examples/rich_editor/tools.odin`: `movies: wv.Mount` in `Toolbar`; `open` attaches it after `attach_blocks`; `service` adds `wv.service` and `wv.wake` to `redraw`; `pending` adds `wv.needs_service`; `append` shows all `areas` with slot 0 and a counter as incarnation; `retired` passes the same pair. Remove `VIDEO_HINT`. Update its README.
-11. Notes, not edits: lines for `mise.toml`, `ODIN-PACKAGES.md` (editor and documents now use the fallback), `ODIN-PARITY.md` rows, and the shared lines of step 9.
+11. The offscreen driver of `workspace_host/consumer/video.odin` presses Play only after the strip has stopped moving. A movie can be ready while the strip still scrolls to its pane, and then its controls lie outside the window, where nobody can press them. The native probe `tests/workspace_host/video/native` judges playback by the stamps of the regions that were published, recorded as each region retires. The clock includes the time to open the file, so on a busy machine the one second movie can publish frame 0 and be at its last frame one turn later; polling the current placement misses that.
+12. Notes, not edits: lines for `mise.toml`, `ODIN-PACKAGES.md` (editor and documents now use the fallback), `ODIN-PARITY.md` rows, and the shared lines of step 9.
 12. Update `tests/workspace_host/video/check.py`: `clip.with_suffix(".avi")` moves from the exit 2 list to the "cannot open video" list with exit 1.
 
-## 7. Tests (written now, run after the join)
+## 7. Tests
 
-- **T1** `editor_video/reload_test.odin` `ended_movie_reloads_another_file`. Two generated clips of ten frames, 100 ms apart: A as in `panel_binding_test.odin`, B with the four quadrant colours in reverse order and marker `{90, 20*i, 40}`. Play A to its end (slot 9, progress 90 %). Save, replace the path in the JSON, load. Expect the same ID, a new incarnation, the old binding refused, history of a load, no decoded stamp and position 0 before any press; the strip shows Play and no cyan. Seek to the left edge: slot 0, B's quadrants and marker green 0, again no cyan. Colours come from the declared table.
+- **T1** `editor_video/reload_test.odin` `ended_movie_reloads_another_file`. Two generated clips of ten frames, 100 ms apart: A as in `panel_binding_test.odin`, B with the four quadrant colours in reverse order and marker `{90, 20*i, 40}`. Play A to its end (slot 9, progress 90 %). Save, replace the path in the JSON, load. Expect the same ID, a new incarnation, the old binding refused, history of a load, no decoded stamp and position 0 before any press. The strip shows Play and no cyan. Seek to the left edge and expect Ready with slot 0, B's quadrants and marker green 0, again no cyan. Rust restores Ready when a seek from Ready presents its frame. Colours come from the declared table.
 - **T2** `workspace_host/video` `two_movies_one_command`: two clips of different colours; one capture, one command, both colours read back in their own boxes, `published` rises by 2. Abandon: two discards, none left. One covered: only the other is drawn.
 - **T3** decisions: four fit, a fifth waits, and enters when one drains.
 - **T4** `editor_video` `movie_without_a_player_says_why`: five movies, and one relative path; words are read in the slots.
@@ -124,13 +125,13 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python3 -B "$deps" odin/workspace_host/video --require odin/ffmpeg_source/fallback --forbid odin/media_playback/fixture_gen --forbid vendor/gekko/gputest
-python3 -B "$deps" odin/document_blocks --require odin/ffmpeg_source/fallback --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
-python3 -B "$deps" odin/media_playback/platform --forbid odin/ffmpeg_source --forbid-tests-under odin
-python3 -B tests/emaki_rest_media/check.py "$RAVEN_RUN_DIR/emaki-rest-media"
+python -B "$deps" odin/workspace_host/video --require odin/ffmpeg_source/fallback --forbid odin/media_playback/fixture_gen --forbid vendor/gekko/gputest
+python -B "$deps" odin/document_blocks --require odin/ffmpeg_source/fallback --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python -B "$deps" odin/media_playback/platform --forbid odin/ffmpeg_source --forbid-tests-under odin
+python -B tests/emaki_rest_media/check.py "$RAVEN_RUN_DIR/emaki-rest-media"
 '''
 ```
-Add it to `[tasks.test] depends`. The check takes its modes from `scripts/check_modes.py`, builds each test package once per mode, selects tests at run time, finds `ffmpeg` and `ffprobe` as `tests/ffmpeg_fallback/check.py` does, and fails if they are missing.
+The task is in `[tasks.test] depends`. The check takes its modes from `scripts/check_modes.py`, builds each test package once per mode with up to two concurrent builds, and selects tests at run time. Native tests and mutation controls run in sequence. The check finds `ffmpeg` and `ffprobe` as `tests/ffmpeg_fallback/check.py` does and fails if they are missing.
 
 ## 9. Open, and Gekko gaps
 
@@ -143,4 +144,10 @@ Add it to `[tasks.test] depends`. The check takes its modes from `scripts/check_
 
 Host wiring, batched presentation, the example, and tests T1–T8 are written. The chrome delegates abandonment cleanup to its movie hook helper. Each submitted region records its intermediate disposition so a retry cannot repeat a successful report. With no placements, the draw gate owns capture and redraw demand. The existing batch decision model and proof still govern capture, retirement and publication.
 
-The tests and mutation controls await the integrated runtime check. The task definition and parity updates are in the implementation handoff. The workspace Document pane still needs a host that installs `document_blocks` hooks.
+`verify:emaki-rest-media` passed all ten debug tests, the MKV, WebM and AVI readbacks, and the invalid MKV exit check. All four faults were rejected with the expected evidence. The batch decision proof passed, and the Odin replay matched ten directed and 100 sampled Quint traces. The workspace Document pane still needs a host that installs `document_blocks` hooks. Visible windows, human interaction and a real input method remain outside the automated coverage.
+
+The full workspace video task passed the native offscreen and Cocoa probes and all 26 consumer invocations after the native probe began observing published frame stamps. The consumer driver waits for the strip to rest before pressing Play. The full inline video and FFmpeg fallback tasks passed. The earlier movie reload and two-movie stalls did not recur in 27 and 60 repeats, respectively.
+
+Before the publication observer was added, the native offscreen probe separately hit its five-second first-frame deadline in three of fourteen runs under heavy load. The cause remains open. The probe reports the playback session on timeout, and the deadline stays at five seconds.
+
+A later media run timed out while the stale-visual mutant was opening the first clip. Four focused clean runs passed, and four runs of the same mutant reached the required reload assertion. The cause of the open delay and the causes of the two earlier stalls remain unknown.

@@ -21,7 +21,7 @@ history_paint_search :: proc(p: ^History_Under, r: Row_View, clip: gm.Rect) -> b
 	from := history_row_start(r.line, r.row)
 	to := r.line.end if r.last else r.line.start + history_source_end(r.line, r.row)
 	clear(&p.hits)
-	if !sh.hits_in(content, 0, from, to, query, &p.hits) {return false}
+	if !sh.hits_in(content, r.line.start, from, to, query, &p.hits) {return false}
 	for hit in p.hits {
 		if !history_boxes(a, r, {r.entry, hit[0]}, {r.entry, hit[1]}, &p.boxes) {return false}
 		for box in p.boxes {

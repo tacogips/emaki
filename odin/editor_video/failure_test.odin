@@ -503,6 +503,7 @@ movie_without_a_player_says_why :: proc(t: ^testing.T) {
 	for src in ([]string{"/two.mov", "/three.mov", "/four.mov", "/five.mov", "relative.mov"}) {
 		if !testing.expect(t, re.dispatch(&rig.panel, {kind = .Insert_Element, media = r.Video{src = src}}).changed) {return}
 	}
+	if !testing.expect_value(t, re.layout(&rig.panel), re.Error.None) {return}
 	if !testing.expect_value(t, re.scroll_to_offset(&rig.panel, 0), re.Error.None) {return}
 	if !testing.expect_value(t, re.layout(&rig.panel), re.Error.None) {return}
 	pixels := draw(t, &rig)

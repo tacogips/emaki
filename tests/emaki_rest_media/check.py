@@ -36,7 +36,7 @@ TESTS = {
 CONTROLS = (
     ("first-only", MOUNT, f"{MOUNT}/regions.odin",
      "\t\tcount += 1\n\t\tm.counts.regions += 1",
-     "\t\tcount += 1\n\t\tm.counts.regions += 1\n\t\tbreak",
+     "\t\tcount += 1\n\t\tm.counts.regions += 1\n\t\tif count == 1 {break}",
      "both movies must publish"),
     ("native-only", CONSUMER, f"{MOUNT}/mount.odin",
      "decoder = fb.source(&m.movies)", "decoder = {}", ""),
@@ -119,7 +119,7 @@ def verify_pixels(report, filename):
 def mutation(out, mode, odin, spec, media, env):
     name, package, filename, old, new, assertion = spec
     label = f"{mode}-{name}"
-    tree = out / label
+    tree = out / f"{label}-source"
     shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)
     (tree / "vendor").symlink_to(ROOT / "vendor")
     path = tree / filename
@@ -163,7 +163,7 @@ def main():
     env["EMAKI_REST_MEDIA_MKV"] = str(media / "clip.mkv")
     for mode in fallback.check_modes.modes():
         packages = [*TESTS, CONSUMER]
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=fallback.check_jobs.workers()) as pool:
             builds = {package: pool.submit(build, out, f"{mode}-{package.replace('/', '-')}", mode,
                                            odin, package, env) for package in packages}
             binaries = {package: job.result() for package, job in builds.items()}
@@ -174,10 +174,8 @@ def main():
             path = media / f"clip.{extension}"
             verify_pixels(offscreen(out, f"{mode}-{extension}", binaries[CONSUMER], path, env), path.name)
         offscreen(out, f"{mode}-invalid", binaries[CONSUMER], media / "invalid.mkv", env, expected=1)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs = [pool.submit(mutation, out, mode, odin, spec, media, env) for spec in CONTROLS]
-            for job in jobs:
-                job.result()
+        for spec in CONTROLS:
+            mutation(out, mode, odin, spec, media, env)
 
 
 if __name__ == "__main__":

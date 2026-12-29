@@ -89,7 +89,8 @@ ended_movie_reloads_another_file :: proc(t: ^testing.T) {
 	box = second.request.slot
 	press.x, press.y = box.x + 24, box.y + box.height - 10
 	if !testing.expect(t, re.dispatch(&p, press).redraw) {return}
-	if !reload_await(t, &h, second, .Paused, pictured = true) {return}
+	// Seeking from Ready restores Ready after the frame arrives, as in Rust.
+	if !reload_await(t, &h, second, .Ready, pictured = true) {return}
 	testing.expect(t, second.visual.position == 0 && second.visual.stamp.slot == 0)
 	_ = read_reloaded(t, &h, second, true, reversed)
 }
@@ -104,7 +105,7 @@ reload_await :: proc(t: ^testing.T, h: ^Host, s: ^Resident, state: r.Playback_St
 		if acquired.kind == .OK {mp.release_frame(&frame)}
 		time.sleep(time.Millisecond)
 	}
-	return testing.expectf(t, false, "wanted %v, got %v", state, s.visual)
+	return testing.expectf(t, false, "wanted %v, got %v (session %v)", state, s.visual, mp.snapshot(&s.session))
 }
 
 @(private)

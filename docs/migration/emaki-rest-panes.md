@@ -1,5 +1,5 @@
 # Drawings and the Stream as in Rust (`emaki-rest-panes`)
-Code-first round: changes are written and checked with the compiler. Tests and mutation controls are unrun. Parity rows remain open for verification. Rust is the reference (`main:crates/emaki-gpui/src/kit`).
+Rust is the reference (`main:crates/emaki-gpui/src/kit`).
 ## 1. Verified gap
 
 | Behaviour | Rust | Odin today |
@@ -84,7 +84,7 @@ history_search   :: proc(a: ^Adapter, query: string) -> int // Rust `search`: ma
 - No new thread or timer and no native binding. Existing callers need no change: all new fields are optional. A caller of `document_blocks` through `run_viewer` gets the input at once; one that uses `attach` calls `surface_pan` and `surface_pinch`. With `--library` set, `service_needed` stays true, so the 20 ms service timer runs as long as the window. Without it nothing changes.
 ## 7. Lean and Quint
 None is added. The reload transaction is modelled in `odin/diagram_watch`, the pointer protocol does not change (I4), and I3 is one record with one owner whose transitions the tests list. `canvas.qnt` keeps its routes; `canvas_replay/main.odin route_name` needs a case for `Middle`, which no trace reaches.
-## 8. Tests (written, not run) with expectations worked out by hand
+## 8. Tests with expectations worked out by hand
 - `odin/drawing/zoom_at_test.odin` `zoom_at_by_hand`: camera pan (10,20) zoom 2, at (30,40), so world is (25,40). Factor 1.5 → zoom 3, pan (15, 26.6667). Factor 10 → zoom 4, pan (17.5, 30). Factor 0, −1, NaN: false and unchanged.
 - `odin/rich_editor/middle_test.odin` `middle_pans_embedded`: zoom 2, drag (+30,−10) moves pan by (−15,+5); text, selection, tool, undo depth and `changed` are untouched, also unfocused and during a composition. `left_and_middle_exclude`. `pinch_keeps_the_point`.
 - `odin/document_blocks/pan_test.odin` `pan_moves_the_copy_only`: the same numbers; the caller's `Canvas_Doc` is byte-equal. `bar_does_not_pan`; `replace_drops_the_pan`.
@@ -94,6 +94,8 @@ None is added. The reload transaction is modelled in `odin/diagram_watch`, the p
 - `odin/composer/native/history_vim_test.odin`: `vim_walks` ("alpha beta", "gamma delta": entry 1 starts at 11; `w` → (0,6); `/delta` Return → byte 17 = (1,6); `gg` → (0,0)); `vim_never_edits` (x, dd, p, u, o, a and Return leave draft and history byte-equal); `reply_grows_under_visual`; `search_after_append` finds text that arrived after the first search; `i_returns_the_keys`; `mark_follows_streaming` (one glyph at the computed x, none after finish, none scrolled out).
 - `odin/workspace_host/consumer/rest_panes_test.odin` `stream_vim_keeps_the_draft`: type "hi", click the history, `/` and a word through the character gate used by `client_key` and the real strip key dispatcher; the draft is still "hi"; click the input, type, the draft grows.
 Mutation controls, `tests/emaki_rest_panes/check.py` (form of `tests/workspace_panes/check.py`), each must fail its named test: (1) pan without the division by zoom → `pan_moves_the_copy_only`; (2) `pinch_route` always gives the strip the pinch → `pinch_has_one_owner`; (3) mark without the `streaming` test → `mark_follows_streaming`; (4) `stale` never set → `search_after_append`; (5) reload without `watch.verify` → `changed_during_verify_is_rejected`; (6) `stream_wants_chars` without Vim → `stream_vim_keeps_the_draft`; (7) `Pointer_Exit` always `.Left` → `middle_ends`.
+The private source tree of a control holds only `odin`, `tests` and `vendor`. It must not hold or link `mise.toml`: the linker's `clang` can be a mise shim, and mise refuses a configuration file at a path nobody has trusted, so no mutant builds there.
+
 ## 9. Shared lines (go into the notes; these files are not edited)
 `mise.toml`: add `"verify:emaki-rest-panes"` to `[tasks.test] depends`, and:
 ```toml
@@ -105,10 +107,10 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu; d="$RAVEN_RUN_DIR"
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python3 -B "$deps" odin/stream_history --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid-tests-under odin
-python3 -B "$deps" odin/composer/native --collection emaki=odin --require odin/vim --require odin/vim_policy --forbid odin/strip_window --forbid odin/workspace_host --forbid-tests-under odin
-python3 -B "$deps" odin/workspace_host/diagram_pane --require odin/diagram_watch --forbid odin/diagram_window --forbid odin/strip_window --forbid-tests-under odin
-modes=$(python3 -B scripts/check_modes.py)
+python -B "$deps" odin/stream_history --require odin/stream --forbid vendor/gekko --forbid odin/composer --forbid-tests-under odin
+python -B "$deps" odin/composer/native --collection emaki=odin --require odin/vim --require odin/vim_policy --forbid odin/strip_window --forbid odin/workspace_host --forbid-tests-under odin
+python -B "$deps" odin/workspace_host/diagram_pane --require odin/diagram_watch --forbid odin/diagram_window --forbid odin/strip_window --forbid-tests-under odin
+modes=$(python -B scripts/check_modes.py)
 suite() { count=$1; name=$2; package=$3; tests=$4; mode=$5
   odin build "$package" -build-mode:test -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$name-$mode"
   "$d/$name-$mode" -tests:"$tests" >"$d/$name-$mode.log" 2>&1 || { cat "$d/$name-$mode.log"; exit 1; }
@@ -125,10 +127,10 @@ w=emaki_workspace_host; g=workspace_diagram; n=composer_native; for mode in $mod
   suite 1 stage odin/workspace_host/consumer main.stream_vim_keeps_the_draft $mode
   suite 1 options odin/workspace_host/consumer/options workspace_options.library_switch $mode
 done
-python3 -B tests/emaki_rest_panes/check.py "$d/check" "$d"
+python -B tests/emaki_rest_panes/check.py "$d/check" "$d"
 '''
 ```
-`ODIN-PARITY.md`: extend the rows `diagram_canvas/mod.rs`, `document_view.rs`, `document_view/blocks.rs`, `rich_editor/blocks.rs` and `stream_composer.rs` with a link to this design, "written, checked by the compiler, not run"; tick none. `ODIN-PACKAGES.md`: `composer/native` uses `vim` and `vim_policy`; `workspace_host/diagram_pane` uses `diagram_watch`; `document_blocks` pans and zooms its own copies.
+`ODIN-PARITY.md`: link the rows `diagram_canvas/mod.rs`, `document_view.rs`, `document_view/blocks.rs`, `rich_editor/blocks.rs` and `stream_composer.rs` to this design and retain the open items below. `ODIN-PACKAGES.md`: `composer/native` uses `vim` and `vim_policy`. `workspace_host/diagram_pane` uses `diagram_watch`. `document_blocks` pans and zooms its own copies.
 ## 10. Gekko gaps
 - `window.responder_input` returns no phase end and no point for Magnify, though `Hooks.pinch` has both. The host uses `event_point`, and `pinch_owner` lasts until the next `began`.
 - `responder_input` ignores `synthetic_button`: for a synthetic middle event `pressed` is the state of the real mouse (`responder_input.odin:57`). So `send_synthetic_button` cannot drive a host with its own selectors, and the native decoding of the middle button here has no automatic test.
@@ -143,7 +145,15 @@ python3 -B tests/emaki_rest_panes/check.py "$d/check" "$d"
 6. `workspace.odin`: the spec field, copy, both frees, validation (only for Diagram). `schedule.odin`: demand and poll. `pane.odin`: the warning replaces the hint in the pane header, in the colour of the feedback note. New `libraries.odin` for the host part. `tool_band/band.odin`: 64.
 7. `consumer/options`: repeatable `--library PATH`, at most `watch.MAX_PATHS`, empty and switch-like values refused as for `--images`; pass it in `consumer/inputs.odin`; usage text in `main.odin`; option tests.
 8. `stream_history/search.odin`, then `composer/native/history_vim.odin`, the paint additions in `history_overlay.odin` (move them to a new `history_marks.odin` if the file would pass 700 lines), the flags in `adapter.odin`, the free in `history_overlay_free`.
-9. `workspace_host/stream_history.odin` and `stream_text` routing. Check the tests that type after a click in the history (`consumer/stream_history_test.odin`, `composer/native/history_view_test.odin`, `route_test.odin`): one that expects typing to leave the history now expects I7; list each changed expectation in the notes.
+9. `workspace_host/stream_history.odin` and `stream_text` routing. Do not change the lines named in `tests/stream_history/check.py`: `stream_text` keeps its label line, and the Vim keys get a line of their own after it. Check the tests that type after a click in the history (`consumer/stream_history_test.odin`, `composer/native/history_view_test.odin`, `route_test.odin`): one that expects typing to leave the history now expects I7; list each changed expectation in the notes.
 10. Tests and `check.py`, then `odin check` for each changed package, its tests and every importer in `needs-build.txt`; `typecheck.py`; the odin-safety check with the base commit. Record each result in the notes, along with what every test would prove.
 ## 12. Left open
 Wheel zoom and Fit of the sample flowchart stay as recorded before. The workspace Document pane shows no blocks. The register that Vim `y` fills is not the clipboard (as in Rust); Cmd-C copies. The 20 ms timer with `--library` could become a 250 ms one. A `/` prompt without an input method is a limit for Japanese search.
+
+Visible windows, human interaction and a real input method remain outside the automated coverage.
+
+## 13. Verification round
+
+`verify:emaki-rest-panes` passed all 27 debug tests and rejected all seven faults in their named tests with the mise clang shim active. The full `verify:stream-history` run rejected its changed trace and all seven mutations, including `label-leak`. The full workspace pane, Stream pane, Rich block, composer and Diagram watch tasks also passed. The independent gate passed the Document block task.
+
+The canvas and library watcher replays matched eight and twelve directed Quint traces and 100 and 50 sampled traces, respectively. The 2,000-sample canvas safety check and the library watcher proof audit passed.
