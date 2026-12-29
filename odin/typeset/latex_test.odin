@@ -110,6 +110,10 @@ document_rows := [?][2]string {
 	{"\\section{A}\\label{a}\n\\subsection{B}\\label{b}\n\\ref{a} \\ref{b}", "#set heading(numbering: \"1.1\")\n= #\"A\"\n== #\"B\"\n#\"1\"#\" \"#\"1.1\"\n\n"},
 	{"\\begin{figure}[h]\n\\centering\nx\n\\caption{c}\\label{f}\n\\end{figure}\n\\ref{f}", "#figure(kind: image, supplement: [Figure], [\n#\"x\"\n\n], caption: [#\"c\"])\n\n#\"1\"\n\n"},
 	{"\\begin{table}\n\\caption{c}\ny\n\\end{table}", "#figure(kind: table, supplement: [Table], [\n#\"y\"\n\n], caption: figure.caption(position: top, [#\"c\"]))\n\n"},
+	// one figure for each caption, in source order; what follows the last one takes no number
+	{"\\begin{figure}\na\n\\caption{c}\nb\n\\end{figure}", "#figure(kind: image, supplement: [Figure], [\n#\"a\"\n\n], caption: [#\"c\"])\n\n#figure(kind: image, supplement: [Figure], [\n#\"b\"\n\n], numbering: none)\n\n"},
+	{"\\begin{figure}\na\n\\caption{c}\n\\caption{d}\\label{d}\n\\end{figure}\n\\ref{d}", "#figure(kind: image, supplement: [Figure], [\n#\"a\"\n\n], caption: [#\"c\"])\n\n#figure(kind: image, supplement: [Figure], [\n], caption: [#\"d\"])\n\n#\"2\"\n\n"},
+	{"\\begin{figure}\n\\caption{c}\na\n\\caption{d}\nb\n\\end{figure}", "#figure(kind: image, supplement: [Figure], [\n#\"a\"\n\n], caption: figure.caption(position: top, [#\"c\"]))\n\n#figure(kind: image, supplement: [Figure], [\n#\"b\"\n\n], caption: figure.caption(position: top, [#\"d\"]))\n\n"},
 	{"\\begin{figure}\nx\n\\end{figure}", "#figure(kind: image, supplement: [Figure], [\n#\"x\"\n\n], numbering: none)\n\n"},
 	{
 		"\\begin{tabular}{|l|cr|}\n\\toprule\na & b \\\\\n\\midrule\nc\n\\end{tabular}",
@@ -206,7 +210,8 @@ refusals_name_the_place :: proc(t: ^testing.T) {
 		{"x \\label{}", 1, 3, "\\label"},
 		{"x \\label{a#}", 1, 3, "\\label"},
 		{"\\subsection{A}\\label{s}\nSee \\ref{s}.", 2, 5, "\\ref"},
-		{"\\begin{figure}\na\n\\caption{c}\nb\n\\end{figure}", 3, 1, "\\caption"},
+		{"\\begin{figure}\na\n{\\caption{c}}\n\\end{figure}", 3, 2, "\\caption"},
+		{"\\begin{figure}\na\n\\caption{c}\n\\caption d\n\\end{figure}", 4, 10, "d"},
 		{"\\begin{figure}\n\\begin{figure}\nx\n\\end{figure}\n\\end{figure}", 2, 1, "\\begin{figure}"},
 		{"a\n\\caption{c}", 2, 1, "\\caption"},
 		{"\\begin{tabular}{l||l}\na\n\\end{tabular}", 1, 19, "|"},
@@ -378,6 +383,9 @@ work_is_linear_on_hostile_input :: proc(t: ^testing.T) {
 			{"labels", "", label, "x", false},
 			{"table", table_head, "\\\\", "a\\end{tabular}", false},
 			{"captions", "\\begin{figure}", "{}", "x\\end{figure}", false},
+			{"many captions", "\\begin{figure}", "\\caption{c}", "x\\end{figure}", false},
+			{"captions between", "\\begin{figure}", "a\\caption{c}", "x\\end{figure}", false},
+			{"open captions", "\\begin{figure}", "\\caption{", "x\\end{figure}", false},
 			{"urls", "", "\\url{a%b}", "", false},
 			{"open parentheses", "", "\\(", "", false},
 			{"open addresses", "", "\\url{", "", false},
@@ -417,7 +425,7 @@ work_is_linear_on_hostile_input :: proc(t: ^testing.T) {
 @(test)
 every_allocation_failure_is_clean :: proc(t: ^testing.T) {
 	source :=
-		"\\section{A}\\label{s}\n\\begin{table}\n\\caption{c}\\label{t}\n\\begin{tabular}{lr}\na & $x \\over y$\n\\end{tabular}\n\\end{table}\n" +
+		"\\section{A}\\label{s}\n\\begin{table}\n\\caption{c}\\label{t}\n\\begin{tabular}{lr}\na & $x \\over y$\n\\end{tabular}\n\\caption{d}\n\\end{table}\n" +
 		"See \\ref{s} and \\ref{t}.\n\n$\\sum\\limits_i \\left( a \\right)$ \\footnote{\\url{u}}"
 	cfg := Config{}
 	probe: Frame

@@ -82,3 +82,19 @@ delimiter_line :: proc "contextless" (src: string, lo, hi: int) -> bool {
 	}
 	return true
 }
+
+// The table that the last line belongs to, kept over blank lines of its container.
+@(private)
+Table_End :: struct {
+	on:         bool,
+	qd, frames: int,
+}
+
+// Whether `^ text` at indentation `ind` is the caption of `table`. Elsewhere it is text.
+@(private)
+takes_caption :: proc(p: ^Parser, table: Table_End, qd, ind: int) -> bool {
+	if !table.on || table.qd != qd || table.frames != len(p.frames) {
+		return false
+	}
+	return table.frames == 0 || ind > p.frames[table.frames - 1].marker_col
+}

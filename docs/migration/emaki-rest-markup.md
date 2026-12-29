@@ -144,4 +144,4 @@ python3 -B tests/markup_rest/check.py "$RAVEN_RUN_DIR/markup-rest"
 
 ## 9. Left open, and Gekko gaps
 
-Open: the 208 commands that Rust refused too; `\cap`, `\oplus`, `\otimes` and `\hbar` need only a table row each and are the best next step. Figures with a caption in the middle or two captions. Other gaps of `emaki-djot-rest.md` section 12. Gekko gaps: none, this is text to text. Bukko was not inspected for duplicates.
+Open: the 208 commands that Rust refused too; `\cap`, `\oplus`, `\otimes` and `\hbar` need only a table row each and are the best next step. Figures with a caption in the middle or two captions, closed later by [the last markup slice](emaki-last-markup.md). Other gaps of `emaki-djot-rest.md` section 12. Gekko gaps: none, this is text to text. Bukko was not inspected for duplicates.

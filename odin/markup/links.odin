@@ -161,7 +161,7 @@ ref_label :: proc(p: ^Parser, cl: Tok) -> (label: string, ok: bool) {
 				}
 			case .Close, .Span, .Attr:
 				text = ""
-			case .Star, .Under, .Del_Open, .Del_Close, .Sign:
+			case .Star, .Under, .Sign:
 				if t.partner >= 0 {
 					text = ""
 				}

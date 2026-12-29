@@ -123,11 +123,14 @@ Parser :: struct {
 	ids:      [dynamic]u8, // numbered identifiers, reserved once
 	named:    bool,
 	scan_hi:  int, // end of the group or table cell being tokenized
+	brackets:   [dynamic]Bracket, // of the span being tokenized, see labels.odin
+	bracket_at: int,
+	table:      Table_End, // see rows.odin
 	quotes:   [2]int, // pending single and double quote tokens
 	cur:      Cur,
 	// inline emission state
-	bold, ital, del: int,
-	signs:           [6]int, // open braced and sign styles, see SIGN_FLAGS
+	bold, ital:      int,
+	signs:           [7]int, // open braced and sign styles, see SIGN_FLAGS
 	link_ref:        int, // reference index plus one of the open link
 	footnote:        string, // label waiting for the first committed block
 	force_bold:      bool,
@@ -186,6 +189,7 @@ parser_destroy :: proc(p: ^Parser) {
 	delete(p.words)
 	delete(p.slug)
 	delete(p.ids)
+	delete(p.brackets)
 }
 
 @(private)
@@ -301,6 +305,7 @@ parse_djot :: proc(st: ^Document_Storage, limits: Limits) -> (err: Error) {
 	p.words = make([dynamic]u8, p.a)
 	p.slug = make([dynamic]u8, p.a)
 	p.ids = make([dynamic]u8, p.a)
+	p.brackets = make([dynamic]Bracket, p.a)
 	defer parser_destroy(&p)
 	run_blocks(&p)
 	if p.err != .None {
@@ -433,6 +438,9 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	if rl >= ln.hi {
 		p.attrs = {}
 		settle_divs(p, qd, max(int))
+		if qd != p.table.qd {
+			p.table = {}
+		}
 		if qd == 0 {
 			flush_group(p)
 			return
@@ -483,6 +491,8 @@ process_line :: proc(p: ^Parser, ln: Line) {
 @(private)
 process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner: bool) -> (next, column: int, again: bool) {
 	src := p.src
+	table := p.table
+	p.table = {}
 	open_lo := rl if inner else line_open
 	c := src[rl]
 
@@ -553,14 +563,13 @@ process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner
 			return
 		}
 	}
-	// Caption / term prefixes. `^ text` continues a heading.
-	heading := p.g.active && p.g.kind == .Heading
-	if (c == ':' || (c == '^' && !heading && !inner)) && rl + 1 < ln.hi && is_hws(src[rl + 1]) {
+	// A term, or the caption of the table above.
+	if rl + 1 < ln.hi && (c == ':' && is_hws(src[rl + 1]) || c == '^' && src[rl + 1] == ' ' && takes_caption(p, table, qd, ind)) {
 		sp := trim_ws(src, rl + 1, ln.hi)
 		if sp.lo < sp.hi {
 			flush_group(p)
 			pop_frames(p, ind)
-			p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no}
+			p.g = Group{active = true, kind = .Quote if qd > 0 else .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no}
 			take_item(p)
 			add_line(p, sp.lo, sp.hi, ln.no)
 			return
@@ -594,6 +603,7 @@ process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner
 		flush_group(p)
 		pop_frames(p, ind)
 		forget_id(p)
+		p.table = {true, qd, len(p.frames)}
 		return
 	}
 	// Table row candidate
@@ -604,6 +614,7 @@ process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner
 		p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no, row = true}
 		add_line(p, sp.lo, sp.hi, ln.no)
 		flush_row(p, ln, qd)
+		p.table = {true, qd, len(p.frames)}
 		return
 	}
 	// Plain prose: lazy continuation or a new group.
@@ -837,12 +848,13 @@ bare_quote :: proc(p: ^Parser, ln: Line, qd: int) {
 		nqd, ncp, over := quote_scan(src, nl.lo, nl.hi, p.lim.depth)
 		if !over {
 			rl, _ := indent_of(src, ncp, nl.hi)
-			quoted_group := p.g.active && p.g.qd == qd && !p.g.row
+			quoted_group := p.g.active && p.g.qd == qd && !p.g.row || p.table.on && p.table.qd == qd
 			sep = rl < nl.hi && (nqd == qd && quoted_group || nqd < qd && lazy_line(p, rl, nl.hi))
 		}
 	}
 	flush_group(p)
 	if !sep {
+		p.table = {}
 		literal_paragraph(p, ln)
 	}
 }
@@ -913,7 +925,7 @@ lazy_line :: proc(p: ^Parser, lo, hi: int) -> bool {
 	if _, ok := parse_marker(src, lo, hi); ok {
 		return false
 	}
-	if (c == '^' || c == ':') && lo + 1 < hi && is_hws(src[lo + 1]) {
+	if c == ':' && lo + 1 < hi && is_hws(src[lo + 1]) {
 		return false
 	}
 	if c == '[' {

@@ -70,13 +70,14 @@ delimiter_align :: proc(s: string) -> (align: Align, ok: bool) {
 	return (.Center if left else .Right) if right else .Left, true
 }
 
-// Reads the source line after the row. As in the parser a delimiter may have fewer or more cells.
+// Reads the source line after `row` and returns its end if it is a delimiter, else -1. As in
+// the parser a delimiter may have fewer or more cells than the row.
 @(private)
-read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth: int) -> bool {
+read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth: int) -> (end: int) {
 	lo := row.hi
 	for lo < len(src) && src[lo] != '\n' {lo += 1}
 	lo += 1
-	if lo >= len(src) {return false}
+	if lo >= len(src) {return -1}
 	hi := lo
 	for hi < len(src) && src[hi] != '\n' {hi += 1}
 	quotes := 0
@@ -86,7 +87,7 @@ read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth: int) ->
 	}
 	for hi > lo && is_space(src[hi - 1]) {hi -= 1}
 	// The parser's rule: a delimiter belongs to the quote depth of its row.
-	if quotes != depth || hi - lo < 3 || src[lo] != '|' || src[hi - 1] != '|' {return false}
+	if quotes != depth || hi - lo < 3 || src[lo] != '|' || src[hi - 1] != '|' {return -1}
 	first := len(b.v.aligns)
 	for i := lo + 1; i < hi; {
 		j := i
@@ -94,13 +95,13 @@ read_delimiter :: proc(b: ^Builder, src: string, row: Source_Row, depth: int) ->
 		align, ok := delimiter_align(src[i:j])
 		if !ok {
 			resize(&b.v.aligns, first)
-			return false
+			return -1
 		}
 		add(b, &b.v.aligns, align)
 		i = j + 1
 	}
 	b.align = {first, len(b.v.aligns)}
-	return true
+	return hi
 }
 
 @(private)
@@ -121,7 +122,14 @@ begin_row :: proc(b: ^Builder, src: string, sr: Source_Row, block: markup.Block,
 		b.align = {}
 		add(b, &v.tables, Table{rows = {len(v.rows), len(v.rows)}})
 	}
-	delimited := read_delimiter(b, src, sr, block.quote_depth)
+	// Several delimiter lines may follow. The last one decides, as in jotdown.
+	last, next := sr, sr.line + 1
+	for {
+		hi := read_delimiter(b, src, last, block.quote_depth)
+		if hi < 0 {break}
+		last.hi = hi
+		next += 1
+	}
 	put_quote(b, block.quote_depth)
 	base := uint(len(v.buf))
 	emit_runs(b, block)
@@ -145,7 +153,7 @@ begin_row :: proc(b: ^Builder, src: string, sr: Source_Row, block: markup.Block,
 	add(b, &v.rows, Row{line = b.line, from = b.start, table = len(v.tables) - 1, cells = {first, len(v.cells)}, aligns = b.align, skipped = skipped})
 	table.rows[1] = len(v.rows)
 	if len(v.cells) > first {table.columns = max(table.columns, count)}
-	b.open, b.next, b.quote = true, sr.line + (2 if delimited else 1), block.quote_depth
+	b.open, b.next, b.quote = true, next, block.quote_depth
 }
 
 // ---------------------------------------------------------------------------

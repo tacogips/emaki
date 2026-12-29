@@ -377,3 +377,9 @@ passed nine markup tests, six typeset tests and all four mutation controls.
 The expanded Rust differential passed 393 strict cases and 21 declared
 divergences. The block model replay passed seven directed traces and 300
 seeded random traces, and its two replay mutation controls diverged as expected.
+
+`mise run verify:last-markup` runs [its consumer tests](../../tests/last_markup/last_test.odin):
+deletions, quotes, dash and dot source positions, labels with brackets, captions, repeated delimiter lines, work,
+depth, allocation failure and 6,000 seeded inputs with and without a final LF. It
+compares 656 strict cases and 31 declared divergences with Rust, renders the figure
+and table documents and requires nine mutation controls to fail.

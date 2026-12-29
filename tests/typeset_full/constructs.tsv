@@ -29,8 +29,8 @@ footnote	footnote.tex	footnote_ja.tex	footnote_nested.tex	footnote_ja.tex
 label	label_only.tex	label_words.tex	label_hash.tex	label_ja.tex
 ref	ref.tex	ref_numbers.tex	ref_missing.tex	ref_numbers.tex
 section-star	section_star.tex	section_star_nested.tex	section_star_quote.tex	section_star_nested.tex
-figure	figure.tex	fig_math.tex	fig_middle.tex	fig_ja.tex
-table	table_cap.tex	tabular_float.tex	fig_twocap.tex	tabular_float.tex
+figure	figure.tex	fig_math.tex	fig_brace.tex	fig_ja.tex
+table	table_cap.tex	tabular_float.tex	table_brace.tex	tabular_float.tex
 tabular	tabular.tex	tabular_float.tex	tabular_wide.tex	tabular_ja.tex
 rare-signs	rare_signs.tex	rare_space.tex	rare_line.tex	-
 rare-space	rare_space.tex	rare_signs.tex	rare_condition.tex	-

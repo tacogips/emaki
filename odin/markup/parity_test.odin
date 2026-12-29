@@ -139,7 +139,9 @@ parity_undefined_references_link_to_the_label :: proc(t: ^testing.T) {
 	// Separated and malformed references stay literal.
 	expect_brief(t, "[a] [b]", "P@0:[a] [b]")
 	expect_brief(t, "[a][b", "P@0:[a][b")
-	expect_brief(t, "[a][[b]]", "P@0:[a][[b]]")
+	expect_brief(t, "[a][[b]", "P@0:[a][[b]")
+	// Brackets inside a label balance.
+	expect_brief(t, "[a][[b]]", "P@0:a")
 }
 
 @(private = "file")

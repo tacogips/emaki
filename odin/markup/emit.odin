@@ -316,7 +316,7 @@ seg_line :: proc(p: ^Parser, j: int) -> int {
 // ---------------------------------------------------------------------------
 
 @(private, rodata)
-SIGN_FLAGS := [6]Style_Flag{.Superscript, .Subscript, .Insert, .Highlight, .Bold, .Italic}
+SIGN_FLAGS := [7]Style_Flag{.Superscript, .Subscript, .Insert, .Highlight, .Bold, .Italic, .Strike}
 
 @(private)
 cur_style :: proc(p: ^Parser) -> Style {
@@ -326,9 +326,6 @@ cur_style :: proc(p: ^Parser) -> Style {
 	}
 	if p.ital > 0 {
 		s += {.Italic}
-	}
-	if p.del > 0 {
-		s += {.Strike}
 	}
 	for flag, i in SIGN_FLAGS {
 		if p.signs[i] > 0 {
@@ -575,7 +572,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 	if g.kind == .Heading && !record_heading(p, g) {
 		return
 	}
-	p.bold, p.ital, p.del = 0, 0, 0
+	p.bold, p.ital = 0, 0
 	p.signs = {}
 	p.force_bold = false
 	p.footnote = g.footnote
@@ -760,16 +757,6 @@ emit_group :: proc(p: ^Parser, g: Group) {
 				touch_close(p, t.hi)
 				p.ital -= 1
 			}
-		case .Del_Open, .Del_Close:
-			if t.partner < 0 {
-				advanced = false
-			} else if t.kind == .Del_Open {
-				touch_open(p, t.lo)
-				p.del += 1
-			} else {
-				touch_close(p, t.hi)
-				p.del -= 1
-			}
 		case .Raw:
 			if !emit_raw(p, t) {
 				return
@@ -820,7 +807,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			if t.aux == 0 {
 				advanced = false
 			} else {
-				double := p.jb[t.lo] == '"'
+				double := p.jb[t.lo] == '"' || p.jb[t.lo] == '{' && p.jb[t.lo + 1] == '"'
 				open := t.aux == 1
 				s: string
 				switch {

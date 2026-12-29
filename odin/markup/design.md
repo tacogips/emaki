@@ -350,7 +350,8 @@ literal recovery and renderer failure.
    Also pair `^x^` and `~x~` (no space just inside, not empty)
    and `{^x^}`, `{~x~}`, `{+x+}`, `{=x=}` (not empty, inner spaces allowed)
    as Superscript, Subscript, Insert and Highlight. `^}`, `~}`, `+}`, `=}`
-   are always closing tokens. An opener with no possible later closer is not
+   are always closing tokens. `{-x-}` follows the same rules, and the last dash
+   before `}` belongs to `-}`. An opener with no possible later closer is not
    pending, so it cannot reach the depth limit. In a table row no style
    crosses a cell border. `<x>` with `:` or `@` and no whitespace or `<`
    inside is an autolink whose text and address are x.
@@ -361,18 +362,25 @@ literal recovery and renderer failure.
    attribute sets `{.class #id key=value %comment%}` are shown as nothing after
    inline content and on a line of their own, and an invalid set stays visible.
    Content made only of nothing, or of sets without an element, does not pair.
-6. At the start of a nonopaque line after container prefixes, `^ caption`
-   and `: term` with horizontal separation and nonempty content produce
-   Paragraph text "caption" and "term". Where no text is open, `[label]:`
+6. At the start of a nonopaque line after container prefixes, `: term` with
+   horizontal separation and nonempty content produces Paragraph text "term".
+   `^ caption` with one blank does the same if the last block of its container is
+   a table, also over blank lines. Elsewhere `^` stays text. In a quote both are
+   Quote blocks. Where no text is open, `[label]:`
    (nonempty label ending at the first `]`, without a leading caret) is a link definition. Its
    address is the trimmed rest plus indented continuation lines, joined without
    separator. It shows nothing. `[^label]: content` is a footnote definition:
    the marker is removed, the first block records `footnote` and later blocks
    stay in place. An empty one stays visible. In prose render standalone `[^label]` as
-   `[label]`, preserve `:symbol:`, map maximal runs `...`, `--`, `---`
-   to …, – and —, and pair straight single and double quotes of the same
+   `[label]` and preserve `:symbol:`. In a dot run, turn each group of three
+   into an ellipsis and keep the final one or two dots. For two or more
+   hyphens, use em dashes if the run divides by three, otherwise use en
+   dashes if it divides by two. For the remaining odd lengths, put em
+   dashes first and end with one or two en dashes. Reserve the last dash
+   of a run before a closing brace for `-}`. Pair straight single and double quotes of the same
    kind within a group to ‘…’ and “…” (ignore intraword apostrophes,
-   leave unmatched quotes literal). Skip escaped and opaque tokens.
+   leave unmatched quotes literal). `{'` and `{"` always open and `'}` and `"}`
+   always close. Single quotes around nothing are two closing quotes. Skip escaped and opaque tokens.
 
    A simple row starts and ends with unescaped pipes and has cells of at least
    any length (an empty cell is a cell, no separator before the row's first
@@ -382,14 +390,16 @@ literal recovery and renderer failure.
    cell count consists solely of one or more dashes per trimmed cell
    (e.g. `|--|--|`), each optionally with a leading and trailing colon,
    suppress that line and add Bold to the preceding row's cells only. Such a
-   line without a row above shows nothing.
+   line without a row above shows nothing. Several such lines in a row belong to
+   one table, and the last one sets its columns.
    Alignment is not stored. Test before smart substitution. Never split a literal,
    attribute or destination on a pipe. `[text][label]`, `[text][]` and their
    image forms resolve to the last definition of the label, matched by exact
    bytes, wherever it stands, else to `#id` of the last heading with that text,
    else to the label itself. Heading identifiers are unique in source order.
    The text of a reference may be empty. A collapsed label is the plain text of
-   the brackets. An explicit label retains raw escapes and code-span bytes.
+   the brackets. An explicit label retains raw escapes and code-span bytes, and
+   square brackets inside it balance.
    Footnote labels also accept backslashes and backticks. Full jotdown grammar and block starters on a footnote marker
    line are outside this subset; the remaining gaps are listed in the rest
    contract.
