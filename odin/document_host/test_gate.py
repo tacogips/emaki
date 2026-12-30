@@ -262,8 +262,8 @@ BINARY_HELPERS = {"source_digest", "build_test", "binary_record", "run_test"}
 orchestration = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
                  BINARY_HELPERS | {"mutations_native", "mutations_native_overlay", "check_overlay_mutant",
                                    "allocation", "mutation_failure", "finished"}]
-tables = [n for n in tree.body if isinstance(n, ast.Assign)
-          and any(isinstance(t, ast.Name) and t.id == "MUTANTS" for t in n.targets)]
+native_tables = [n for n in tree.body if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id in {"MUTANTS", "OVERLAY_MUTANTS"} for t in n.targets)]
 OVERLAY_TEST = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
 OVERLAY_DIAGNOSTICS = {"native_selection_bg": "published highlight covers 0",
                        "native_lasso_preview": "scale 1 preview changed=0"}
@@ -278,12 +278,16 @@ def passing(extra=""):
 PACKAGE_ENV = {"DOCUMENT_HOST_VECTORS": "vectors"}
 OVERLAY_ENV = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": "draw.txt"}
 # The one substitution the driver declares for each mutant tree.
-SOURCE_EDITS = {m[0]: m[1:4] for m in next(ast.literal_eval(n.value) for n in tables)}
-SOURCE_EDITS.update({call[0]: tuple(call[1:4]) for call in (
-    [ast.literal_eval(a) for a in n.args]
-    for function in orchestration if function.name == "mutations_native_overlay"
-    for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "check_overlay_mutant")})
+edits = {node.targets[0].id: ast.literal_eval(node.value) for node in native_tables}
+overlay_edits = {m[0]: m[1:4] for m in edits["OVERLAY_MUTANTS"]}
+SOURCE_EDITS = {m[0]: m[1:4] for m in edits["MUTANTS"]}
+SOURCE_EDITS.update(overlay_edits)
 assert len(SOURCE_EDITS) == 18, sorted(SOURCE_EDITS)
+assert overlay_edits == {
+    "native_selection_bg": ("native/published.odin", "color = color})", "color = rl.Color{0, 0, 0, 0}})"),
+    "native_lasso_preview": ("native/overlay.odin", "if !host.overlay_hit(s.host,b) {continue}",
+                             "if host.overlay_hit(s.host,b) {continue}"),
+}, overlay_edits
 
 
 def check_tree(package, name, which):
@@ -363,7 +367,7 @@ def orchestrate(tamper=None):
               log=logs.append, re=re, Path=Path, hashlib=hashlib, PASSED=[], SUITES={}, CLEAN={},
               DRAW_TRACES_CACHE=("draw.txt", "marker"), COLL="-collection:emaki=odin", ONE="-define:one",
               TRACK="-define:track", FAIL_BAD="-define:bad", MODES=(("none", ("-o:none",)),))
-    exec(compile(ast.Module(body=tables + orchestration, type_ignores=[]), "check.py", "exec"), ns)
+    exec(compile(ast.Module(body=native_tables + orchestration, type_ignores=[]), "check.py", "exec"), ns)
     with scratch:
         ns["mutations_native"](Path("vectors"))
         ns["mutations_native_overlay"]()
@@ -751,7 +755,7 @@ fail_scratch = fail_root / "scratch"
 fail_scratch.mkdir()
 (fail_scratch / "fixture").write_text("retained")
 fail_ns = {"log": manifest_log.append, "json": json,
-           "PASSED": ["lean"], "PENDING": ["native integration"],
+           "PASSED": ["lean"], "PENDING": ["native integration"], "SKIPPED": ["mutations"],
            "LOG": fail_evidence / "commands.log", "EVIDENCE": fail_evidence,
            "COMMANDS": [{"status": 0}, {"status": 1}], "RUN_DIR": fail_scratch}
 exec(compile(ast.Module(body=[fail_function], type_ignores=[]), "check.py", "exec"), fail_ns)
@@ -764,7 +768,7 @@ else:
 assert manifest_log == ["GATE FAILED: deliberate dependency failure"]
 manifest = json.loads((fail_evidence / "verdict.json").read_text())
 assert manifest == {"status": "incomplete", "passed": ["lean"],
-                    "pending": ["native integration"], "skipped": [],
+                    "pending": ["native integration"], "skipped": ["mutations"],
                     "log": str(fail_ns["LOG"]), "commands": 2}, manifest
 assert fail_ns["LOG"].is_absolute()
 assert (fail_scratch / "fixture").read_text() == "retained"
@@ -773,7 +777,12 @@ print("failure manifest preserves pending work, command count, and absolute log"
 # A successful sequence of mocked groups cannot override outstanding reviewed
 # requirements; the top-level manifest and process status must agree.
 main_function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
-def main_control(pending):
+replay_edits = {t.id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                for t in n.targets if isinstance(t, ast.Name)
+                and t.id in {"REPLAY_MUTANTS", "PUB_MUTANTS", "INT_MUTANTS"}}
+
+
+def main_control(pending, enabled=True):
     messages, invoked = [], []
     case = tempfile.TemporaryDirectory()
     case_root = Path(case.name)
@@ -787,6 +796,12 @@ def main_control(pending):
             invoked.append(name)
             return result
         return invoke
+    def wanted(task, anchors, *, report):
+        assert report == messages.append
+        assert task == "verify:document-host"
+        assert len(anchors) == 24
+        return enabled
+
     state = {"preflight": group("preflight"), "lean_and_vectors": group("lean", "vectors"),
              "odin_tests": group("odin"), "example": group("example"), "deps": group("deps"),
              "mutations_native": group("native mutations"),
@@ -794,7 +809,8 @@ def main_control(pending):
              "publication_traces": group("publication traces", ("pub-focused", "pub-random")),
              "publication_replay": group("publication replay"),
              "interaction_replay": group("interaction replay"),
-             "OUT": raven_home.output_dir(), "PUB_MUTANTS": [], "INT_MUTANTS": [],
+             "OUT": raven_home.output_dir(), "PKG": Path("odin/document_host"), "SKIPPED": [],
+             "fault_controls": SimpleNamespace(wanted=wanted), **edits, **replay_edits,
              "mutations_model": lambda _, __, name, flags: invoked.append(name + " mutations"),
              "mutations_native_overlay": group("overlay mutations"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),
@@ -808,12 +824,16 @@ def main_control(pending):
         code = error.code
     else:
         raise AssertionError("main did not exit")
-    assert invoked == ["preflight", "lean", "odin", "example", "deps", "native mutations",
+    expected = ["preflight", "lean", "odin", "example", "deps", "native mutations",
                        "quint", "replay", "publication traces", "publication replay",
                             "interaction replay", "replay mutations", "publication mutations",
-                            "interaction mutations", "overlay mutations", "allocation", "native"], invoked
+                            "interaction mutations", "overlay mutations", "allocation", "native"]
+    if not enabled:
+        expected = [name for name in expected if not name.endswith(" mutations")]
+    assert invoked == expected, invoked
     result = json.loads((evidence / "verdict.json").read_text())
-    assert result["passed"] == ["mutations"] and result["skipped"] == []
+    assert result["passed"] == (["mutations"] if enabled else [])
+    assert result["skipped"] == ([] if enabled else ["mutations"])
     assert result["commands"] == 2 and result["log"] == str(evidence / "commands.log")
     assert (scratch / "fixture").read_text() == "retained"
     return code, result
@@ -823,7 +843,9 @@ assert code == 1 and result["status"] == "incomplete" and result["pending"] == [
 assert result["commands"] == 2 and Path(result["log"]).is_absolute(), result
 code, result = main_control([])
 assert code == 0 and result["status"] == "complete" and result["pending"] == [], result
-print("top-level pending requirements control exit status and manifest")
+code, result = main_control([], enabled=False)
+assert code == 0 and result["status"] == "complete", result
+print("top-level pending requirements and control modes agree with the manifest")
 
 # Each family must reject both missing and extra fields before comparison.
 for vector in ("checked 1 2 4 1 3", "fit 1 1 1 1 1 1 1",

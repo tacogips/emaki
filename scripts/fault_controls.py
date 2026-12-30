@@ -46,10 +46,14 @@ def anchors(table, root=ROOT):
     return count
 
 
-def wanted(task, table, root=ROOT):
+def wanted(task, table, root=ROOT, *, report=None):
     count = anchors(table, root)
     enabled = check_modes.controls()
     if not enabled:
-        print(f"{task}: {count} fault controls left out; run them with "
-              f"{check_modes.CONTROLS_ENV}=1 mise run {task}", flush=True)
+        notice = (f"{task}: {count} fault controls left out; run them with "
+                  f"{check_modes.CONTROLS_ENV}=1 mise run {task}")
+        if report is None:
+            print(notice, flush=True)
+        else:
+            report(notice)
     return enabled

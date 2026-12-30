@@ -22,7 +22,7 @@ def main():
         shutil.copyfile(source.with_name("verify.py"), verify)
         (root / "scripts").mkdir()
         # The helper and what it imports; nothing else of the checkout is visible to the fixture.
-        for helper in ("raven_workflow.py", "check_jobs.py", "raven_home.py"):
+        for helper in ("raven_workflow.py", "check_jobs.py", "odin_paths.py", "raven_home.py"):
             shutil.copyfile(Path("scripts") / helper, root / "scripts" / helper)
         external = root / "external builds"
         external.mkdir()

@@ -405,9 +405,15 @@ def replay():
     for name in ("gen", "capture", "shown", "stale", "closed"):
         if len(re.findall(rf"^\+ control {name} -> 1$", out, re.M)) != 2:
             fail(f"replay tamper control {name} did not fail twice with exit 1")
-    for name in ("freshness", "origin", "release"):
-        if f"+ mutation {name} detected" not in out:
-            fail(f"the compiled mutation {name} was not detected")
+    if check_modes.controls():
+        for name in ("freshness", "origin", "release"):
+            if f"+ mutation {name} detected" not in out:
+                fail(f"the compiled mutation {name} was not detected")
+    else:
+        notice = ("verify:document-pdf: 3 fault controls left out; run them with "
+                  f"{check_modes.CONTROLS_ENV}=1 mise run verify:document-pdf")
+        if notice not in out.splitlines() or re.search(r"^\+ mutation", out, re.M):
+            fail("the replay check did not report the compiled mutations as skipped")
 
 
 def main():

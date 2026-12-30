@@ -88,7 +88,7 @@ from checkout_simulation import append_capped_log, clip_output, managed_entry, p
 
 # Keep every simulation and its synchronous consumers in one Raven-owned run.
 if os.environ.get("EMAKI_GATE_MANAGED") != "1":
-    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "element-host-"))
+    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "element-host-", emit_verdict=True))
 RAVEN_HOME = prepared_home(ROOT)
 MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
 
@@ -252,7 +252,7 @@ def lean_and_vectors(state):
         fail(f"Verified.lean lacks required theorems {sorted(required - set(names))}")
     src = (ROOT / verified).resolve()
     env = lean_env(src.parent, OUT / "lean/olean", OUT / "lean/out")
-    formal_part.proved(verified)
+    formal_part.proved(verified, report=log)
     olean = Path(env["LEAN_PATH"])
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -784,7 +784,7 @@ def main():
         (f"{name}-{i}", PKG / rel, old)
         for name, (edits, *_) in mutation_table().items()
         for i, (rel, old, _) in enumerate(edits) if old is not None
-    ] + [("replay-tombstones", PKG / "types.odin", "TOMBSTONES :: 16")])
+    ] + [("replay-tombstones", PKG / "types.odin", "TOMBSTONES :: 16")], report=log)
     preflight()
     state = {}
     passed, failed = [], {}
@@ -829,7 +829,7 @@ def main():
                 "pending": pending, "skipped": [] if enabled else ["mutations"], "seed": SEED, "log": str(LOG), "commands": len(COMMANDS)}
     if failed:
         manifest["failures"] = failed
-    log(json.dumps(manifest, indent=2))
+    (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     if manifest["status"] != "complete":
         raise SystemExit(1)
 

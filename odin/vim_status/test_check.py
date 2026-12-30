@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, call, patch
 
 import check
 import mutation_check
+import check_modes
 
 
 class EvidencePathTests(unittest.TestCase):
@@ -169,11 +170,22 @@ class EvidencePathTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(check.bad_diagnostics(text))
 
+    def test_mutation_driver_off_starts_no_children(self):
+        settings = {check_modes.CONTROLS_ENV: "", check_modes.ENV: ""}
+        with patch.dict(os.environ, settings), \
+                patch.object(mutation_check.subprocess, "check_output") as lookup, \
+                patch.object(mutation_check.subprocess, "run") as run, patch("builtins.print") as output:
+            self.assertEqual(mutation_check.main([]), 0)
+        lookup.assert_not_called()
+        run.assert_not_called()
+        self.assertIn("fault controls left out", output.call_args.args[0])
+
     def test_failed_mutation_baseline_stops_before_any_edits(self):
         with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory).resolve() / "isolated"
             tool = str(Path(sys.executable).resolve())
-            with patch.object(mutation_check.subprocess, "check_output", return_value=tool + "\n") as lookup, \
+            with patch.dict(os.environ, {check_modes.CONTROLS_ENV: "1"}), \
+                    patch.object(mutation_check.subprocess, "check_output", return_value=tool + "\n") as lookup, \
                     patch.object(mutation_check, "run_suite", return_value=(1, "build failed")) as run, \
                     patch("builtins.print"):
                 self.assertEqual(mutation_check.main(["--work-dir", str(work)]), 1)
@@ -315,7 +327,8 @@ class DeadlineTests(unittest.TestCase):
                     (rc, _), limits = self.recorded(call, [done] * count)
                     self.assertEqual((rc, len(limits)), (0, count))
                     self.assertGreaterEqual(min(limits), self.FLOOR)
-            with patch.object(mutation_check.subprocess, "check_output", return_value=sys.executable + "\n") as lookup, \
+            with patch.dict(os.environ, {check_modes.CONTROLS_ENV: "1"}), \
+                    patch.object(mutation_check.subprocess, "check_output", return_value=sys.executable + "\n") as lookup, \
                     patch.object(mutation_check, "run_suite", return_value=(1, "build failed")), patch("builtins.print"):
                 self.assertEqual(mutation_check.main(["--work-dir", str(Path(directory).resolve() / "isolated")]), 1)
             self.assertGreaterEqual(lookup.call_args.kwargs["timeout"], self.FLOOR)
@@ -339,7 +352,8 @@ class DeadlineTests(unittest.TestCase):
         expired = subprocess.TimeoutExpired(["mise", "which", "odin"], self.FLOOR)
         with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory).resolve() / "isolated"
-            with patch.object(mutation_check.subprocess, "check_output", side_effect=expired) as lookup, \
+            with patch.dict(os.environ, {check_modes.CONTROLS_ENV: "1"}), \
+                    patch.object(mutation_check.subprocess, "check_output", side_effect=expired) as lookup, \
                     patch.object(mutation_check, "run_suite") as suite, \
                     patch.object(mutation_check, "run_mac_smoke") as smoke, \
                     patch.object(mutation_check, "run_mac_test") as mac_test, patch("builtins.print"):

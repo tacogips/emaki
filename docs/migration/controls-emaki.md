@@ -1,9 +1,9 @@
 # Fault controls on request, and a test suite within its time budget
 
-Slice `controls-emaki`, base `bc3b1f8b`. This changes checks, tasks, two Lean proof
+Slice `controls-emaki`, base `b7032032`. This changes checks, tasks, two Lean proof
 scripts and `AGENTS.md`. Implementation also expresses diagram-watch padding as
-`max(a, BLOCK_HEADER)`, matching the existing proof's padding rule. No Odin
-public interface changes.
+`max(a, BLOCK_HEADER)`, matching the existing proof's padding rule, and reads font
+axes from the font file (section 6). No Odin public interface changes.
 
 A **fault control** breaks a copy of our own code, model, proof or replay program on
 purpose and requires a check to notice. It tests the check, not the product. A
@@ -226,6 +226,18 @@ For each row write in the implementation report which command runs the real test
 off, take the stage out of the **required** set and record it as `left out`. Do not record it as
 passed (I5). Their unit tests assert the full stage list: run those with
 `ODIN_CHECK_CONTROLS=1` in the patched environment, and add one case with it off.
+
+Two more kinds of reader were missed in the first version of this design:
+
+- **Evidence verifiers.** `.riela/workflows/` `document-host`, `document-view`, `element-host`, `vim-status`,
+  `catalog-replay` and `video-region` read a manifest. With controls off they accept exactly
+  `skipped == ["mutations"]` and a stage list without it. The driver must write that, in its failure
+  manifest too: `document_host` and `document_view` did not.
+- **Callers and unit tests of a control driver.** `odin/document_pdf/check.py` demands the lines of
+  `tests/document_pdf/replay/check.py`. `tests/code_pane/test_check.py`, `odin/vim_status/test_check.py` and
+  `odin/document_host/test_gate.py` run a control driver with stubbed processes. The unit tests start no
+  compiler, so they stay in every run and switch the controls on for themselves.
+
 The controls of `space*` and `reader_guard` are started by `.riela/workflows/*/verify.py`; read that
 file first and make it accept the left-out line where it demands a marker.
 
@@ -341,6 +353,20 @@ theorem alignRows_ok : alignRows 4097 = true := by decide +kernel
 **Other.** `odin/typeset/check.py:638` and `:833`: one Quint run with `--max-samples=40 --n-traces=40`
 and the same step count instead of forty launches. The checks for 40 traces, 30 different shapes and
 full coverage stay. If one of them then fails, restore the forty launches and report it.
+
+**Font axes.** `test:rich-layout-native` took 915 s in the complete run. One test,
+`edited_chains_match_whole_layout`, took 545 s of it alone, and about nine tenths of that was
+`CTFontCopyVariationAxes`: 1.5 ms for every family member at every whole build, in the product as well.
+`rich_layout` now reads the limits from the font's `fvar` table when all of them are whole numbers, and asks
+CoreText otherwise. Over 737 installed fonts both sources agree on every accepted table; CoreText rounds
+fractional limits (Skia), so those keep the old path. The final parser also checks the
+instance-record extent. Weight matching consumes the same validated axis set as
+face identity and releases its own CFNumber key. A malformed sibling axis can
+therefore disqualify a weight axis, matching face identity's existing validation.
+The native task passed 158 layout tests and 40 integration tests in 12.69 s wall
+time, compared with the earlier 915 s run under load. The differential test still
+made all 2,394 comparisons. Two added tests cover malformed tables and compare the
+accepted tables with CoreText for installed fonts at four sizes.
 
 **Fixed sleeps: nothing to change.** The Odin and Python sleeps found are polls of 0.5 to 50 ms, or
 children that must be ended by a timeout. None is a wait of a fixed length worth removing.
@@ -536,7 +562,8 @@ canvas traces. The ordinary typeset check passed with one sampling invocation
 per model, 40 traces each, and the original coverage checks.
 
 Raven's aggregate verification and the repository-wide cold and unchanged
-timings remain open for the independent gate.
+timings remain open for the independent gate. The timing report records the
+1,266 s cold formal run after the Raven update, when every stored result was new.
 
 ## 14. Gekko gaps
 

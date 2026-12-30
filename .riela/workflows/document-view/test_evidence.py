@@ -17,13 +17,13 @@ class Evidence(unittest.TestCase):
         self.base = Path(directory.name).resolve()
         self.log = self.base / "document-view-test" / "commands.log"
         self.log.parent.mkdir()
-        self.report = dict(status="complete", pending=[], passed=sorted(GROUPS),
+        self.report = dict(status="complete", pending=[], skipped=[], passed=sorted(GROUPS),
                            log=str(self.log), commands=2)
 
-    def report_text(self, **changes):
+    def report_text(self, *, modes=("none", "speed"), **changes):
         text = "".join(f"exit 0 (expected 0) in 1.0s [end of command]\n"
                        f"tests -o:{mode}: 42 tests; vectors ('876', '628', '2304')\n"
-                       for mode in ("none", "speed"))
+                       for mode in modes)
         text += json.dumps({**self.report, **changes}, indent=2) + "\n"
         self.log.write_text(text)
         return text
@@ -38,6 +38,16 @@ class Evidence(unittest.TestCase):
         self.log.write_text("different")
         with self.assertRaises(ValueError):
             audit(self.base, set(), text)
+
+    def test_controls_off_requires_explicit_skip(self):
+        modes = ("none",)
+        passed = sorted(GROUPS - {"mutations"})
+        text = self.report_text(modes=modes, skipped=["mutations"], passed=passed, commands=1)
+        audit(self.base, set(), text, modes=modes, controls=False)
+        for skipped, groups in (([], passed), (["mutations"], sorted(GROUPS))):
+            text = self.report_text(modes=modes, skipped=skipped, passed=groups, commands=1)
+            with self.assertRaises(ValueError):
+                audit(self.base, set(), text, modes=modes, controls=False)
 
     def test_partial_and_missing(self):
         for changes in [dict(status="partial"), dict(pending=["replay"]), dict(skipped=["lean"]),

@@ -15,7 +15,10 @@ import raven_home
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 300
-REASONS = {"verify:formal": "a first run proves and checks everything; a repeated run reuses its results"}
+REASONS = {
+    "verify:formal": ("Every stored result was new after the Raven update (1266 s under load on "
+                      "2026-12-31). Later runs repeat only changed parts."),
+}
 DURATION = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 FINISHED = re.compile(r"\[([^\[\]]+)\]\s+Finished in\s+(.+?)\s*$")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")

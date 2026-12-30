@@ -7,18 +7,21 @@ process has the shared deadline.
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("code_pane_check", ROOT / "tests/code_pane/check.py")
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+import check_modes
 
 
-def drive(scratch, accept=None):
+def drive(scratch, accept=None, enabled=True):
     """Runs the driver. accept names a control whose changed test passes."""
     calls = []
 
@@ -41,7 +44,9 @@ def drive(scratch, accept=None):
 
     check.copy_tree, subprocess.run = copy_tree, run
     check.sys.argv = ["check.py", str(scratch)]
-    with contextlib.redirect_stdout(io.StringIO()) as text:
+    mode = "1" if enabled else ""
+    with patch.dict(os.environ, {check_modes.CONTROLS_ENV: mode, check_modes.ENV: ""}), \
+            contextlib.redirect_stdout(io.StringIO()) as text:
         check.main()
     return calls, text.getvalue()
 
@@ -50,6 +55,8 @@ def main():
     real = subprocess.run, check.copy_tree, list(sys.argv)
     try:
         with tempfile.TemporaryDirectory() as directory:
+            calls, output = drive(Path(directory) / "off", enabled=False)
+            assert calls == [] and "fault controls left out" in output, (calls, output)
             calls, output = drive(Path(directory) / "clean")
             assert check.WORKERS <= 3
             assert all(limit is not None and limit >= 1800 for _, limit in calls), calls

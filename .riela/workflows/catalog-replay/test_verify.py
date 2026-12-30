@@ -8,7 +8,13 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from unittest.mock import patch
+
+import check_modes
+
+OFF_CASES = ("off", "off_silent", "off_claimed")
 
 
 def main():
@@ -24,7 +30,7 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside"):
+            for case in ("valid", *OFF_CASES, "bad_home", "linked", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside"):
                 if case == "linked":
                     target = root / "external builds"
                     (root / "mock-output").rename(target)
@@ -43,7 +49,12 @@ def main():
                     if "CATALOG_REPLAY_EVIDENCE" in env and case != "stale":
                         base = Path(env["CATALOG_REPLAY_EVIDENCE"])
                         groups = "lean witnesses random replay worker vetted closure mutations"
-                        stages = {g: g + ".log" for g in groups.split()}
+                        groups = groups.split()
+                        if case in ("off", "off_silent"):
+                            groups = [g for g in groups if g != "mutations"]
+                        skipped = {"skip": ["native"], "off": ["mutations"],
+                                   "off_claimed": ["mutations"]}.get(case, [])
+                        stages = {g: g + ".log" for g in groups}
                         for log in stages.values():
                             (base / log).write_text("finished")
                         if case == "outside":
@@ -52,18 +63,19 @@ def main():
                         if case == "empty":
                             (base / "lean.log").write_text("")
                         if case == "duplicate":
-                            stages["lean"] = stages["native"]
+                            stages["lean"] = stages["worker"]
                         if case == "missing":
                             del stages["lean"]
                         (base / "manifest.json").write_text(json.dumps({
                             "complete": True, "failures": [], "stages": stages,
-                            "skipped": ["native"] if case == "skip" else [],
+                            "skipped": skipped,
                         }))
                     fail_at = {"build": 1, "exit": 2, "regression": 3}.get(case)
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                with patch("subprocess.run", run), contextlib.redirect_stdout(output):
+                environment = {check_modes.ENV: "", check_modes.CONTROLS_ENV: "" if case in OFF_CASES else "1"}
+                with patch.dict(os.environ, environment), patch("subprocess.run", run), contextlib.redirect_stdout(output):
                     try:
                         runpy.run_path(str(verify), run_name="__main__")
                     except SystemExit as exc:
@@ -71,8 +83,8 @@ def main():
                             raise
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'tests/catalog-view/check.py', '--replay-only'], ['mise', 'run', 'test:pdf-reader', ':::', 'verify:packages']]
-                limit = 1 if case in ("build", "bad_home") else 3 if case in ("valid", "linked", "regression") else 2
-                if gate["passed"] is not (case in ("valid", "linked")) or calls != expected[:limit]:
+                limit = 1 if case in ("build", "bad_home") else 3 if case in ("off", "valid", "linked", "regression") else 2
+                if gate["passed"] is not (case in ("off", "valid", "linked")) or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

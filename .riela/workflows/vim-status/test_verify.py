@@ -12,6 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from raven_workflow import scratch_run
 from unittest.mock import patch
 
+import check_modes
+
+OFF_CASES = ("off", "off_silent", "off_claimed")
+
 
 def main():
     source = Path(__file__).resolve()
@@ -26,7 +30,7 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "build", "foreign", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite", "lost", "failed-command", "false-exit", "failed-stage", "empty-command"):
+            for case in (*OFF_CASES, "valid", "build", "foreign", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite", "lost", "failed-command", "false-exit", "failed-stage", "empty-command"):
                 calls = []
 
                 def run(command, *, env, **kwargs):
@@ -41,7 +45,14 @@ def main():
                         base = Path(env["EMAKI_VIM_STATUS_EVIDENCE"])
                         assert base.parent == home
                         groups = "lean vectors quint replay debug speed deps native mutations editor"
-                        stages = {g: g + ".log" for g in groups.split()}
+                        groups = groups.split()
+                        if case in OFF_CASES:
+                            groups.remove("speed")
+                        if case in ("off", "off_silent"):
+                            groups = [g for g in groups if g != "mutations"]
+                        skipped = {"skip": ["native"], "off": ["mutations"],
+                                   "off_claimed": ["mutations"]}.get(case, [])
+                        stages = {g: g + ".log" for g in groups}
                         for log in stages.values():
                             (base / log).write_text("finished")
                         if case == "old":
@@ -60,9 +71,9 @@ def main():
                             stages["lean"] = stages["native"]
                         if case == "missing":
                             del stages["lean"]
-                        statuses = dict.fromkeys(groups.split(), 0)
-                        commands = {g: [["test", g]] for g in groups.split()}
-                        exits = {g: [0] for g in groups.split()}
+                        statuses = dict.fromkeys(groups, 0)
+                        commands = {g: [["test", g]] for g in groups}
+                        exits = {g: [0] for g in groups}
                         if case == "lost":
                             exits["native"] = []
                         if case == "failed-command":
@@ -76,7 +87,7 @@ def main():
                         (base / "manifest.json").write_text(json.dumps({
                             "statuses": statuses, "commands": commands, "command_statuses": exits,
                             "complete": True, "failures": [], "stages": stages,
-                            "skipped": ["native"] if case == "skip" else [],
+                            "skipped": skipped,
                         }))
                         if case == "rewrite":
                             future = (base / "manifest.json").stat().st_mtime_ns + 1000000000
@@ -85,7 +96,9 @@ def main():
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                with patch("subprocess.run", run), contextlib.redirect_stdout(output):
+                mode = "" if case in OFF_CASES else "1"
+                environment = {check_modes.ENV: mode, check_modes.CONTROLS_ENV: mode}
+                with patch.dict(os.environ, environment), patch("subprocess.run", run), contextlib.redirect_stdout(output):
                     try:
                         runpy.run_path(str(verify), run_name="__main__")
                     except SystemExit as exc:
@@ -93,8 +106,8 @@ def main():
                             raise
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:port-raven'], ['raven', 'home'], ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py'], ['mise', 'run', 'test:vim-route', ':::', 'test:mac', ':::', 'test:metalview', ':::', 'verify:packages', ':::', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']]
-                limit = 1 if case == "build" else 2 if case == "foreign" else 4 if case in ("valid", "regression") else 3
-                if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
+                limit = 1 if case == "build" else 2 if case == "foreign" else 4 if case in ("off", "valid", "regression") else 3
+                if gate["passed"] is not (case in ("off", "valid")) or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

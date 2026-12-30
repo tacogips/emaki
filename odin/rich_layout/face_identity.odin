@@ -133,7 +133,15 @@ integer_i64 :: proc(number: rawptr) -> (i64, bool) {
 // advertised_axes reads the variation axes. A font without axes yields an empty
 // set. Missing, non-finite, unordered or repeated entries are rejected.
 @(private)
-advertised_axes :: proc(font: rawptr) -> (set: Axis_Set, ok: bool) {
+advertised_axes :: proc(font: rawptr) -> (Axis_Set, bool) {
+	if set, ok := font_table_axes(font); ok {
+		return set, true
+	}
+	return coretext_axes(font)
+}
+
+@(private)
+coretext_axes :: proc(font: rawptr) -> (set: Axis_Set, ok: bool) {
 	axes := cf_made(ct_font_axes(font))
 	if axes == nil {
 		return set, true

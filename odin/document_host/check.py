@@ -85,6 +85,7 @@ BASE_ENV = {**HOME_ENV, "TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str
 LOG = EVIDENCE / "commands.log"
 COMMANDS = []
 PASSED = []
+SKIPPED = []
 
 
 def log_output(text):
@@ -98,7 +99,7 @@ def log(text):
 def fail(message):
     log(f"GATE FAILED: {message}")
     manifest = {"status": "incomplete", "passed": PASSED, "pending": PENDING,
-                "skipped": [] if enabled else ["mutations"], "log": str(LOG), "commands": len(COMMANDS)}
+                "skipped": SKIPPED, "log": str(LOG), "commands": len(COMMANDS)}
     (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     raise SystemExit(1)
 
@@ -353,7 +354,7 @@ def lean_and_vectors():
     outdir.mkdir(parents=True)
     env = {"RAVEN_TOOL_LEAN": LEAN, "RAVEN_LEAN_SRC": str(src.parent), "RAVEN_LEAN_OLEAN": str(olean),
            "RAVEN_LEAN_OUT": str(outdir), "LEAN_PATH": str(olean)}
-    formal_part.proved(verified)
+    formal_part.proved(verified, report=log)
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
     audit = OUT / "lean/Axioms.lean"
@@ -1074,7 +1075,9 @@ def interaction_replay():
 
 def main():
     enabled = fault_controls.wanted("verify:document-host", [(name, PKG / file, old) for name, file, old, *_ in
-                                      (*MUTANTS, *REPLAY_MUTANTS, *PUB_MUTANTS, *INT_MUTANTS, *OVERLAY_MUTANTS)])
+                                      (*MUTANTS, *REPLAY_MUTANTS, *PUB_MUTANTS, *INT_MUTANTS, *OVERLAY_MUTANTS)], report=log)
+    if not enabled:
+        SKIPPED.append("mutations")
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
@@ -1096,7 +1099,7 @@ def main():
         PASSED.append("mutations")
     allocation()
     native_render()
-    manifest = {"status": "complete" if not PENDING else "incomplete", "passed": PASSED, "pending": PENDING, "skipped": [], "log": str(LOG),
+    manifest = {"status": "complete" if not PENDING else "incomplete", "passed": PASSED, "pending": PENDING, "skipped": SKIPPED, "log": str(LOG),
                 "commands": len(COMMANDS)}
     (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     sys.exit(0 if not PENDING else 1)

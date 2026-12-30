@@ -8,7 +8,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def proved(path):
+def proved(path, *, report=None):
     source = (ROOT / path).resolve()
     if not source.is_relative_to(ROOT) or not source.is_file():
         raise ValueError(f"missing formal proof: {path}")
@@ -21,7 +21,11 @@ def proved(path):
     tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
     if "verify:formal" not in tasks.get("test", {}).get("depends", []):
         raise ValueError("test must depend on verify:formal")
-    print(f"{relative}: proved by verify:formal; alone: bin/raven lean prove {relative}", flush=True)
+    notice = f"{relative}: proved by verify:formal; alone: bin/raven lean prove {relative}"
+    if report is None:
+        print(notice, flush=True)
+    else:
+        report(notice)
 
 
 if __name__ == "__main__":

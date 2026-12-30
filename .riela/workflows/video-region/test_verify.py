@@ -11,12 +11,14 @@ import sys
 import tempfile
 from unittest.mock import patch
 
+OFF_CASES = ("off", "off_silent", "off_claimed")
+
 # Written out here, not taken from the validator under test.
 DEFAULT_STAGES = "lean vectors quint replay debug deps native mutations".split()
 RELEASE_STAGES = DEFAULT_STAGES + ["speed", "benchmark"]
 # The release manifests are synthetic: no optimized stage runs for this test.
 RELEASE_CASES = ("release", "release_no_speed", "release_no_benchmark", "release_default")
-PASSING = ("valid", "linked", "release")
+PASSING = ("off", "valid", "linked", "release")
 # The shared floor, written out: a 1,799 s limit is refused, and each child gets its own budget.
 SHARED = 1800
 # build, home, checker, regression.
@@ -33,6 +35,7 @@ def main():
     source = Path(__file__).resolve()
     scripts = source.parents[3] / "scripts"
     sys.path.insert(0, str(scripts))
+    import check_modes
     scratch = subprocess.check_output(["python3", "-B", str(scripts / "odin_paths.py")], text=True).strip()
     with tempfile.TemporaryDirectory(dir=scratch, prefix="run.") as directory:
         root = Path(directory).resolve()
@@ -43,7 +46,7 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "rejected", "invalid", "nonbool", "stale", "empty", "duplicate", "missing", "skip", "outside", "extra", "substitute", "hardlink",
+            for case in ("valid", *OFF_CASES, "bad_home", "linked", "build", "exit", "regression", "rejected", "invalid", "nonbool", "stale", "empty", "duplicate", "missing", "skip", "outside", "extra", "substitute", "hardlink",
                          "default_release", "nested", "nested_passed", *EXPIRED, *RELEASE_CASES):
                 if case == "linked":
                     target = root / "external builds"
@@ -74,6 +77,10 @@ def main():
                         groups = RELEASE_STAGES if case.startswith("release") or case == "default_release" else DEFAULT_STAGES
                         if case == "release_default":
                             groups = DEFAULT_STAGES
+                        if case in ("off", "off_silent"):
+                            groups = [g for g in groups if g != "mutations"]
+                        skipped = {"skip": ["native"], "off": ["mutations"],
+                                   "off_claimed": ["mutations"]}.get(case, [])
                         stages = {g: g + ".log" for g in groups}
                         for log in stages.values():
                             (base / log).write_text("finished")
@@ -100,7 +107,7 @@ def main():
                             os.link(base / "native.log", base / "lean.log")
                         (base / "manifest.json").write_text(json.dumps({
                             "complete": True, "failures": [], "stages": stages,
-                            "skipped": ["native"] if case == "skip" else [],
+                            "skipped": skipped,
                         }))
                     fail_at = {"build": 1, "exit": 2, "regression": 3}.get(case)
                     response = {"rejected": '{"passed":false}', "invalid": "not JSON",
@@ -110,7 +117,8 @@ def main():
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at), stdout=response)
 
                 output = io.StringIO()
-                environment = {"ODIN_CHECK_RELEASE": "1" if case in RELEASE_CASES else ""}
+                environment = {check_modes.ENV: "1" if case in RELEASE_CASES else "",
+                               check_modes.CONTROLS_ENV: "" if case in OFF_CASES else "1"}
                 with patch.dict(os.environ, environment), patch("subprocess.run", run), \
                         contextlib.redirect_stdout(output):
                     try:

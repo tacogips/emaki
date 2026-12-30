@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs
 import fault_controls
 import check_modes  # noqa: E402
 

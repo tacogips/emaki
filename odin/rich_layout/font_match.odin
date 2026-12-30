@@ -156,38 +156,34 @@ number_f64 :: proc(number: rawptr) -> (f64, bool) {
 
 @(private)
 Wght_Axis :: struct {
-	axes:        rawptr, // owned, keeps `id` alive
-	id:          rawptr, // borrowed CFNumber
+	key:         rawptr, // lifetime: the caller owns and releases this CFNumber
 	lo, def, hi: f64,
 	ok:          bool,
 }
 
+// Validate all advertised axes, as face_identity already does. Previously a
+// usable wght entry could be accepted even if a different axis was malformed.
 @(private)
-wght_axis :: proc(font: rawptr) -> (axis: Wght_Axis) {
-	axis.axes = cf_made(ct_font_axes(font))
-	if axis.axes == nil {
-		return
+wght_axis :: proc(font: rawptr) -> Wght_Axis {
+	set, ok := advertised_axes(font)
+	if !ok {
+		return {}
 	}
-	count := int(CF.ArrayGetCount(CF.ArrayRef(axis.axes)))
-	for index in 0 ..< max(count, 0) {
-		entry := rawptr(CF.ArrayGetValueAtIndex(CF.ArrayRef(axis.axes), CF.Index(index)))
-		if entry == nil {
+	for item in set.items[:set.count] {
+		if item.id != WGHT_TAG {
 			continue
 		}
-		id := cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisIdentifierKey))
-		tag: i64
-		if id == nil || cf_number_value(id, NUMBER_SINT64, &tag) == 0 || tag != WGHT_TAG {
-			continue
+		if !valid_wght_axis(item.lo, item.def, item.hi) {
+			return {}
 		}
-		lo, lo_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMinimumValueKey)))
-		def, def_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisDefaultValueKey)))
-		hi, hi_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMaximumValueKey)))
-		if lo_ok && def_ok && hi_ok && valid_wght_axis(lo, def, hi) {
-			axis.id, axis.lo, axis.def, axis.hi, axis.ok = id, lo, def, hi, true
+		tag := WGHT_TAG
+		key := cf_made(cf_number_create(nil, NUMBER_SINT64, &tag))
+		if key == nil {
+			return {}
 		}
-		return
+		return {key, item.lo, item.def, item.hi, true}
 	}
-	return
+	return {}
 }
 
 // The present coordinate. CoreText may omit a coordinate at its default.
@@ -198,7 +194,7 @@ wght_current :: proc(font: rawptr, axis: Wght_Axis) -> f64 {
 		return axis.def
 	}
 	defer cf_release(variation)
-	value, ok := number_f64(cf_dictionary_value(variation, axis.id))
+	value, ok := number_f64(cf_dictionary_value(variation, axis.key))
 	return value if ok else axis.def
 }
 
@@ -248,7 +244,7 @@ rank_of :: proc(font: rawptr, weight: f64, italic: bool) -> (rank: Font_Rank) {
 		}
 	}
 	axis := wght_axis(font)
-	defer cf_release(axis.axes)
+	defer cf_release(axis.key)
 	if axis.ok {
 		rank.weighted = true
 		rank.supported = clamp(weight, axis.lo, axis.hi)
@@ -333,7 +329,7 @@ offer_family :: proc(choice: ^Font_Choice, family: rawptr, size: CG.Float, weigh
 @(private)
 apply_weight :: proc(choice: ^Font_Choice, family: rawptr, size: CG.Float, weight: f64) -> Error {
 	axis := wght_axis(choice.font)
-	defer cf_release(axis.axes)
+	defer cf_release(axis.key)
 	if !axis.ok {
 		return .None
 	}
@@ -347,7 +343,7 @@ apply_weight :: proc(choice: ^Font_Choice, family: rawptr, size: CG.Float, weigh
 		return .Native
 	}
 	defer cf_release(descriptor)
-	varied := cf_made(ct_descriptor_variation(descriptor, axis.id, CG.Float(target)))
+	varied := cf_made(ct_descriptor_variation(descriptor, axis.key, CG.Float(target)))
 	if varied == nil {
 		return .Native
 	}

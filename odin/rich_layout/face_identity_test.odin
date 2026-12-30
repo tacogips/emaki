@@ -80,7 +80,7 @@ variation_endpoints_and_fractions_are_recreated_exactly :: proc(tt: ^testing.T) 
 		if !testing.expect(tt, base != nil) {return}
 		defer cf_release(base)
 		axis := wght_axis(base)
-		defer cf_release(axis.axes)
+		defer cf_release(axis.key)
 		if !testing.expect(tt, axis.ok, "the system UI font advertises no usable wght axis") {return}
 		values := [5]f64{axis.lo, axis.def, axis.hi, 450.25, 450.5}
 		seen: [5]Face_Identity

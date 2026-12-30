@@ -74,6 +74,8 @@ def audit(base, previous, transcript, *, modes=('none', 'speed'), controls=True)
     passed = data.get("passed")
     if not isinstance(passed, list) or not all(isinstance(g, str) for g in passed):
         raise ValueError("invalid passed groups")
+    if not controls and "mutations" in passed:
+        raise ValueError("skipped group reported as passed")
     required = GROUPS if controls else GROUPS - {"mutations"}
     missing = required.difference(passed)
     if len(set(passed)) != len(passed):

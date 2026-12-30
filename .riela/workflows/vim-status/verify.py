@@ -42,6 +42,7 @@ os.chdir(root)
 name = Path(__file__).parent.name
 sys.path.insert(0, str(root / "scripts"))
 from raven_workflow import prepare_raven
+import check_modes
 
 try:
     base, build_log = prepare_raven()
@@ -54,6 +55,10 @@ log = base / (name + "-check.log")
 command = ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py']
 regression = ['mise', 'run', 'test:vim-route', ':::', 'test:mac', ':::', 'test:metalview', ':::', 'verify:packages', ':::', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']
 groups = set("lean vectors quint replay debug speed deps native mutations editor".split())
+skipped = [] if check_modes.controls() else ["mutations"]
+groups.difference_update(skipped)
+if not check_modes.release():
+    groups.remove("speed")
 passed = False
 with log.open("w") as out:
     print(build_log, file=out)
@@ -73,7 +78,7 @@ with log.open("w") as out:
             if evidence.is_symlink() or meta.st_nlink != 1 or meta.st_mtime_ns < start:
                 raise ValueError("aliased or old manifest")
             report = json.loads(manifest.read_text(), object_pairs_hook=unique)
-            if report["complete"] is not True or report["failures"] != [] or report["skipped"] != []:
+            if report["complete"] is not True or report["failures"] != [] or report["skipped"] != skipped:
                 raise ValueError("incomplete verification")
             check_commands(report, groups)
             stages = report["stages"]

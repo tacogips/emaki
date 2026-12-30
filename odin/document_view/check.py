@@ -74,7 +74,7 @@ from checkout_simulation import append_capped_log, clip_output, managed_entry, p
 
 # Keep every simulation and its synchronous consumers in one Raven-owned run.
 if os.environ.get("EMAKI_GATE_MANAGED") != "1":
-    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "document-view-"))
+    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "document-view-", emit_verdict=True))
 RAVEN_HOME = prepared_home(ROOT)
 MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
 
@@ -214,7 +214,7 @@ def lean_and_vectors():
     names = theorem_names(verified)
     src = (ROOT / verified).resolve()
     env = lean_env(src.parent, OUT / "lean/olean", OUT / "lean/out")
-    formal_part.proved(verified)
+    formal_part.proved(verified, report=log)
     olean = Path(env["LEAN_PATH"])
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -651,7 +651,7 @@ def mutations(vectors, directed):
 def main():
     enabled = fault_controls.wanted("verify:document-view", [(f"{name}-{i}", PKG / rel, old)
                                       for name, edits in MUTATIONS.items()
-                                      for i, (rel, old, _) in enumerate(edits) if old is not None])
+                                      for i, (rel, old, _) in enumerate(edits) if old is not None], report=log)
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
@@ -662,11 +662,14 @@ def main():
         mutations(vectors, directed)
     darwin_oracle()
     allocation()
-    manifest = {"status": "complete",
-                "passed": ["lean", "vectors", "odin test", "example", "deps", "quint", "replay", "mutations",
-                           "darwin_oracle", "allocation"],
-                "pending": [], "skipped": [], "seed": SEED, "log": str(LOG), "commands": len(COMMANDS)}
-    log(json.dumps(manifest, indent=2))
+    passed = ["lean", "vectors", "odin test", "example", "deps", "quint", "replay"]
+    if enabled:
+        passed.append("mutations")
+    passed.extend(["darwin_oracle", "allocation"])
+    manifest = {"status": "complete", "passed": passed, "pending": [],
+                "skipped": [] if enabled else ["mutations"], "seed": SEED,
+                "log": str(LOG), "commands": len(COMMANDS)}
+    (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
 
 
 if __name__ == "__main__":
