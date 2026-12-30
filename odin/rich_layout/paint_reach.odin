@@ -1,6 +1,17 @@
 #+build darwin
 package rich_layout
 
+// Composition uses a two-point strip at the marked text's baseline.
+PAINT_COMPOSITION_THICKNESS :: 2.0
+// The painter rasterizes glyph candidates within three ems of the mask.
+PAINT_GLYPH_REACH :: 3.0
+// Gutter labels need twice their font size plus one line height (e.g. 2*13 + 22).
+PAINT_GUTTER_MARGIN :: 48.0
+
+paint_gutter_reach :: proc(size, line_height: f32) -> f64 {
+	return 2 * f64(size) + f64(line_height)
+}
+
 // The half-open row range selected for the View's viewport, expanded vertically
 // by margin points. The range describes the original row order and geometry;
 // a caller that replaces either clears it. The painter can detect a changed
@@ -31,13 +42,14 @@ include_paint_y :: proc(extent: ^Paint_Extent, top, bottom: f64) {
 }
 
 // Underline uses the minimum of baseline + 1 and row bottom minus thickness.
-// Strike also needs the painter's resolved native font ascent. Keep that row
-// without assuming a bound on that ascent from the shaped row's metrics.
+// The strike uses the exact ascent of the native face, which the painter checks.
 // lifetime: the caller owns extent for this call.
 @(private)
-include_paint_decoration :: proc(extent: ^Paint_Extent, style: Style, baseline: f32) {
+include_paint_decoration :: proc(extent: ^Paint_Extent, style: Style, baseline, rise: f32, ascent: f64) {
 	if style.strike.present {
-		extent^ = {-max(f64), max(f64)}
+		t := f64(style.strike.value.thickness)
+		y := f64(baseline) - f64(rise) - 0.35 * ascent - t / 2
+		include_paint_y(extent, y, y + t)
 	}
 	if style.underline.present {
 		t := f64(style.underline.value.thickness)
@@ -61,7 +73,7 @@ paint_extent :: proc(row: ^Row, off: Row_Offsets) -> Paint_Extent {
 		// The painted composition strip ends at min(baseline + 1 + thickness,
 		// bottom). Its published rectangle also fits within these row bounds.
 		edge := min(f64(row.baseline) + 1, bottom)
-		include_paint_y(&out, edge - 2, edge + 2)
+		include_paint_y(&out, edge - PAINT_COMPOSITION_THICKNESS, edge + PAINT_COMPOSITION_THICKNESS)
 	}
 	if row.caret.present {
 		caret := row.caret.value

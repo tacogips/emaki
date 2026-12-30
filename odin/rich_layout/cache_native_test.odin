@@ -149,6 +149,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	}
 	check(tt, &ok, lhs.text == rhs.text, label, "text", 0, loc)
 	check(tt, &ok, lhs.paint_reach == rhs.paint_reach, label, "paint reach", 0, loc)
+	check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
 	check(tt, &ok, inputs_equal(lhs.inputs, rhs.inputs), label, "inputs", 0, loc)
 	check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
 	check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)

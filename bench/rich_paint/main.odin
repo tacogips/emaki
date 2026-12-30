@@ -39,6 +39,8 @@ GUTTER_STYLE :: rp.Gutter {
 Panel_Spec :: struct {
 	view:   rl.View,
 	params: rp.Panel_Params,
+	// lifetime: the workload owns this optional store for all frames.
+	class_store: ^r.Rich_Store,
 }
 
 Workload :: struct {
@@ -239,7 +241,24 @@ run_frame :: proc(
 	t_prep0 := time.tick_now()
 	for i in 0 ..< len(panels) {
 		perr: rp.Error
-		handles[i], perr = rp.prepare_panel(&rig.painter, frame, panels[i].view, &panels[i].params)
+		panel := panels[i]
+		classes: [dynamic]rp.Segment_Class
+		defer delete(classes)
+		if panel.class_store != nil {
+			err: rp.Error
+			window, range_err := rp.panel_row_range(&rig.painter, frame, panel.view, &panel.params)
+			if range_err != .None {
+				_ = rp.abort(&rig.painter, frame)
+				return false
+			}
+			classes, err = rp.classify_rows(panel.class_store, panel.view.rows[window[0]:window[1]], context.allocator)
+			if err != .None {
+				_ = rp.abort(&rig.painter, frame)
+				return false
+			}
+			panel.params.meta.classes = classes[:]
+		}
+		handles[i], perr = rp.prepare_panel(&rig.painter, frame, panel.view, &panel.params)
 		if perr != .None {
 			fmt.eprintf("ERROR: prepare_panel[%d]: %v\n", i, perr)
 			_ = rp.abort(&rig.painter, frame)
@@ -458,6 +477,12 @@ workload_destroy :: proc(wl: ^Workload) {
 		delete(m_)
 	}
 	delete(wl.owned_med)
+	for panel in wl.owned_pan {
+		if panel.class_store != nil {
+			r.store_destroy(panel.class_store)
+			free(panel.class_store)
+		}
+	}
 	delete(wl.owned_pan)
 	if wl.media_ctx != nil {
 		free(wl.media_ctx)
@@ -484,7 +509,7 @@ make_r6_fixture :: proc() -> (wl: Workload, ok: bool) {
 	params := default_params(view, wl.logical)
 	params.gutter = rp.Gutter{}
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -590,7 +615,7 @@ make_dense_ascii :: proc(name: string, frac_clip: bool, backing_lines: int) -> (
 		params.clip = gpu.Rect{10.3, 12.7, 980.4, 720.6}
 	}
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -683,7 +708,7 @@ make_large_japanese :: proc() -> (wl: Workload, ok: bool) {
 	params := default_params(view, wl.logical)
 	params.gutter = GUTTER_STYLE
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -781,7 +806,7 @@ make_styled_ascii :: proc() -> (wl: Workload, ok: bool) {
 	params.gutter = GUTTER_STYLE
 	params.gutter.line_height = 21
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -815,7 +840,7 @@ make_mixed_fallback :: proc() -> (wl: Workload, ok: bool) {
 	params.gutter = GUTTER_STYLE
 	params.gutter.background = rp.Color{0, 0, 0, 0} // transparent -> no quad separating gutter labels & text sprites
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -889,7 +914,7 @@ make_diff_count :: proc(name: string, count: int, clear: [4]f32) -> (wl: Workloa
 	}
 	params := default_params(view, wl.logical)
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -917,7 +942,7 @@ make_diff_neg_origin_frac :: proc() -> (wl: Workload, ok: bool) {
 	params.bounds = gpu.Rect{0, 0, 300, 140}
 	params.clip = gpu.Rect{4.3, 5.7, 275.2, 121.6}
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -950,7 +975,7 @@ make_diff_mixed_scripts_emoji :: proc() -> (wl: Workload, ok: bool) {
 	params.gutter = GUTTER_STYLE
 	params.gutter.line_height = 24
 	wl.owned_pan = make([]Panel_Spec, 1)
-	wl.owned_pan[0] = Panel_Spec{view, params}
+	wl.owned_pan[0] = Panel_Spec{view = view, params = params}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
@@ -996,13 +1021,13 @@ make_diff_adjacent_panels_media :: proc(renderer: ^gpu.Renderer) -> (wl: Workloa
 	p_right.clip = p_right.bounds
 
 	wl.owned_pan = make([]Panel_Spec, 2)
-	wl.owned_pan[0] = Panel_Spec{view_left, p_left}
-	wl.owned_pan[1] = Panel_Spec{view_right, p_right}
+	wl.owned_pan[0] = Panel_Spec{view = view_left, params = p_left}
+	wl.owned_pan[1] = Panel_Spec{view = view_right, params = p_right}
 	wl.panels = wl.owned_pan
 	return wl, true
 }
 
-make_full_rows :: proc() -> (Workload, bool) {
+make_full_rows :: proc(name: string) -> (Workload, bool) {
 	ROWS :: 2048
 	LINE :: "0123456789012345678901234567890123456789"
 	STRIDE :: len(LINE) + 1
@@ -1012,12 +1037,18 @@ make_full_rows :: proc() -> (Workload, bool) {
 		copy(body[i * STRIDE:], LINE)
 		if i < ROWS - 1 {body[(i + 1) * STRIDE - 1] = '\n'}
 	}
-	wl := Workload{name = "full_rows_2048", logical = {540, 32 * 22}, clear = CLEAR_DEFAULT, expect_ink = true, is_timing = true}
+	wl := Workload{name = name, logical = {540, 32 * 22}, clear = CLEAR_DEFAULT, expect_ink = true, is_timing = true}
 	if _, err := append(&wl.owned_text, string(body)); err != nil {
 		delete(body)
 		return {}, false
 	}
-	view, built := build_shaped_plan(&wl, rl.Content{text = string(body)}, {40, 0, 500, 32 * 22}, 14, 22, false, .Bar, 1024 * 22)
+	content := rl.Content{text = string(body)}
+	strikes := [?]r.Rich_Span{
+		{from = 0, to = 5, strike = {true, true}},
+		{from = (ROWS - 1) * STRIDE, to = (ROWS - 1) * STRIDE + 5, strike = {true, true}},
+	}
+	if name == "full_rows_2048_strike" {content.spans = strikes[:]}
+	view, built := build_shaped_plan(&wl, content, {40, 0, 500, 32 * 22}, 14, 22, false, .Bar, 1024 * 22)
 	if !built || len(view.rows) != ROWS {
 		workload_destroy(&wl)
 		return {}, false
@@ -1029,13 +1060,36 @@ make_full_rows :: proc() -> (Workload, bool) {
 	}
 	params := default_params(view, wl.logical)
 	params.gutter = GUTTER_STYLE
-	panels[0] = {view, params}
+	if name == "full_rows_2048_frac" {
+		params.origin = {100.2, 33.2}
+		wl.logical += {128, 64}
+		params.bounds = {0, 0, wl.logical.x, wl.logical.y}
+		params.clip = params.bounds
+	}
+	panels[0] = {view = view, params = params}
 	wl.owned_pan = panels
 	wl.panels = panels
+	if name == "full_rows_2048_classes" {
+		store, err := new(r.Rich_Store)
+		if err != nil {
+			workload_destroy(&wl)
+			return {}, false
+		}
+		r.store_init(store)
+		panels[0].class_store = store
+		for index in 0 ..< 64 {
+			start := uint(index * STRIDE)
+			added, status := r.add_span(store, {from = start, to = start + 5, font_size = {true, 20}}, uint(len(body)))
+			if !added || status != .None {
+				workload_destroy(&wl)
+				return {}, false
+			}
+		}
+	}
 	return wl, true
 }
 
-build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff: bool) -> ([dynamic]Workload, bool) {
+build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff, include_timing: bool) -> ([dynamic]Workload, bool) {
 	list := make([dynamic]Workload)
 	add :: proc(list: ^[dynamic]Workload, wl: Workload, ok: bool) -> bool {
 		if !ok {
@@ -1050,7 +1104,12 @@ build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff: bool) -> ([dy
 	if !add(&list, make_dense_ascii("dense_ascii_frac_clip", true, 32)) {return list, false}
 	if !add(&list, make_dense_ascii("vis_rows_32", false, 32)) {return list, false}
 	if !add(&list, make_dense_ascii("vis_rows_32k", false, 32000)) {return list, false}
-	if !add(&list, make_full_rows()) {return list, false}
+	if !add(&list, make_full_rows("full_rows_2048")) {return list, false}
+	if include_timing {
+		for name in ([?]string{"full_rows_2048_frac", "full_rows_2048_strike", "full_rows_2048_classes"}) {
+			if !add(&list, make_full_rows(name)) {return list, false}
+		}
+	}
 	if !add(&list, make_large_japanese()) {return list, false}
 	if !add(&list, make_styled_ascii()) {return list, false}
 	if !add(&list, make_mixed_fallback()) {return list, false}
@@ -1427,7 +1486,7 @@ main :: proc() {
 	defer rig_destroy_device(&rig)
 
 	include_diff := mode == "pixels" || mode == "info"
-	workloads, wok := build_all_workloads(gt.renderer(&rig.fixture), include_diff)
+	workloads, wok := build_all_workloads(gt.renderer(&rig.fixture), include_diff, mode == "time")
 	defer {
 		for &wl in workloads {
 			workload_destroy(&wl)

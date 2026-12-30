@@ -21,7 +21,7 @@ import text "../../vendor/gekko/text"
 
 NO_FONT :: max(u32)
 
-@(private = "file")
+@(private)
 Build :: struct {
 	p:           ^Painter,
 	fr:          ^Frame_Rec,
@@ -31,12 +31,13 @@ Build :: struct {
 	origin:      [2]f64,
 	text_mask:   gpu.Rect,
 	gutter_mask: gpu.Rect,
+	check_ascent: bool,
 	floor:       int, // first span of this panel
 }
 
 // A glyph ink never reaches farther than this many font sizes from its pen; used only to
 // skip rastering glyphs that cannot touch the mask. Exact visibility is decided after.
-GLYPH_REACH :: 3.0
+GLYPH_REACH :: rl.PAINT_GLYPH_REACH
 
 // Relative tolerance (4 * 2^-23) for joining decoration intervals of adjacent f32 glyphs.
 DECO_JOIN :: 4.76837158203125e-7
@@ -169,6 +170,10 @@ ensure_font :: proc(b: ^Build, glyph: rl.Glyph) -> (id: u32, err: Error) {
 	fid, ferr := font_resolve(b.p, faces[face].postscript_name, faces[face].size, sample, detail)
 	if ferr != .None {
 		return 0, ferr
+	}
+	if b.check_ascent && b.p.fonts[fid].ascent != b.view.face_ascents[face] {
+		b.p.stats.ascent_mismatches += 1
+		return 0, .Bad_Face
 	}
 	b.p.face_fonts[face] = fid
 	return fid, .None
@@ -628,36 +633,57 @@ build_media :: proc(b: ^Build) -> Error {
 // The layout range is valid for the viewport it was built for. Check the
 // actual masks and reach once before the phases share that row slice.
 // lifetime: build_panel owns b. The layout plan owns the returned rows.
-@(private = "file")
-panel_rows :: proc(b: ^Build) -> []rl.Row {
+@(private)
+panel_rows :: proc(b: ^Build, text_rect, gutter_rect: gpu.Rect) -> (window: [2]int, accepted: bool) {
 	rows := b.view.rows
 	hint, known := b.view.paint_reach.?
-	if !known || hint.viewport != b.view.inputs.viewport || hint.row_count != len(rows) {return rows}
+	if !known || len(b.view.face_ascents) != len(b.view.faces) || len(b.view.details) != len(b.view.faces) || hint.viewport != b.view.inputs.viewport || hint.row_count != len(rows) {return {0, len(rows)}, false}
 	lo, hi := hint.rows[0], hint.rows[1]
-	if lo < 0 || hi < lo || hi > len(rows) || !(abs(b.origin.y) <= f64(1 << 32)) {
-		return rows
+	if lo < 0 || hi < lo || hi > len(rows) || !finite64(b.origin.x) || !(abs(b.origin.y) <= f64(1 << 32)) {
+		return {0, len(rows)}, false
 	}
 
-	vp := irect_to_rect(b.view.inputs.viewport, {})
-	mask := b.text_mask
-	if !rect_empty(mask) &&
-	   !(mask.x - b.origin.x >= vp.x && mask.x + mask.width - b.origin.x <= vp.x + vp.width &&
-	     mask.y - b.origin.y >= vp.y && mask.y + mask.height - b.origin.y <= vp.y + vp.height) {
-		return rows
+	if !mask_contained(b.text_mask, text_rect) {
+		return {0, len(rows)}, false
 	}
 	g := b.params.gutter
-	gm := b.gutter_mask
-	if g.enabled &&
-	   (!(2 * f64(g.size) + f64(g.line_height) <= hint.margin) ||
-	    (!rect_empty(gm) && !(gm.y - b.origin.y >= vp.y && gm.y + gm.height - b.origin.y <= vp.y + vp.height))) {
-		return rows
+	if g.enabled && (!(rl.paint_gutter_reach(g.size, g.line_height) <= hint.margin) ||
+	                 !mask_contained(b.gutter_mask, gutter_rect)) {
+		return {0, len(rows)}, false
 	}
 	for face in b.view.faces {
 		if !(f64(face.size) * GLYPH_REACH <= hint.margin) {
-			return rows
+			return {0, len(rows)}, false
 		}
 	}
-	return rows[lo:hi]
+	return {lo, hi}, true
+}
+
+// Check in target coordinates. Compare extents with the same edge subtraction
+// used by rect_intersect so re-adding a rounded width cannot reject its result.
+@(private = "file")
+mask_contained :: proc(mask, limits: gpu.Rect) -> bool {
+	return rect_empty(mask) ||
+	       (mask.x >= limits.x && mask.y >= limits.y &&
+	        mask.width <= limits.x + limits.width - mask.x &&
+	        mask.height <= limits.y + limits.height - mask.y)
+}
+
+// lifetime: b belongs to the query or prepare call and borrows the frame and view.
+@(private = "file")
+panel_geometry :: proc(b: ^Build) -> ([2]int, bool) {
+	b.origin = b.params.origin
+	full := gpu.Rect{0, 0, b.fr.logical.x, b.fr.logical.y}
+	panel_clip := rect_intersect(rect_intersect(b.params.bounds, b.params.clip), full)
+	vp := b.view.inputs.viewport
+	text_rect := irect_to_rect(vp, b.origin)
+	b.text_mask = rect_intersect(text_rect, panel_clip)
+	gutter_rect: gpu.Rect
+	if b.params.gutter.enabled {
+		gutter_rect = gpu.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
+		b.gutter_mask = rect_intersect(gutter_rect, panel_clip)
+	}
+	return panel_rows(b, text_rect, gutter_rect)
 }
 
 @(private = "file")
@@ -665,17 +691,12 @@ build_panel :: proc(b: ^Build) -> Error {
 	if err := validate_params(b); err != .None {
 		return err
 	}
-	fr := b.fr
-	b.origin = b.params.origin
-	full := gpu.Rect{0, 0, fr.logical.x, fr.logical.y}
-	panel_clip := rect_intersect(rect_intersect(b.params.bounds, b.params.clip), full)
-	vp := b.view.inputs.viewport
-	b.text_mask = rect_intersect(irect_to_rect(vp, b.origin), panel_clip)
-	if b.params.gutter.enabled {
-		gr := gpu.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
-		b.gutter_mask = rect_intersect(gr, panel_clip)
+	window, accepted := panel_geometry(b)
+	b.check_ascent = accepted
+	b.rows = b.view.rows[window[0]:window[1]]
+	if b.view.paint_reach != nil && len(b.rows) == len(b.view.rows) {
+		b.p.stats.range_refused += 1
 	}
-	b.rows = panel_rows(b)
 	if resize(&b.p.face_fonts, len(b.view.faces)) != nil {
 		return .Out_Of_Memory
 	}
@@ -699,25 +720,39 @@ build_panel :: proc(b: ^Build) -> Error {
 	return build_media(b)
 }
 
+// lifetime: the painter owns the returned frame; params is borrowed for validation.
+@(private = "file")
+panel_frame :: proc(p: ^Painter, frame: Frame_Handle, params: ^Panel_Params) -> (^Frame_Rec, Error) {
+	if p == nil || !p.ready {return nil, .Not_Ready}
+	if painter_excluded(p) {return nil, .Busy}
+	if params == nil {return nil, .Bad_Input}
+	if _, err := ledger_check_open(&p.ledger, frame); err != .None {return nil, err}
+	fr := frame_rec(p, frame.slot)
+	if fr.binding.owner != 0 {return nil, .Busy}
+	return fr, .None
+}
+
+// Returns the half-open range prepare_panel will walk for the same frame,
+// view and parameters. The query does not reserve space or change counters.
+// lifetime: the caller owns the painter, view borrow and params for this call.
+panel_row_range :: proc(p: ^Painter, frame: Frame_Handle, view: rl.View, params: ^Panel_Params) -> ([2]int, Error) {
+	fr, admission := panel_frame(p, frame, params)
+	if admission != .None {return {}, admission}
+	b := Build{fr = fr, view = view, params = params}
+	if err := validate_params(&b); err != .None {return {}, err}
+	window, _ := panel_geometry(&b)
+	return window, .None
+}
+
 // prepare_panel builds the panel's operations from `view` (borrowed only during this
 // call; every retained value is copied) and pins the sprites it references. The View
 // and params must come from the same layout build: content_key and font_key must match.
 // Any failure leaves the frame, earlier panels and the pin counts exactly as before.
 prepare_panel :: proc(p: ^Painter, frame: Frame_Handle, view: rl.View, params: ^Panel_Params) -> (Panel_Handle, Error) {
-	if p == nil || !p.ready {
-		return {}, .Not_Ready
+	fr, admission := panel_frame(p, frame, params)
+	if admission != .None {
+		return {}, admission
 	}
-	if painter_excluded(p) {
-		return {}, .Busy
-	}
-	if params == nil {
-		return {}, .Bad_Input
-	}
-	if _, err := ledger_check_open(&p.ledger, frame); err != .None {
-		return {}, err
-	}
-	if frame_rec(p,frame.slot).binding.owner != 0 {return {},.Busy}
-	fr := frame_rec(p, frame.slot)
 	nq, nd, nm, ns := len(fr.quads), len(fr.draws), len(fr.medias), len(fr.spans)
 	b := Build {
 		p      = p,

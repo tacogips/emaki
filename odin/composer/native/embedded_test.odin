@@ -410,8 +410,8 @@ expect_classes_released_whole :: proc(t: ^testing.T, a: ^Adapter) {
  want := []int{1, 1, 0}
  for rows, i in cases {
   {
-   classes, ok := derive_classes(a, &o, rl.View{rows = rows})
-   testing.expect(t, ok)
+   classes, err := rp.classify_rows(&o.store, rows, a.allocator)
+   testing.expect_value(t, err, rp.Error.None)
    testing.expectf(t, len(classes) == want[i], "case %d: %d classes", i, len(classes))
    for c in classes {testing.expect(t, c.bytes == wrapped.segment && !c.sized)}
    delete(classes)
@@ -419,8 +419,8 @@ expect_classes_released_whole :: proc(t: ^testing.T, a: ^Adapter) {
   testing.expectf(t, w.bad == 0 && len(w.live) == 0, "case %d: bad %d live %d", i, w.bad, len(w.live))
  }
  w.refuse = true
- classes, ok := derive_classes(a, &o, rl.View{rows = cases[0]})
- testing.expect(t, !ok && len(classes) == 0 && len(w.live) == 0, "a refused buffer yields nothing")
+ classes, err := rp.classify_rows(&o.store, cases[0], a.allocator)
+ testing.expect(t, err == .Out_Of_Memory && len(classes) == 0 && len(w.live) == 0, "a refused buffer yields nothing")
  w.refuse = false
  expect_preparation_releases_classes(t, a, &w)
 }
@@ -481,7 +481,10 @@ expect_preparation_releases_classes :: proc(t: ^testing.T, a: ^Adapter, w: ^Clas
  for result in ([2]rp.Error{.Metal, .None}) {
   probe := Prepare_Probe{watch = w, rows = len(rows), result = result}
   made, freed, bad := w.made, w.freed, w.bad
-  handle, ok := prepare_rich_panel(a, &o, view, pane, &probe, probe_prepare)
+  probe_range :: proc(_: ^Prepare_Probe, v: rl.View, _: ^rp.Panel_Params) -> ([2]int, rp.Error) {
+   return {0, len(v.rows)}, .None
+  }
+  handle, ok := prepare_rich_panel(a, &o, view, pane, &probe, probe_range, probe_prepare)
   testing.expect_value(t, probe.calls, 1)
   testing.expect_value(t, ok, result == .None)
   testing.expect_value(t, handle != rp.Panel_Handle{}, result == .None)

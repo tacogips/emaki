@@ -99,6 +99,8 @@ Selection_Mode :: enum u8 {
 
 // Information the View alone cannot carry. See design.md "Information missing from View".
 Paint_Meta :: struct {
+	// Caller owns the classes. A supplied list must cover every text segment in
+	// panel_row_range, may cover more, and missing entries return Bad_Meta.
 	classes:   []Segment_Class, // empty: every row is ordinary
 	selection: Selection_Mode,
 	edits:     []Background_Edit,
@@ -164,7 +166,7 @@ Gutter :: struct {
 
 GUTTER_WIDTH :: 40.0
 GUTTER_PAD :: 5.0
-COMPOSITION_THICKNESS :: 2.0
+COMPOSITION_THICKNESS :: rl.PAINT_COMPOSITION_THICKNESS
 
 Panel_Params :: struct {
 	origin:      [2]f64, // translation of View coordinates into target space
@@ -201,6 +203,8 @@ Token :: struct {
 // rastered at least one new region, a "warm" panel none.
 Stats :: struct {
 	rows_walked, glyphs_walked: u64,
+	range_refused: u64,
+	ascent_mismatches: u64,
 	glyph_hits, glyph_misses: u64,
 	uploads:                  u64, // regions written into a page
 	upload_bytes:             u64,

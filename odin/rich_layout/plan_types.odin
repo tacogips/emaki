@@ -85,6 +85,8 @@ View :: struct {
 	faces:                 []Face,
 	rows:                  []Row,
 	paint_reach:           Maybe(Paint_Reach),
+	// Native ascents in faces order. Empty for manually assembled views.
+	face_ascents:          []f64,
 	heights:               []f32,
 	line_offsets:          []f32,
 	total_height:          f32,
@@ -121,6 +123,7 @@ Plan_Data :: struct {
 	view:         View,
 	text:         string,
 	faces:        [dynamic]Face,
+	face_ascents: [dynamic]f64,
 	details:      [dynamic]Face_Detail,
 	rows:         [dynamic]Row,
 	heights:      [dynamic]f32,
@@ -354,6 +357,7 @@ sweep_collect :: proc(sw: ^Sweep, from, to: uint, out: ^[dynamic]uint) -> bool {
 plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage^ = {}
 	stage.faces = make([dynamic]Face, 0, 0, a)
+	stage.face_ascents = make([dynamic]f64, 0, 0, a)
 	stage.details = make([dynamic]Face_Detail, 0, 0, a)
 	stage.rows = make([dynamic]Row, 0, 0, a)
 	stage.heights = make([dynamic]f32, 0, 0, a)
@@ -396,6 +400,7 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 		delete(stage.text, a)
 	}
 	delete(stage.faces)
+	delete(stage.face_ascents)
 	delete(stage.details)
 	delete(stage.rows)
 	delete(stage.heights)

@@ -24,13 +24,13 @@ Rig :: struct {
 	painter:  rp.Painter,
 }
 
-rig_init :: proc(tt: ^testing.T, r: ^Rig) -> bool {
+rig_init :: proc(tt: ^testing.T, r: ^Rig, limits := rp.DEFAULT_LIMITS) -> bool {
 	if !testing.expect_value(tt, gt.init(&r.fixture), gt.Status.Ok) {return false}
 	if e := gtext.painter_init(&r.tp, gt.renderer(&r.fixture)); !testing.expectf(tt, e == .None, "text painter: %v", e) {
 		testing.expect_value(tt, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false
 	}
-	if e := rp.painter_init(&r.painter, gt.renderer(&r.fixture), &r.tp, context.allocator); !testing.expectf(tt, e == .None, "painter: %v", e) {
+	if e := rp.painter_init(&r.painter, gt.renderer(&r.fixture), &r.tp, context.allocator, limits); !testing.expectf(tt, e == .None, "painter: %v", e) {
 		gtext.painter_destroy(&r.tp)
 		testing.expect_value(tt, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false

@@ -37,7 +37,7 @@ refresh_fixture :: proc(tt: ^testing.T, editor: ^c.Rich_Commands, media: bool) -
 	tall := uint(strings.index(REFRESH_TEXT, "tall"))
 	marked := uint(strings.index(REFRESH_TEXT, "highlight"))
 	spans := [?]r.Rich_Span {
-		{from = tall, to = tall + 9, font_size = {true, 30}, underline = {true, true}},
+		{from = tall, to = tall + 9, font_size = {true, 30}, underline = {true, true}, strike = {true, true}},
 		{from = 6, to = 70, highlight = {true, Color{1, 1, 0, 1}}},
 		{from = marked, to = marked + 9, highlight = {true, Color{0, 1, 0, 1}}, color = {true, Color{1, 0, 0, 1}}},
 	}

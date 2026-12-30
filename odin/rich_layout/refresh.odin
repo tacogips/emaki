@@ -177,13 +177,14 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 	   !append_all(&stage.glyphs, src.glyphs[:]) || !append_all(&stage.positions, src.positions[:]) ||
 	   !append_all(&stage.runs, src.runs[:]) || !append_all(&stage.ime_stops, src.ime_stops[:]) ||
 	   !append_all(&stage.ime_glyphs, src.ime_glyphs[:]) || !append_all(&stage.heights, src.heights[:]) ||
-	   !append_all(&stage.line_offsets, src.line_offsets[:]) || !append_all(&stage.details, src.details[:]) {
+	   !append_all(&stage.line_offsets, src.line_offsets[:]) || !append_all(&stage.details, src.details[:]) ||
+	   !append_all(&stage.face_ascents, src.face_ascents[:]) {
 		return .Out_Of_Memory
 	}
 	stage.total_height = src.total_height
 	when ODIN_TEST {
 		w.audit.slab += len(src.rows) + len(src.offsets) + len(src.pieces) + len(src.piece_glyphs) + len(src.glyphs) + len(src.positions) +
-			len(src.runs) + len(src.ime_stops) + len(src.ime_glyphs) + len(src.heights) + len(src.line_offsets) + len(src.details) + len(src.faces)
+			len(src.runs) + len(src.ime_stops) + len(src.ime_glyphs) + len(src.heights) + len(src.line_offsets) + len(src.details) + len(src.faces) + len(src.face_ascents)
 	}
 	for face in src.faces {
 		name := ""
@@ -287,8 +288,9 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 			for p in old.pieces[0] ..< old.pieces[1] {
 				piece := &stage.pieces[p]
 				piece.origin.y = row.baseline - m.piece_y[p] - piece.rise
-				include_paint_decoration(&off.paint, piece.style, row.baseline)
 				span := stage.piece_glyphs[p]
+				ascent := stage.face_ascents[stage.glyphs[span[0]].face]
+				include_paint_decoration(&off.paint, piece.style, row.baseline, piece.rise, ascent)
 				when ODIN_TEST {w.audit.glyphs += span[1] - span[0]}
 				for g in span[0] ..< span[1] {
 					stage.glyphs[g].origin.y = row.baseline - m.glyph_y[g] - piece.rise

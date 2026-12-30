@@ -69,7 +69,7 @@ exited successfully. Logs are `.raven/co-cut2-debug.log` and
 
 | File | Test | Covers |
 | --- | --- | --- |
-| `round6_test.odin` | `gpu_derive_classes_1x`, `gpu_derive_classes_2x` | `derive_classes` for a font-size span, a justified block, a plain block and a partially overlapped font-size span, strict `(line, segment)` order, then `encode_frame` through the real painter (`validate_meta`), ink inside the clip, no ink outside. |
+| `round6_test.odin` | `gpu_classify_rows_1x`, `gpu_classify_rows_2x` | `rich_paint.classify_rows` for a font-size span, a justified block, a plain block and a partially overlapped font-size span, strict `(line, segment)` order, then `encode_frame` through the real painter (`validate_meta`), ink inside the clip, no ink outside. |
 | `round6_test.odin` | `gpu_gutter_scroll_1x`, `gpu_gutter_scroll_2x` | `style.gutter.enabled` with `scroll_y = 40`: scrolled-off row has no bounds, the first visible glyph starts at or past the gutter seam, `character_index` inverts scrolled glyphs, rejects the gutter band, a gutter press does not drag, Metal readback shows the gutter background and numerals in the strip, text ink right of the seam, no stray ink. |
 | `round6_test.odin` | `marker_ids_survive_undo_redo` | element ids, positions and the bold span are identical after undo and redo of two inserted markers; `next_id` never regresses. |
 | `round6_test.odin` | `media_marker_click_hits_the_marker` | `media_hit` through `character_index` and a `.Down` event on the visible slot; a point outside the slot is not a media hit. |

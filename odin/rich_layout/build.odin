@@ -1293,7 +1293,7 @@ emit_pieces :: proc(
 		if len(runs) > 0 {
 			style = runs[min(style_index, len(runs) - 1)].style
 		}
-		include_paint_decoration(&offsets.paint, style, baseline)
+		include_paint_decoration(&offsets.paint, style, baseline, rise, w.fonts.faces[lead.face].ascent)
 		if style.underline.present {
 			offsets.underline = max(offsets.underline, f64(style.underline.value.thickness))
 		}
@@ -1431,7 +1431,7 @@ trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: u
 // assigns the faces and the view.
 @(private)
 finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
-	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, b.a); err != .None {
+	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, &stage.face_ascents, b.a); err != .None {
 		return err
 	}
 	return publish_slices(stage, b.text, inputs, &b.w.audit)
@@ -1455,9 +1455,9 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 	// One extra point covers f64 translation and endpoint rounding when paint
 	// uses an origin bounded by 2^32. All finite endpoints used here are bounded
 	// by 2^32 as well, so their additions lose much less than a point.
-	margin := 48.0
+	margin := PAINT_GUTTER_MARGIN
 	for face in stage.faces {
-		margin = max(margin, 3 * f64(face.size))
+		margin = max(margin, PAINT_GLYPH_REACH * f64(face.size))
 	}
 	paint_top := f64(inputs.viewport.y) - margin - 1
 	paint_bottom := f64(inputs.viewport.y) + f64(inputs.viewport.h) + margin + 1
@@ -1519,6 +1519,7 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 		text        = text,
 		inputs      = inputs,
 		faces       = stage.faces[:],
+		face_ascents = stage.face_ascents[:],
 		rows        = stage.rows[:],
 		paint_reach = Paint_Reach{
 			rows = {paint_first, max(paint_first, paint_end)},
