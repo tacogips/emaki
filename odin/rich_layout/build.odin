@@ -241,6 +241,8 @@ Builder :: struct {
 	selection_color: Color,
 	line:            uint,
 	line_from:       uint,
+	line_to:         uint,
+	line_units_lo, line_units_hi, line_units_hint: int,
 	preview_next:    int,
 	y:               f32,
 	align:           r.Block_Align,
@@ -259,7 +261,19 @@ Builder :: struct {
 @(private)
 build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, source: ^Plan_Data = nil, capture := false) -> Error {
 	a := w.allocator
+	when ODIN_TEST {
+		if count_slab_growths {
+			// lifetime: the caller owns the stage for the duration of this build.
+			growing_stage = uintptr(stage)
+		}
+	}
+	defer {
+		when ODIN_TEST {growing_stage = 0}
+	}
 	if source == nil {
+		if !reserve_whole(stage, w.whole_counts, len(data.text), capture) {
+			return .Out_Of_Memory
+		}
 		cloned, clone_err := strings.clone(data.text, a)
 		if clone_err != nil {
 			return .Out_Of_Memory
@@ -291,114 +305,28 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		text, bytes, units = source.text, source.scalar_bytes[:], source.scalar_units[:]
 	}
 
-	if err := native_fonts_init(&w.fonts, options.font, a, resolved); err != .None {
-		return err
-	}
-	// One epoch per cached build, after every fallible preflight step. An
-	// exhausted clock falls back to the uncached path.
-	active := cache
-	if active != nil {
-		if tc.begin_frame(active) != .Ok {
-			tc.note_bypass(active)
-			active = nil
-		}
-	}
+	if capture && !capture_edit_inputs(&stage.measures.edit, data, options) {return .Out_Of_Memory}
 
-	// Reset scratch: every build starts logically empty.
-	clear(&w.anchors)
-	clear(&w.anchor_elems)
-	sweep_reset(&w.spans_sweep)
-	sweep_reset(&w.marks_sweep)
-	ordered, ordered_err := make([dynamic]Candidate, 0, len(data.elements), a)
-	if ordered_err != nil {
-		return .Out_Of_Memory
-	}
-	defer delete(ordered)
-	for element, ordinal in data.elements {
-		append(&ordered, Candidate{element.pos, uint(ordinal), element.id})
-	}
-	slice.sort_by(ordered[:], candidate_less)
-	for item in ordered {
-		if !push(&w.anchors, Anchor{item.id, item.pos}) || !push(&w.anchor_elems, item.ordinal) {
-			return .Out_Of_Memory
-		}
-	}
-	for span, ordinal in data.spans {
-		if !sweep_add(&w.spans_sweep, uint(ordinal), span.from, span.to) {
-			return .Out_Of_Memory
-		}
-	}
-	for mark, ordinal in options.marks {
-		if !sweep_add(&w.marks_sweep, uint(ordinal), mark.from, mark.to) {
-			return .Out_Of_Memory
-		}
-	}
-	if !sweep_seal(&w.spans_sweep) || !sweep_seal(&w.marks_sweep) {
-		return .Out_Of_Memory
-	}
-
-	inputs := options.inputs
-	inputs.doc_version = data.revision
-	inputs.marked = data.marked
-	inputs.selection = data.selection
-
-	builder := Builder {
-		stage           = stage,
-		w               = w,
-		cache           = active,
-		a               = a,
-		text            = text,
-		scalar_bytes    = bytes,
-		scalar_units    = units,
-		data            = data,
-		options         = options,
-		viewport        = inputs.viewport,
-		size            = options.font.size,
-		line_height     = t.resolved_line_height(options.font),
-		wrap            = inputs.wrap,
-		head            = data.selection.head,
-		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
-		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
-		selection_color = DEFAULT_SELECTION,
-		y               = f32(inputs.viewport.y) - inputs.scroll_y,
-		formats_sorted  = formats_sorted(options.formats),
-		capture         = capture,
-	}
-	builder.collapsed = data.selection.anchor == data.selection.head
-	builder.width = f32(max(inputs.viewport.w, 0))
-	if inputs.wrap {
-		builder.width = f32(max(inputs.wrap_width, 1))
-	}
-	builder.stroke = 2
-	if options.cursor != .Bar {
-		builder.stroke = options.font.size * 0.6
-	}
-	if options.palette != nil {
-		builder.selection_color = options.palette.selection
-	}
-
+	builder, begin_err := begin_layout(stage, w, data, options, text, bytes, units, cache, resolved, capture)
+	if begin_err != .None {return begin_err}
 	line_from: uint
 	for {
 		line_to, more := next_line(text, line_from)
-		builder.line_from = line_from
-		when ODIN_TEST {w.audit_lines += 1}
-		if capture && !push(&stage.measures.lines, Block_Ref{u64(builder.line), line_from}) {
-			return .Out_Of_Memory
-		}
-		if err := layout_line(&builder, R{line_from, line_to}); err != .None {
-			return err
-		}
-		builder.line += 1
-		if !more {
-			break
-		}
+		if err := build_plan_line(&builder, line_from, line_to); err != .None {return err}
+		if !more {break}
 		line_from = line_to + 1
 	}
+	if capture && !push(&stage.measures.edit.starts, line_start(stage, len(bytes) - 1)) {
+		return .Out_Of_Memory
+	}
+	inputs := layout_inputs(data, options)
 
 	if err := finalize(stage, &builder, inputs); err != .None {
 		return err
 	}
 	stage.measures.complete = capture
+	stage.measures.edit.ambiguous_origin = w.fonts.ambiguous_origin
+	if source == nil {w.whole_counts = whole_counts(stage)}
 	return .None
 }
 
@@ -547,6 +475,12 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 
 @(private)
 units_at :: proc(b: ^Builder, offset: uint) -> uint {
+	if b.line_from <= offset && offset <= b.line_to {
+		lo, hi := b.line_units_lo, b.line_units_hi
+		// lifetime: the builder owns the cursor for this line window.
+		count := hinted_search(b.scalar_bytes[lo:hi], offset, &b.line_units_hint, uint_key, count_le, true)
+		return b.scalar_units[lo + max(count - 1, 0)]
+	}
 	count := count_le(b.scalar_bytes, offset)
 	return b.scalar_units[max(count - 1, 0)]
 }
@@ -1251,19 +1185,21 @@ emit_pieces :: proc(
 	glyphs := native.glyphs[:]
 	count := len(glyphs)
 	index := 0
+	style_hint, cell_hint, shift_source_hint, glyph_source_hint, cover_hint: int
+	x_hint, natural_hint: int
 	for index < count {
 		lead := glyphs[index]
-		style_index := count_le(w.run_ends[:], lead.from)
-		cell := count_le(w.starts[:], lead.from)
+		style_index := hinted_search(w.run_ends[:], lead.from, &style_hint, uint_key, count_le, true)
+		cell := hinted_search(w.starts[:], lead.from, &cell_hint, uint_key, count_le, true)
 		end := index + 1
 		low, high := lead.from, lead.to
-		rise := rise_at(b.data.shifts, range.from + source(expanded, lead.from))
+		rise := rise_at(b.data.shifts, range.from + source_hinted(expanded, lead.from, &shift_source_hint, false))
 		for end < count && glyphs[end].run == lead.run {
 			// A shift may start where no style or face changes.
-			if len(b.data.shifts) > 0 && rise_at(b.data.shifts, range.from + source(expanded, glyphs[end].from)) != rise {
+			if len(b.data.shifts) > 0 && rise_at(b.data.shifts, range.from + source_hinted(expanded, glyphs[end].from, &shift_source_hint, false)) != rise {
 				break
 			}
-			if count_le(w.run_ends[:], glyphs[end].from) != style_index || count_le(w.starts[:], glyphs[end].from) != cell {
+			if hinted_search(w.run_ends[:], glyphs[end].from, &style_hint, uint_key, count_le, true) != style_index || hinted_search(w.starts[:], glyphs[end].from, &cell_hint, uint_key, count_le, true) != cell {
 				break
 			}
 			low, high = min(low, glyphs[end].from), max(high, glyphs[end].to)
@@ -1271,11 +1207,11 @@ emit_pieces :: proc(
 		}
 		shift := f32(0)
 		if !lead.rtl {
-			shift = x_for_stops(xmap, low) - natural_x(w.row_stops[:], low)
+			shift = x_hinted(xmap, low, &x_hint, false) - x_hinted(w.row_stops[:], low, &natural_hint, false)
 		}
 		first_glyph := len(stage.glyphs)
 		for item in glyphs[index:end] {
-			covering := R{range.from + source(expanded, item.from), range.from + source_cover_end(expanded, item.to - 1)}
+			covering := R{range.from + source_hinted(expanded, item.from, &glyph_source_hint, false), range.from + source_hinted(expanded, item.to - 1, &cover_hint, true)}
 			glyph := Glyph {
 				id      = item.id,
 				face    = uint(item.face),
@@ -1312,18 +1248,20 @@ emit_pieces :: proc(
 	}
 	offsets.pieces[1] = len(stage.pieces)
 
+	x_hint = 0
+	stop_source_hint, stop_display_hint: int
 	for stop in native.stops {
 		if stop.offset > to || (stop.offset == to && !last_row) {
 			continue
 		}
-		src := source(expanded, stop.offset)
-		if display(expanded, src) != stop.offset {
+		src := source_hinted(expanded, stop.offset, &stop_source_hint, false)
+		if display_hinted(expanded, src, &stop_display_hint) != stop.offset {
 			continue
 		}
 		// Marker edges stay hit positions of the text row (only the IME stops
 		// drop them), so a lone scalar between two markers remains clickable.
 		absolute := range.from + src
-		primary_x := x_for_stops(xmap, stop.offset)
+		primary_x := x_hinted(xmap, stop.offset, &x_hint, false)
 		units := units_at(b, absolute)
 		if !push(&stage.positions, Position{absolute, units, origin_x + primary_x, false}) {
 			return .Out_Of_Memory
@@ -1352,12 +1290,6 @@ caret_rect :: proc(options: Options, x, row_y, height: f32) -> Rect {
 		w, h, dy = options.font.size * 0.6, 2, height - 2
 	}
 	return Rect{x, row_y + dy, w, h}
-}
-
-// natural_x is the unjustified x of a display offset on the row.
-@(private)
-natural_x :: proc(stops: []Stop, offset: uint) -> f32 {
-	return x_for_stops(stops, offset)
 }
 
 // emit_rects records the selection and marked rectangles. All-LTR rows use the

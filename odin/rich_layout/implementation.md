@@ -49,7 +49,7 @@ most likely to need a compile-time fix are listed per finding.
    runs. RTL justification is a **contract amendment** (design.md): such rows
    are never justified.
 2. **Cluster IME bounds** (`geometry.odin`). Only with a measured row (non-nil
-   `Geometry_Out.native`) the glyph end uses `x_for_stops_ceil`; the pure
+   `Geometry_Out.native`) the glyph end uses `x_hinted` with `ceil = true`; the pure
    procedure keeps the Rust mapping.
 3. **Hit positions** (`build.odin`). `layout_block` lists both block edges
    sorted by `position_less`; `emit_pieces` no longer strips marker edges.

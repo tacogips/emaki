@@ -190,6 +190,7 @@ Native_Fonts :: struct {
 	fonts:     [dynamic]Font_Entry,
 	faces:     [dynamic]Native_Face,
 	ready:     bool,
+	ambiguous_origin: bool,
 }
 
 @(private)
@@ -408,6 +409,7 @@ font_for :: proc(nf: ^Native_Fonts, size, weight: f32, italic: bool) -> (rawptr,
 face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32, Error) {
 	for face, i in nf.faces {
 		if face.font == font {
+			nf.ambiguous_origin |= face.request != request
 			return u32(i), .None
 		}
 		if cf_equal(face.font, font) != 0 {
@@ -417,6 +419,7 @@ face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32,
 				return 0, .Native
 			}
 			if known == identity {
+				nf.ambiguous_origin |= face.request != request
 				return u32(i), .None
 			}
 		}

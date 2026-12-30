@@ -195,7 +195,11 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if r.changed || r.selection_changed || r.input_changed || r.redraw {
 		pure_kind := event.kind == .Key || event.kind == .Select || event.kind == .Down || event.kind == .Drag || event.kind == .Scroll
 		pure := pure_kind && !r.changed && after.mark == before.mark && after.rev == before.rev && after.prev == before.prev && after.active == before.active && after.serial == before.serial && after.len == before.len && (after.sel != before.sel || after.scroll != before.scroll)
-		bump(p, preserve = pure)
+		// A committed edit can compare against the previous publication. A
+		// composition owner switch or failed event still revokes reuse.
+		edit := r.err == .None && after.rev != before.rev && !before.active &&
+			!after.active && after.serial == before.serial
+		bump(p, preserve = pure || edit)
 		r.redraw = true
 	} else if media_changed {
 		visual_damage(p)

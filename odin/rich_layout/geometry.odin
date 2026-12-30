@@ -214,17 +214,6 @@ bidi_glyph_extent :: proc(row: Run_Source, from, to: uint) -> (left, right: f32,
 	return run_extent(row, run, from, to)
 }
 
-// Cluster end: the x of the first stop at or after `offset` (the last stop
-// when none follows), so a scalar inside an indivisible cluster spans it.
-@(private)
-x_for_stops_ceil :: proc(stops: []Stop, offset: uint) -> f32 {
-	if len(stops) == 0 {
-		return 0
-	}
-	at := min(stops_less(stops, offset), len(stops) - 1)
-	return stops[at].x
-}
-
 @(private)
 is_composing :: proc(input: Row_Input, bytes: R) -> bool {
 	if !input.composition.present {
@@ -281,6 +270,7 @@ Geometry_Scalars :: struct {
 @(private)
 geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (scalars: Geometry_Scalars, ok: bool) {
 	range := input.display_range
+	x_hint, ceil_hint, marker_hint, display_hint: int
 	local := R{source(input.expanded, range.from), source(input.expanded, range.to)}
 	local_text := ""
 	if local.from <= local.to && local.to <= uint(len(input.source)) {
@@ -323,7 +313,7 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 	}
 	resize(out.starts, unique)
 	for start_offset in out.starts {
-		good = good && push(out.piece_xs, Stop{start_offset, x_for_stops(stops, start_offset)})
+		good = good && push(out.piece_xs, Stop{start_offset, x_hinted(stops, start_offset, &x_hint, false)})
 	}
 
 	clear(out.ranges)
@@ -339,8 +329,8 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 			good = good && emit_bidi_runs(input, out, bytes, origin, rect)
 			continue
 		}
-		left := x_for_stops(stops, display(input.expanded, sub_sat(bytes.from, input.line_start)))
-		right := x_for_stops(stops, display(input.expanded, sub_sat(bytes.to, input.line_start)))
+		left := x_hinted(stops, display_hinted(input.expanded, sub_sat(bytes.from, input.line_start), &display_hint), &x_hint, false)
+		right := x_hinted(stops, display_hinted(input.expanded, sub_sat(bytes.to, input.line_start), &display_hint), &x_hint, false)
 		run_rect := IRect {
 			add_i32(origin, sat_i32(floor32(left))),
 			rect.y,
@@ -359,25 +349,28 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 		}
 		absolute := add_sat(input.line_start, before.source)
 		if before.display >= range.from {
-			at := count_less(input.marker_edges, absolute)
+			at := hinted_search(input.marker_edges, absolute, &marker_hint, uint_key, count_less, false)
 			is_edge := at < len(input.marker_edges) && input.marker_edges[at] == absolute
 			if !is_edge {
-				stop_x := add_i32(origin, sat_i32(floor32(x_for_stops(stops, before.display))))
+				stop_x := add_i32(origin, sat_i32(floor32(x_hinted(stops, before.display, &x_hint, false))))
 				good = push(out.stops, Ime_Stop{absolute, stop_x})
 			}
 		}
 		glyph_from, glyph_to := max(before.display, range.from), min(after.display, range.to)
 		if good && glyph_from < glyph_to {
-			x0, x1 := x_for_stops(stops, glyph_from), x_for_stops(stops, glyph_to)
+			x0 := x_hinted(stops, glyph_from, &x_hint, false)
+			x1: f32
 			if out.native != nil {
 				// Measured rows: every scalar of an indivisible cluster spans the
 				// whole cluster; bidi rows take the extent of the scalar's own CTRun.
-				x1 = x_for_stops_ceil(stops, glyph_to)
+				x1 = x_hinted(stops, glyph_to, &ceil_hint, true)
 				if bidi {
 					if left, right, found := bidi_glyph_extent(run_source(out.native), glyph_from, glyph_to); found {
 						x0, x1 = left, right
 					}
 				}
+			} else {
+				x1 = x_hinted(stops, glyph_to, &x_hint, false)
 			}
 			glyph := Ime_Glyph {
 				R{absolute, add_sat(input.line_start, after.source)},
@@ -389,10 +382,10 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 	}
 	if good && input.last_row {
 		absolute := add_sat(input.line_start, uint(len(input.source)))
-		at := count_less(input.marker_edges, absolute)
+		at := hinted_search(input.marker_edges, absolute, &marker_hint, uint_key, count_less, false)
 		is_edge := at < len(input.marker_edges) && input.marker_edges[at] == absolute
 		if !is_edge {
-			stop_x := add_i32(origin, sat_i32(floor32(x_for_stops(stops, range.to))))
+			stop_x := add_i32(origin, sat_i32(floor32(x_hinted(stops, range.to, &x_hint, false))))
 			good = push(out.stops, Ime_Stop{absolute, stop_x})
 		}
 	}

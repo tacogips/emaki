@@ -109,7 +109,9 @@ alloc_slice :: proc($T: typeid, n: int, a: A) -> (out: []T, ok: bool) {
 // push appends and reports allocator failure as false.
 @(private)
 push :: proc(arr: ^[dynamic]$T, value: T) -> bool {
+	when ODIN_TEST {before_cap := cap(arr)}
 	_, err := append(arr, value)
+	when ODIN_TEST {note_slab_growth(arr, before_cap)}
 	return err == nil
 }
 
@@ -133,11 +135,17 @@ exact_copy :: proc(src: []$T, a: A) -> (out: []T, ok: bool) {
 	return out, true
 }
 
+when ODIN_TEST {
+	@(private, thread_local)
+	search_probes: int
+}
+
 // Number of leading entries of sorted `vals` that are < v.
 @(private)
 count_less :: proc(vals: []uint, v: uint) -> int {
 	lo, hi := 0, len(vals)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if vals[mid] < v {
 			lo = mid + 1
@@ -153,6 +161,7 @@ count_less :: proc(vals: []uint, v: uint) -> int {
 count_le :: proc(vals: []uint, v: uint) -> int {
 	lo, hi := 0, len(vals)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if vals[mid] <= v {
 			lo = mid + 1
@@ -178,6 +187,7 @@ is_sorted_uint :: proc(vals: []uint) -> bool {
 stops_less :: proc(stops: []Stop, v: uint) -> int {
 	lo, hi := 0, len(stops)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if stops[mid].offset < v {
 			lo = mid + 1
@@ -192,6 +202,7 @@ stops_less :: proc(stops: []Stop, v: uint) -> int {
 stops_le :: proc(stops: []Stop, v: uint) -> int {
 	lo, hi := 0, len(stops)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if stops[mid].offset <= v {
 			lo = mid + 1
@@ -265,4 +276,22 @@ event_less :: proc(lhs, rhs: Event) -> bool {
 		return !lhs.open
 	}
 	return lhs.ordinal < rhs.ordinal
+}
+
+when ODIN_TEST {
+	@(private, thread_local)
+	count_slab_growths: bool
+	@(private, thread_local)
+	growing_stage: uintptr
+	@(private, thread_local)
+	slab_growths: int
+
+	// Count append growths in the staged plan and its inline measures, excluding
+	// scratch and transient native arrays. The array headers stay in place.
+	@(private)
+	note_slab_growth :: proc(slab: ^[dynamic]$T, before: int) {
+		if growing_stage == 0 || cap(slab) == before {return}
+		at, start := uintptr(slab), growing_stage
+		if at >= start && at - start < size_of(Plan_Data) {slab_growths += 1}
+	}
 }

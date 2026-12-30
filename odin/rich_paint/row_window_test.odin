@@ -26,6 +26,50 @@ struck_text_keeps_the_row_window :: proc(tt: ^testing.T) {
 	check_full_document(tt, false, true)
 }
 
+@(test)
+range_refused_counts_only_rejected_hints :: proc(tt: ^testing.T) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	if !testing.expect(tt, pool != nil) {return}
+	defer pool->drain()
+	work: rl.Workspace
+	if !testing.expect_value(tt, rl.workspace_init(&work, context.allocator), rl.Error.None) {return}
+	defer rl.workspace_destroy(&work)
+	plan: rl.Plan
+	defer rl.plan_destroy(&plan)
+	options := rl.Options{
+		inputs = {viewport = {0, 0, 500, 704}},
+		font = {size = 14, weight = 400, line_height = 22},
+		foreground = {0, 0, 0, 1},
+	}
+	if !testing.expect_value(tt, rl.build(&plan, &work, {text = "short note"}, options), rl.Error.None) {return}
+	view := rl.view(&plan)
+	hint, has_hint := view.paint_reach.?
+	if !testing.expect(tt, has_hint && hint.rows == [2]int{0, len(view.rows)}) {return}
+	rig: Rig
+	if !rig_init(tt, &rig) {return}
+	defer rig_destroy(tt, &rig)
+	logical := [2]f64{500, 704}
+	frame, opened := open_frame(tt, &rig, logical, 1)
+	if !opened {return}
+	defer close_frame(&rig, frame)
+
+	for scenario in 0 ..< 3 {
+		candidate := view
+		params := default_params(candidate, logical)
+		switch scenario {
+		case 1: candidate.inputs.viewport.h -= 1
+		case 2: params.origin.y = f64(1 << 32) + 0.25
+		}
+		before := painter_stats(&rig.painter).range_refused
+		_, err := prepare_panel(&rig.painter, frame.frame, candidate, &params)
+		// The out-of-range origin also exceeds the painter's glyph pen limit.
+		expected := Error.Bad_Input if scenario == 2 else Error.None
+		testing.expect_value(tt, err, expected)
+		refused := painter_stats(&rig.painter).range_refused - before
+		testing.expect_value(tt, refused, u64(0 if scenario == 0 else 1))
+	}
+}
+
 // lifetime: tt belongs to the testing runner.
 check_full_document :: proc(tt: ^testing.T, fractional, struck: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()

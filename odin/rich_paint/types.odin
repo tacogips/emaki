@@ -203,8 +203,8 @@ Token :: struct {
 // rastered at least one new region, a "warm" panel none.
 Stats :: struct {
 	rows_walked, glyphs_walked: u64,
-	range_refused: u64,
-	ascent_mismatches: u64,
+	range_refused: u64, // panels whose supplied paint range the painter rejected
+	ascent_mismatches: u64, // checked faces whose native ascent disagrees with layout
 	glyph_hits, glyph_misses: u64,
 	uploads:                  u64, // regions written into a page
 	upload_bytes:             u64,

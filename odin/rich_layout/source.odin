@@ -309,6 +309,7 @@ expanded_destroy :: proc(e: ^Expanded_Tabs, a: A) {
 boundary_source_le :: proc(bounds: []Boundary, v: uint) -> int {
 	lo, hi := 0, len(bounds)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if bounds[mid].source <= v {
 			lo = mid + 1
@@ -323,6 +324,7 @@ boundary_source_le :: proc(bounds: []Boundary, v: uint) -> int {
 boundary_display_le :: proc(bounds: []Boundary, v: uint) -> int {
 	lo, hi := 0, len(bounds)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if bounds[mid].display <= v {
 			lo = mid + 1
@@ -373,6 +375,24 @@ source_cover_end :: proc(e: Expanded_Tabs, offset: uint) -> uint {
 	if index + 1 < len(e.boundaries) {
 		return e.boundaries[index + 1].source
 	}
+	return e.boundaries[index].source
+}
+
+// lifetime: hint is owned by the current row and tracks e.boundaries.
+@(private)
+display_hinted :: proc(e: Expanded_Tabs, offset: uint, hint: ^int) -> uint {
+	if len(e.boundaries) == 0 {return 0}
+	at := hinted_search(e.boundaries, offset, hint, source_key, boundary_source_le, true)
+	return e.boundaries[max(at - 1, 0)].display
+}
+
+// lifetime: hint is owned by the current row and tracks e.boundaries.
+@(private)
+source_hinted :: proc(e: Expanded_Tabs, offset: uint, hint: ^int, $cover_end: bool) -> uint {
+	if len(e.boundaries) == 0 {return 0}
+	at := hinted_search(e.boundaries, offset, hint, display_key, boundary_display_le, true)
+	index := max(at - 1, 0)
+	when cover_end {index = min(index + 1, len(e.boundaries) - 1)}
 	return e.boundaries[index].source
 }
 

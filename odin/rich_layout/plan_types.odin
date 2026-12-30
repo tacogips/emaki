@@ -174,6 +174,8 @@ Pending_Build :: struct {
  revoked: bool,
  // The source's immutable measurements move to the published data at commit.
  carries_measures: bool,
+ // Edited stages own their new text and prefix tables.
+ owns_text: bool,
 }
 
 pending_view :: proc(pending: ^Pending_Build) -> View {
@@ -195,11 +197,14 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
     owner.allocator.data != pending.allocator.data {return .Invalid_Data}
  if owner.revision == max(u64) {return .Overflow}
  old, old_allocator := owner.data, owner.allocator
- pending.data.text, pending.data.scalar_bytes, pending.data.scalar_units = old.text, old.scalar_bytes, old.scalar_units
- old.text, old.scalar_bytes, old.scalar_units = "", nil, nil
+ if !pending.owns_text {
+  pending.data.text, pending.data.scalar_bytes, pending.data.scalar_units = old.text, old.scalar_bytes, old.scalar_units
+  old.text, old.scalar_bytes, old.scalar_units = "", nil, nil
+ }
  if pending.carries_measures {
   measures_destroy(&pending.data.measures)
   pending.data.measures, old.measures = old.measures, {}
+  refresh_line_starts(&pending.data)
  }
  owner.data, owner.allocator = pending.data, pending.allocator
  owner.revision += 1
@@ -228,6 +233,7 @@ Workspace :: struct {
 	audit_height_visits, audit_height_index_reads: int,
 	audit: Work_Audit,
 	allocator:    A,
+	whole_counts: Whole_Counts,
 	fonts:        Native_Fonts,
 	seg:          Native_Segment,
 	anchors:      [dynamic]Anchor,

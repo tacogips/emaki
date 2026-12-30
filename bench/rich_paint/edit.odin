@@ -1,0 +1,191 @@
+#+build darwin
+package main
+
+import "core:fmt"
+import "core:mem"
+import "core:slice"
+import "core:time"
+import gpu "../../vendor/gekko/gpu"
+import window "../../vendor/gekko/window"
+import r "../../odin/rich"
+import re "../../odin/rich_editor"
+import typography "../../odin/typography"
+
+// Compare binaries in at least five rounds, alternating execution order.
+// Use each version's lowest round median as the comparison statistic and
+// report the pooled median alongside it. Run an A/A control first.
+Edit_Sample :: struct {
+	dispatch_ns, layout_ns: i64,
+}
+
+run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
+	found := false
+	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048"}
+	for name, index in names {
+		if filter != "all" && filter != name {
+			continue
+		}
+		found = true
+		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, warmup, samples, retained_samples) {
+			fmt.eprintf("ERROR: edit workload %s failed\n", name)
+			return false
+		}
+	}
+	if !found {
+		fmt.eprintf("ERROR: unknown edit workload %s\n", filter)
+	}
+	return found
+}
+
+edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, retained_samples: int) -> bool {
+	body, alloc_err := make([dynamic]u8, 0, lines * 120)
+	if alloc_err != nil {return false}
+	defer delete(body)
+	store: r.Rich_Store
+	r.store_init(&store)
+	defer r.store_destroy(&store)
+	for line in 0 ..< lines {
+		from := uint(len(body))
+		if mixed {
+			if line % 16 == 0 {
+				if _, err := append(&body, '\t'); err != nil {return false}
+			}
+			word := "words"
+			if line % 8 == 0 {word = "字ab語" if line % 32 == 0 else "日本語"}
+			for i in 0 ..< 1 + line % 7 {
+				if i > 0 {
+					if _, err := append(&body, ' '); err != nil {return false}
+				}
+				if _, err := append(&body, ..transmute([]u8)word); err != nil {return false}
+			}
+		} else {
+			line_text: string = "0123456789 12345678 0123456789 123456789"
+			if _, err := append(&body, ..transmute([]u8)line_text); err != nil {return false}
+		}
+		if mixed && line % 32 == 0 {
+			// The first five bytes of the word end on a scalar boundary.
+			added, err := r.add_span(&store, {from = from + 1, to = from + 6, bold = {true, true}}, uint(len(body)))
+			if !added || err != .None {return false}
+		}
+		if line + 1 < lines {
+			if _, err := append(&body, '\n'); err != nil {return false}
+		}
+	}
+
+	font, status := typography.named_font("Helvetica")
+	if status != .Ok {return false}
+	style := re.Style{
+		font = {size = 16, weight = 400, line_height = 20, family = font},
+		font_key = 1, wrap = true, cursor = .Bar,
+		foreground = {0, 0, 0, 1}, caret = {0, 0, 0, 1}, composition = {0.2, 0.2, 0.9, 1},
+	}
+	results, result_err := make([]Edit_Sample, samples + 2 * retained_samples)
+	if result_err != nil {return false}
+	defer delete(results)
+	by_kind := [3][]Edit_Sample{results[:samples], results[samples:samples + retained_samples], results[samples + retained_samples:]}
+	path: Edit_Path
+	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, path = &path)
+	if !ok {return false}
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	counts: Edit_Allocations
+	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, &track, &counts); !tracked_ok {
+		return false
+	}
+	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
+	fmt.printf("EDIT_COLD_BYTES\t%s\t%d\n", name, counts.cold_bytes)
+	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts.calls, counts.bytes, counts.peak)
+
+	fmt.printf("EDIT_PATH\t%s\t%d\t%d\n", name, path.edited, u64(samples) - path.edited)
+
+	layout_times, times_err := make([]i64, max(samples, retained_samples))
+	if times_err != nil {return false}
+	defer delete(layout_times)
+	kinds := [?]string{"insert", "right", "scroll"}
+	for kind, k in kinds {
+		times := layout_times[:len(by_kind[k])]
+		for result, i in by_kind[k] {
+			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result.dispatch_ns, result.layout_ns)
+			times[i] = result.layout_ns
+		}
+		slice.sort(times)
+		median := times[(len(times) - 1) / 2] + (times[len(times) / 2] - times[(len(times) - 1) / 2]) / 2
+		fmt.printf("EDIT_MEDIAN\t%s\t%s\t%d\n", name, kind, median)
+	}
+	return true
+}
+
+Edit_Allocations :: struct {
+	calls, bytes, peak, cold_bytes: i64,
+}
+
+Edit_Path :: struct {edited: u64}
+
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [3][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
+	allocator := context.allocator
+	if track != nil {allocator = mem.tracking_allocator(track)}
+	panel: re.Panel
+	// lifetime: the caller owns the store and allocator until the panel is destroyed.
+	if re.init(&panel, body, store, style, allocator) != .None {return 0, false}
+	defer assert(re.destroy(&panel) == .None)
+	box := gpu.Rect{10, 20, 540, 704}
+	vp := re.Viewport{
+		bounds = box, clip = box, focused = true,
+		metrics = window.Metrics{width = 800, height = 800, scale = 2, pixel_w = 1600, pixel_h = 1600, revision = 1},
+	}
+	if re.configure(&panel, vp, style).err != .None {return 0, false}
+	start: time.Tick
+	if track == nil {start = time.tick_now()}
+	if re.layout(&panel) != .None {return 0, false}
+	if track != nil {counts.cold_bytes = track.total_memory_allocated}
+	cold: i64
+	if track == nil {cold = time.duration_nanoseconds(time.tick_since(start))}
+
+	events := [?]re.Event{
+		{kind = .Insert, text = "x"},
+		{kind = .Key, key = "right"},
+		{kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
+	}
+	units := re.utf16_length(body)
+	for event, kind in events {
+		for i in -warmup ..< len(results[kind]) {
+			calls_before, bytes_before: i64
+			if kind == 0 {
+				positions := [3]uint{0, units / 2, units}
+				position := positions[(i + warmup) % len(positions)]
+				selection := re.Event{kind = .Select, target = {true, {position, position}}}
+				if re.dispatch(&panel, selection).err != .None || re.layout(&panel) != .None {return 0, false}
+				units += 1 // the workload inserts one ASCII character
+			}
+			if track != nil && kind == 0 && i >= 0 {
+				calls_before = track.total_allocation_count
+				bytes_before = track.total_memory_allocated
+				track.peak_memory_allocated = track.current_memory_allocated
+			}
+			edited_before := re.edit_layout_count(&panel)
+			if track == nil {start = time.tick_now()}
+			reply := re.dispatch(&panel, event)
+			d: i64
+			if track == nil {
+				d = time.duration_nanoseconds(time.tick_since(start))
+				start = time.tick_now()
+			}
+			err := re.layout(&panel)
+			if track == nil && i >= 0 {
+				results[kind][i] = {d, time.duration_nanoseconds(time.tick_since(start))}
+			}
+			if reply.err != .None || err != .None || (kind == 0 && !reply.changed) {return 0, false}
+			if kind == 0 && i >= 0 {
+				if path != nil {path.edited += re.edit_layout_count(&panel) - edited_before}
+				if track != nil {
+					counts.calls += track.total_allocation_count - calls_before
+					counts.bytes += track.total_memory_allocated - bytes_before
+					counts.peak = max(counts.peak, track.peak_memory_allocated)
+				}
+			}
+		}
+	}
+	return cold, true
+}
