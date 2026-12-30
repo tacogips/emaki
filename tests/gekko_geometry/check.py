@@ -60,6 +60,7 @@ ALLOWED = {
     ("overlap", "odin/pdf_source/images.odin", "clip_bounds"): "PDF page rectangle, headless",
     ("overlap", "odin/drawing_view/geometry.odin", "box_intersect"): "closure of drawing_window, see box_contains",
     # Not an overlap of two rectangles, or an overlap with another rule.
+    ("overlap", "odin/page/text_place.odin", "layer_words_same_line"): "signed overlap of two u16 intervals against half the smaller extent",
     ("overlap", "odin/catalog_view/view.odin", "rect_intersect"): "snapshot reports the extent of an empty clip",
     ("hit", "odin/hop/controller.odin", "ctx_anchor"): "one axis only",
     ("overlap", "odin/metalview/caret_shape.odin", "shaped_caret"): "keeps a zero-width caret",
