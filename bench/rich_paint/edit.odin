@@ -83,7 +83,8 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 	if result_err != nil {return false}
 	defer delete(results)
 	by_kind := [3][]Edit_Sample{results[:samples], results[samples:samples + retained_samples], results[samples + retained_samples:]}
-	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind)
+	path: Edit_Path
+	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, path = &path)
 	if !ok {return false}
 
 	track: mem.Tracking_Allocator
@@ -94,7 +95,10 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 		return false
 	}
 	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
+	fmt.printf("EDIT_COLD_BYTES\t%s\t%d\n", name, counts.cold_bytes)
 	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts.calls, counts.bytes, counts.peak)
+
+	fmt.printf("EDIT_PATH\t%s\t%d\t%d\n", name, path.edited, u64(samples) - path.edited)
 
 	layout_times, times_err := make([]i64, max(samples, retained_samples))
 	if times_err != nil {return false}
@@ -114,10 +118,12 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 }
 
 Edit_Allocations :: struct {
-	calls, bytes, peak: i64,
+	calls, bytes, peak, cold_bytes: i64,
 }
 
-edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [3][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^Edit_Allocations = nil) -> (i64, bool) {
+Edit_Path :: struct {edited: u64}
+
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [3][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
 	allocator := context.allocator
 	if track != nil {allocator = mem.tracking_allocator(track)}
 	panel: re.Panel
@@ -133,6 +139,7 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 	start: time.Tick
 	if track == nil {start = time.tick_now()}
 	if re.layout(&panel) != .None {return 0, false}
+	if track != nil {counts.cold_bytes = track.total_memory_allocated}
 	cold: i64
 	if track == nil {cold = time.duration_nanoseconds(time.tick_since(start))}
 
@@ -141,13 +148,23 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 		{kind = .Key, key = "right"},
 		{kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
 	}
+	units := re.utf16_length(body)
 	for event, kind in events {
 		for i in -warmup ..< len(results[kind]) {
-			if track != nil && kind == 0 && i == 0 {
-				counts.calls = track.total_allocation_count
-				counts.bytes = track.total_memory_allocated
+			calls_before, bytes_before: i64
+			if kind == 0 {
+				positions := [3]uint{0, units / 2, units}
+				position := positions[(i + warmup) % len(positions)]
+				selection := re.Event{kind = .Select, target = {true, {position, position}}}
+				if re.dispatch(&panel, selection).err != .None || re.layout(&panel) != .None {return 0, false}
+				units += 1 // the workload inserts one ASCII character
+			}
+			if track != nil && kind == 0 && i >= 0 {
+				calls_before = track.total_allocation_count
+				bytes_before = track.total_memory_allocated
 				track.peak_memory_allocated = track.current_memory_allocated
 			}
+			edited_before := re.edit_layout_count(&panel)
 			if track == nil {start = time.tick_now()}
 			reply := re.dispatch(&panel, event)
 			d: i64
@@ -160,11 +177,14 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 				results[kind][i] = {d, time.duration_nanoseconds(time.tick_since(start))}
 			}
 			if reply.err != .None || err != .None || (kind == 0 && !reply.changed) {return 0, false}
-		}
-		if track != nil && kind == 0 {
-			counts.calls = track.total_allocation_count - counts.calls
-			counts.bytes = track.total_memory_allocated - counts.bytes
-			counts.peak = track.peak_memory_allocated
+			if kind == 0 && i >= 0 {
+				if path != nil {path.edited += re.edit_layout_count(&panel) - edited_before}
+				if track != nil {
+					counts.calls += track.total_allocation_count - calls_before
+					counts.bytes += track.total_memory_allocated - bytes_before
+					counts.peak = max(counts.peak, track.peak_memory_allocated)
+				}
+			}
 		}
 	}
 	return cold, true

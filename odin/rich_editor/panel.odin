@@ -173,6 +173,7 @@ Panel :: struct {
 	plan:          rl.Plan,
 	work:          rl.Workspace,
 	built:         bool,
+	edit_layouts: u64,
 	retained:      bool,
 	retained_observed: Observed,
 	retained_vp: Snapshot,

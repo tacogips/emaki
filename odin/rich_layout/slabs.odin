@@ -39,6 +39,14 @@ Whole_Counts :: struct {
 	measure_row_glyphs: int,
 	measure_row_runs: int,
 	measure_order: int,
+	edit_starts: int,
+	edit_spans: int,
+	edit_marks: int,
+	edit_tokens: int,
+	edit_token_lines: int,
+	edit_formats: int,
+	edit_blocks: int,
+	edit_names: int,
 	measure_lines: int,
 }
 
@@ -80,6 +88,14 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		measure_row_glyphs = len(stage.measures.row_glyphs),
 		measure_row_runs = len(stage.measures.row_runs),
 		measure_order = len(stage.measures.order),
+		edit_starts = len(stage.measures.edit.starts),
+		edit_spans = len(stage.measures.edit.spans),
+		edit_marks = len(stage.measures.edit.marks),
+		edit_tokens = len(stage.measures.edit.tokens),
+		edit_token_lines = len(stage.measures.edit.token_lines),
+		edit_formats = len(stage.measures.edit.formats),
+		edit_blocks = len(stage.measures.edit.blocks),
+		edit_names = len(stage.measures.edit.names),
 		measure_lines = len(stage.measures.lines),
 	}
 }
@@ -133,7 +149,15 @@ reserve_measures :: proc(measures: ^Measures, counts: Whole_Counts) -> bool {
 	       reserve_slab(&measures.row_glyphs, counts.measure_row_glyphs) &&
 	       reserve_slab(&measures.row_runs, counts.measure_row_runs) &&
 	       reserve_slab(&measures.order, counts.measure_order) &&
-	       reserve_slab(&measures.lines, counts.measure_lines)
+	       reserve_slab(&measures.lines, counts.measure_lines) &&
+	       reserve_slab(&measures.edit.names, counts.edit_names, counts.edit_names) &&
+	       reserve_slab(&measures.edit.blocks, counts.edit_blocks) &&
+	       reserve_slab(&measures.edit.formats, counts.edit_formats) &&
+	       reserve_slab(&measures.edit.token_lines, counts.edit_token_lines) &&
+	       reserve_slab(&measures.edit.tokens, counts.edit_tokens) &&
+	       reserve_slab(&measures.edit.marks, counts.edit_marks) &&
+	       reserve_slab(&measures.edit.spans, counts.edit_spans) &&
+	       reserve_slab(&measures.edit.starts, counts.edit_starts)
 }
 
 // Each slab starts at length zero. Appends initialize its live elements before

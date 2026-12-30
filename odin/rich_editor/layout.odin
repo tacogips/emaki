@@ -161,7 +161,12 @@ build_locked :: proc(p: ^Panel) -> Error {
 	saved := p.retained_observed
 	vp := viewport_snapshot(p)
 	vp.scroll = p.retained_vp.scroll
-	compatible := p.retained && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp) && now.rev == saved.rev && now.prev == saved.prev && now.active == saved.active && now.serial == saved.serial && now.mark == saved.mark && now.len == saved.len
+	retained := p.retained && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp)
+	same_owner := now.prev == saved.prev && now.active == saved.active && now.serial == saved.serial
+	compatible := retained && same_owner && now.rev == saved.rev && now.mark == saved.mark && now.len == saved.len
+	// Reuse edited lines only after a bump has revoked the retained plan.
+	edited := retained && same_owner && !now.active && now.rev != saved.rev && p.plan.invalidated
+	when ODIN_TEST {edited &= !force_whole_edit_layout}
 	if src := p.source_previews; p.source_mode && src.resolve != nil {
 		body := rc.text(owner(p))
 		// A resize or scroll can reuse the bindings of the last complete
@@ -185,24 +190,33 @@ build_locked :: proc(p: ^Panel) -> Error {
 	for pass in 0 ..< 2 {
 		build_err := rl.Error.None
 		when ODIN_TEST {lines_before := p.work.audit_lines}
+		options := build_options(p)
 		if compatible {
-			build_err = rl.stage_refreshed_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), build_options(p))
-		} else if pass == 0 {
-			build_err = rl.build_commands(&candidate, &p.work, owner(p), build_options(p))
-		} else {
-			build_err = rl.build_commands_correction(&candidate, &p.work, owner(p), build_options(p))
+			build_err = rl.stage_refreshed_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), options)
+		} else if edited {
+			build_err = rl.stage_edited_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), options)
+			if build_err == .Whole_Build {edited = false}
 		}
+		if !compatible && !edited {
+			if candidate.live {
+				build_err = rl.build_commands_correction(&candidate, &p.work, owner(p), options)
+			} else {
+				build_err = rl.build_commands(&candidate, &p.work, owner(p), options)
+			}
+		}
+		staged := compatible || edited
 		when ODIN_TEST {p.work.audit_editor_pass_lines[pass] = p.work.audit_lines - lines_before}
 		if build_err != .None {return layout_error(build_err)}
-		view := rl.pending_view(&pending) if compatible else rl.view(&candidate)
+		view := rl.pending_view(&pending) if staged else rl.view(&candidate)
 		want := p.scroll_y
 		if p.reveal {
 			want = reveal_target(p, view)
 		}
 		want = clamp_scroll(p, view, want)
 		if want == p.scroll_y {
-			publish_err := rl.pending_commit(&pending, &p.plan) if compatible else rl.publish_candidate(&p.plan, &candidate)
+			publish_err := rl.pending_commit(&pending, &p.plan) if staged else rl.publish_candidate(&p.plan, &candidate)
 			if publish_err != .None {return layout_error(publish_err)}
+			if edited {p.edit_layouts += 1}
 			view = rl.view(&p.plan)
 			p.reveal = false
 			p.built = true
@@ -221,10 +235,10 @@ build_locked :: proc(p: ^Panel) -> Error {
 		if pass == 1 {
 			break
 		}
-		if compatible {rl.pending_discard(&pending)}
+		if staged {rl.pending_discard(&pending)}
 		p.scroll_y = want
 		p.reveal = false
-		bump(p, preserve = compatible)
+		bump(p, preserve = staged)
 	}
 	return .Layout
 }
@@ -369,4 +383,14 @@ scroll_to_offset :: proc(p: ^Panel, offset: f32) -> Error {
 	p.scroll_y = target
 	bump(p, preserve = true)
 	return .None
+}
+
+// The number of published edited layouts for this panel's lifetime.
+edit_layout_count :: proc(p: ^Panel) -> u64 {
+	return p.edit_layouts
+}
+
+when ODIN_TEST {
+	@(private, thread_local)
+	force_whole_edit_layout: bool
 }
