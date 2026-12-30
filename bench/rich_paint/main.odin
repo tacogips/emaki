@@ -1479,6 +1479,13 @@ main :: proc() {
 		}
 	}
 
+	if mode == "edit" {
+		if !run_edit_mode(filter_wl, warmup, samples) {
+			os.exit(1)
+		}
+		return
+	}
+
 	rig: Rig
 	if !rig_init_device(&rig) {
 		os.exit(1)

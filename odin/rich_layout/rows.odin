@@ -312,6 +312,19 @@ x_for_stops :: proc(stops: []Stop, offset: uint) -> f32 {
 	return stops[max(at - 1, 0)].x
 }
 
+// lifetime: hint is owned by the current row and tracks stops.
+@(private)
+x_hinted :: #force_inline proc(stops: []Stop, offset: uint, hint: ^int, $ceil: bool) -> f32 {
+	if len(stops) == 0 {return 0}
+	when ceil {
+		at := hinted_search(stops, offset, hint, stop_key, stops_less, false)
+		return stops[min(at, len(stops) - 1)].x
+	} else {
+		at := hinted_search(stops, offset, hint, stop_key, stops_le, true)
+		return stops[max(at - 1, 0)].x
+	}
+}
+
 // byte_for_x is the stop nearest by absolute distance; the first stop wins a tie.
 byte_for_x :: proc(m: Row_X_Map, x: f32) -> uint {
 	if len(m.stops) == 0 {

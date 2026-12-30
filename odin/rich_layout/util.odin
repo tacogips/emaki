@@ -133,11 +133,17 @@ exact_copy :: proc(src: []$T, a: A) -> (out: []T, ok: bool) {
 	return out, true
 }
 
+when ODIN_TEST {
+	@(private, thread_local)
+	search_probes: int
+}
+
 // Number of leading entries of sorted `vals` that are < v.
 @(private)
 count_less :: proc(vals: []uint, v: uint) -> int {
 	lo, hi := 0, len(vals)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if vals[mid] < v {
 			lo = mid + 1
@@ -153,6 +159,7 @@ count_less :: proc(vals: []uint, v: uint) -> int {
 count_le :: proc(vals: []uint, v: uint) -> int {
 	lo, hi := 0, len(vals)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if vals[mid] <= v {
 			lo = mid + 1
@@ -178,6 +185,7 @@ is_sorted_uint :: proc(vals: []uint) -> bool {
 stops_less :: proc(stops: []Stop, v: uint) -> int {
 	lo, hi := 0, len(stops)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if stops[mid].offset < v {
 			lo = mid + 1
@@ -192,6 +200,7 @@ stops_less :: proc(stops: []Stop, v: uint) -> int {
 stops_le :: proc(stops: []Stop, v: uint) -> int {
 	lo, hi := 0, len(stops)
 	for lo < hi {
+		when ODIN_TEST {search_probes += 1}
 		mid := lo + (hi - lo) / 2
 		if stops[mid].offset <= v {
 			lo = mid + 1
