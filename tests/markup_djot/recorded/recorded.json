@@ -1,0 +1,25 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+ "note": "Blocks, runs and image targets the Rust Djot code made for every case of cases.py. The run of this date gave the same bytes as the reviewed file it replaces.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-markup/src/djot.rs": "898d4564feb4ce8daf8f730097710e3064e21693"
+ },
+ "crates": {
+  "jotdown 0.10.0": "206bf4773a58f2a051a24fb77cb6c5eeaa84403c0dc5d072ec460ed1648db594"
+ },
+ "helper": {
+  "tests/markup_djot/regen.py": "c44c11adb8d555a16ccc47293e2aabacb94ac6f2f58b9e91f504c73e52675e43",
+  "tests/markup_djot/reference/Cargo.toml": "ad718ea56c693de46682278f260f75f1b93b26626991c8a07d88fb0006c6b04f",
+  "tests/markup_djot/reference/src/main.rs": "4c7429446f0ebcb981a0efbbcbf38e9041bcb9a8e2503e200d8d0c2e18319ae6",
+  "tests/markup_djot/reference/src/djot.rs": "47b9d6e009f522f98f5cb6ab32ff92f9910ece884047bbfec23011dd89fa53e3"
+ },
+ "files": {
+  "reference.txt": {
+   "stored": "reference.txt.xz",
+   "bytes": 223750,
+   "sha256": "c9d3ecf0bd285d53aef1a5a3d796d20ea2e82bb0da4474ae85d8d4bd26c1b1cd"
+  }
+ }
+}

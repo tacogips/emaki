@@ -1,0 +1,21 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "8192 viewport cases.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-pdf-gpui/src/viewport.rs": "7f92ced78b3e08849be46b621b70f8ab93709d23",
+  "crates/emaki-pdf-gpui/src/reader_view.rs": "b281d62379feabe848f80f8b15e0cd4b47c81213",
+  "crates/emaki-core/src/heightmap.rs": "d592b36c5551f058ce562c49db05c9d46a73fb08"
+ },
+ "helper": {
+  "tests/pdf_viewport_oracle/reference.rs": "9be6f3d73307ef2a2ba9354aa41014132e9a58234146431b8cbda585feac3668"
+ },
+ "files": {
+  "cases.bin": {
+   "stored": "cases.bin.xz",
+   "bytes": 2560000,
+   "sha256": "48e991bc25999744efaf862adb70d3182a25d47527c775604516566d19041993"
+  }
+ }
+}

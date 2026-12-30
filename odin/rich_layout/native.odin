@@ -74,8 +74,6 @@ foreign coretext {
 	ct_run_status :: proc(run: rawptr) -> u32 ---
 	@(link_name = "CTRunGetAttributes")
 	ct_run_attributes :: proc(run: rawptr) -> rawptr ---
-	@(link_name = "kCTKernAttributeName")
-	k_kern_attribute: rawptr
 }
 
 @(default_calling_convention = "c")
@@ -781,7 +779,7 @@ native_segment_begin :: proc(
 			native_segment_release(ns)
 			return .Native
 		}
-		CF.AttributedStringSetAttribute(mutable, CF_Range{0, CF.Index(ns.total16)}, CF.StringRef(k_kern_attribute), number)
+		CF.AttributedStringSetAttribute(mutable, CF_Range{0, CF.Index(ns.total16)}, CT.kKernAttributeName, number)
 		cf_release(number)
 	}
 	ns.attributed = cf_made(rawptr(CF.AttributedStringCreateCopy(nil, mutable)))

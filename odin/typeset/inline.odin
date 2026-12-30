@@ -26,6 +26,8 @@ Para :: struct {
 	// Nothing is written yet, or the last thing written is a blank. LaTeX skips
 	// the blanks after \label only then.
 	blank:  bool,
+	bare:   bool, // LaTeX group whose brackets are deferred until a size change
+	sized:  bool, // the current LaTeX content scope contains an explicit size
 	sp:     int,
 	spans:  [MAX_NEST]Span_Kind,
 }

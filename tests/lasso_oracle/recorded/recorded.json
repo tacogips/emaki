@@ -1,0 +1,59 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "8192 polygons and 4520 sentence ranges over seven texts.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/lasso.rs": "aa1619c3c9d8041dc6000eb199fc5cfd96469a78"
+ },
+ "helper": {
+  "tests/lasso_oracle/reference.rs": "4289cf049bdb306e4e0284c0c0b7b2005439b92335f5757fd6f090da50dbf5cc"
+ },
+ "files": {
+  "geometry": {
+   "stored": "geometry.xz",
+   "bytes": 1184907,
+   "sha256": "b33006e65a6ac2f6d81edd588f6efd8dddc17c897b83a23ac008e64714189224"
+  },
+  "ranges": {
+   "stored": "ranges",
+   "bytes": 61908,
+   "sha256": "2dae6775d1b776bdb8e85cf5c7b8e65ebc754fa7e26aeb8c4c914277abb4e889"
+  },
+  "text-0": {
+   "stored": "text-0",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "text-1": {
+   "stored": "text-1",
+   "bytes": 9,
+   "sha256": "0f0b2b4a917037a15e1df2e2ed2a18b055b7a479f1dbbe208754a8f028398b7e"
+  },
+  "text-2": {
+   "stored": "text-2",
+   "bytes": 33,
+   "sha256": "fe0b4ec64e60cfda8f706e77384cdfaeffde7ded1364c97ee8fac2fc40264a49"
+  },
+  "text-3": {
+   "stored": "text-3",
+   "bytes": 22,
+   "sha256": "dbbd33f63877a67755bf55a558cbcd3b5bd0b179dbdf4b6151a2f510fc9613bf"
+  },
+  "text-4": {
+   "stored": "text-4",
+   "bytes": 11,
+   "sha256": "91438fb94b1a03dbf028ec2bf7a39aa4c77bffd3d1454a499ea624406cb5b67b"
+  },
+  "text-5": {
+   "stored": "text-5",
+   "bytes": 12,
+   "sha256": "3fd8dd30e854bc58d1db5c3913e2419a332acd71ffb3b6191cac4945f895fc1a"
+  },
+  "text-6": {
+   "stored": "text-6",
+   "bytes": 42,
+   "sha256": "c83c41b8b8093dace0b8074ef4acd3121f5b2965600b17562805fb01a6dd0487"
+  }
+ }
+}

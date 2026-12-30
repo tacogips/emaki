@@ -23,7 +23,12 @@ Blocks :: struct {
 	lists:  int,
 	nested: bool, // no heading here
 	float:  bool,
+	sized:  bool, // inherits an explicit size from the enclosing content
 }
+
+// Conservative bounds for the largest admitted text size (34.83 pt).
+LATEX_SIZED_ADVANCE :: 50
+LATEX_SIZED_LINE :: 70
 
 has_at :: proc "contextless" (s: string, i: int, lit: string) -> bool {
 	return i >= 0 && i + len(lit) <= len(s) && s[i:i + len(lit)] == lit
@@ -45,11 +50,22 @@ latex_word :: proc "contextless" (s: string, i: int) -> string {
 	}
 	j := i + 1
 	if s[i] == '\\' {
+		if j < len(s) && s[j] == '@' {
+			j += 1
+		}
 		for j < len(s) && is_letter(s[j]) {
 			j += 1
 		}
 		if j == i + 1 && j < len(s) {
 			j += max(scalar_width(s, j), 1)
+		}
+		// These commands have a distinct starred spelling in the inventory.
+		if j < len(s) && s[j] == '*' {
+			switch s[i + 1:j] {
+			case "CheckCommand", "DeclareOption", "DeclareRobustCommand", "newcommand", "newenvironment",
+			     "operatorname", "providecommand", "renewcommand", "renewenvironment":
+				j += 1
+			}
 		}
 		// an environment is named with its name
 		if (s[i:j] == "\\begin" || s[i:j] == "\\end") && j < len(s) && s[j] == '{' {
@@ -70,7 +86,6 @@ latex_word :: proc "contextless" (s: string, i: int) -> string {
 }
 
 // Refuses at s[i].
-@(private = "file")
 refuse :: proc(e: ^Emitter, s: string, i: int) -> bool {
 	return reject_at(e, latex_word(s, i))
 }
@@ -153,7 +168,6 @@ blank_run :: proc "contextless" (s: string, i: int) -> (next: int, space, newlin
 }
 
 // A ligature of TeX text at s[i] and the bytes it takes.
-@(private = "file")
 ligature :: proc "contextless" (s: string, i: int) -> (text: string, width: int) {
 	switch s[i] {
 	case '`':
@@ -255,113 +269,6 @@ group_end :: proc(e: ^Emitter, s: string, i: int) -> int {
 	return i
 }
 
-// The balanced group of \url or \href at s[i]. Braces balance, no blank and no
-// control character stands in it, and a backslash escapes only `% # _ &`.
-@(private = "file")
-url_group :: proc(e: ^Emitter, s: string, cmd, i: int) -> (url: string, next: int, ok: bool) {
-	if i >= len(s) || s[i] != '{' {
-		return "", i, refuse(e, s, cmd)
-	}
-	depth := 0
-	k := i
-	defer e.work += min(k, len(s)) - i
-	for k < len(s) {
-		c := s[k]
-		switch {
-		case c == '{':
-			depth += 1
-		case c == '}':
-			depth -= 1
-			if depth == 0 {
-				return s[i + 1:k], k + 1, true
-			}
-		case c == '\\':
-			if k + 1 >= len(s) || (s[k + 1] != '%' && s[k + 1] != '#' && s[k + 1] != '_' && s[k + 1] != '&') {
-				return "", i, refuse(e, s, cmd)
-			}
-			k += 1
-		case c <= 0x20 || c == 0x7F:
-			return "", i, refuse(e, s, cmd)
-		case c >= 0x80:
-			w := scalar_width(s, k)
-			if w == 0 {
-				return "", i, refuse(e, s, cmd)
-			}
-			k += w - 1
-		}
-		k += 1
-	}
-	return "", i, refuse(e, s, cmd)
-}
-
-// #raw("u"), with the backslashes of the four escapes dropped.
-@(private = "file")
-emit_url :: proc(e: ^Emitter, p: ^Para, u: string) -> bool {
-	put(e, "#raw(\"") or_return
-	from := 0
-	for i := 0; i < len(u); i += 1 {
-		if u[i] == '\\' {
-			chars := put_escaped(e, u[from:i]) or_return
-			p.chars += u64(chars)
-			from = i + 1
-			i += 1
-		}
-	}
-	chars := put_escaped(e, u[from:]) or_return
-	p.chars += u64(chars)
-	p.blank = false
-	return put(e, "\")")
-}
-
-// #raw("x") of the plain text of \texttt.
-@(private = "file")
-emit_texttt :: proc(e: ^Emitter, p: ^Para, x: string) -> bool {
-	put(e, "#raw(\"") or_return
-	i := 0
-	for i < len(x) {
-		c := x[i]
-		piece := ""
-		switch c {
-		case ' ', '\t', '\r', '\n':
-			for i < len(x) && is_blank_byte(x[i]) {
-				i += 1
-			}
-			piece = " "
-		case '\\':
-			if i + 1 >= len(x) {
-				return refuse(e, x, i)
-			}
-			switch x[i + 1] {
-			case '_', '%', '#', '&', '$', '{', '}':
-				piece = x[i + 1:i + 2]
-				i += 2
-			case:
-				return refuse(e, x, i)
-			}
-		case '{', '}', '$', '%', '#', '&', '_', '^', '"':
-			return refuse(e, x, i)
-		case '~':
-			piece = "\u00A0"
-			i += 1
-		case '`', '\'':
-			text, width := ligature(x, i)
-			piece = text
-			i += width
-		case:
-			w := scalar_width(x, i)
-			if w == 0 {
-				return refuse(e, x, i)
-			}
-			piece = x[i:i + w]
-			i += w
-		}
-		chars := put_escaped(e, piece) or_return
-		p.chars += u64(chars)
-	}
-	p.blank = false
-	return put(e, "\")")
-}
-
 // A display formula, which \label inside cannot refer to.
 @(private = "file")
 display_formula :: proc(e: ^Emitter, front: proc(m: ^Math, s: string) -> bool, src: string) -> bool {
@@ -429,7 +336,7 @@ latex_inline :: proc(e: ^Emitter, p: ^Para, s: string, place := Inline_Place.Bod
 			inner, after := read_group(e, s, i) or_return
 			e.work += after - i
 			enter(e) or_return
-			latex_inline(e, p, inner, place) or_return
+			latex_bare_group(e, p, inner, place) or_return
 			leave(e)
 			i = after
 			rs = i
@@ -463,6 +370,15 @@ latex_inline :: proc(e: ^Emitter, p: ^Para, s: string, place := Inline_Place.Bod
 				rs = i
 				continue
 			}
+			if nc == '\r' || nc == '\n' {
+				i += 2
+				if nc == '\r' && i < n && s[i] == '\n' {
+					i += 1
+				}
+				inl_lit(e, p, " ") or_return
+				rs = i
+				continue
+			}
 			if nc == '%' || nc == '&' || nc == '$' || nc == '#' || nc == '_' || nc == '{' || nc == '}' || nc == ' ' {
 				// An escaped text symbol is a literal run of its own.
 				rs = i + 1
@@ -487,6 +403,20 @@ latex_inline :: proc(e: ^Emitter, p: ^Para, s: string, place := Inline_Place.Bod
 	return flush(e, p, s, rs, n)
 }
 
+// Group text is normally transparent. Open a content scope at its first
+// size command and close it here so its setting cannot escape the group.
+@(private = "file")
+latex_bare_group :: proc(e: ^Emitter, p: ^Para, inner: string, place: Inline_Place) -> bool {
+	bare, sized := p.bare, p.sized
+	p.bare, p.sized = true, false
+	latex_inline(e, p, inner, place) or_return
+	if p.sized {
+		put_byte(e, ']') or_return
+	}
+	p.bare, p.sized = bare, sized
+	return true
+}
+
 // A text command whose backslash is s[i] and whose name ends before j.
 @(private = "file")
 latex_command :: proc(
@@ -497,7 +427,50 @@ latex_command :: proc(
 	i, j: int,
 	place: Inline_Place,
 ) -> (next: int, ok: bool) {
+	if text, found := text_sign(name); found {
+		after, _, _ := blank_run(s, j)
+		return after, inl_lit(e, p, text)
+	}
+	if points, found := text_size(name); found {
+		if p.bare && !p.sized {
+			put(e, "#[") or_return
+			p.sized = true
+		}
+		put(e, "#set text(size: ") or_return
+		put(e, points) or_return
+		put(e, "pt);") or_return
+		p.adv = max(p.adv, LATEX_SIZED_ADVANCE)
+		p.line_h = max(p.line_h, LATEX_SIZED_LINE)
+		if !p.bare && p.sp == 0 && place == .Body {
+			p.sized = true
+		}
+		after, _, _ := blank_run(s, j)
+		return after, true
+	}
+	if rare_nothing(name) {
+		after, _, _ := blank_run(s, j)
+		return after, true
+	}
 	switch name {
+	case "kern", "hskip":
+		length, stop, fine := space_length(s, j, false)
+		if !fine {
+			return i, refuse(e, s, i)
+		}
+		after, _, _ := blank_run(s, stop)
+		e.work += after - j
+		buf: [24]u8
+		put(e, length_typst(&length, &buf)) or_return
+		p.extra += length.bound
+		p.blank = false
+		return after, true
+	case "newline":
+		after, _, _ := blank_run(s, j)
+		if place != .Body && place != .Note {
+			return i, refuse(e, s, i)
+		}
+		p.blank = false
+		return after, put(e, "#linebreak()")
 	case "textbf", "emph", "textit", "underline", "footnote":
 		k := Span_Kind.Emph
 		switch name {
@@ -514,6 +487,8 @@ latex_command :: proc(
 		inner, after := read_group(e, s, j) or_return
 		e.work += after - j
 		inl_open(e, p, k) or_return
+		bare, sized := p.bare, p.sized
+		p.bare, p.sized = false, false
 		if k == .Footnote {
 			outer := e.target
 			e.target = {}
@@ -524,6 +499,7 @@ latex_command :: proc(
 			latex_inline(e, p, inner, place) or_return
 		}
 		inl_close(e, p, k) or_return
+		p.bare, p.sized = bare, sized
 		if k == .Footnote {
 			p.blank = false
 		}
@@ -545,7 +521,7 @@ latex_command :: proc(
 		inner, stop := read_group(e, s, after) or_return
 		e.work += stop - after
 		enter(e) or_return
-		latex_inline(e, p, inner, place) or_return
+		latex_bare_group(e, p, inner, place) or_return
 		leave(e)
 		return stop, true
 	case "label":
@@ -734,7 +710,7 @@ emit_list :: proc(e: ^Emitter, marker: string, body: string, ctx: Blocks) -> boo
 		stop := following if following >= 0 else len(body)
 		put(e, marker) or_return
 		put(e, " #[\n") or_return
-		parse_blocks(e, body[from:stop], Blocks{ctx.lists + 1, true, ctx.float}) or_return
+		parse_blocks(e, body[from:stop], Blocks{ctx.lists + 1, true, ctx.float, ctx.sized}) or_return
 		put(e, "]\n\n") or_return
 		at = following
 	}
@@ -781,7 +757,7 @@ emit_environment :: proc(e: ^Emitter, s: string, i: int, ctx: Blocks) -> (next: 
 		e.target = outer
 	case:
 		put(e, "#quote(block: true)[\n") or_return
-		parse_blocks(e, inner, Blocks{ctx.lists, true, ctx.float}) or_return
+		parse_blocks(e, inner, Blocks{ctx.lists, true, ctx.float, ctx.sized}) or_return
 		put(e, "]\n\n") or_return
 	}
 	add_node(e, .Item, 0, 0) or_return
@@ -790,7 +766,8 @@ emit_environment :: proc(e: ^Emitter, s: string, i: int, ctx: Blocks) -> (next: 
 
 // Paragraphs, headings, display formulas and environments of s. Headings are
 // only admitted at the top.
-parse_blocks :: proc(e: ^Emitter, body: string, ctx: Blocks) -> bool {
+parse_blocks :: proc(e: ^Emitter, body: string, scope: Blocks) -> bool {
+	ctx := scope
 	i := 0
 	n := len(body)
 	for {
@@ -894,9 +871,13 @@ parse_blocks :: proc(e: ^Emitter, body: string, ctx: Blocks) -> bool {
 			e.work += j - i
 			para: Para
 			para_init(&para)
+			if ctx.sized {
+				para.adv, para.line_h = LATEX_SIZED_ADVANCE, LATEX_SIZED_LINE
+			}
 			written := len(e.buf)
 			latex_inline(e, &para, body[i:j]) or_return
 			inl_done(e, &para) or_return
+			ctx.sized = ctx.sized || para.sized
 			// A paragraph of labels draws nothing and is no node.
 			if len(e.buf) != written || para.chars > 0 {
 				put(e, "\n\n") or_return

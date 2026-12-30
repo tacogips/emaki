@@ -542,10 +542,10 @@ lines_breaks_escapes_and_literals :: proc(t: ^testing.T) {
 		{"lone\rcr", "lone\rcr"}, // a lone CR is content
 		{"nul\x00byte", "nul\x00byte"},
 		{"e\u0301 😀 \ufffd", "e\u0301 😀 \ufffd"}, // combining, astral, encoded U+FFFD
-		{"a...b -- c --- d ---- e", "a…b – c — d ---- e"},
+		{"a...b -- c --- d ---- e", "a…b – c — d –– e"},
 		{"don't \"hi\" 'there'", "don't “hi” ‘there’"},
 		{"a[^1] :smile:", "a[1] :smile:"},
-		{"*a **b** c*", "a **b** c"}, // longer runs are literal; the outer pair still styles
+		{"*a **b** c*", "a b c"}, // every star can pair
 	}
 	for c in cases {
 		d, ok := must_parse(t, c.src)
@@ -656,7 +656,7 @@ containers_headings_rules_and_empty_markers :: proc(t: ^testing.T) {
 		{"> a\n>\n> b", "Q@0:a|Q@2:b"},
 		{"> a\n>", "Q@0:a|P@1:>"},
 		{"> a\n> b", "Q@0:a b"},
-		{"^ caption\n\n: term", "P@0:caption|P@2:term"},
+		{"^ caption\n\n: term", "P@0:^ caption|P@2:term"},
 		{"[id]: http://x\ntext", "P@1:text"},
 		{"99999999999999999999. a", "P@0:99999999999999999999. a"},
 		{"a\n\n\n\nb", "P@0:a|P@4:b"},

@@ -20,8 +20,6 @@ Tok_Kind :: enum u8 {
 	Close,
 	Star,
 	Under,
-	Del_Open,
-	Del_Close,
 	Footnote,
 	Ellipsis,
 	En,
@@ -80,6 +78,13 @@ is_wordish :: #force_inline proc "contextless" (c: u8) -> bool {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80
 }
 
+// The end of an empty attribute set that starts at `from` and was read last, else `from`.
+@(private)
+after_empty_set :: proc(p: ^Parser, from: int) -> int {
+	last := p.toks[len(p.toks) - 1]
+	return last.hi if last.kind == .Attr && last.aux == ATTR_EMPTY && last.lo == from else from
+}
+
 // Stack index of the innermost pending style opener of `kind` that a closer at
 // `at` can close, or -1. A bracket is a barrier. Nothing, or only attribute sets
 // without an element, between the two does not pair. The stack is bounded by
@@ -89,10 +94,7 @@ opener_of :: proc(p: ^Parser, kind: Open_Kind, at: int) -> int {
 	#reverse for e, i in p.stk {
 		if e.kind == kind {
 			from := p.toks[e.tok].hi
-			last := p.toks[len(p.toks) - 1]
-			if last.kind == .Attr && last.aux == ATTR_EMPTY && last.lo == from {
-				from = last.hi
-			}
+			from = after_empty_set(p, from)
 			return i if at > from else -1
 		}
 		if e.kind == .Bracket {
@@ -116,6 +118,8 @@ sign_flag :: proc "contextless" (k: Open_Kind) -> int {
 		return 4
 	case .Braced_Under:
 		return 5
+	case .Del:
+		return 6
 	}
 	return 3
 }
@@ -135,6 +139,8 @@ braced_kind :: proc "contextless" (c: u8) -> (k: Open_Kind, ok: bool) {
 		return .Braced_Star, true
 	case '_':
 		return .Braced_Under, true
+	case '-':
+		return .Del, true
 	}
 	return .Bracket, false
 }
@@ -157,7 +163,7 @@ last_closers :: proc(p: ^Parser, from: int) -> (last: [Open_Kind]int) {
 		}
 		if i + 1 < m && jb[i + 1] == '}' {
 			last[kind] = i
-		} else if (c == '^' || c == '~') && i > 0 && !is_ws(jb[i - 1]) && !(i + 1 < m && jb[i + 1] == c) && jb[i - 1] != c {
+		} else if (c == '^' || c == '~') && i > 0 && !is_ws(jb[i - 1]) {
 			last[.Sup if c == '^' else .Sub] = i
 		}
 	}
@@ -286,6 +292,9 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 	brk := 0
 	closers: [Open_Kind]int
 	closers_known := false
+	suffix: Run_Closers
+	clear(&p.brackets)
+	p.bracket_at = 0
 	i := from
 	for i < m {
 		c := jb[i]
@@ -354,7 +363,7 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 		case '[':
 			if i + 1 < m && jb[i + 1] == '^' {
 				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\n' && jb[j] != '\r' && jb[j] != '\\' && jb[j] != '`' {
+				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\n' && jb[j] != '\r' {
 					j += 1
 					p.st.stats.probes += 1
 				}
@@ -407,18 +416,14 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			if open_tok < 0 {
 				break
 			}
-			// `[text][label]` and `[text][]`, the text may be empty. Labels with
-			// escapes, backticks or brackets stay literal.
+			// Reference labels preserve their source bytes.
 			ref, q, qe, end := 0, 0, 0, 0
 			if i + 2 < m && jb[i + 1] == '[' && jb[i + 2] != '^' {
-				j := i + 2
-				for j < m && jb[j] != ']' && jb[j] != '[' && jb[j] != '\\' && jb[j] != '`' {
-					j += 1
-					p.st.stats.probes += 1
-				}
-				if j < m && jb[j] == ']' {
+				if j, ok := label_end(p, i + 2); ok {
 					ref = REF_COLLAPSED if j == i + 2 else REF_EXPLICIT
 					q, qe, end = i + 2, j, j + 1
+				} else if p.err != .None {
+					return false
 				}
 			}
 			if ref == 0 {
@@ -495,8 +500,13 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			}
 			w = end - i
 		case '*', '_':
-			L := run_of(js, i, m, c)
-			if L != 1 {
+			L := plain_run_width(js, i, m, c)
+			kind := Open_Kind.Star if c == '*' else Open_Kind.Under
+			tk := Tok_Kind.Star if c == '*' else Tok_Kind.Under
+			if L > 1 {
+				if !style_run(p, &suffix, kind, tk, i, i + L) {
+					return false
+				}
 				w = L
 				break
 			}
@@ -510,16 +520,10 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 			}
 			can_open := i + 1 < m && !is_ws(jb[i + 1])
 			can_close := i > 0 && !is_ws(jb[i - 1])
-			kind := Open_Kind.Star if c == '*' else Open_Kind.Under
-			tk := Tok_Kind.Star if c == '*' else Tok_Kind.Under
 			if at := opener_of(p, kind, i); can_close && at >= 0 {
-				// The first pair to close wins. Openers inside it stay literal.
-				o := p.stk[at]
-				resize(&p.stk, at)
-				if !push(p, &p.toks, Tok{kind = tk, lo = i, hi = i + 1, partner = o.tok}) {
+				if !close_style(p, at, tk, i) {
 					return false
 				}
-				p.toks[o.tok].partner = len(p.toks) - 1
 			} else if can_open {
 				if p.cg.cdepth + len(p.stk) >= p.lim.depth {
 					return fail(p, .Depth_Limit)
@@ -540,7 +544,7 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 				w = j + 1 - i
 			}
 		case '^', '~', '+', '=':
-			L := run_of(js, i, m, c) if c == '^' || c == '~' else 1
+			L := plain_run_width(js, i, m, c) if c == '^' || c == '~' else 1
 			kind, _ := braced_kind(c)
 			if L == 1 && i + 1 < m && jb[i + 1] == '}' {
 				// Always a closing token, never a plain closer.
@@ -551,10 +555,16 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 				break
 			}
 			w = L
-			if L != 1 || (c != '^' && c != '~') {
+			if c != '^' && c != '~' {
 				break
 			}
 			kind = .Sup if c == '^' else .Sub
+			if L > 1 {
+				if !style_run(p, &suffix, kind, .Sign, i, i + L) {
+					return false
+				}
+				break
+			}
 			if at := opener_of(p, kind, i); at >= 0 && i > 0 && !is_ws(jb[i - 1]) {
 				if !close_sign(p, at, i, i + 1) {
 					return false
@@ -581,6 +591,13 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 				w = e - i
 				break
 			}
+			if i + 1 < m && (jb[i + 1] == '\'' || jb[i + 1] == '"') {
+				if !open_quote(p, i, i + 2, 1) {
+					return false
+				}
+				w = 2
+				break
+			}
 			if i + 1 < m {
 				if kind, ok := braced_kind(jb[i + 1]); ok {
 					if !closers_known {
@@ -593,83 +610,49 @@ tokenize_span :: proc(p: ^Parser, from: int) -> bool {
 					break
 				}
 			}
-			if i + 2 < m && jb[i + 1] == '-' && !is_ws(jb[i + 2]) {
-				if p.cg.cdepth + len(p.stk) >= p.lim.depth {
-					return fail(p, .Depth_Limit)
-				}
-				if !push(p, &p.toks, Tok{kind = .Del_Open, lo = i, hi = i + 2, partner = -1}) {
-					return false
-				}
-				if !push(p, &p.stk, Open{tok = len(p.toks) - 1, kind = .Del}) {
-					return false
-				}
-				w = 2
-			}
 		case '-':
-			L := run_of(js, i, m, '-')
+			// The last dash before a brace belongs to the closing token `-}`.
+			L := plain_run_width(js, i, m, '-')
+			p.st.stats.scan_steps += L - 1
+			w = L
 			switch {
 			case L == 1 && i + 1 < m && jb[i + 1] == '}':
-				if at := opener_of(p, .Del, i); i > 0 && !is_ws(jb[i - 1]) && at >= 0 {
-					o := p.stk[at]
-					resize(&p.stk, at)
-					if !push(p, &p.toks, Tok{kind = .Del_Close, lo = i, hi = i + 2, partner = o.tok}) {
-						return false
-					}
-					p.toks[o.tok].partner = len(p.toks) - 1
-					w = 2
-				} else {
-					w = 1
-				}
-			case L == 2:
-				if !push(p, &p.toks, Tok{kind = .En, lo = i, hi = i + 2, partner = -1}) {
+				if !close_braced(p, .Del, i) {
 					return false
 				}
 				w = 2
-			case L == 3:
-				if !push(p, &p.toks, Tok{kind = .Em, lo = i, hi = i + 3, partner = -1}) {
-					return false
+			case L >= 2:
+				// Prefer all em dashes, then all en dashes. For an odd run
+				// with a remainder, leave two or four bytes for en dashes.
+				en_bytes := 0
+				if L % 3 != 0 {
+					en_bytes = L if L % 2 == 0 else 2 * (3 - L % 3)
 				}
-				w = 3
-			case:
-				w = L
+				em_end := i + L - en_bytes
+				for j := i; j < em_end; j += 3 {
+					if !push(p, &p.toks, Tok{kind = .Em, lo = j, hi = j + 3, partner = -1}) {
+						return false
+					}
+				}
+				for j := em_end; j < i + L; j += 2 {
+					if !push(p, &p.toks, Tok{kind = .En, lo = j, hi = j + 2, partner = -1}) {
+						return false
+					}
+				}
 			}
 		case '.':
 			L := run_of(js, i, m, '.')
-			if L == 3 {
-				if !push(p, &p.toks, Tok{kind = .Ellipsis, lo = i, hi = i + 3, partner = -1}) {
+			p.st.stats.scan_steps += L - 1
+			for j := i; j + 3 <= i + L; j += 3 {
+				if !push(p, &p.toks, Tok{kind = .Ellipsis, lo = j, hi = j + 3, partner = -1}) {
 					return false
 				}
 			}
 			w = L
 		case '\'', '"':
-			k := 0 if c == '\'' else 1
-			prev: u8 = 0
-			next: u8 = 0
-			if i > 0 {
-				prev = jb[i - 1]
+			if w = quote_sign(p, i); w == 0 {
+				return false
 			}
-			if i + 1 < m {
-				next = jb[i + 1]
-			}
-			if prev != 0 && next != 0 && is_wordish(prev) && is_wordish(next) {
-				break
-			}
-			can_open := next != 0 && !is_ws(next)
-			can_close := prev != 0 && !is_ws(prev)
-			if p.quotes[k] >= 0 && can_close {
-				if !push(p, &p.toks, Tok{kind = .Quote, lo = i, hi = i + 1, partner = p.quotes[k], aux = 2}) {
-					return false
-				}
-				p.toks[p.quotes[k]].aux = 1
-				p.toks[p.quotes[k]].partner = len(p.toks) - 1
-				p.quotes[k] = -1
-			} else if can_open {
-				if !push(p, &p.toks, Tok{kind = .Quote, lo = i, hi = i + 1, partner = -1}) {
-					return false
-				}
-				p.quotes[k] = len(p.toks) - 1
-			}
-			w = 1
 		}
 		i += step_width(i, m, w, scalar_len(c))
 	}

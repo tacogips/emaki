@@ -3,6 +3,7 @@ package typeset
 // Why a request gave no pages, where in the body that was, and which drawn
 // characters have no glyph. A Detail holds no pointer and is owned by the caller.
 
+import "core:fmt"
 import "core:unicode/utf8"
 import m "../markup"
 import mc "../markup_cache"
@@ -66,6 +67,57 @@ detail_message :: proc(d: ^Detail) -> string {
 		return ""
 	}
 	return string(d.message[:clamp(d.message_len, 0, MESSAGE_CAP)])
+}
+
+// lifetime: the caller owns d and buf. The result borrows buf until reuse. The
+// optional location and the message are truncated at a UTF-8 boundary.
+detail_text :: proc(d: ^Detail, buf: []u8) -> string {
+	if d == nil {
+		return ""
+	}
+	message := detail_message(d)
+	suffix := ""
+	if d.reason == .Unsupported && len(message) > 0 && message[0] == '\\' {
+		suffix = " is not supported."
+		name := message[1:]
+		if name != "" && name[len(name) - 1] == '*' {
+			name = name[:len(name) - 1]
+		}
+		switch name {
+		case "input", "include", "includeonly", "includegraphics", "openin", "read",
+		     "usepackage", "RequirePackage", "RequirePackageWithOptions", "LoadClass",
+		     "LoadClassWithOptions", "InputIfFileExists", "IfFileExists", "documentclass",
+		     "newfont", "PassOptionsToClass", "PassOptionsToPackage",
+		     "ProvidesClass", "ProvidesFile":
+			suffix = " would load a file or package, which is not allowed."
+		case "def", "gdef", "edef", "xdef", "let", "newcommand", "renewcommand", "providecommand",
+		     "newenvironment", "renewenvironment", "DeclareMathOperator", "newcounter",
+		     "newlength", "newsavebox", "newtheorem", "ProvideTextCommandDefault",
+		     "expandafter", "noexpand", "@ifstar", "ExecuteOptions", "ProcessOptions",
+		     "CheckCommand", "DeclareOption", "DeclareRobustCommand",
+		     "if", "ifdim", "iffalse", "ifhbox", "ifhmode", "ifinner", "ifmmode",
+		     "ifnum", "ifodd", "iftrue", "ifvbox", "ifvmode", "ifvoid", "ifx", "else", "fi":
+			suffix = " needs macros, which are not run."
+		}
+	}
+	location: [64]u8
+	prefix := ""
+	if d.line > 0 && d.column > 0 {
+		prefix = fmt.bprintf(location[:], "Line %d, column %d: ", d.line, d.column)
+	} else if d.line > 0 {
+		prefix = fmt.bprintf(location[:], "Line %d: ", d.line)
+	}
+	n := 0
+	for part in ([3]string{prefix, message, suffix}) {
+		for r in part {
+			encoded, width := utf8.encode_rune(r)
+			if width > len(buf) - n {
+				return string(buf[:n])
+			}
+			n += copy(buf[n:], encoded[:width])
+		}
+	}
+	return string(buf[:n])
 }
 
 // Stores s, cut at a character, with control characters as blanks.

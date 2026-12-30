@@ -358,6 +358,9 @@ latex_sign :: proc(l: ^LParser, bar: string) -> bool {
 // A command that is a plain symbol or operator. handled is false for any other.
 @(private = "file")
 emit_name :: proc(l: ^LParser, name: string) -> (handled, ok: bool) {
+	if sign, found := rare_sign(name); found {
+		return true, tok(l, .Symbol, sign)
+	}
 	for pair in LATEX_WORDS {
 		if pair[0] == name {
 			return true, tok(l, .Word if word_ok(pair[1]) else .Symbol, pair[1])
@@ -402,7 +405,6 @@ emit_name :: proc(l: ^LParser, name: string) -> (handled, ok: bool) {
 	return true, true
 }
 
-@(private = "file")
 name_end :: proc "contextless" (s: string, i: int) -> int {
 	j := i
 	for j < len(s) && is_letter(s[j]) {
@@ -469,113 +471,6 @@ argument_end :: proc(l: ^LParser, i: int) -> (next: int, ok: bool) {
 	f.kind = .Den
 	new_segment(l)
 	return argument(l, i)
-}
-
-@(private = "file")
-Delim :: struct {
-	typst:   string,
-	classed: bool, // needs class("opening") or class("closing")
-	none:    bool,
-	next:    int,
-}
-
-// The delimiter at s[k] after \left, \right or \middle.
-@(private = "file")
-delimiter :: proc(l: ^LParser, k: int) -> (d: Delim, ok: bool) {
-	s := l.s
-	if k >= len(s) {
-		return d, false
-	}
-	d.next = k + 1
-	switch s[k] {
-	case '(':
-		d.typst = "\\("
-	case ')':
-		d.typst = "\\)"
-	case '[':
-		d.typst = "\\["
-	case ']':
-		d.typst = "\\]"
-	case '|':
-		d.typst = "|"
-	case '<':
-		d.typst = "chevron.l"
-	case '>':
-		d.typst = "chevron.r"
-	case '/':
-		d.typst, d.classed = "\\/", true
-	case '.':
-		d.none = true
-	case '\\':
-		j := name_end(s, k + 1)
-		if j == k + 1 {
-			if j >= len(s) {
-				return d, false
-			}
-			d.next = k + 2
-			switch s[j] {
-			case '{':
-				d.typst = "\\{"
-			case '}':
-				d.typst = "\\}"
-			case '|':
-				d.typst = "||"
-			case:
-				return d, false
-			}
-			return d, true
-		}
-		d.next = j
-		switch s[k + 1:j] {
-		case "lbrace":
-			d.typst = "\\{"
-		case "rbrace":
-			d.typst = "\\}"
-		case "lbrack":
-			d.typst = "\\["
-		case "rbrack":
-			d.typst = "\\]"
-		case "vert", "lvert", "rvert":
-			d.typst = "|"
-		case "Vert", "lVert", "rVert":
-			d.typst = "||"
-		case "langle":
-			d.typst = "chevron.l"
-		case "rangle":
-			d.typst = "chevron.r"
-		case "lfloor":
-			d.typst = "\\⌊"
-		case "rfloor":
-			d.typst = "\\⌋"
-		case "lceil":
-			d.typst = "\\⌈"
-		case "rceil":
-			d.typst = "\\⌉"
-		case "lgroup":
-			d.typst = "\\⟮"
-		case "rgroup":
-			d.typst = "\\⟯"
-		case "backslash":
-			d.typst, d.classed = "backslash", true
-		case "uparrow":
-			d.typst, d.classed = "arrow.t", true
-		case "downarrow":
-			d.typst, d.classed = "arrow.b", true
-		case "updownarrow":
-			d.typst, d.classed = "arrow.t.b", true
-		case "Uparrow":
-			d.typst, d.classed = "arrow.t.double", true
-		case "Downarrow":
-			d.typst, d.classed = "arrow.b.double", true
-		case "Updownarrow":
-			d.typst, d.classed = "arrow.t.b.double", true
-		case:
-			return d, false
-		}
-	case:
-		return d, false
-	}
-	return d, true
 }
 
 @(private = "file")
@@ -665,11 +560,20 @@ environment_end :: proc(l: ^LParser, i, cmd: int) -> (next: int, ok: bool) {
 	return after, pop(l)
 }
 
+@(private = "file")
+math_noop :: proc "contextless" (name: string) -> bool {
+	_, sized := text_size(name)
+	return sized || rare_nothing(name) || name == "mathstrut"
+}
+
 // Commands of letters. cmd is the position of the backslash and i the position
 // after the name.
 @(private = "file")
 command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool) {
 	s := l.s
+	if math_noop(name) {
+		return i, true
+	}
 	for row in FRACTIONS {
 		if row[0] == name {
 			push(l, .Num, row[1], row[2], cmd) or_return
@@ -711,7 +615,7 @@ command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool)
 		l.m.sqrts += 1
 		return argument(l, i)
 	case "left":
-		d, fine := delimiter(l, skip(l, i))
+		d, fine := delimiter(s, skip(l, i))
 		if !fine {
 			return i, no(l, cmd)
 		}
@@ -727,7 +631,7 @@ command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool)
 			return i, no(l, cmd)
 		}
 		middle := name == "middle"
-		d, fine := delimiter(l, skip(l, i))
+		d, fine := delimiter(s, skip(l, i))
 		if !fine || (middle && (d.none || d.classed || f.styled || f.infix)) {
 			return i, no(l, cmd)
 		}
@@ -767,7 +671,7 @@ command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool)
 		return after, true
 	case "nonumber", "notag":
 		return i, true
-	case "text":
+	case "text", "emph":
 		k := skip(l, i)
 		group, after, gok := read_group(l.m.e, s, k)
 		if !gok {
@@ -777,7 +681,39 @@ command :: proc(l: ^LParser, name: string, cmd, i: int) -> (next: int, ok: bool)
 		if fine, _ := text_argument(group); !fine {
 			return k, no(l, cmd)
 		}
+		if name == "emph" {
+			tok(l, .Symbol, "#emph[") or_return
+			put_text_run(l.m.e, group) or_return
+			put_byte(l.m.e, ']') or_return
+			return after, true
+		}
 		return after, tok(l, .Str, group)
+	case "kern", "hskip", "mkern", "mskip":
+		length, after, fine := space_length(s, i, name == "mkern" || name == "mskip")
+		if !fine {
+			return i, no(l, cmd)
+		}
+		l.m.e.work += after - i
+		buf: [24]u8
+		tok(l, .Symbol, length_typst(&length, &buf)) or_return
+		l.m.extra_width += length.bound
+		return after, true
+	case "newline":
+		f := top(l)
+		if l.sp != 0 || f.kind == .Env || f.infix || f.styled || f.paired > 0 {
+			return i, no(l, cmd)
+		}
+		tok(l, .Delim, "\\") or_return
+		l.m.extra_height += 48
+		f.no_infix = true
+		new_segment(l)
+		return i, true
+	case "cr":
+		if top(l).kind != .Env {
+			return i, no(l, cmd)
+		}
+		top(l).row = true
+		return i, true
 	case "operatorname":
 		return operator_name(l, i, cmd)
 	}
@@ -806,6 +742,16 @@ control_symbol :: proc(l: ^LParser, i: int) -> (next: int, ok: bool) {
 		}
 		f.row = true
 		return i + 2, true
+	case '*', '-':
+		return i + 2, true
+	case '>':
+		return i + 2, tok(l, .Symbol, "med")
+	case '\n', '\r':
+		end := i + 2
+		if c == '\r' && end < len(s) && s[end] == '\n' {
+			end += 1
+		}
+		return end, tok(l, .Symbol, "space")
 	case ',':
 		return i + 2, tok(l, .Symbol, "thin")
 	case ':':
@@ -842,11 +788,15 @@ quiet :: proc "contextless" (s: string, i: int) -> bool {
 	if s[i] != '\\' {
 		return false
 	}
-	switch s[i + 1:name_end(s, i + 1)] {
+	if i + 1 < len(s) && (s[i + 1] == '*' || s[i + 1] == '-') {
+		return true
+	}
+	name := s[i + 1:name_end(s, i + 1)]
+	switch name {
 	case "end", "label", "nonumber", "notag":
 		return true
 	}
-	return false
+	return math_noop(name)
 }
 
 @(private = "file")

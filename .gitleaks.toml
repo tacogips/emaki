@@ -7,5 +7,5 @@ useDefault = true
 description = "Page digests of the typesetting tests"
 condition = "AND"
 regexTarget = "line"
-paths = ['''^tests/typeset_full/rust-digests\.tsv$''']
+paths = ['''^tests/typeset_full/recorded/rust-digests\.tsv$''']
 regexes = ['''^\s*[A-Za-z0-9_.-]+\.(tex|typ)\t\d+x\d+:[0-9a-f]{64}\s*$''']

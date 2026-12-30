@@ -52,6 +52,7 @@ history_press :: proc(a: ^Adapter, x, y: f64, extend: bool, option := false) -> 
  pane, ok := history_pane_rect(a)
  if !ok || !ui.area_contains(pane, x, y) {return false}
  history_hop_end(a)
+ history_vim_boundary(a)
  a.history_goal.set = false
  if a.history_lasso.on || option {return history_stroke_start(a, pane, x, y)}
  at, found := history_hit(a, x, y)
@@ -125,6 +126,7 @@ history_wheel :: proc(a: ^Adapter, delta: f64) -> bool {
 
 // False when the key moves nothing, for an empty history.
 history_key :: proc(a: ^Adapter, key: History_Key, extend: bool) -> bool {
+ if a == nil || a.history_vim.ctl.prompt_active {return false}
  if !history_ready(a) || len(a.history_layout.chunks) == 0 {return false}
  head := a.history.head
  lo, hi, chosen := sh.selected(a.history)
@@ -209,6 +211,16 @@ history_select_all :: proc(a: ^Adapter) -> bool {
 // Labels, then a stroke, then a pick, then the selection. False if none was there.
 history_escape :: proc(a: ^Adapter) -> bool {
  if a == nil || a.controller == nil {return false}
+ if history_escape_overlay(a) {return true}
+ _, _, chosen := sh.selected(a.history)
+ if !chosen {return false}
+ sh.collapse(&a.history)
+ repaint(a)
+ return true
+}
+
+@(private)
+history_escape_overlay :: proc(a: ^Adapter) -> bool {
  if history_hop_active(a) {
   history_hop_end(a)
   history_end_hold(a)
@@ -226,11 +238,7 @@ history_escape :: proc(a: ^Adapter) -> bool {
   repaint(a)
   return true
  }
- _, _, chosen := sh.selected(a.history)
- if !chosen {return false}
- sh.collapse(&a.history)
- repaint(a)
- return true
+ return false
 }
 
 // The input owns the keys again. The selection stays.
@@ -240,6 +248,7 @@ history_leave :: proc(a: ^Adapter) {
   history_hop_end(a)
   history_end_hold(a)
  }
+ history_vim_boundary(a)
  sh.leave(&a.history)
  a.history_goal = {}
  repaint(a)

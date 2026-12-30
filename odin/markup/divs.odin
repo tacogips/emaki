@@ -85,5 +85,5 @@ div_fence :: proc(p: ^Parser, cnt, ind, qd: int) -> bool {
 
 @(private)
 container_depth :: proc(p: ^Parser, qd: int) -> int {
-	return len(p.frames) + qd + len(p.divs)
+	return len(p.frames) + qd + len(p.divs) + p.item_quotes
 }

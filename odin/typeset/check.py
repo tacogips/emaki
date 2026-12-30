@@ -66,13 +66,14 @@ TESTS_PER_FILE = {
     "confine_test.odin": 11,
     "reason_test.odin": 8,
     "latex_test.odin": 8,
+    "latex_rare_test.odin": 6,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [
     "budget.odin", "confine.odin", "coverage.odin", "coverage_table.odin", "diagnostic.odin", "latex_symbols.odin",
     "source.odin", "tests/stall/main.odin", "confine_test.odin", "reason_test.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
     "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
-    "inline.odin", "latex_math.odin", "latex_float.odin", "latex_refs.odin", "latex_test.odin",
+    "inline.odin", "latex_math.odin", "latex_address.odin", "latex_delims.odin", "latex_rare.odin", "latex_rare_test.odin", "latex_float.odin", "latex_refs.odin", "latex_test.odin",
     "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
     "cache_flight_test.odin", "png_format_test.odin", "multiline_test.odin",
     "migration_test.odin", "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",

@@ -21,7 +21,7 @@ import re "../rich_editor"
 import rp "../rich_paint"
 import typography "../typography"
 import f "../page_images/fixtures"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gtext "../../vendor/gekko/text"
 
@@ -486,4 +486,45 @@ caption_failure_keeps_frame :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, dark > 20, "neighbouring text: %d dark pixels", dark)
+}
+
+@(test)
+movie_without_a_player_says_why :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	rig: Rig
+	if !rig_open(t, &rig, {}) {return}
+	defer rig_close(t, &rig)
+	rig.logical, rig.pixels = {640, 1440}, {640, 1440}
+	vp := rig.panel.vp
+	vp.bounds.height, vp.clip.height = 1400, 1400
+	vp.metrics.height, vp.metrics.pixel_h = 1440, 1440
+	vp.metrics.revision += 1
+	if !testing.expect_value(t, re.configure(&rig.panel, vp, rig.panel.style).err, re.Error.None) {return}
+	for src in ([]string{"/two.mov", "/three.mov", "/four.mov", "/five.mov", "relative.mov"}) {
+		if !testing.expect(t, re.dispatch(&rig.panel, {kind = .Insert_Element, media = r.Video{src = src}}).changed) {return}
+	}
+	if !testing.expect_value(t, re.layout(&rig.panel), re.Error.None) {return}
+	if !testing.expect_value(t, re.scroll_to_offset(&rig.panel, 0), re.Error.None) {return}
+	if !testing.expect_value(t, re.layout(&rig.panel), re.Error.None) {return}
+	pixels := draw(t, &rig)
+	view, ok := re.view(&rig.panel)
+	if !testing.expect(t, ok && len(view.raw_media) == 6 && len(pixels) > 0) {return}
+	state := re.state(&rig.panel)
+	for i in 4 ..< 6 {
+		id := state.content.elements[i].id
+		_, has_player := binding(&rig.host, id)
+		testing.expect(t, !has_player)
+		name, reason, invalid := unbound_words(&rig.host, id, rig.panel.layout_gen)
+		if i == 4 {
+			testing.expect(t, name == "" && reason == "Video: plays when another leaves the view" && !invalid)
+		} else {
+			testing.expect(t, name == "relative.mov" && reason == "invalid video path" && invalid)
+		}
+		for row in view.raw_media {
+			if row.id != id {continue}
+			box := rp.irect_to_rect(row.rect, {vp.bounds.x, vp.bounds.y})
+			y := box.y + box.height - 38
+			testing.expectf(t, light(&rig, pixels, box.x, y, box.width, 18) > 20, "movie %d has no words", id)
+		}
+	}
 }

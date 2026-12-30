@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "30 fixed and 64 x 13 seeded rows. The two unit tests of the pinned file passed in the same run.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/machine.rs": "1be27bc533cd5c2ad40dfa9dce2d842300a50b2e"
+ },
+ "helper": {
+  "tests/machine/vectors.rs": "130f6b0f874150b24bc53ef31cf1d00901a13fe88659dc40ec0f61e5d9d53bb3"
+ },
+ "files": {
+  "vectors.txt": {
+   "stored": "vectors.txt",
+   "bytes": 59068,
+   "sha256": "a9dcbf4125323a88bffddd92771c6206a6282815dc2d857b2c61d09fe21ff3f6"
+  }
+ }
+}

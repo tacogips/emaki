@@ -17,7 +17,7 @@ import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-TREES = ("odin", "vendor/gekko", "vendor/raven/quint-odin", "tests/render_frame", "tests/document_blocks")
+TREES = ("odin", "vendor/gekko", "vendor/raven/quint-odin", "tests/document_blocks")
 INLINE = "-define:ODIN_TEST_INLINE=true"
 # test package directory, test package name, extra build flags
 PLAYERS = ("odin/document_blocks/players", "document_blocks_players", [])

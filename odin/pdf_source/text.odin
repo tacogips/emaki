@@ -626,6 +626,47 @@ layer_owner_release :: proc(raw: rawptr) {
 	free(owner, allocator)
 }
 
+Layer_Parts :: struct {
+	words: [dynamic]Word_Rec,
+	runs:  [dynamic]Run,
+	paras: [dynamic]Para,
+}
+
+layer_parts_destroy :: proc(parts: ^Layer_Parts) {
+	delete(parts.words)
+	delete(parts.runs)
+	delete(parts.paras)
+	parts^ = {}
+}
+
+// Reused by the layer and block range outlines. The successful caller owns the arrays.
+layer_parts :: proc(pg: ^PDFPage, info: Page_Info, d: Decoded, units: []u16,
+	cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (Layer_Parts, bool, page.Resource_Error) {
+	lines, lres := split_lines(d.text, allocator)
+	if lres != .None do return {}, false, lres
+	defer delete(lines)
+	if len(lines) == 0 do return {}, false, .None
+	if len(lines) > int(max(u32)) do return {}, false, .Overflow
+
+	parts := Layer_Parts {
+		words = make([dynamic]Word_Rec, 0, 0, allocator),
+		runs  = make([dynamic]Run, 0, 0, allocator),
+	}
+	published := false
+	defer if !published do layer_parts_destroy(&parts)
+	for line in lines {
+		if cancelled(cancel) do return {}, true, .None
+		if res := line_runs(pg, info, d, units, line, &parts.words, &parts.runs, allocator); res != .None {
+			return {}, false, res
+		}
+	}
+	if len(parts.runs) > int(max(u32)) do return {}, false, .Overflow
+	parts.paras = make([dynamic]Para, 0, 0, allocator)
+	if res := build_paras(parts.runs[:], &parts.paras); res != .None do return {}, false, res
+	published = true
+	return parts, false, .None
+}
+
 // One block per paragraph with consecutive IDs. An empty layer is absent. Boxless runs keep
 // their text in blocks without words.
 text_layer_lease :: proc(st: ^State, index: u32, allocator: runtime.Allocator) -> (lease: page.Text_Layer_Lease, present: bool, res: page.Resource_Error) {
@@ -648,35 +689,11 @@ text_layer_lease :: proc(st: ^State, index: u32, allocator: runtime.Allocator) -
 	defer delete(units, allocator)
 	defer decoded_destroy(&d, allocator)
 
-	lines, lres := split_lines(d.text, allocator)
-	if lres != .None {
-		return {}, false, lres
-	}
-	defer delete(lines)
-	if len(lines) == 0 {
-		return {}, false, .None
-	}
-	if len(lines) > int(max(u32)) {
-		return {}, false, .Overflow
-	}
-
-	words := make([dynamic]Word_Rec, 0, 0, allocator)
-	defer delete(words)
-	runs := make([dynamic]Run, 0, 0, allocator)
-	defer delete(runs)
-	for line in lines {
-		if wres := line_runs(pg, info, d, units, line, &words, &runs, allocator); wres != .None {
-			return {}, false, wres
-		}
-	}
-	if len(runs) > int(max(u32)) {
-		return {}, false, .Overflow
-	}
-	paras := make([dynamic]Para, 0, 0, allocator)
-	defer delete(paras)
-	if pres := build_paras(runs[:], &paras); pres != .None {
-		return {}, false, pres
-	}
+	parts, _, pres := layer_parts(pg, info, d, units, nil, allocator)
+	if pres != .None do return {}, false, pres
+	defer layer_parts_destroy(&parts)
+	if len(parts.paras) == 0 do return {}, false, .None
+	words, runs, paras := parts.words[:], parts.runs[:], parts.paras[:]
 
 	// Exact sizes before any owner allocation.
 	total_bytes, kept_words := 0, 0

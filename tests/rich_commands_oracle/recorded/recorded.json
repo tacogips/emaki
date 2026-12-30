@@ -1,0 +1,22 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "4608 rich edits.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src": "e95ee0329ee648c669f24cd7641bc107c699981a",
+  "crates/emaki-gpui/src/kit/input.rs": "7d5e6bfb39fbcc56a4832afddac279403e2c06f9",
+  "crates/emaki-gpui/src/kit/rich_editor.rs": "3a8248b3420b31461ec246c53f591532f66a01a3",
+  "crates/emaki-gpui/src/kit/rich_editor/commands.rs": "76861c9da85e43cfca6d8639638fad0cb28d6678"
+ },
+ "helper": {
+  "tests/rich_commands_oracle/reference.rs": "06d57805e71a12b979b0634ea41739581e8f9e4ea15de8260ef19051740d1b4b"
+ },
+ "files": {
+  "cases.tsv": {
+   "stored": "cases.tsv.xz",
+   "bytes": 3746602,
+   "sha256": "ae9c2325642cbbb6afe2d8a936f4ee620fc75422e0456b342c7e0177fb792c45"
+  }
+ }
+}

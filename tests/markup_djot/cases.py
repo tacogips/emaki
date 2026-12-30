@@ -11,8 +11,10 @@ the first paired run.
 FAMILIES = ("opacity", "nesting", "unicode", "lists", "tables", "links", "images", "escapes",
             "delimiters", "autolinks", "headings", "footnotes", "raw", "braced", "attributes", "divs",
             "identifiers")
-DIVERGENCES = tuple(f"D{n}" for n in range(1, 13) if n != 10)
+DIVERGENCES = tuple(f"D{n}" for n in range(1, 18) if n not in (10, 13, 16))
 
+import last_cases
+import line_cases
 import rest_cases
 
 
@@ -388,9 +390,7 @@ CASES += [
     divergence("d7_footnote_list", "D7", "footnotes", "[^a]: - x\n",
                rust=record(block("list", 0, run("x"), marker="•")),
                odin=record(block("paragraph", 0, run("- x")))),
-    divergence("d9_double_tilde", "D9", "delimiters", "~~a~~\n",
-               rust=record(block("paragraph", 0, run("a"))),
-               odin=record(block("paragraph", 0, run("~~a~~")))),
+    strict("d9_double_tilde", "delimiters", "~~a~~\n"),
     strict("d10_attribute", "delimiters", "{+x+}{.c}\n"),
     strict("d10_unequal_delimiter", "tables", "| a | b |\n|:--|\n"),
     strict("d10_empty_reference", "links", "[][r]\n\n[r]: u\n"),
@@ -404,23 +404,50 @@ CASES += [
                rust=record(block("code", 1, run("::: typst\nx\n")), block("paragraph", 4, run("y ::: z"))),
                odin=record(block("typeset", 1), block("paragraph", 4, run("y")), block("paragraph", 6, run("z")),
                            calls=[("typst_fragment", 1, "x\n")])),
-    divergence("d7_div_on_item_line", "D7", "divs", "- :::\n  a\n  :::\n",
-               rust=record(block("list", 1, run("a"), marker="•")),
-               odin=record(block("list", 0, run("::: a :::"), marker="•"))),
-    divergence("d7_row_on_item_line", "D7", "tables", "- | a |\n",
-               rust=record(block("paragraph", 0, run("a"))),
-               odin=record(block("list", 0, run("| a |"), marker="•"))),
+    strict("d7_div_on_item_line", "divs", "- :::\n  a\n  :::\n"),
+    strict("d7_row_on_item_line", "tables", "- | a |\n"),
     divergence("d8_invalid_link_attributes", "D8", "attributes", "[a](u){bad} c\n",
                rust=record(block("paragraph", 0, run("a", href="u"), run("{bad} c"))),
                odin=record(block("paragraph", 0, run("a", href="u"), run(" c")))),
     divergence("d8_open_code_in_row", "D8", "tables", "| a | `b |\n",
                rust=record(block("paragraph", 0, run("a"))),
                odin=record(block("paragraph", 0, run("| a | "), run("`b |", "c")))),
-    divergence("d9_braced_runs", "D9", "braced", "{**a**}\n",
-               rust=record(block("paragraph", 0, run("a", "b"))),
-               odin=record(block("paragraph", 0, run("{**a**}")))),
+    strict("d9_braced_runs", "braced", "{**a**}\n"),
     divergence("d9_braced_over_bracket", "D9", "braced", "{_[_}\n",
                rust=record(block("paragraph", 0, run("[", "i"))),
                odin=record(block("paragraph", 0, run("{_[_}")))),
 ]
 CASES += [strict(i, f, s) for f, group in rest_cases.STRICT.items() for i, s in group.items()]
+
+_LINE_FAMILIES = {
+    "sign": "delimiters", "quote": "nesting", "item": "lists",
+    "div": "divs", "reference": "links", "code": "delimiters",
+}
+for name, source in line_cases.SOURCES.items():
+    family = _LINE_FAMILIES[name.split("_", 1)[0]]
+    if name == "sign_long":
+        # Odin pairs only as many signs as its depth limit allows.
+        stars = "*" * 38
+        CASES.append(divergence(name, "D9", family, source,
+                                rust=record(block("paragraph", 0, run("a", "b"))),
+                                odin=record(block("paragraph", 0, run(stars), run("a", "b"), run(stars)))))
+    else:
+        CASES.append(strict(name, family, source))
+
+_LAST_CONTROLS = {
+    "caption_alone": "D14", "headings_two_lines": "D15", "label_nested_note": "D17",
+}
+CASES += [strict(i, f, s, control=_LAST_CONTROLS.get(i))
+          for f, group in last_cases.STRICT.items() for i, s in group.items()]
+
+
+def _last_record(blocks):
+    out = []
+    for kind, line, *texts in blocks:
+        out.append(block(kind, line, *(run(t) if isinstance(t, str) else run(*t) for t in texts),
+                         level=1 if kind == "heading" else None))
+    return record(*out)
+
+
+CASES += [divergence(i, ident, family, source, _last_record(rust), _last_record(odin))
+          for i, (ident, family, source, rust, odin) in last_cases.DIVERGENT.items()]

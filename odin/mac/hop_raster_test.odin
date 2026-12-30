@@ -20,7 +20,7 @@ import gm "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import text "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import hr "hop_route"
 
 // 28 words on one row, 55 bytes, no newline.

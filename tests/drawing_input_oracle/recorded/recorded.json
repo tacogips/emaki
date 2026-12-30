@@ -1,0 +1,21 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "864 drawing gestures.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/palette.rs": "3462756c21b46abd4c5ef8177ec9d545fc2ff14d",
+  "crates/emaki-core/src/canvas.rs": "f553fcff4c5442a2196e8ee3707d1912c6b31373",
+  "crates/emaki-gpui/src/kit/draw_canvas.rs": "f5b918ca5150cdb7fff297ef16f2def17a224321"
+ },
+ "helper": {
+  "tests/drawing_input_oracle/reference.rs": "05cb697a5adf03f59ed2458950462fc45c5373e411ef2fba3a9959442d767a6d"
+ },
+ "files": {
+  "cases.txt": {
+   "stored": "cases.txt",
+   "bytes": 20722,
+   "sha256": "8b6306b1a65e72319956c66df67a1e2d226978434d186be13a851c10e8cdc0bf"
+  }
+ }
+}

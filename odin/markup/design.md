@@ -240,7 +240,9 @@ literal recovery and renderer failure.
    longer, a div ends with its quote or item, and each counts toward depth.
    In opaque block mode only a matching closer matters. At block start after
    container prefixes recognize maximal backtick or tilde fences of at least
-   three and colon divs of at least three with a class. Match same character,
+   three and colon divs of at least three with a single class of ASCII letters,
+   digits, colons, underscores or hyphens. Space before the class is optional.
+   Match the same character,
    at least opener length and only trailing horizontal whitespace. For nested
    colon divs track labeled opens and matching closes bounded by depth. A
    recognized language div instead closes at the first bare fence at least as
@@ -261,16 +263,20 @@ literal recovery and renderer failure.
    repeated quote prefixes, ATX headings (hash run followed by whitespace,
    clamp to 6), thematic breaks (at least three identical dash or star
    markers with optional spaces, before list detection), then list markers
-   and ordinary prose. Group same-context continuation lines.
+   and ordinary prose. Group same-context continuation lines. An unmarked line
+   that starts no block inherits the previous line's quote depth, including
+   after a bare quote prefix. An unmarked blank clears it.
    Changes from [the added constructs design](../../docs/migration/emaki-djot-constructs.md)
    await independent review. An ATX heading stays open: a hash line with the
    same run length, or prose, continues it (soft break). Other block starts,
    another run length, a line that is one attribute set, and a
    blank line end it. `^ text` is prose inside a heading. At each list level
    store marker column, content column, bullet or first and previous ordinal.
-   Tabs advance to the next multiple of four. Indentation reaching the parent
-   content column opens a child on a marker, dedent pops frames, same-column
-   siblings continue. An ordered marker is a decimal, one ASCII letter or 1 to
+   Tabs advance to the next multiple of four. A marker at the parent content
+   column opens a child, as does one to the right of the marker after a blank.
+   A dedent to or before the marker ends an item. Process block starters on
+   list marker lines, carrying the item marker to the next paragraph, term,
+   caption or footnote definition at that item depth. An ordered marker is a decimal, one ASCII letter or 1 to
    13 roman digits of one case, followed by `.` or `)`, or enclosed `(x)`. A
    first letter among ivxlcdm or IVXLCDM selects roman. A sibling continues
    the list when `list_continues` accepts it, which may reread the first item
@@ -329,9 +335,11 @@ literal recovery and renderer failure.
    the construct anchor. Unmatched ordinary brackets or styles stay visible.
 5. Pair nonempty `*strong*`, `_emphasis_`, `{-delete-}` with a bounded
    stack, closing only the top compatible opener, no whitespace at inner
-   edges. Only maximal star and underscore runs of length one can pair.
-   Longer runs are single literal tokens in prose (block rules take
-   precedence on rule lines). Restore prior style/link on close. Apply
+   edges. Each star, underscore, caret or tilde can pair individually.
+   `**bold**` yields a bold run at bytes [2,6) and a block at [0,8).
+   Unmatched signs remain visible, including excess signs in runs beyond the
+   stack budget. Block rules take precedence on rule lines. Restore prior
+   style/link on close. Closed code spans retain LF. Apply
    inherited attributes to literal code. Never allow style state to leak past the group. Flush
    surrounding prose before and after images and display requests. Merge
    consecutive ordinary fragments only in the same block with identical
@@ -339,10 +347,11 @@ literal recovery and renderer failure.
    ranges. Use stable link occurrence IDs for O(1) comparison. Keep
    separate request runs and distinct link occurrences even for equal URLs.
    Extend end offsets only, keep original start and line. No empty runs.
-   Also pair `^x^` and `~x~` (runs of one, no space just inside, not empty)
+   Also pair `^x^` and `~x~` (no space just inside, not empty)
    and `{^x^}`, `{~x~}`, `{+x+}`, `{=x=}` (not empty, inner spaces allowed)
    as Superscript, Subscript, Insert and Highlight. `^}`, `~}`, `+}`, `=}`
-   are always closing tokens. An opener with no possible later closer is not
+   are always closing tokens. `{-x-}` follows the same rules, and the last dash
+   before `}` belongs to `-}`. An opener with no possible later closer is not
    pending, so it cannot reach the depth limit. In a table row no style
    crosses a cell border. `<x>` with `:` or `@` and no whitespace or `<`
    inside is an autolink whose text and address are x.
@@ -353,18 +362,25 @@ literal recovery and renderer failure.
    attribute sets `{.class #id key=value %comment%}` are shown as nothing after
    inline content and on a line of their own, and an invalid set stays visible.
    Content made only of nothing, or of sets without an element, does not pair.
-6. At the start of a nonopaque line after container prefixes, `^ caption`
-   and `: term` with horizontal separation and nonempty content produce
-   Paragraph text "caption" and "term". Where no text is open, `[label]:`
-   (nonempty label without brackets or leading caret) is a link definition. Its
+6. At the start of a nonopaque line after container prefixes, `: term` with
+   horizontal separation and nonempty content produces Paragraph text "term".
+   `^ caption` with one blank does the same if the last block of its container is
+   a table, also over blank lines. Elsewhere `^` stays text. In a quote both are
+   Quote blocks. Where no text is open, `[label]:`
+   (nonempty label ending at the first `]`, without a leading caret) is a link definition. Its
    address is the trimmed rest plus indented continuation lines, joined without
    separator. It shows nothing. `[^label]: content` is a footnote definition:
    the marker is removed, the first block records `footnote` and later blocks
    stay in place. An empty one stays visible. In prose render standalone `[^label]` as
-   `[label]`, preserve `:symbol:`, map maximal runs `...`, `--`, `---`
-   to …, – and —, and pair straight single and double quotes of the same
+   `[label]` and preserve `:symbol:`. In a dot run, turn each group of three
+   into an ellipsis and keep the final one or two dots. For two or more
+   hyphens, use em dashes if the run divides by three, otherwise use en
+   dashes if it divides by two. For the remaining odd lengths, put em
+   dashes first and end with one or two en dashes. Reserve the last dash
+   of a run before a closing brace for `-}`. Pair straight single and double quotes of the same
    kind within a group to ‘…’ and “…” (ignore intraword apostrophes,
-   leave unmatched quotes literal). Skip escaped and opaque tokens.
+   leave unmatched quotes literal). `{'` and `{"` always open and `'}` and `"}`
+   always close. Single quotes around nothing are two closing quotes. Skip escaped and opaque tokens.
 
    A simple row starts and ends with unescaped pipes and has cells of at least
    any length (an empty cell is a cell, no separator before the row's first
@@ -374,14 +390,17 @@ literal recovery and renderer failure.
    cell count consists solely of one or more dashes per trimmed cell
    (e.g. `|--|--|`), each optionally with a leading and trailing colon,
    suppress that line and add Bold to the preceding row's cells only. Such a
-   line without a row above shows nothing.
+   line without a row above shows nothing. Several such lines in a row belong to
+   one table, and the last one sets its columns.
    Alignment is not stored. Test before smart substitution. Never split a literal,
    attribute or destination on a pipe. `[text][label]`, `[text][]` and their
    image forms resolve to the last definition of the label, matched by exact
    bytes, wherever it stands, else to `#id` of the last heading with that text,
    else to the label itself. Heading identifiers are unique in source order.
    The text of a reference may be empty. A collapsed label is the plain text of
-   the brackets. Full jotdown grammar and block starters on a footnote marker
+   the brackets. An explicit label retains raw escapes and code-span bytes, and
+   square brackets inside it balance.
+   Footnote labels also accept backslashes and backticks. Full jotdown grammar and block starters on a footnote marker
    line are outside this subset; the remaining gaps are listed in the rest
    contract.
    Leave unsupported text visible. Record these differences and any further
@@ -394,8 +413,9 @@ i < n a recognized token consumes a positive width at most n-i. Otherwise
 consume one validated scalar. At EOF perform a single flush. Empty lines
 consume their terminator. Zero-width stack reductions must pop a frame.
 Bound total active container, delimiter and destination nesting by depth,
-including pending unmatched frames. Do not recurse on input. Count a maximal
-delimiter as one token, independent of its length. Collect matching bracket
+including pending unmatched frames. Do not recurse on input. Scan a maximal
+style run once and reserve stack space only up to the remaining candidate
+closer count and the run budget. Collect matching bracket
 and style indices in a forward stack pass and apply only matched styles on
 emission. For opaque backticks consume candidate runs once until exact
 width or group end. Skip escapes and opaque regions while pairing. Parse

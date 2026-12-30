@@ -96,6 +96,9 @@ Parser :: struct {
 	cooked:   int,
 	frames:   [dynamic]Frame,
 	frame_qd: int,
+	lazy_qd: int,
+	item: Pending_Item,
+	item_quotes: int,
 	g:        Group,
 	jb:       [dynamic]u8,
 	segs:     [dynamic]Seg,
@@ -120,11 +123,14 @@ Parser :: struct {
 	ids:      [dynamic]u8, // numbered identifiers, reserved once
 	named:    bool,
 	scan_hi:  int, // end of the group or table cell being tokenized
+	brackets:   [dynamic]Bracket, // of the span being tokenized, see labels.odin
+	bracket_at: int,
+	table:      Table_End, // see rows.odin
 	quotes:   [2]int, // pending single and double quote tokens
 	cur:      Cur,
 	// inline emission state
-	bold, ital, del: int,
-	signs:           [6]int, // open braced and sign styles, see SIGN_FLAGS
+	bold, ital:      int,
+	signs:           [7]int, // open braced and sign styles, see SIGN_FLAGS
 	link_ref:        int, // reference index plus one of the open link
 	footnote:        string, // label waiting for the first committed block
 	force_bold:      bool,
@@ -183,6 +189,7 @@ parser_destroy :: proc(p: ^Parser) {
 	delete(p.words)
 	delete(p.slug)
 	delete(p.ids)
+	delete(p.brackets)
 }
 
 @(private)
@@ -298,6 +305,7 @@ parse_djot :: proc(st: ^Document_Storage, limits: Limits) -> (err: Error) {
 	p.words = make([dynamic]u8, p.a)
 	p.slug = make([dynamic]u8, p.a)
 	p.ids = make([dynamic]u8, p.a)
+	p.brackets = make([dynamic]Bracket, p.a)
 	defer parser_destroy(&p)
 	run_blocks(&p)
 	if p.err != .None {
@@ -382,9 +390,12 @@ syntax_start :: proc(p: ^Parser, ln: Line) -> int {
 
 @(private)
 pop_frames :: proc(p: ^Parser, ind: int) {
-	for len(p.frames) > 0 && p.frames[len(p.frames) - 1].content_col > ind {
+	for len(p.frames) > 0 && p.frames[len(p.frames) - 1].marker_col >= ind {
 		pop(&p.frames)
 		forget_id(p)
+	}
+	if p.item.frames > len(p.frames) {
+		p.item.on = false
 	}
 	settle_divs(p, p.frame_qd, ind)
 }
@@ -406,9 +417,30 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		return
 	}
 	rl, ind := indent_of(src, cp, ln.hi)
+	if p.item_quotes > 0 {
+		if p.g.active && len(p.frames) > 0 && qd == p.frame_qd + p.item_quotes {
+			pos, _ := strip_quotes(src, ln.lo, ln.hi, p.frame_qd)
+			_, outer_ind := indent_of(src, pos, ln.hi)
+			if outer_ind > p.frames[len(p.frames) - 1].marker_col {
+				qd = p.frame_qd
+				ind = outer_ind
+			} else {
+				p.item_quotes = 0
+			}
+		} else {
+			p.item_quotes = 0
+		}
+	}
+	if qd < p.lazy_qd && lazy_line(p, rl, ln.hi) {
+		qd = p.lazy_qd
+	}
+	p.lazy_qd = qd
 	if rl >= ln.hi {
 		p.attrs = {}
 		settle_divs(p, qd, max(int))
+		if qd != p.table.qd {
+			p.table = {}
+		}
 		if qd == 0 {
 			flush_group(p)
 			return
@@ -421,6 +453,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 			forget_id(p)
 		}
 		clear(&p.frames)
+		p.item.on = false
 		p.frame_qd = qd
 		settle_divs(p, qd, max(int))
 	}
@@ -432,6 +465,35 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		flush_group(p)
 	}
 	open_lo := syntax_start(p, ln)
+	inner := false
+	for p.err == .None {
+		next, column, again := process_content(p, ln, rl, ind, qd, open_lo, inner)
+		if !again {
+			return
+		}
+		rl, ind = next, column
+		inner = true
+		if prefixes, pos, inner_over := quote_scan(src, rl, ln.hi, p.lim.depth); prefixes > 0 {
+			p.item_quotes += prefixes
+			if inner_over || container_depth(p, qd) > p.lim.depth {
+				fail(p, .Depth_Limit)
+				return
+			}
+			rl, column = indent_of(src, pos, ln.hi)
+			ind += column
+			if rl >= ln.hi {
+				return
+			}
+		}
+	}
+}
+
+@(private)
+process_content :: proc(p: ^Parser, ln: Line, rl, ind, qd, line_open: int, inner: bool) -> (next, column: int, again: bool) {
+	src := p.src
+	table := p.table
+	p.table = {}
+	open_lo := rl if inner else line_open
 	c := src[rl]
 
 	if n := bare_colons(src, rl, ln.hi); n > 0 && div_fence(p, n, ind, qd) {
@@ -456,7 +518,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	if c == '#' {
 		cnt := run_of(src, rl, ln.hi, '#')
 		after := rl + cnt
-		if after >= ln.hi || is_hws(src[after]) {
+		if (after >= ln.hi || is_hws(src[after])) && (!inner || !all_hws(src, after, ln.hi)) {
 			sp := trim_ws(src, after, ln.hi)
 			if p.g.active && p.g.kind == .Heading && cnt == p.g.hashes {
 				if sp.lo < sp.hi {
@@ -489,23 +551,26 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	}
 	// List marker
 	if m, ok := parse_marker(src, rl, ln.hi); ok && (!m.soft || !text_open(p, ind)) {
-		if m.content_lo >= ln.hi || blank_from(src, m.content_lo, ln.hi) {
+		if m.content_lo < ln.hi {
+			had_group := p.g.active
+			flush_group(p)
+			start_item(p, ln, m, ind, qd, open_lo, had_group)
+			return m.content_lo, ind + m.text_col_off, true
+		}
+		if !inner {
 			flush_group(p)
 			literal_paragraph(p, ln)
 			return
 		}
-		flush_group(p)
-		start_item(p, ln, m, ind, qd, open_lo)
-		return
 	}
-	// Caption / term prefixes. `^ text` continues a heading.
-	heading := p.g.active && p.g.kind == .Heading
-	if (c == ':' || (c == '^' && !heading)) && rl + 1 < ln.hi && is_hws(src[rl + 1]) {
+	// A term, or the caption of the table above.
+	if rl + 1 < ln.hi && (c == ':' && is_hws(src[rl + 1]) || c == '^' && src[rl + 1] == ' ' && takes_caption(p, table, qd, ind)) {
 		sp := trim_ws(src, rl + 1, ln.hi)
 		if sp.lo < sp.hi {
 			flush_group(p)
 			pop_frames(p, ind)
-			p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no}
+			p.g = Group{active = true, kind = .Quote if qd > 0 else .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no}
+			take_item(p)
 			add_line(p, sp.lo, sp.hi, ln.no)
 			return
 		}
@@ -521,6 +586,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 			}
 			kind := Kind.Quote if qd > 0 else Kind.Paragraph
 			p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no, foot = true, ind = ind, footnote = label}
+			take_item(p)
 			add_line(p, content.lo, content.hi, ln.no)
 			return
 		}
@@ -537,6 +603,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		flush_group(p)
 		pop_frames(p, ind)
 		forget_id(p)
+		p.table = {true, qd, len(p.frames)}
 		return
 	}
 	// Table row candidate
@@ -547,6 +614,7 @@ process_line :: proc(p: ^Parser, ln: Line) {
 		p.g = Group{active = true, kind = .Paragraph, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = open_lo, line0 = ln.no, row = true}
 		add_line(p, sp.lo, sp.hi, ln.no)
 		flush_row(p, ln, qd)
+		p.table = {true, qd, len(p.frames)}
 		return
 	}
 	// Plain prose: lazy continuation or a new group.
@@ -562,12 +630,9 @@ process_line :: proc(p: ^Parser, ln: Line) {
 	}
 	lo, at := attr_start(p, qd, open_lo, ln.no)
 	p.g = Group{active = true, kind = kind, qd = qd, depth = frame_depth(p), cdepth = container_depth(p, qd), open_lo = lo, line0 = at}
+	take_item(p)
 	add_line(p, sp.lo, sp.hi, ln.no)
-}
-
-@(private)
-blank_from :: proc(src: string, lo, hi: int) -> bool {
-	return all_hws(src, lo, hi)
+	return
 }
 
 // `\` immediately before position i (an odd number of backslashes).
@@ -602,7 +667,7 @@ footnote_def :: proc(src: string, lo, hi: int) -> (label: string, content: Span,
 		return
 	}
 	j := lo + 2
-	for j < hi && src[j] != ']' && src[j] != '[' && src[j] != '\\' && src[j] != '`' && src[j] != '\r' {
+	for j < hi && src[j] != ']' && src[j] != '[' && src[j] != '\r' {
 		j += 1
 	}
 	if j + 1 >= hi || j == lo + 2 || src[j] != ']' || src[j + 1] != ':' {
@@ -625,142 +690,6 @@ text_open :: proc(p: ^Parser, ind: int) -> bool {
 }
 
 @(private)
-Marker :: struct {
-	bullet:       u8, // 0 for an ordered marker
-	soft:         bool, // does not interrupt open text
-	ord:          Ordinal,
-	task:         u8, // 0 none, 1 unchecked, 2 checked
-	width:        int, // bytes of the marker itself
-	content_lo:   int,
-	text_col_off: int, // columns from marker start to content start
-}
-
-// A bullet, decimal, single-letter or roman list marker, optionally in
-// parentheses, followed by horizontal space or EOL. A first letter among
-// ivxlcdm always selects roman.
-@(private)
-parse_marker :: proc(src: string, lo, hi: int) -> (m: Marker, ok: bool) {
-	c := src[lo]
-	j := lo
-	if c == '-' || c == '+' || c == '*' {
-		m.bullet = c
-		j = lo + 1
-	} else {
-		parens := c == '('
-		k := lo + 1 if parens else lo
-		if k >= hi {
-			return {}, false
-		}
-		d := src[k]
-		switch {
-		case d >= '0' && d <= '9':
-			num: u64
-			for k < hi && src[k] >= '0' && src[k] <= '9' {
-				v := u64(src[k] - '0')
-				if num > (max(u64) - v) / 10 {
-					return {}, false
-				}
-				num = num * 10 + v
-				k += 1
-			}
-			m.ord.value = num
-		case (d | 0x20) >= 'a' && (d | 0x20) <= 'z':
-			upper := d < 'a'
-			if roman_digit(d) != 0 {
-				e := k
-				for e < hi && e - k <= 13 && roman_digit(src[e]) != 0 && (src[e] < 'a') == upper {
-					e += 1
-				}
-				m.ord.value = roman_value(src[k:e])
-				if m.ord.value == 0 {
-					return {}, false
-				}
-				m.ord.numbering = .Roman_Upper if upper else .Roman_Lower
-				k = e
-			} else {
-				m.ord.numbering = .Alpha_Upper if upper else .Alpha_Lower
-				m.ord.value = u64((d | 0x20) - 'a') + 1
-				k += 1
-			}
-		case:
-			return {}, false
-		}
-		if k >= hi {
-			return {}, false
-		}
-		switch {
-		case parens && src[k] == ')':
-			m.ord.enclosure = .Parens
-		case !parens && src[k] == ')':
-			m.ord.enclosure = .Paren
-		case !parens && src[k] == '.':
-			m.ord.enclosure = .Period
-		case:
-			return {}, false
-		}
-		m.soft = parens || m.ord.numbering != .Decimal
-		j = k + 1
-	}
-	if j < hi && !is_hws(src[j]) {
-		return {}, false
-	}
-	m.width = j - lo
-	// separator columns
-	k := j
-	sepcols := 0
-	for k < hi && is_hws(src[k]) {
-		if src[k] == '\t' {
-			sepcols = ((m.width + sepcols) / 4 + 1) * 4 - m.width
-		} else {
-			sepcols += 1
-		}
-		k += 1
-	}
-	if sepcols > 4 {
-		sepcols = 1
-	}
-	if sepcols == 0 {
-		sepcols = 1
-	}
-	m.content_lo = k
-	m.text_col_off = m.width + sepcols
-	// Task prefix on bullets.
-	if m.bullet != 0 && k + 3 <= hi && src[k] == '[' && src[k + 2] == ']' && (k + 3 == hi || is_hws(src[k + 3])) {
-		switch src[k + 1] {
-		case ' ':
-			m.task = 1
-		case 'x', 'X':
-			m.task = 2
-		}
-		if m.task != 0 {
-			m.content_lo = k + 3
-			for m.content_lo < hi && is_hws(src[m.content_lo]) {
-				m.content_lo += 1
-			}
-		}
-	}
-	return m, true
-}
-
-@(private)
-format_ordinal :: proc(buf: ^[24]u8, n: u64) -> string {
-	i := len(buf)
-	i -= 1
-	buf[i] = '.'
-	v := n
-	if v == 0 {
-		i -= 1
-		buf[i] = '0'
-	}
-	for v > 0 {
-		i -= 1
-		buf[i] = u8('0' + v % 10)
-		v /= 10
-	}
-	return string(buf^[i:])
-}
-
-@(private)
 new_frame :: proc(p: ^Parser, m: Marker, ind: int) -> (f: Frame, ok: bool) {
 	f = Frame{marker_col = ind, content_col = ind + m.text_col_off, bullet = m.bullet, first = m.ord, prev = m.ord}
 	if m.bullet == 0 {
@@ -773,7 +702,7 @@ new_frame :: proc(p: ^Parser, m: Marker, ind: int) -> (f: Frame, ok: bool) {
 }
 
 @(private)
-start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
+start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int, had_group: bool) {
 	// Settle the frame stack.
 	for len(p.frames) > 0 {
 		top := p.frames[len(p.frames) - 1]
@@ -784,7 +713,8 @@ start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
 	}
 	forget_id(p)
 	settle_divs(p, qd, ind)
-	if len(p.frames) > 0 && p.frames[len(p.frames) - 1].content_col > ind {
+	if len(p.frames) > 0 && p.frames[len(p.frames) - 1].content_col > ind &&
+	   (had_group || ind <= p.frames[len(p.frames) - 1].marker_col) {
 		// sibling of the top frame
 		top := &p.frames[len(p.frames) - 1]
 		same := top.bullet == m.bullet
@@ -827,35 +757,7 @@ start_item :: proc(p: ^Parser, ln: Line, m: Marker, ind, qd, open_lo: int) {
 	} else {
 		marker = "[ ]" if m.task == 1 else "[x]" if m.task == 2 else "•"
 	}
-	sp := trim_ws(p.src, m.content_lo, ln.hi)
-	// A definition as the whole content counts as an item and shows nothing.
-	if label, rest, ok := link_def(p.src, sp.lo, sp.hi); ok {
-		record_def(p, ln, qd, label, rest)
-		return
-	}
-	footnote, content, is_note := footnote_def(p.src, sp.lo, sp.hi)
-	if is_note && content.lo < content.hi {
-		sp = content
-	} else {
-		footnote = ""
-	}
-	if !charge(p, len(marker)) {
-		return
-	}
-	p.g = Group {
-		active   = true,
-		kind     = .List_Item,
-		qd       = qd,
-		cdepth   = container_depth(p, qd),
-		depth    = len(p.frames) - 1,
-		marker   = marker,
-		open_lo  = open_lo,
-		line0    = ln.no,
-		list     = list,
-		nth      = nth,
-		footnote = footnote,
-	}
-	add_line(p, sp.lo, sp.hi, ln.no)
+	p.item = Pending_Item{true, marker, list, nth, qd, len(p.frames), open_lo, ln.no}
 }
 
 @(private)
@@ -936,23 +838,23 @@ flush_row :: proc(p: ^Parser, ln: Line, qd: int) {
 	p.seg_cur = 0
 }
 
-// Bare quote prefix: separator between quoted lines of equal depth, else literal.
+// A bare quote prefix separates quoted paragraphs when the quote continues.
 @(private)
 bare_quote :: proc(p: ^Parser, ln: Line, qd: int) {
 	src := p.src
 	sep := false
-	if p.g.active && p.g.qd == qd && (p.g.kind == .Quote || p.g.kind == .List_Item || p.g.kind == .Paragraph || p.g.kind == .Heading) && !p.g.row {
-		if ln.next < len(src) {
-			nl := read_line(p, ln.next, ln.no + 1)
-			nqd, ncp, nover := quote_scan(src, nl.lo, nl.hi, p.lim.depth)
-			if !nover && nqd == qd {
-				rl, _ := indent_of(src, ncp, nl.hi)
-				sep = rl < nl.hi
-			}
+	if ln.next < len(src) {
+		nl := read_line(p, ln.next, ln.no + 1)
+		nqd, ncp, over := quote_scan(src, nl.lo, nl.hi, p.lim.depth)
+		if !over {
+			rl, _ := indent_of(src, ncp, nl.hi)
+			quoted_group := p.g.active && p.g.qd == qd && !p.g.row || p.table.on && p.table.qd == qd
+			sep = rl < nl.hi && (nqd == qd && quoted_group || nqd < qd && lazy_line(p, rl, nl.hi))
 		}
 	}
 	flush_group(p)
 	if !sep {
+		p.table = {}
 		literal_paragraph(p, ln)
 	}
 }
@@ -991,4 +893,48 @@ emit_rule :: proc(p: ^Parser, open_lo: int, ln: Line, qd: int) {
 	}
 	t := len(p.st.text)
 	push(p, &p.spans, BSpan{t, t, len(p.st.runs), len(p.st.runs)})
+}
+
+// A line without its full quote prefix can continue only as prose.
+@(private)
+lazy_line :: proc(p: ^Parser, lo, hi: int) -> bool {
+	if lo >= hi {
+		return false
+	}
+	src := p.src
+	if bare_colons(src, lo, hi) > 0 {
+		return false
+	}
+	if _, ok := opaque_opener(src, lo, hi); ok {
+		return false
+	}
+	sp := trim_ws(src, lo, hi)
+	c := src[lo]
+	if c == '{' && attr_line(p, src[sp.lo:sp.hi]) {
+		return false
+	}
+	if c == '#' {
+		end := lo + run_of(src, lo, hi, '#')
+		if end == hi || is_hws(src[end]) {
+			return false
+		}
+	}
+	if (c == '-' || c == '*') && is_rule(src, lo, hi, c) {
+		return false
+	}
+	if _, ok := parse_marker(src, lo, hi); ok {
+		return false
+	}
+	if c == ':' && lo + 1 < hi && is_hws(src[lo + 1]) {
+		return false
+	}
+	if c == '[' {
+		if _, _, ok := link_def(src, lo, hi); ok {
+			return false
+		}
+		if _, _, ok := footnote_def(src, lo, hi); ok {
+			return false
+		}
+	}
+	return !(c == '|' && sp.hi - sp.lo >= 2 && src[sp.hi - 1] == '|' && !escaped_at(src, lo, sp.hi - 1))
 }

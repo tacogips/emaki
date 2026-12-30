@@ -174,8 +174,9 @@ video_until :: proc(d: ^Drive, goal: Milestone, floor: u64 = 0) -> bool {
 		_, current := wv.placement(m)
 		switch goal {
 		case .Ready:
+			// Controls can lie outside the window while the strip is moving.
 			// No frame is decoded until the first play or seek.
-			if _, shown := wv.control_slot(m); shown && !wv.working(m) {return true}
+			if _, shown := wv.control_slot(m); shown && !d.ws.app.host.anim && !wv.working(m) {return true}
 		case .Played, .Sought:
 			if current && m.counts.published > floor {return true}
 		case .Settled:

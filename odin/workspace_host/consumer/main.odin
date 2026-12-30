@@ -22,7 +22,7 @@ main :: proc() {
 run :: proc(args: []string) -> int {
 	opts, valid := opt.parse(args)
 	if !valid {
-		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--wrap] [--video PATH] [--images DIR] [--smoke | --offscreen] [--] [FILE]")
+		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--wrap] [--video PATH] [--images DIR] [--library PATH]... [--smoke | --offscreen] [--] [FILE]")
 		return 2
 	}
 	// A relative movie name joins the working directory without cleaning, so that
@@ -53,7 +53,7 @@ run :: proc(args: []string) -> int {
 	scratch: []u8
 	if opts.path != "" {scratch = make([]u8, opt.MAX_BYTES+1)}
 	defer delete(scratch)
-	base, err := pane_inputs(opts, scratch)
+	base, err := pane_inputs(opts, scratch, opts.libraries[:opts.library_count])
 	if err != .None {
 		fmt.eprintfln("cannot read source: %v", err)
 		return 1

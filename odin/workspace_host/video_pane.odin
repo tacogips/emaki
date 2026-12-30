@@ -7,6 +7,7 @@ package emaki_workspace_host
 import "core:math"
 import "core:strings"
 import wv "./video"
+import ev "../editor_video"
 import video_keys "../editor_video/decisions"
 import rich "../rich"
 import rc "../rich_commands"
@@ -183,9 +184,15 @@ video_append :: proc(ws: ^Workspace, renderer: ^gm.Renderer, cmd: ^gm.Command, p
 	}
 	if at < 0 {return false}
 	b.video.element = video_element(b)
-	box, visible := wv.candidate(b.video)
-	covered := visible && video_covered(&slot.list, at + 1, box, ws.metrics.width, ws.metrics.height, ws.metrics.pixel_w, ws.metrics.pixel_h)
-	abandon := wv.append_region(b.video, renderer, cmd, gm.color_target(pass), covered, idx, slot.inc)
+	areas: [ev.MAX_MOVIES]wv.Area
+	show: [ev.MAX_MOVIES]u64
+	count := 0
+	for area in wv.areas(b.video, &areas) {
+		if video_covered(&slot.list, at + 1, area.box, ws.metrics.width, ws.metrics.height, ws.metrics.pixel_w, ws.metrics.pixel_h) {continue}
+		show[count] = area.id
+		count += 1
+	}
+	abandon := wv.append_regions(b.video, renderer, cmd, gm.color_target(pass), show[:count], idx, slot.inc)
 	if wv.wake(b.video) {ws.retry_display = true}
 	return abandon
 }

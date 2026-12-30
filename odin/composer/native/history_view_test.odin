@@ -13,7 +13,7 @@ import sh "../../stream_history"
 import text "../../../vendor/gekko/text"
 
 // An embedded adapter. It stays where it was opened.
-@(private="file")
+@(private)
 View_Rig :: struct {c: composer.Controller, a: Adapter}
 
 // The history pane is the upper half: (0, 0, width, 100.5) for this height.
@@ -23,7 +23,7 @@ VIEW_HEIGHT :: 201.0
 @(private="file")
 view_submitted :: proc(user: rawptr, event: composer.Submitted) {}
 
-@(private="file")
+@(private)
 view_open :: proc(t: ^testing.T, r: ^View_Rig, width: f64 = 300, allocator := context.allocator) -> bool {
  if !testing.expect(t, composer.controller_init(&r.c, composer.config_default()) == .None) {return false}
  if !testing.expect(t, embedded_open(&r.a, &r.c, view_submitted, nil, allocator)) {
@@ -36,13 +36,13 @@ view_open :: proc(t: ^testing.T, r: ^View_Rig, width: f64 = 300, allocator := co
  return true
 }
 
-@(private="file")
+@(private)
 view_close :: proc(t: ^testing.T, r: ^View_Rig) {
  testing.expect(t, embedded_close(&r.a))
  composer.controller_destroy(&r.c)
 }
 
-@(private="file")
+@(private)
 add :: proc(t: ^testing.T, a: ^Adapter, value: string, finish := true) -> u64 {
  id, err, accepted := start_stream(a)
  testing.expect(t, accepted && err == .None)
@@ -54,13 +54,13 @@ add :: proc(t: ^testing.T, a: ^Adapter, value: string, finish := true) -> u64 {
  return id
 }
 
-@(private="file")
+@(private)
 more :: proc(t: ^testing.T, a: ^Adapter, id: u64, value: string) {
  found, err, ran := append_by_id(a, id, value)
  testing.expect(t, found && ran && err == .None)
 }
 
-@(private="file")
+@(private)
 prepare :: proc(t: ^testing.T, a: ^Adapter, loc := #caller_location) {
  testing.expect(t, embedded_prepare(a), "prepare", loc = loc)
 }

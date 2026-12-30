@@ -190,8 +190,7 @@ crosses a cell border.
 
 Put this in a new file `odin/markup/links.odin`.
 
-* **Definition line**: `[label]:` with a nonempty label without `[` or `]` and no leading
-  `^`, when `!text_open`. The address is the rest of the line, trimmed, and may be empty.
+* **Definition line**: `[label]:` with a nonempty label ending at the first `]` and no leading `^`, when `!text_open`. The address is the rest of the line, trimmed, and may be empty.
   No space is needed after the colon. The address is raw bytes, with no escape removal
   (Rust parity).
 * **Continuation**: consume following lines while they have the same quote depth, are not
@@ -204,8 +203,9 @@ Put this in a new file `odin/markup/links.odin`.
   label, then `order`. `find_def` returns the last equal entry by an upper-bound search.
 * **References** at a `]` that closes a bracket: `[text][label]`, `[text][]`,
   `![alt][label]`, `![alt][]`. An explicit label may contain spaces and one or more line
-  breaks, but not `[`, `]`, backslash or backtick. Those stay literal as today, and so do
-  references with empty text. A following `{...}` is consumed by the direct link code path.
+  breaks. The later migration allows raw escapes and closed code spans in explicit
+  labels. Brackets still delimit the label. References may have empty text. A following
+  `{...}` is consumed by the direct link code path.
 * **Label text**: for an explicit label, its bytes with each line break as one space. For a
   collapsed one, walk the tokens between opener and closer. Copy source bytes, skip matched
   delimiters, brackets and destinations, take only the content of code, math and autolinks,
@@ -245,15 +245,16 @@ to `cur_style`.
 *Unneeded openers.* On the first such opener in a group, compute the last possible closer
 of each of the six kinds in one forward pass, counted in `scan_steps`. Push an opener only
 if a later closer exists. This prevents prose such as many `~5` values from reaching
-`Depth_Limit`. Longer runs of `^` or `~` are literal, matching the rule for `*`.
+`Depth_Limit`. The [later migration](emaki-rest-markup.md) pairs signs in longer
+runs individually, including bold `**bold**`. Excess unpaired signs stay visible.
 
 `{=` directly after a code or math token is literal through `}` when it has the raw format
 shape `{=name}`. Raw inline stays open.
 
 ### 5.7 Footnote definitions
 
-`[^label]:` when `!text_open`, with a nonempty label free of `[`, `]`, backslash, backtick
-and line breaks, and nonempty content. Flush, pop frames, then start a group whose text is
+`[^label]:` when `!text_open`, with a nonempty label free of brackets and line breaks, and nonempty content.
+The later migration allows backslashes and backticks in the label. Flush, pop frames, then start a group whose text is
 the trimmed rest of the line. Its kind is Quote in a quote and Paragraph otherwise. Set
 `footnote = label`, `foot = true`, `ind = ind`. The anchor starts at `[`. As the content
 of a list item, strip the prefix and keep the item. Only the first block gets the label.
@@ -320,7 +321,7 @@ the snippet. New divergences:
 | ID | Cases | Reason |
 |---|---|---|
 | D7 | `d7_empty_footnote`, `d7_footnote_list` | empty markers and nested starters stay visible |
-| D9 | `d9_double_tilde` | longer runs are literal |
+| D9 | `d9_braced_over_bracket` | brackets bound style pairing. The longer-tilde case is strict after the later migration. |
 | D10 | `d10_attribute`, `d10_unequal_delimiter`, `d10_empty_reference` | still outside the subset |
 | D13 | `d13_heading_reference` | a reference to a heading text keeps the label, Rust links to `#A-b` |
 
@@ -429,11 +430,7 @@ source text beyond the base behavior:
 
 * unequal delimiter cell counts, a delimiter row without a header, and pipes inside a link
   label in a row;
-* references whose label contains an escape, a backtick or a bracket;
-* `^` and `~` runs longer than one, style closers that cross a bracket or a smart quote, and
-  the existing `{- x -}` rule;
-* lazy continuation of a quoted heading by an unquoted line, and headings inside a list
-  marker line;
+* style closers that cross a bracket or a smart quote, and the existing `{- x -}` rule;
 * `^ text` outside a table, which still shows as a caption without its `^`;
 * definitions inside an unknown div, which is opaque under D1;
 * drawing of the new flags, since no layout consumes this package yet.

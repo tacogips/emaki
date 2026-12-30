@@ -72,14 +72,17 @@ enumerate.tex	rust
 equation.tex	rust
 escape.typ	rust	notice	1	13	128512
 escapes.tex	authored	escapes.tex.typ
+fig_brace.tex	refused	Unsupported	3	2	\caption
 fig_image.tex	refused	Unsupported	2	1	\includegraphics
 fig_ja.tex	rust
 fig_math.tex	rust
-fig_middle.tex	refused	Unsupported	3	1	\caption
+fig_middle.tex	authored	fig_middle.tex.typ
+fig_mix.tex	authored	fig_mix.tex.typ
 fig_nocap.tex	rust
 fig_top.tex	authored	fig_top.tex.typ
+fig_tops.tex	authored	fig_tops.tex.typ
 fig_two.tex	authored	fig_two.tex.typ
-fig_twocap.tex	refused	Unsupported	4	1	\caption
+fig_twocap.tex	authored	fig_twocap.tex.typ
 figure.tex	rust
 figure.typ	rust
 floor_cell.tex	refused	Unsupported	1	17	\lfloor
@@ -221,6 +224,12 @@ prime.tex	rust
 quote.tex	rust
 quote.typ	rust
 quotes.tex	authored	quotes.tex.typ
+rare_condition.tex	refused	Unsupported	1	3	\iffalse
+rare_line.tex	refused	Unsupported	1	3	\hline
+rare_package.tex	refused	Unsupported	1	3	\RequirePackage
+rare_signs.tex	authored	rare_signs.tex.typ
+rare_size.tex	authored	rare_size.tex.typ
+rare_space.tex	authored	rare_space.tex.typ
 raw_block.typ	rust
 raw_call.typ	rust
 raw_inline.typ	rust
@@ -258,7 +267,9 @@ sum.tex	rust
 sym.typ	rust
 syntaxerr.typ	refused	Compile_Error	1	6	unclosed delimiter
 table.typ	rust
+table_brace.tex	refused	Unsupported	2	2	\caption
 table_cap.tex	authored	table_cap.tex.typ
+table_caps.tex	authored	table_caps.tex.typ
 table_ja_fig.typ	rust
 tabular.tex	authored	tabular.tex.typ
 tabular_float.tex	authored	tabular_float.tex.typ

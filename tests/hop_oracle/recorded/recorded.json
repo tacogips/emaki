@@ -1,0 +1,31 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "4099 target queries, the label sessions, and their documents (file name to text).",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/doc.rs": "04825a8739bc8d91426e6d67656fc324b5c7d2f4",
+  "crates/emaki-core/src/hop.rs": "d7974f8b1c321ec43ff82b651eaf162fa300e9da"
+ },
+ "helper": {
+  "tests/hop_oracle/reference.rs": "6455ebdd188358de6e612ead2ff2cba66b0b55f1fe17f423994729afc72fdbb6"
+ },
+ "files": {
+  "targets": {
+   "stored": "targets.xz",
+   "bytes": 266343,
+   "sha256": "aeaeb47c98755feb424f6e639843d39a8c8a9bb61dfa3462a07884ba7b93211a"
+  },
+  "sessions": {
+   "stored": "sessions.xz",
+   "bytes": 149476,
+   "sha256": "a343f3de9db0bf954eff9cc1651bd2f095db82e5aaf4ae4daba7856d997fce87"
+  },
+  "documents.json": {
+   "stored": "documents.json.xz",
+   "bytes": 579530,
+   "sha256": "fe01b72e806aa6bccd22de6415d70d45d29d9e0c4cbdacacc88da8a1b7a0b3f2",
+   "bundle": true
+  }
+ }
+}

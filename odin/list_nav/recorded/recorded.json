@@ -1,0 +1,24 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "The cases the Rust code defines, seed 20261216 and 64-bit int, and its answers.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-gpui/src/kit/list_nav.rs": "b1c778884b719f4746292d48e278efb0ca03fce3"
+ },
+ "helper": {
+  "odin/list_nav/compare/rust_driver.rs.in": "986101070f6959edf03dc8eaee9643637da0e4e368a9622bc5ec6da670caa5fc"
+ },
+ "files": {
+  "cases.txt": {
+   "stored": "cases.txt.xz",
+   "bytes": 428260,
+   "sha256": "2346421951dfc6dfda99b6d7c144313e561697dde438ce02684afda0af30ac28"
+  },
+  "answers.txt": {
+   "stored": "answers.txt.xz",
+   "bytes": 176994,
+   "sha256": "d5658fdb2f8d222df7081f578b377d573b4882c8e5eb1cb2bd4374983ff32fc6"
+  }
+ }
+}

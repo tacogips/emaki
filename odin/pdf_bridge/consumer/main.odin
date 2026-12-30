@@ -26,7 +26,7 @@ import window "../../../vendor/gekko/window"
 import gt "../../../vendor/gekko/gputest"
 import gpu "../../../vendor/gekko/gpu"
 import gtext "../../../vendor/gekko/text"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 import NS "core:sys/darwin/Foundation"
 
 foreign import libc "system:System"

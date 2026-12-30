@@ -23,7 +23,7 @@ import gpu "../../../vendor/gekko/gpu"
 import gt "../../../vendor/gekko/gputest"
 import paths "../../../vendor/gekko/paths"
 import text "../../../vendor/gekko/text"
-import rf "../../render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 
 CLEAR_RGBA :: [4]f32{0.97, 0.97, 0.96, 1}
 CLEAR_PX :: [3]int{247, 247, 245}

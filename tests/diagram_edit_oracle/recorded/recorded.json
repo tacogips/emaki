@@ -1,0 +1,62 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "observe: 64 x 48 editor steps. fixture and roundtrip: JSONL and its rewrite, which a second Rust pass left unchanged. svg-documents and svg: one document and one SVG per entry. requests (line 1 is the catalogue) and replies. numbers: binary64 patterns and Rust's decimal text.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "Cargo.toml": "fe2e01e4c5486d2714233b1a78a00ebf368a4ba7",
+  "Cargo.lock": "fa38ee1e3696f317ad0482ffec70d658432da372",
+  "crates/emaki-diagram-core": "a0bc9ed4e12b81a84ed7c0275c86308d4c038def",
+  "crates/emaki-gpui/assets/shapes": "0acbbcbe755c2cd7109f4427c234af3039bb3ebc"
+ },
+ "helper": {
+  "tests/diagram_edit_oracle/reference.rs": "4bb625efa4647467ce74cab2fac3a355d5e8821a1e53d8462c6b7f690eaa0d99",
+  "tests/diagram_edit_oracle/jsonl/roundtrip.rs": "5335df27c1aa03d9cff3ec0107d652eeb66f7b6b1a2b12c07ad0926ec6400e83",
+  "tests/diagram_edit_oracle/svg/export.rs": "c596cb96df17296d8aa21402e0f0bbe7883bd72611f37ab2d271c89960553803",
+  "tests/diagram_edit_oracle/command/reference.rs": "58402fcbc8f68c437a90fadb4059fb07718d2fd6272a9ef8cf1210411b302275",
+  "tests/diagram_edit_oracle/svg/numbers/reference.rs": "4fcd2e1cb555f72e00a89ca61c1234c7f4f9546eaa269640f3b132a82d67e350"
+ },
+ "files": {
+  "observe.txt": {
+   "stored": "observe.txt.xz",
+   "bytes": 420215,
+   "sha256": "3283762d87d8c24d6fdc57455ab6efb2a12fb4380855ef9a2b6ac61c90d60cde"
+  },
+  "fixture.jsonl": {
+   "stored": "fixture.jsonl",
+   "bytes": 46492,
+   "sha256": "52636976645fc9d151d905e0031e0d1aae2f55c19990b8582a6b539341f0c26b"
+  },
+  "roundtrip.jsonl": {
+   "stored": "roundtrip.jsonl",
+   "bytes": 37161,
+   "sha256": "83b172c55c72606a25474f3144ed69d5be4c3b81b921d1f0ed1194dbcb98622c"
+  },
+  "svg-documents.json": {
+   "stored": "svg-documents.json",
+   "bytes": 43201,
+   "sha256": "7165dfc307df9c5e1614d4bedae2054252935a6c0cf418461b08c0b7561c71c0",
+   "bundle": true
+  },
+  "svg.txt": {
+   "stored": "svg.txt",
+   "bytes": 50259,
+   "sha256": "9b65166c98b880c3ee51611d6a96507e42d0afd741d3382c7d681bb58662035a"
+  },
+  "requests.jsonl": {
+   "stored": "requests.jsonl",
+   "bytes": 10060,
+   "sha256": "773bdfcc5bdcfc18adeee2c7ce6815b0f34cdb0f3bfa71ff1e84bc1687a51bd2"
+  },
+  "replies.jsonl": {
+   "stored": "replies.jsonl",
+   "bytes": 25991,
+   "sha256": "15284b276ca81d9a403e2822e3bf6b756d1f9252dcb32cd2e06be906ea976a4d"
+  },
+  "numbers.txt": {
+   "stored": "numbers.txt.xz",
+   "bytes": 12588791,
+   "sha256": "40d1e7acde1f9c4914b32a34dc8989bf61cc21955f00fa3f1c45e589e732ddf7"
+  }
+ }
+}

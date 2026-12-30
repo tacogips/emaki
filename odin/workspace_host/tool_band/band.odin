@@ -7,7 +7,7 @@ import "core:math"
 import layout "../../../vendor/gekko/layout"
 import dec "../decision"
 
-MAX_TOOLS :: 32
+MAX_TOOLS :: 64
 CELL_H :: 20.0
 GAP :: 4.0
 CANVAS_MIN_H :: 120.0

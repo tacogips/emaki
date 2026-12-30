@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "285 rows: language, text, ok or error, formatted text or byte offset.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/format.rs": "64b16ffccc56063511e0e96986851628838307c0"
+ },
+ "helper": {
+  "tests/format_oracle/reference.rs": "099bdc5b565865b930b6fc771029a808b2d3622dc52cafae6030c777cd0e8739"
+ },
+ "files": {
+  "cases.json": {
+   "stored": "cases.json.xz",
+   "bytes": 88354,
+   "sha256": "b1f0efb4384ccd9248a3e7193083e46402a5f2864ecfd1fc63e2055217b80bf9"
+  }
+ }
+}

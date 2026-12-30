@@ -315,7 +315,7 @@ and the new tracker lines the consumer and replay must print. Reproduce with
 ## Added Djot constructs (awaiting independent review)
 
 [Design](../../docs/migration/emaki-djot-constructs.md). `mise run verify:djot-constructs`
-runs the frozen differential (198 strict, 20 divergence cases) and
+runs the current frozen differential and
 [ten consumer tests](../../tests/djot_constructs/constructs_test.odin) in both
 modes, then six mutation controls (renumber, last_definition,
 definition_interrupts, heading_level, right_colon, autolink_scheme). The oracle
@@ -330,7 +330,7 @@ layout draws the new flags yet.
 ## Raw inline, braced emphasis, attributes, divs and heading references (awaiting independent review)
 
 [Design](../../docs/migration/emaki-djot-rest.md). `mise run verify:djot-rest`
-runs the frozen differential (363 strict, 24 divergence cases),
+runs the current frozen differential,
 [nine consumer tests](../../tests/djot_rest/rest_test.odin) in the modes of
 `scripts/check_modes.py`, the model [blocks.qnt](blocks.qnt) (seven directed
 tests, six witnesses, 300 random traces) replayed by `blocks_replay`, and eight
@@ -364,3 +364,22 @@ The migration tests hand the pinned compiler a document written in the test with
 ## Integrated typeset mapping
 
 The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. The [review](review.md) records an independent approval of the process and cache tests. No review covers `migration_test.odin` yet.
+
+
+## Sign runs and less common lines
+
+[The consumer cases](../../tests/markup_rest/rest_test.odin) pin cooked text
+and source anchors for individual delimiters in a run, quote continuation,
+block starts on list marker lines, div classes, and raw reference labels.
+They also check work, depth, allocation failure and scanner termination on
+4,096 seeded short inputs with and without a trailing LF. The debug run
+passed nine markup tests, six typeset tests and all four mutation controls.
+The expanded Rust differential passed 393 strict cases and 21 declared
+divergences. The block model replay passed seven directed traces and 300
+seeded random traces, and its two replay mutation controls diverged as expected.
+
+`mise run verify:last-markup` runs [its consumer tests](../../tests/last_markup/last_test.odin):
+deletions, quotes, dash and dot source positions, labels with brackets, captions, repeated delimiter lines, work,
+depth, allocation failure and 6,000 seeded inputs with and without a final LF. It
+compares 656 strict cases and 31 declared divergences with Rust, renders the figure
+and table documents and requires nine mutation controls to fail.

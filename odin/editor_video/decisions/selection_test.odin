@@ -13,8 +13,8 @@ selection_order_and_duplicate_snapshot :: proc(t: ^testing.T) {
 		{id = 5, supported = true, pixel_visible = true},
 	}
 	selection, ok := select_candidates(candidates)
-	testing.expect(t, ok && selection.count == 2 && selection.indices == [2]int{2, 3})
-	// Duplicate IDs invalidate the snapshot even beyond the two selected slots.
+	testing.expect(t, ok && selection.count == 3 && selection.indices == [MAX_RESIDENTS]int{2, 3, 4, 0})
+	// Duplicate IDs invalidate the snapshot even outside the supported selection.
 	candidates[4].id = 1
 	_, ok = select_candidates(candidates)
 	testing.expect(t, !ok)

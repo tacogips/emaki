@@ -119,22 +119,25 @@ following.
 Both sides are therefore pinned. These cases are neither skipped nor expected
 failures, and they are never reported as parity.
 
-The entries below come from source inspection. The first paired run must confirm
+The entries below came from source inspection. The paired run checks
 each difference. An entry that shows no difference fails and needs review.
 
 | ID | Required Odin behavior and Rust contrast | Authority |
 | --- | --- | --- |
 | D1 | A closed unknown-class div is opaque Code and hides inner image targets. Rust leaves it transparent. | design.md lines 239 to 243, existing tests and `untyped_close` in [markup.qnt](markup.qnt) |
-| D2 | An unclosed ordinary or raw fence, or unclosed unknown div, is opener-inclusive Code. Rust emits its event content. | design.md lines 245 to 247 |
+| D2 | An unclosed ordinary or raw fence, or unclosed unknown div, is opener-inclusive Code. Rust emits its event content. A closed fence without content is an empty Code block, and Rust draws nothing. | design.md lines 245 to 247 |
 | D3 | A quoted opaque region strips quote prefixes from `Request.text` and block text while raw `Request.body` spans stay. Rust passes the raw slice. | review.md lines 15 to 19 |
 | D4 | All requests are retained and the 64 limit applies at render time to the request ordinal, which counts inline math. Rust emits Code at parse time after 64 compiler calls. | design.md lines 164 to 167 and 217 to 219 |
 | D5 | Inline math is a Code run owning a request. Rust composes the callback text with inherited style only. | design.md lines 115 to 126 |
 | D6 | A fragment resumed after display math takes its continuation line. If display math comes first, the text is an unmarked Paragraph. Rust can retain the earlier line or kind. | design.md lines 103 to 104 and 272 to 280 |
-| D7 | List markers, nesting and other block starts follow the restricted line rules, including cases without a blank line that jotdown treats as continuation. An isolated empty marker stays literal. | design.md lines 249 to 270 and 404 to 407 |
+| D7 | Odin treats `- a` followed directly by ` - b` as sibling items. Empty outer markers and block starters in footnote definitions stay visible. A set over several lines that touches a heading keeps the heading, which Rust shows as text. | design.md lines 249 to 270 and 404 to 407 |
 | D8 | Math and media inside labels or alt text stay literal, apart from the linked image form. Unbalanced media attributes and unmatched code openers stay visible. | design.md lines 285 to 309 |
-| D9 | Only the listed delimiter and substitution forms apply. Intraword apostrophes and unmatched quotes stay literal. | design.md lines 310 to 315 and 325 to 331 |
+| D9 | A bracket is a style-pairing barrier. Intraword apostrophes and unmatched quotes stay literal, also in a heading. An unmatched `{'` opens. A quote does not pair with one inside a label. The delimiter depth limit leaves outer signs visible in the 70-star case. | [Markup design](design.md), [rest markup migration](../../docs/migration/emaki-rest-markup.md) |
 | D11 | CRLF line endings lose their CR before recognition. A soft break is one space and a backslash before the line ending is one LF. Rust keeps the CR before the space and emits no hard break in the backslash case. | design.md lines 221 to 227 and 396 to 403, `lines_crlf_soft_breaks_and_anchors` in [markup_test.odin](markup_test.odin) |
 | D12 | A direct link destination keeps balanced nested parentheses. Rust ends it at the first `)` and leaves the rest as text. | design.md lines 288 to 289 and 411, `assets_follow_the_inline_grammar` in [markup_test.odin](markup_test.odin), the depth bounds in [review_test.odin](review_test.odin) |
+| D14 | A caption follows its table and keeps its own line. Rust puts it before the rows with the line of the table. | source order, [last markup design](../../docs/migration/emaki-last-markup.md) |
+| D15 | Blanks at the end of a line are dropped before a soft break. Rust shows them, and `[a b][]` then misses its heading. | the same design |
+| D17 | `[x][^a]` keeps its footnote reference. Rust links to `^a`, and the note is lost. | the same design |
 
 D11 is paired with the strict `unicode_lf` and `unicode_hard_break` cases. D12
 is paired with the strict `links_empty` case. The Rust side of both is the
@@ -146,16 +149,16 @@ case, even one with similar input. Add a strict control beside each divergence
 family, such as a recognized typed div beside D1 and a closed fence beside D2.
 
 The added constructs extend D7 (an empty footnote definition and a block starter
-on a footnote marker line stay visible) and D9 (`^` and `~` runs longer than one
-are literal).
+on a footnote marker line stay visible).
 
 [The rest contract](../../docs/migration/emaki-djot-rest.md) implemented the
 former D10 (attributes, classless divs, empty references, unequal delimiter
 rows) and D13 (heading references), so their cases are strict and the IDs are
 retired. It extends D1 (a div with a class inside a classless div stays opaque),
-D7 (a div or row on an item marker line stays visible), D8 (the link attribute
-rule and an unmatched code opener in a row) and D9 (runs of stars and closers
-across a bracket in braces).
+D8 (the link attribute rule and an unmatched code opener in a row) and D9
+(closers across a bracket in braces). See the [later migration](../../docs/migration/emaki-rest-markup.md)
+for the div and table row on item lines, and the tilde and braced star runs
+that moved to strict parity.
 
 Unimplemented Djot constructs remain open gaps on the
 Djot row of `ODIN-PARITY.md`. Implementing one requires a reviewed contract
@@ -205,26 +208,24 @@ and regressions in [parity_test.odin](parity_test.odin). Typed div closing,
 blank table cells, raw block line endings and undefined references were changed
 to match the observations. These design changes need independent review.
 
-The manifest declares 363 strict and 24 divergence cases, including the families
+The manifest declares 656 strict and 31 divergence cases, including the families
 `raw`, `braced`, `attributes`, `divs`, `identifiers`,
 `delimiters`, `autolinks`, `headings` and `footnotes`. Roman and enclosed list
 markers, ambiguous letters, alignment colons, defined, collapsed and image
 references, autolinks, superscript, subscript, insert, highlight, footnote
-definitions and multi line headings are strict. New style flags and
+definitions, multi line headings and inline dash and dot runs are strict. New style flags and
 `Block.footnote` are outside this projection (the dumper masks the flags) and
 are tested by [the consumer tests](../../tests/djot_constructs/constructs_test.odin).
-The [design](../../docs/migration/emaki-djot-constructs.md) lists what stays
-open. These changes await independent review. A delimiter row with no preceding
-row stays visible text.
+The [constructs design](../../docs/migration/emaki-djot-constructs.md) lists
+the remaining gaps. The proof round ran the expanded frozen comparison in
+debug mode. See the [rest markup migration](../../docs/migration/emaki-rest-markup.md)
+for the reviewed additions.
 
-Two production changes come from the Djot syntax rules and still await the
-paired run. A closer now matches the innermost pending opener of its own kind
-outside brackets, so unmatched inner openers stay literal. This reads "top
-compatible opener" in design.md differently from the earlier code. Verbatim
-content drops one space that separates it from a backtick. Both need
-independent review.
+A closer matches the innermost pending opener of its own kind outside
+brackets, so unmatched inner openers stay literal. Verbatim content drops
+one space that separates it from a backtick.
 
-Source inspection found two more possible differences that no case declares.
-An empty fence gives an empty Code block in Odin and no block in Rust. A caption
-or term inside a quote is a Paragraph in Odin and a Quote in Rust. D6 names only
+The two differences that source inspection had left without a case are decided.
+An empty fence stays an empty Code block (D2). A caption or term inside a quote is
+a Quote, as in Rust, with strict cases. D6 names only
 display math, so any difference after an image split also needs review.

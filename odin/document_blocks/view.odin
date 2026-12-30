@@ -115,6 +115,7 @@ join_all :: proc(b: ^Blocks) -> bool {
 // Draining players stay until joined.
 @(private)
 drop_view :: proc(b: ^Blocks) {
+	b.pan = {}
 	b.rev += 1
 	apply(b, pl.replace(&b.pool, b.rev))
 	for src in b.sources {source_free(b, src)}
@@ -227,36 +228,43 @@ panel_rect :: proc(x, y, w, h: i32) -> gpu.Rect {
 	return {f64(x), f64(y), f64(w), f64(h)}
 }
 
-// A primary press in panel coordinates. True: an enabled control took it.
+// The first visible media under the point, with its unclipped geometry.
+@(private)
+media_at :: proc(b: ^Blocks, s: ^native.Surface, x, y: f64) -> (el: rich.Rich_Element, slot, clip: gpu.Rect, ok: bool) {
+	if b == nil || b.self != b || !b.bound || b.surface != s {return}
+	snap, live := dh.snapshot(s.host)
+	if !live || snap.source_epoch != b.epoch || dh.lifetime(s.host) != b.lifetime {return}
+	elements, ready := dh.rich_elements(s.host)
+	if !ready {return}
+	for published in s.pub_clip {
+		clip = panel_rect(published.rect.x, published.rect.y, published.rect.w, published.rect.h)
+		if !ui.area_contains(clip, x, y) {continue}
+		slot = clip
+		for raw in s.pub_raw {
+			if raw.id == published.id {slot = panel_rect(raw.rect.x, raw.rect.y, raw.rect.w, raw.rect.h); break}
+		}
+		el, ok = element_of(elements, published.id)
+		return
+	}
+	return
+}
+
 @(private)
 hook_press :: proc(user: rawptr, s: ^native.Surface, x, y: f64) -> bool {
 	b := (^Blocks)(user)
-	if b == nil || b.self != b || !b.bound || b.surface != s {return false}
-	elements, ok := dh.rich_elements(s.host)
+	el, slot, clip, ok := media_at(b, s, x, y)
 	if !ok {return false}
-	for published in s.pub_clip {
-		clip := panel_rect(published.rect.x, published.rect.y, published.rect.w, published.rect.h)
-		if !ui.area_contains(clip, x, y) {continue}
-		slot := clip
-		for raw in s.pub_raw {
-			if raw.id == published.id {slot = panel_rect(raw.rect.x, raw.rect.y, raw.rect.w, raw.rect.h)}
-		}
-		el, found := element_of(elements, published.id)
-		if !found {return false}
-		#partial switch media in el.media {
-		case rich.Video:
-			return video_press(b, el.id, slot, clip, x, y)
-		case rich.Canvas:
-			minus := gpu.Rect{slot.x + slot.width - 2 * CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
-			plus := gpu.Rect{slot.x + slot.width - CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
-			step: f32
-			if ui.area_contains(minus, x, y) {step = -0.2} else if ui.area_contains(plus, x, y) {step = 0.2} else {return false}
-			doc := canvas_for(b, media.canvas_id, media.title)
-			if doc == nil {return false}
-			_ = d.set_zoom(&doc.camera, doc.camera.zoom + step)
-			return true
-		}
-		return false
+	#partial switch media in el.media {
+	case rich.Video:
+		return video_press(b, el.id, slot, clip, x, y)
+	case rich.Canvas:
+		minus := gpu.Rect{slot.x + slot.width - 2 * CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
+		plus := gpu.Rect{slot.x + slot.width - CANVAS_BAR, slot.y, CANVAS_BAR, CANVAS_BAR}
+		step: f32
+		if ui.area_contains(minus, x, y) {step = -0.2} else if ui.area_contains(plus, x, y) {step = 0.2} else {return false}
+		doc := canvas_for(b, media.canvas_id, media.title)
+		if doc == nil {return false}
+		return d.set_zoom(&doc.camera, doc.camera.zoom + step) == .None
 	}
 	return false
 }

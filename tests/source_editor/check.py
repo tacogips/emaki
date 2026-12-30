@@ -58,7 +58,6 @@ def build(tree, mode, label):
 
 def clean_copy(tree):
     shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)
-    shutil.copytree(ROOT / "tests/render_frame", tree / "tests/render_frame", symlinks=True)
     (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
 
 
@@ -71,8 +70,7 @@ def control(out, clean, entry):
             shutil.copytree(path, tree / PACKAGE, symlinks=True)
         else:
             (tree / "odin" / path.name).symlink_to(path, target_is_directory=path.is_dir())
-    for name in ("tests", "vendor"):
-        (tree / name).symlink_to(clean / name, target_is_directory=True)
+    (tree / "vendor").symlink_to(clean / "vendor", target_is_directory=True)
     changed = tree / PACKAGE / file
     source = changed.read_text()
     if source.count(original) != 1:

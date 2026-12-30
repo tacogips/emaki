@@ -352,6 +352,9 @@ tree. Its shrink and tamper stages are therefore unchecked. Also not run: `verif
 
 ## 12. Left open
 
+[A later slice](emaki-last-markup.md) closes the points on deletions, empty quotes, captions, repeated
+delimiter lines, ids with a line break and labels, and names what stays.
+
 None of these is worse than on the base. The one new refusal is the depth limit of section 6.
 
 * Runs of `*`, `_`, `^` or `~` longer than one, also in braces. Style closers that cross a bracket or smart

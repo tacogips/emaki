@@ -127,7 +127,7 @@ drive :: proc(user: rawptr, w: ^win.Window) {
 	state := win.unattended_window_state(w)
 	if state.visible || state.key || state.main || !win.unattended_process_inert() {p.not_inert = true}
 	// Every step follows a frame completed since the last one.
-	if snap.finished == 0 || snap.finished <= p.mark {
+	if snap.finished == 0 || snap.finished <= p.mark || snap.finished != snap.submitted {
 		win.request_display(w)
 		return
 	}

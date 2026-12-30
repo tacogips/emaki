@@ -67,6 +67,7 @@ video_option :: proc(t: ^testing.T) {
 		{"--video", "/a/clip.mov", "--", "-notes.md"},
 		{"--video", "/a.mov", "--offscreen", "--focus", "Reader"},
 		{"--focus", "Catalog", "--offscreen", "--video", "/a.mov"},
+		{"--video", "/a.avi"}, {"--video", "/mov"},
 	}) {
 		opts, ok := parse(args)
 		testing.expect(t, ok && movie_path(opts.video))
@@ -84,8 +85,8 @@ video_option :: proc(t: ^testing.T) {
 	for bad in ([][]string{
 		{"--video"}, {"--video", ""}, {"--video", "--vim"}, {"--video", "-x.mov"},
 		{"--video", "/a.mov", "--video", "/b.mov"}, {"--video", "//h/a.mov"},
-		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.avi"},
-		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"}, {"--video", "/mov"},
+		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.m3u"},
+		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"},
 		{"--video", "/a.mov", "--smoke"}, {"--smoke", "--video", "/a.mov"},
 		{"--video", "/a.mov", "--offscreen", "--focus", "Reader", "--smoke"},
 		{"--smoke", "--video", "/a.mov", "--focus", "Catalog", "--offscreen"},
@@ -97,8 +98,6 @@ video_option :: proc(t: ^testing.T) {
 	testing.expect(t, ok && literal.path == "--video" && literal.video == "")
 }
 
-// A relative movie name stays a usage error. --images is covered by
-// images_switch below.
 @(test)
 unported_switches_are_usage_errors :: proc(t: ^testing.T) {
 	for bad in ([][]string{
@@ -183,14 +182,14 @@ wrap_switch :: proc(t: ^testing.T) {
 	testing.expect(t, literal_ok && !literal.wrap && literal.path == "--wrap")
 }
 
-// A relative movie path is taken as written; schemes, other containers and hosts stay refused.
+// A relative movie path is taken as written; schemes, playlists and hosts stay refused.
 @(test)
 relative_video :: proc(t: ^testing.T) {
-	for path in ([]string{"a.mov", "clips/b.MP4", "./c.mov", "../d.mp4"}) {
+	for path in ([]string{"a.mov", "clips/b.MP4", "./c.mov", "../d.mp4", "a.avi"}) {
 		opts, ok := parse([]string{"--video", path})
 		testing.expectf(t, ok && opts.video == path, "%q", path)
 	}
-	for path in ([]string{"", "-a.mov", "http://h/a.mov", "file:a.mov://x.mov", "a.avi", ".mov/"}) {
+	for path in ([]string{"", "-a.mov", "http://h/a.mov", "file:a.mov://x.mov", "a.m3u", "a.m3u8"}) {
 		_, ok := parse([]string{"--video", path})
 		testing.expectf(t, !ok, "%q", path)
 	}
@@ -208,4 +207,22 @@ focus_ignores_ascii_case :: proc(t: ^testing.T) {
 	}
 	wide, wide_ok := parse([]string{"--focus", "ＲＥＡＤＥＲ"})
 	testing.expect(t, wide_ok && wide.focus == "ＲＥＡＤＥＲ")
+}
+
+@(test)
+library_switch :: proc(t: ^testing.T) {
+	opts, ok := parse({"--library", "one.jsonl", "--library", "two.jsonl", "file.md"})
+	testing.expect(t, ok && opts.library_count == 2 && opts.path == "file.md")
+	testing.expect_value(t, string(opts.libraries[0]), "one.jsonl")
+	testing.expect_value(t, string(opts.libraries[1]), "two.jsonl")
+	for bad in ([][]string{{"--library"}, {"--library", ""}, {"--library", "--vim"}, {"--library", "bad\x00file"}}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	args: [2 * len(opts.libraries) + 2]string
+	for i in 0 ..< len(args) / 2 {
+		args[2*i], args[2*i + 1] = "--library", "shapes.jsonl"
+	}
+	_, accepted := parse(args[:])
+	testing.expect(t, !accepted)
 }

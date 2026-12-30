@@ -21,13 +21,14 @@ import dh "../document_host"
 import d "../drawing"
 import dv "../document_view"
 import eh "../element_host"
+import fb "../ffmpeg_source/fallback"
 import mp "../media_playback"
 import fg "../media_playback/fixture_gen"
 import f "../page_images/fixtures"
 import page "../page"
 import rich "../rich"
 import rp "../rich_paint"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gtext "../../vendor/gekko/text"
 
@@ -93,7 +94,7 @@ Line :: struct {
 	text: string,
 }
 
-@(private = "file")
+@(private)
 Fix :: struct {
 	gpu:    gt.Fixture,
 	tp:     gtext.Painter,
@@ -152,7 +153,7 @@ count_colour :: proc(img: Image, r, g, b: int) -> (n: int) {
 	return
 }
 
-@(private = "file")
+@(private)
 open_dirs :: proc(t: ^testing.T, x: ^Fix, name: string) -> bool {
 	exe, err := os.get_executable_path(context.temp_allocator)
 	if !testing.expect(t, err == nil) {return false}
@@ -178,7 +179,7 @@ cat_png :: proc() -> []u8 {
 }
 
 // Every element on its own line, then the given text.
-@(private = "file")
+@(private)
 bind :: proc(t: ^testing.T, x: ^Fix, items: []rich.Rich_Element, tail := "end") -> bool {
 	body := strings.builder_make(context.temp_allocator)
 	for &item in items {
@@ -196,7 +197,7 @@ bind :: proc(t: ^testing.T, x: ^Fix, items: []rich.Rich_Element, tail := "end") 
 	return testing.expect_value(t, dh.bind(&x.h, dv.Rich_Source{text = text, store = &store}).err, dh.Error.None)
 }
 
-@(private = "file")
+@(private)
 element :: proc(id: u64, media: rich.Media_Kind, w, h: f32) -> rich.Rich_Element {
 	return {id = id, media = media, metrics = {width = w, height = h}}
 }
@@ -206,6 +207,7 @@ Setup :: struct {
 	items:    []rich.Rich_Element,
 	canvases: []d.Canvas_Doc,
 	source:   mp.Source,
+	default_source: bool,
 	registry: ^eh.Registry,
 	tokens:   Token_Painter,
 	tail:     string,
@@ -239,7 +241,8 @@ surface_open :: proc(t: ^testing.T, x: ^Fix, attach_blocks: bool, canvases: []d.
 
 @(private = "file")
 blocks_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
-	source := o.source if o.source != {} else stub_source(&x.stub)
+	source := o.source
+	if source == {} && !o.default_source {source = stub_source(&x.stub)}
 	config := Config {
 		roots = {x.dir}, registry = o.registry, tokens = o.tokens, source = source,
 		labeled = labeled, label_user = x, allocator = {memory_proc, &x.memory},
@@ -247,7 +250,7 @@ blocks_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
 	return testing.expect_value(t, open(&x.b, config), Error.None)
 }
 
-@(private = "file")
+@(private)
 fix_open :: proc(t: ^testing.T, x: ^Fix, o: Setup) -> bool {
 	if !device_open(t, x) {return false}
 	if !testing.expect_value(t, dh.host_init(&x.h), dh.Error.None) {return false}
@@ -271,7 +274,7 @@ blocks_close :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) {
 	testing.expect_value(t, len(x.memory.track.bad_free_array), 0, loc)
 }
 
-@(private = "file")
+@(private)
 fix_close :: proc(t: ^testing.T, x: ^Fix) {
 	blocks_close(t, x)
 	dh.host_destroy(&x.h)
@@ -314,7 +317,7 @@ turn :: proc(x: ^Fix) -> (redraw, again: bool) {
 }
 
 // Draw and pump until nothing is pending, as the viewer does. The last frame.
-@(private = "file")
+@(private)
 settled :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) -> (img: Image, ok: bool) {
 	img, _, ok = frame(t, x, loc = loc)
 	if !ok {return}
@@ -332,7 +335,7 @@ settled :: proc(t: ^testing.T, x: ^Fix, loc := #caller_location) -> (img: Image,
 	return img, false
 }
 
-@(private = "file")
+@(private)
 slot_of :: proc(t: ^testing.T, x: ^Fix, id: u64, loc := #caller_location) -> (x0, y0, w, h: int) {
 	slots, ok := dh.media_slots(&x.h)
 	top, _ := dh.scroll_top(&x.h)
@@ -557,7 +560,7 @@ platform_source :: proc() -> mp.Source {
 	return platform.source(.Software)
 }
 
-@(private = "file")
+@(private)
 red_canvas :: proc(t: ^testing.T, c: ^d.Canvas_Doc, id: u64) -> bool {
 	if !testing.expect_value(t, d.canvas_init(c, id, "Sketch"), d.Error.None) {return false}
 	c.active_color = {1, 0, 0, 1}
@@ -906,4 +909,32 @@ attach_without_draw :: proc(t: ^testing.T) {
 	testing.expect_value(t, attach(&x.b, &x.s, nil), Error.None)
 	testing.expect_value(t, close(&x.b), Error.Busy)
 	blocks_close(t, x)
+}
+
+@(test)
+default_source_names_missing_or_plays :: proc(t: ^testing.T) {
+	path := os.get_env("EMAKI_REST_MEDIA_MKV", context.temp_allocator)
+	if path == "" {return} // Fixture supplied by verify:emaki-rest-media.
+	bytes, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if !testing.expect(t, err == nil && len(bytes) > 0) {return}
+	x, alloc := new(Fix)
+	if !testing.expect(t, alloc == nil && x != nil) {return}
+	defer free(x)
+	if !open_dirs(t, x, "fallback") {return}
+	put(t, x.dir, "clip.mkv", bytes)
+	if !fix_open(t, x, {items = {element(3, rich.Video{src = "clip.mkv"}, 100, 80)}, default_source = true}) {return}
+	defer fix_close(t, x)
+	_, ok := settled(t, x)
+	if !ok {return}
+	if missing := fb.missing(&x.b.movies); missing != .None {
+		testing.expect(t, said(x, 3, mp.error_text(missing)))
+		testing.expect_value(t, stats(&x.b).textures, 0)
+		return
+	}
+	if !testing.expect_value(t, stats(&x.b).live, 1) {return}
+	_, y, w, h := slot_of(t, x, 3)
+	testing.expect(t, press(x, 24 + (w-24)/2, y+h-10).consumed)
+	img, ready := settled(t, x)
+	if !ready || !testing.expect_value(t, stats(&x.b).textures, 1) {return}
+	testing.expectf(t, near(pixel(img, w/2, y+20), 140, 140, 140, 16), "MKV midpoint: %v", pixel(img, w/2, y+20))
 }

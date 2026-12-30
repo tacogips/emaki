@@ -17,7 +17,7 @@ import codec "../rich_codec"
 import rp "../rich_paint"
 import d "../drawing"
 import di "../drawing_input"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import window "../../vendor/gekko/window"
 import gpu "../../vendor/gekko/gpu"
@@ -42,19 +42,19 @@ AT_PAN :: 6
 @(private = "file")
 AT_UNDO :: 12
 
-@(private = "file")
+@(private)
 Canvas_Rig :: struct {
 	f:      Fixture,
 	blocks: Blocks,
 }
 
-@(private = "file")
+@(private)
 tall_viewport :: proc(scale := 1.0, focused := true) -> Viewport {
 	box := TALL_BOUNDS
 	return {bounds = box, clip = box, metrics = test_metrics(scale, CANVAS_LOGICAL.x, CANVAS_LOGICAL.y), focused = focused}
 }
 
-@(private = "file")
+@(private)
 canvas_setup :: proc(t: ^testing.T, r: ^Canvas_Rig, allocator := context.allocator) -> bool {
 	if !fixture_init(t, &r.f, "", 1, true, allocator) {return false}
 	if !testing.expect_value(t, configure(&r.f.p, tall_viewport(), r.f.style).err, Error.None) {return false}
@@ -63,7 +63,7 @@ canvas_setup :: proc(t: ^testing.T, r: ^Canvas_Rig, allocator := context.allocat
 	return testing.expect_value(t, layout(&r.f.p), Error.None)
 }
 
-@(private = "file")
+@(private)
 canvas_teardown :: proc(t: ^testing.T, r: ^Canvas_Rig) {
 	testing.expect_value(t, close_blocks(&r.f.p), Error.None)
 	fixture_destroy(t, &r.f)
@@ -91,7 +91,7 @@ slot_in :: proc(p: ^Panel, element: u64) -> gpu.Rect {
 }
 
 // Window point of a slot-local point.
-@(private = "file")
+@(private)
 point_in :: proc(p: ^Panel, element: u64, x, y: f64) -> [2]f64 {
 	r := slot_in(p, element)
 	return {r.x + x, r.y + y}
@@ -105,7 +105,7 @@ cell_point :: proc(p: ^Panel, element: u64, index: int) -> [2]f64 {
 	return {r.x + f64(index % 8) * width + width / 2, r.y + r.height - 44 + f64(index / 8) * 22 + 11}
 }
 
-@(private = "file")
+@(private)
 send :: proc(p: ^Panel, kind: Kind, pt: [2]f64) -> Result {
 	_ = layout(p)
 	return dispatch(p, {kind = kind, x = pt.x, y = pt.y})

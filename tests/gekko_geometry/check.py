@@ -193,7 +193,6 @@ def mutant(out, label):
     root = out / "copy" / label
     shutil.copytree(ROOT / "odin", root / "odin", symlinks=True, ignore=shutil.ignore_patterns("*.md", "proofs", "*.json"))
     (root / "tests").mkdir()
-    shutil.copytree(ROOT / "tests/render_frame", root / "tests/render_frame")
     (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     source = (root / rel).read_text()
     if source.count(old) != 1:

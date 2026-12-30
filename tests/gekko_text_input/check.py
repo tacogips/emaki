@@ -121,7 +121,6 @@ def scan(root, allowed=ALLOWED):
 def private_copy(out, label):
     root = out / "copy" / label
     shutil.copytree(ROOT / "odin", root / "odin", symlinks=True, ignore=shutil.ignore_patterns("*.md"))
-    shutil.copytree(ROOT / "tests/render_frame", root / "tests/render_frame")
     (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     return root
 

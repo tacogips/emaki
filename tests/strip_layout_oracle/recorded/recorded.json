@@ -1,0 +1,24 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "4096 layout, overview, snap and spring rows.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/strip.rs": "07b948abde57442462593f3ef836c86200f3fa7a",
+  "crates/emaki-core/src/strip": "192a0281088231d02b58309c726fa4f77e94ab33",
+  "crates/emaki-gpui/src/kit/carousel_strip/spring.rs": "bfc4f766e063d70c9dc3584ca85b383d370062c8",
+  "crates/emaki-gpui/src/kit/carousel_strip/stack.rs": "c1e611ba56b1281fdbd3e43f4d8f0a0915c405ae",
+  "crates/emaki-gpui/src/kit/carousel_strip/tiers.rs": "ce30ddda03e55ef0f5f51e3b239bf1a660c48eb9",
+  "crates/emaki-gpui/src/kit/carousel_strip/overview.rs": "ac22b12190d73019e073c5b9544fb4ba95e68912"
+ },
+ "helper": {
+  "tests/strip_layout_oracle/reference.rs": "1aa54f94f01a41a431beaa2d4aa397aa186574ff1a4f8e346c07c13492d64bbc"
+ },
+ "files": {
+  "expected": {
+   "stored": "expected.xz",
+   "bytes": 141722,
+   "sha256": "fbcdbc97a41e10dd74ab1960adb9ac8c34ec9072eb09f452503b5180e5e5945f"
+  }
+ }
+}

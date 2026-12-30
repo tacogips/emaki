@@ -19,11 +19,15 @@ of AVFoundation. The reader must close all sessions before calling
 `fb.destroy(&decoder)`. The allocator is thread safe and must also outlive
 any frames held beyond close.
 
-Both decoders receive a local path checked against the configured directories.
-The fallback rejects links below those roots and inherits the check-to-open
-race of `media_access` if a local process can replace filenames. Pass `"/"`
-only when the host allows any local file. Tool discovery runs at initialization
-from trusted `tool_folders` and standard install directories. Call
+Document hosts use `folders` to confine both decoders. The fallback rejects
+links below those roots and inherits the check-to-open race of `media_access`
+if a local process can replace filenames. An editor that already gives users
+access to arbitrary local paths may set `any_local = true` and leave `folders`
+empty. This mode accepts absolute local paths and follows links, including
+links in parent directories.
+
+Tool discovery runs at initialization from trusted `tool_folders` and
+standard install directories. Call
 `fb.missing` to inspect discovery without opening a file. A new initialization
 picks up tools installed after the previous one.
 

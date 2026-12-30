@@ -51,7 +51,7 @@ stream_history_copy :: proc(b: ^Pane_Box) {
 
 // Label keys arrive as text, so a native key down has to carry its characters.
 stream_wants_chars :: proc(b: ^Pane_Box) -> bool {
-	return b.stream != nil && b.stream.open && cn.history_hop_active(&b.stream.adapter)
+	return b.stream != nil && b.stream.open && (cn.history_hop_active(&b.stream.adapter) || cn.history_vim_live(&b.stream.adapter))
 }
 
 // Not owned means the key is the input's.
@@ -80,8 +80,10 @@ stream_history_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> (reply: sw.Reply, 
 		stream_history_copy(b)
 		return done, true
 	}
-	if ev.code == window.KEY_ESCAPE && ev.mods == {} && cn.history_escape(a) {return done, true}
-	if !a.history.active {return {}, false}
+	if !a.history.active {
+		if ev.code == window.KEY_ESCAPE && ev.mods == {} && cn.history_escape(a) {return done, true}
+		return {}, false
+	}
 	if command && key == 'a' {
 		_ = cn.history_key(a, .Select_All, false)
 		return done, true
@@ -102,6 +104,18 @@ stream_history_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> (reply: sw.Reply, 
 			_ = cn.history_key(a, move, .Shift in ev.mods)
 			return done, true
 		}
+	}
+	if ev.mods == {.Control} && ev.code == window.KEY_LEFT_BRACKET {
+		_ = cn.history_vim_key(a, ev.code, "[", false, true, false)
+		return done, true
+	}
+	if .Command not_in ev.mods && .Control not_in ev.mods {
+		switch ev.code {
+		case window.KEY_RETURN, window.KEY_KEYPAD_ENTER, window.KEY_DELETE, window.KEY_ESCAPE:
+			_ = cn.history_vim_key(a, ev.code, "", .Shift in ev.mods, false, .Option in ev.mods)
+			return done, true
+		}
+		return {}, true // printable characters follow as a Text_Event
 	}
 	cn.history_leave(a)
 	return {}, false

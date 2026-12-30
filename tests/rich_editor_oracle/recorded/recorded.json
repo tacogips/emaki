@@ -1,0 +1,20 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "4096 key events.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src": "e95ee0329ee648c669f24cd7641bc107c699981a",
+  "crates/emaki-gpui/src/kit/input.rs": "7d5e6bfb39fbcc56a4832afddac279403e2c06f9"
+ },
+ "helper": {
+  "tests/rich_editor_oracle/reference.rs": "4cbb52fecd877e043d90f91b506331c4b8221b10f251576bddb5978995fb7921"
+ },
+ "files": {
+  "events.bin": {
+   "stored": "events.bin.xz",
+   "bytes": 196654,
+   "sha256": "ff5f20ea3807c0b705e966d303b747a4a1ac2e3a07944d5a27442e5f68b81282"
+  }
+ }
+}

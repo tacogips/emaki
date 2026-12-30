@@ -220,8 +220,8 @@ BODY
 ```
 
 `table` uses `kind: table, supplement: [Table]`. Without a caption, `numbering: none` replaces `caption`, so no number is used up (Rust's pixels, except for later numbers).
-The caption is `figure.caption(position: top, [C])` if nothing but blanks, `\centering` and `\label` stands before it and content follows. Content on both sides, or a second caption, is refused at `\caption`.
-One scan of the body finds `\caption` at brace and environment depth 0. The parts before and after it go through `parse_blocks`, where `\centering` is accepted at a block start inside a float only. A float inside a float is refused.
+The captions use `figure.caption(position: top, [C])` if the float starts with a caption and content follows the last caption. Blanks, `\centering` and `\label` do not count as content. A float with several captions, or with content on both sides of its caption, becomes one figure for each caption in source order. With bottom captions, content after the last caption goes in a figure without a number. See [the later design](emaki-last-markup.md).
+A scan finds each `\caption` of the body at brace and environment depth 0. The parts before and after it go through `parse_blocks`, where `\centering` is accepted at a block start inside a float only. A float inside a float is refused.
 
 `\begin{tabular}{SPEC}` is a block, also inside a paragraph, where it starts on its own line:
 

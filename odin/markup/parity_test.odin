@@ -41,7 +41,7 @@ parity_typed_div_closes_at_its_own_fence_length :: proc(t: ^testing.T) {
 	expect_brief(t, "::: typ\n:::: a\nx\n::::\n:::\ny", "T@0::::: a\\nx|P@5:y")
 	// A bare fence that closes nothing opens a div and shows nothing.
 	expect_brief(t, "::: typ\n::: a\n:::\n\n:::\n", "T@0:::: a")
-	expect_brief(t, "::: typ\n::: a\n:::\n:::x\n", "T@0:::: a|P@3::::x")
+	expect_brief(t, "::: typ\n::: a\n:::\n:::x\n", "T@0:::: a|C@3::::x\\n")
 	// Quoted regions follow the same rule.
 	expect_brief(t, "> ::: typ\n> ::: a\n> :::\n> :::\n\nz", "T@0:::: a|P@5:z")
 	// Unknown divs still pair nested openers with closers.
@@ -139,7 +139,9 @@ parity_undefined_references_link_to_the_label :: proc(t: ^testing.T) {
 	// Separated and malformed references stay literal.
 	expect_brief(t, "[a] [b]", "P@0:[a] [b]")
 	expect_brief(t, "[a][b", "P@0:[a][b")
-	expect_brief(t, "[a][[b]]", "P@0:[a][[b]]")
+	expect_brief(t, "[a][[b]", "P@0:[a][[b]")
+	// Brackets inside a label balance.
+	expect_brief(t, "[a][[b]]", "P@0:a")
 }
 
 @(private = "file")

@@ -321,6 +321,7 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if a.lent && a.client.view != nil {return .Failed}
 	// Deliver any outstanding stroke cancellation once, still under the guard.
 	cancel_lasso(&old.s)
+	_ = surface_pan(&old.s, .Cancel, 0, 0)
 	if a.src.phase != .Live || a.failed || a.closed || a.act != old || old.s.draw.sequence != 0 {return .Not_Live}
 	if old.s.width != cb.s.width || old.s.height != cb.s.height || old.s.scale != cb.s.scale {return .Staging_Failed}
 

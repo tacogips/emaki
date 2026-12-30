@@ -10,7 +10,7 @@ Candidate :: struct {
 }
 
 Selection :: struct {
-	indices: [2]int,
+	indices: [MAX_RESIDENTS]int,
 	count: int,
 }
 

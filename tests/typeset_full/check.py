@@ -4,7 +4,7 @@
 Renders every corpus document through the public typeset package and compares
 the pages, by size and SHA-256 of "W H\\n" plus RGBA8, with expected.tsv:
 
-  rust            the frozen Rust version's pages (rust-digests.tsv)
+  rust            the frozen Rust version's pages (recorded/rust-digests.tsv)
   authored FILE   a hand-written Typst file, compiled here, where Rust was wrong
   native          the same Typst source compiled here, where Rust refused it
   refused R L C T no page, with this reason, place and message
@@ -29,10 +29,13 @@ PKG = Path("odin/typeset")
 TREES = ("odin/markup", "odin/markup_cache", "odin/typeset", "vendor/gekko/spawn_attrs", "tests/typeset_full/render")
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
+sys.path.append(str(HERE.parent))
+import recorded  # noqa: E402
 
 MODES = check_modes.select(("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 COMPILER_VERSION = "0.15.1"
-WORKERS = 3
+WORKERS = check_jobs.workers()
 TIME_LIMIT = 1800
 W3 = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"
 W3_SHA256 = "833776a6fd68e2c71c0c52fd8041195bd3d0a336cdb278170b7ad71c7e1b3475"
@@ -103,7 +106,7 @@ def test_names():
 
 def rows():
     digests = {}
-    for line in (HERE / "rust-digests.tsv").read_text().splitlines():
+    for line in recorded.load(HERE / "recorded", "rust-digests.tsv").decode().splitlines():
         name, pages = line.split("\t")
         digests[name] = [] if pages == "-" else pages.split()
     out = []
@@ -213,10 +216,9 @@ def tables(run_dir):
         raise Failed("latex_symbols.odin differs from its generator")
     print("table latex_symbols.odin: regenerated and equal", flush=True)
     stored = (ROOT / PKG / "coverage_table.odin").read_bytes()
-    fonts = sorted(Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-                   .glob("registry/src/*/typst-assets-0.15.1/files/fonts"))
+    fonts = os.environ.get("TYPST_ASSETS_FONTS")
     if fonts:
-        run([sys.executable, "-B", HERE / "gen_tables.py", "--coverage", fonts[0], out / "coverage_table.odin"])
+        run([sys.executable, "-B", HERE / "gen_tables.py", "--coverage", fonts, out / "coverage_table.odin"])
         if (out / "coverage_table.odin").read_bytes() != stored:
             raise Failed("coverage_table.odin differs from its generator")
         print("table coverage_table.odin: regenerated and equal", flush=True)

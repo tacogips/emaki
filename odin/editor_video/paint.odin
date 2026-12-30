@@ -82,7 +82,11 @@ draw_video :: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, layout
 	} else if resident != nil && visual.stamp.session_id == 0 {
 		pictured = draw_poster(h, resident, enc, draw)
 	}
-	if resident != nil {draw_caption(h, resident, enc, draw, pictured || visual.stamp.session_id != 0, failed)}
+	if resident != nil {
+		draw_caption(h, resident, enc, draw, pictured || visual.stamp.session_id != 0, failed)
+	} else {
+		draw_unbound_caption(h, enc, draw, layout)
+	}
 	batch.count = 0
 	controls(&batch, req, visual, failed)
 	gpu.emit_quads(renderer,enc,req.logical,req.pixels,batch.quads[:batch.count],nil)

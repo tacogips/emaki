@@ -200,7 +200,7 @@ shape :: proc(text: string, base: f32, sized: Sized = {}, kern_off := false) -> 
 		defer CF.Release(rawptr(number))
 		// The system attribute key, declared once by the package so the linked
 		// binary holds one definition of the symbol. No layout logic is shared.
-		CF.AttributedStringSetAttribute(mutable, CF.Range{0, CF.Index(total)}, CF.StringRef(l.k_kern_attribute), number)
+		CF.AttributedStringSetAttribute(mutable, CF.Range{0, CF.Index(total)}, CT.kKernAttributeName, number)
 	}
 	frozen := CF.AttributedStringCreateCopy(nil, mutable)
 	if frozen == nil {return}

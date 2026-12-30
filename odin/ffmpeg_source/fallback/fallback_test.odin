@@ -307,3 +307,31 @@ allocation_failures :: proc(t: ^testing.T) {
 	testing.expect_value(t, primary.opens, 2) // wrap allocation refusal, then success
 	testing.expect_value(t, primary.closes, 2)
 }
+
+@(test)
+any_local_opens_through_links :: proc(t: ^testing.T) {
+	f: Fallback
+	primary: Fake
+	config := Config{any_local = true, primary = fake_source(&primary), allocator = context.allocator}
+	invalid := config
+	invalid.folders = {work_path(t, "media")}
+	testing.expect_value(t, init(&f, invalid), Error.Invalid)
+	if !testing.expect_value(t, init(&f, config), Error.None) {return}
+	defer destroy(&f)
+	path := work_path(t, "media/link.mkv")
+	if !testing.expect(t, os.exists(path)) {return}
+	src := source(&f)
+	_, probe_err := src.probe(src.ctx, path, {}, nil)
+	testing.expect_value(t, probe_err, mp.Error.None)
+	stream, err := src.open(src.ctx, path, INFO, 0, nil)
+	if !testing.expect_value(t, err, mp.Error.None) {return}
+	stream.close(stream.ctx)
+	for bad in ([]string{"", "clip.mkv", "/bad\x00.mkv", "/bad\xff.mkv", "//host/clip.mkv", "/http://host/clip.mkv"}) {
+		_, bad_probe := src.probe(src.ctx, bad, {}, nil)
+		_, open_err := src.open(src.ctx, bad, INFO, 0, nil)
+		testing.expect_value(t, bad_probe, mp.Error.Path)
+		testing.expect_value(t, open_err, mp.Error.Path)
+	}
+	testing.expect_value(t, primary.probes, 1)
+	testing.expect_value(t, primary.opens, 1)
+}

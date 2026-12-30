@@ -1,0 +1,27 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "384 pointer sequences and the placement table.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-gpui/src/kit/carousel_strip.rs": "7af414655849943dbd3cecfd008ec6fec29eee49",
+  "crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs": "226f25501ddda57a03290c41ba77edfb4eba6756",
+  "crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs": "61e0f69f8e101e961f0f197eed6d5091c3971a2f",
+  "crates/emaki-gpui/src/kit/carousel_strip/stack.rs": "c1e611ba56b1281fdbd3e43f4d8f0a0915c405ae"
+ },
+ "helper": {
+  "tests/gesture_oracle/reference.rs": "d3655212524d48627487096c75a34f061a3e3b1e2ca6bf9ac94f539d4e76fe2e"
+ },
+ "files": {
+  "cases": {
+   "stored": "cases.xz",
+   "bytes": 324177,
+   "sha256": "d536ff5ab401d6d341b4dd558cc6f68dafed1a5a424b0097a7875b5e61cd75af"
+  },
+  "placement": {
+   "stored": "placement.xz",
+   "bytes": 316544,
+   "sha256": "befe8f33da5ba6deaefdf2c129d3bb12131416d22aa65166e071f6ab051b7515"
+  }
+ }
+}

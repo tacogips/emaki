@@ -1,0 +1,32 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "One document and what the Rust codec wrote for it.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/doc.rs": "04825a8739bc8d91426e6d67656fc324b5c7d2f4",
+  "crates/emaki-core/src/palette.rs": "3462756c21b46abd4c5ef8177ec9d545fc2ff14d",
+  "crates/emaki-core/src/canvas.rs": "f553fcff4c5442a2196e8ee3707d1912c6b31373",
+  "crates/emaki-core/src/rich.rs": "8051d2e559ff375987ac2e5f5163d71de395eefd",
+  "crates/emaki-core/src/rich/playback.rs": "f46056d2193631ffd831c8e383616de2d3fe9bbe",
+  "crates/emaki-core/src/rich/persist.rs": "c19d8b41025732d49494a309348a91ca67d81202",
+  "crates/emaki-core/src/rich/persist_canvas.rs": "b7916d8da1c2967dc8094349195601ecf89ee1b7",
+  "crates/emaki-core/src/rich/json.rs": "b8032fdb96c87d56412410cec01d28d128553517"
+ },
+ "helper": {
+  "tests/rich_blocks/rust_document.py": "36048f821ebb270c794d3a91c61b3aa190eb315aae3fed08cbf7c7e4f54c487b",
+  "tests/codec_oracle/reference.rs": "0008dbb5b88426b05aae06573cffc94af8718bbc0b8317ff0ca7be1404f4e0c8"
+ },
+ "files": {
+  "source.json": {
+   "stored": "source.json",
+   "bytes": 1343,
+   "sha256": "7d427817068759115c717f7a22d1e670227b91389c2e4b049c8989bdff49ec06"
+  },
+  "rust-document.json": {
+   "stored": "rust-document.json",
+   "bytes": 1343,
+   "sha256": "57ed32c2c6e1aa587cf0c91d0426c520658359355fee9f84350371be2726fc19"
+  }
+ }
+}

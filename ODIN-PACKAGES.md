@@ -124,7 +124,8 @@ Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
 for the active renderer. Layered callers manage encoding and retirement.
 `verify:source-editor` checks its production import closure and behavior.
 
-Use gputest in test harnesses, benchmarks and replay tools. Run
+Use gputest in test harnesses, benchmarks and replay tools. Import
+`vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced
 atlas backends with identical Emaki sources. The baseline is reconstructed
 in `.raven/co-paint-base/atlas`. Run
@@ -286,6 +287,12 @@ PID, signals and reaping stay in each adapter.
 `pdf_source` owns the retained PDF and copied page text. Applications provide
 OCR through `page.Text_Layer`. `pdf_reader` uses the page contract and accepts
 normalized destinations.
+
+`page_source_text_boxes` accepts a whole copy of a page's extracted text or of
+one text-layer block, with a half-open UTF-8 byte range in that copy. The
+characters must match in order after ignoring Unicode whitespace. A source
+that leaves the optional slot nil returns `Unsupported`. Sources with supplied
+word boxes can use the allocation-free `layer_text_boxes` helper.
 
 `odin/document_pdf` mounts `pdf_embed` on the native document path. One Darwin `Panel` owns a
 `document_host` surface, the embed host and the draw state. It loads the Markdown "pdf-page" and

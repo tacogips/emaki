@@ -10,7 +10,7 @@ import gm "../../vendor/gekko/gpu"
 import bi "interaction"
 import sc "../sprite_cache"
 import gt "../../vendor/gekko/gputest"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import NS "core:sys/darwin/Foundation"
 
 LIFE_ITEMS := [2]Standalone{

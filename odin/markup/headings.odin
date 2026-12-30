@@ -80,8 +80,14 @@ word_text :: proc(w: ^Words, lo, hi: int) {
 				i += 2
 				continue
 			}
+			if i + 1 < hi && s[i + 1] == '-' { // an opening token, not a dash
+				word_byte(w, c)
+				word_byte(w, '-')
+				i += 2
+				continue
+			}
 		case '-', '.':
-			n := run_of(s, i, hi, c)
+			n := plain_run_width(s, i, hi, c) if c == '-' else run_of(s, i, hi, c)
 			drop := n / 3 * 3 if c == '.' else n if n >= 2 else 0
 			for _ in drop ..< n {
 				word_byte(w, c)
@@ -114,7 +120,7 @@ record_heading :: proc(p: ^Parser, g: Group) -> bool {
 			continue // inside a destination
 		}
 		#partial switch t.kind {
-		case .Star, .Under, .Del_Open, .Del_Close, .Sign, .Open_Link, .Open_Image, .Quote:
+		case .Star, .Under, .Sign, .Open_Link, .Open_Image, .Quote:
 			if t.partner < 0 || t.kind == .Quote {
 				continue // literal, part of the text around it
 			}

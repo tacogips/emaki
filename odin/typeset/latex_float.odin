@@ -49,14 +49,14 @@ has_content :: proc(e: ^Emitter, s: string) -> bool {
 	}
 }
 
-// The position of the one `\caption` of a float body, outside braces and
-// environments, or -1. A second one is refused.
+// The next `\caption` of a float body at or after `from`, outside braces and
+// environments, or -1. `from` is outside both. Each byte is read once per float.
 @(private = "file")
-find_caption :: proc(e: ^Emitter, s: string) -> (at: int, ok: bool) {
-	at = -1
+find_caption :: proc(e: ^Emitter, s: string, from: int) -> int {
 	braces, envs := 0, 0
-	defer e.work += len(s)
-	for k := 0; k < len(s); {
+	k := from
+	defer e.work += k - from
+	for k < len(s) {
 		switch {
 		case has_at(s, k, "\\begin{"):
 			envs += 1
@@ -67,14 +67,45 @@ find_caption :: proc(e: ^Emitter, s: string) -> (at: int, ok: bool) {
 		case s[k] == '}':
 			braces -= 1
 		case braces == 0 && envs == 0 && command_at(s, k) == "caption":
-			if at >= 0 {
-				return at, reject_at(e, latex_word(s, k))
-			}
-			at = k
+			return k
 		}
 		k = skip_escaped(e, s, k)
 	}
-	return at, true
+	return -1
+}
+
+// The argument of the `\caption` at s[at] and the position after it.
+@(private = "file")
+caption_text :: proc(e: ^Emitter, s: string, at: int) -> (text: string, after: int, ok: bool) {
+	open := skip_blank(s, at + len("\\caption"))
+	text, after = read_group(e, s, open) or_return
+	e.work += after - open
+	return text, after, true
+}
+
+@(private = "file")
+open_figure :: proc(e: ^Emitter, table: bool) -> bool {
+	put(e, "#figure(") or_return
+	put(e, TABLE_FLOAT if table else FIGURE_FLOAT) or_return
+	return put(e, ", [\n")
+}
+
+// Ends the figure after its body. A figure without a caption takes no number.
+@(private = "file")
+close_figure :: proc(e: ^Emitter, caption: string, captioned, top: bool) -> bool {
+	put_byte(e, ']') or_return
+	if captioned {
+		put(e, ", caption: ") or_return
+		put(e, "figure.caption(position: top, [" if top else "[") or_return
+		para: Para
+		para_init(&para)
+		latex_inline(e, &para, caption, .Caption) or_return
+		inl_done(e, &para) or_return
+		put(e, "])" if top else "]") or_return
+	} else {
+		put(e, ", numbering: none") or_return
+	}
+	return put(e, ")\n\n")
 }
 
 // `\begin{figure}` or `\begin{table}` at s[i], whose name ends before after.
@@ -100,46 +131,40 @@ emit_float :: proc(e: ^Emitter, s: string, i, after: int, name: string, ctx: Blo
 		k = j + 1
 	}
 	inner := s[k:end]
-	at := find_caption(e, inner) or_return
-	before, rest, caption := inner, "", ""
-	top := false
-	if at >= 0 {
-		open := skip_blank(inner, at + len("\\caption"))
-		arg, stop := read_group(e, inner, open) or_return
-		e.work += stop - open
-		before, rest, caption = inner[:at], inner[stop:], arg
-		has_before, has_after := has_content(e, before), has_content(e, rest)
-		if has_before && has_after {
-			return i, reject_at(e, latex_word(inner, at))
-		}
-		top = !has_before && has_after
+	at := find_caption(e, inner, 0)
+	first, last := at, 0
+	for c := at; c >= 0; c = find_caption(e, inner, last) {
+		_, last = caption_text(e, inner, c) or_return
 	}
-	sub := Blocks{lists = ctx.lists, nested = true, float = true}
+	// Captions stand above their content if content follows the last one only.
+	trailing := first >= 0 && has_content(e, inner[last:])
+	top := trailing && !has_content(e, inner[:first])
+	sub := Blocks{lists = ctx.lists, nested = true, float = true, sized = ctx.sized}
 
-	put(e, "#figure(") or_return
-	put(e, TABLE_FLOAT if table else FIGURE_FLOAT) or_return
-	put(e, ", [\n") or_return
 	outer := e.target
 	e.target = {}
 	enter(e) or_return
-	parse_blocks(e, before, sub) or_return
-	if at >= 0 {
+	// One figure for each caption, in source order. `from` is what is not drawn yet.
+	from := 0
+	for at >= 0 {
+		text, stop := caption_text(e, inner, at) or_return
+		following := find_caption(e, inner, stop)
+		open_figure(e, table) or_return
+		parse_blocks(e, inner[from:at], sub) or_return
 		step_float(e, table)
+		from = stop
+		if top || following < 0 && !trailing {
+			from = following if following >= 0 else len(inner)
+			parse_blocks(e, inner[stop:from], sub) or_return
+		}
+		close_figure(e, text, true, top) or_return
+		at = following
 	}
-	parse_blocks(e, rest, sub) or_return
-	put_byte(e, ']') or_return
-	if at >= 0 {
-		put(e, ", caption: ") or_return
-		put(e, "figure.caption(position: top, [" if top else "[") or_return
-		para: Para
-		para_init(&para)
-		latex_inline(e, &para, caption, .Caption) or_return
-		inl_done(e, &para) or_return
-		put(e, "])" if top else "]") or_return
-	} else {
-		put(e, ", numbering: none") or_return
+	if first < 0 || trailing && !top {
+		open_figure(e, table) or_return
+		parse_blocks(e, inner[from:], sub) or_return
+		close_figure(e, "", false, false) or_return
 	}
-	put(e, ")\n\n") or_return
 	leave(e)
 	e.target = outer
 	add_node(e, .Item, 0, 0) or_return
