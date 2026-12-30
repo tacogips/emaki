@@ -2,8 +2,8 @@
 
 Use the odin-coding skill for package changes, raven-quint for state machines
 and raven-lean for verified algorithms. Work from a reviewed invariant or theorem,
-implement the smallest change that satisfies it, then run `mise run test`.
-Keep generated traces and binaries under .raven. Check in a minimized failing
+implement the smallest change that satisfies it, then run `mise run verify:formal` for formal verification and `mise run test` before merging.
+Keep generated traces and binaries in the Raven output directory. Check in a minimized failing
 trace under tests when it becomes a regression test.
 
 Checks compile with -o:none; `mise run test:release` (ODIN_CHECK_RELEASE=1) adds the optimized builds before a release.
@@ -31,10 +31,20 @@ defaults to `$HOME/.builds/odin`. The hash is the first 12 hexadecimal digits
 of SHA-256 of the canonical absolute checkout path. Never hardcode a checkout
 name in the build root. For isolated runs use `mktemp -d "$root/run.XXXXXXXX"`.
 Point TMPDIR, TMP and TEMP at that private run directory and clean up only
-that run on exit. Keep Raven traces and verification binaries under `.raven`.
+that run on exit. Keep Raven traces and verification binaries in the directory reported by `raven home`.
 
 Use `python3 -B scripts/odin_paths.py --logical` to display paths through
 the configured root, including `~/.builds` symlinks. The default form returns
 the same directory with links resolved for tools that require it. Always
 quote the result. Run checks directly in the current background job without
 opening a terminal window or creating a `.command` launcher.
+
+
+## Fewer runs
+
+- While coding: `odin check` and the tests of the changed package.
+- Part finished: `raven verify PACKAGE` for the formal checks of that part.
+- Review: read the logs. Repeat only what is missing, failed or outdated.
+- Same inputs, options and Raven commit already passed: reuse the result.
+- Complete test suite: once, before the merge.
+- Run at most two exhaustive searches at a time, for three minutes each. Record a missing verdict as open.

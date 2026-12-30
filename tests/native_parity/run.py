@@ -12,6 +12,9 @@ from pathlib import Path
 import composer_oracle
 import zoom_oracle as oracle
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 PHASES = ('Initial', 'Pan', 'Zoom', 'Reverse', 'Fit')
 ACTIONS = ['initial', 'pan', 'zoom', 'reverse', 'fit']
@@ -110,7 +113,7 @@ def zoom_journey(output, case):
     observed = {}
     expected = dict(initial=True, camera=True, fit=True, stable=True, pixels=True, terminal=True)
     try:
-        with tempfile.TemporaryDirectory(prefix='zoom-build-', dir=ROOT / '.raven') as build, tempfile.TemporaryDirectory(prefix='zoom-scratch-') as scratch:
+        with tempfile.TemporaryDirectory(prefix='zoom-build-', dir=raven_home.output_dir()) as build, tempfile.TemporaryDirectory(prefix='zoom-scratch-') as scratch:
             binary = str(Path(build) / 'diagram-window')
             commands = [['mise', 'exec', '--', 'odin', 'build', 'odin/diagram_window/app', '-define:EMAKI_NATIVE_JOURNEY=true', '-out:' + binary], [binary, '--native-zoom-journey', scratch]]
             for command in commands:
@@ -182,7 +185,7 @@ def composer_journey(output, case):
     expected = {mode + '.' + key: True for mode in ('Code', 'Rich')
                 for key in ('complete', 'stable', 'initial', 'emptySubmit', 'input', 'submitOnce', 'stream', 'finish', 'pixels')}
     try:
-        with tempfile.TemporaryDirectory(prefix='composer-build-', dir=ROOT / '.raven') as build:
+        with tempfile.TemporaryDirectory(prefix='composer-build-', dir=raven_home.output_dir()) as build:
             binary = str(Path(build) / 'composer-journey')
             run_command(['mise', 'exec', '--', 'odin', 'build', 'odin/composer/journey', '-define:EMAKI_NATIVE_JOURNEY=true', '-out:' + binary], transcript)
             captured = {}
@@ -209,8 +212,8 @@ def composer_journey(output, case):
     (output / (case + '.log')).write_text('\n'.join(transcript) + '\n')
     # Keep a copy inside the checkout's Raven directory so a failed journey stays diagnosable
     # when the external evidence directory is not readable by the implementer.
-    if not passed and (ROOT / '.raven').is_dir():
-        (ROOT / '.raven' / 'composer-journey-last.log').write_text('\n'.join(transcript) + '\n')
+    if not passed and (raven_home.output_dir()).is_dir():
+        (raven_home.output_dir() / 'composer-journey-last.log').write_text('\n'.join(transcript) + '\n')
     (output / (case + '.json')).write_text(json.dumps(dict(case=case, backend='AppKit', passed=passed, actions=composer_oracle.ACTIONS, expected=expected, observed=observed, exitCode=0 if passed else 1)) + '\n')
     return passed
 

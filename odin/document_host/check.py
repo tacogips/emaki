@@ -5,7 +5,7 @@ From the checkout root, with the pinned Raven executable already built (`mise ru
     mise exec -- python -B odin/document_host/check.py
 
 It never rebuilds Raven and never runs the repository-wide `mise run test`. Everything runs in the
-foreground in a fresh .raven/document-host-<nonce> directory. Each command's argv, cwd, duration,
+foreground in a fresh document-host-<nonce> in the Raven output directory. Each command's argv, cwd, duration,
 expected and actual status and complete combined output go to <out>/commands.log, mirrored to
 stdout, and a JSON manifest naming that absolute path is printed last.
 
@@ -38,12 +38,14 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/document_host")
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_home.raven()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
@@ -73,9 +75,6 @@ MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
 HOME_ENV = dict(os.environ)
 if not RAVEN.is_file():
     raise SystemExit("run mise run build:port-raven before document host verification")
-_home = Path(subprocess.check_output([RAVEN, "home"], text=True).strip())
-if not _home.is_dir() or not _home.samefile(ROOT / ".raven"):
-    raise SystemExit("Raven home does not identify this checkout's active output")
 EVIDENCE = Path(os.environ["EMAKI_GATE_EVIDENCE"])
 (EVIDENCE / "run-path").write_text(str(MANAGED_RUN))
 OUT = Path(tempfile.mkdtemp(prefix="document-host-", dir=MANAGED_RUN)).resolve()
@@ -165,7 +164,7 @@ def preflight():
     if "dev-2026-12" not in run("odin", "version").stdout:
         fail("Odin dev-2026-12 is required")
     if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
-        fail("missing .raven/raven; build Raven first")
+        fail('missing bin/raven; build Raven first')
     run(LEAN, "--version")
     log(f"output {OUT}")
 

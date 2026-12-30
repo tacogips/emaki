@@ -4,8 +4,9 @@
 # Odin driver runs in a debug build, plus a speed build in the release check,
 # and every output must equal the Lean answers row for row.
 set -eu
+raven_output=$(bin/raven home --create)
 lean_bin=$(mise which lean)
-out=.raven/core-oracle
+out="$raven_output/core-oracle"
 modes=$(python3 -B scripts/check_modes.py debug speed)
 rm -rf "$out"
 mkdir -p "$out"

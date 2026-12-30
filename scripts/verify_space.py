@@ -11,6 +11,8 @@ import tempfile
 
 from raven_workflow import prepare_raven, scratch_run
 
+import raven_home
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ("space-core", "space-editor", "space-paint")
@@ -30,7 +32,7 @@ def command(args, env, timeout):
 
 def stage(workflow, base, prove):
     # Run each verifier in a separate process. They import package-specific helpers.
-    home = (ROOT / ".raven").resolve(strict=True)
+    home = (raven_home.active_dir(ROOT)).resolve(strict=True)
     if (base.parent != home or base.is_symlink() or not base.is_dir()
             or not base.name.startswith("standalone-")):
         raise ValueError("invalid standalone evidence directory")
@@ -72,7 +74,7 @@ def run_gate(workflow, phase, env, base):
 
 def main(workflows=WORKFLOWS):
     home, _ = prepare_raven()
-    if not home.samefile(ROOT / ".raven"):
+    if not home.samefile(raven_home.active_dir(ROOT)):
         raise ValueError("Raven home mismatch")
     base = Path(tempfile.mkdtemp(prefix="standalone-", dir=home))
     print(f"Evidence {base}", flush=True)

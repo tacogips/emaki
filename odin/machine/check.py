@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
 import recorded  # noqa: E402
@@ -85,7 +87,7 @@ def main():
         run('odin', 'check', P, '-no-entry-point', '-vet', f'-target:{target}')
         run('odin', 'check', 'tests/machine/consumer', '-collection:emaki=odin', '-vet', f'-target:{target}')
 
-    run('.raven/raven', 'lean', 'prove', P / 'Machine.lean')
+    run(str(raven_home.raven()), 'lean', 'prove', P / 'Machine.lean')
     model = P / 'machine.qnt'
     run('bin/raven-quint', 'check', model)
     run('bin/raven-quint', 'check-codegen', P / 'replay/raven.model.json')
@@ -117,7 +119,7 @@ def main():
     tamper_controls(replays['checked'], traces)
     env = dict(os.environ, RAVEN_RUNNER=str(P / 'replay'))
     for seed in ('12345', '4242'):
-        run('.raven/raven', 'quint', 'test', model, 'safe', '100', '60', seed, env=env)
+        run(str(raven_home.raven()), 'quint', 'test', model, 'safe', '100', '60', seed, env=env)
 
     for label, flag in check_modes.select(('none', '-o:none'), ('speed', '-o:speed')):
         run('odin', 'test', P, '-vet', flag, '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',

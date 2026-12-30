@@ -173,7 +173,7 @@ def region_commands(fx):
 
 def media_environment(fx):
     module = load("media_check", "odin/media_playback/check.py")
-    # The gate's status log and run directory belong to a fixture home, never to .raven.
+    # The gate's status log and run directory belong to a fixture home, never to the Raven output directory.
     module.sterile_env = lambda repo, admitted, env, home, scratch=None: dict(env, HOME=str(home))
     odin = fx.base / "odin"
     odin.write_bytes(b"")

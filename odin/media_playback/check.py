@@ -6,9 +6,9 @@ Run from the repository root:
 
 Every child runs in the foreground, in its own process group, to terminal exit with an
 argument array and a timeout; a timed-out group is killed and reaped. Each step writes its
-complete combined output to a log in one private run directory .raven/media-playback-check-*
+complete combined output to a log in one private run directory the Raven output directory under media-playback-check-*
 and the gate writes a manifest (argv, cwd, tool versions, seed, expected and actual counts,
-durations, statuses, absolute log paths, replay commands). .raven/media-playback-check.log
+durations, statuses, absolute log paths, replay commands). The media-playback-check.log in that output directory
 gets a running marker first and is finalized with `GATE COMPLETE status=...`; only a log with
 that line and status=PASS is a pass. A missing or refused tool, an unavailable native host, a
 timeout, an incomplete log, a missing artifact, a missing required test, a skipped check or
@@ -37,6 +37,7 @@ from collections import Counter
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_jobs  # noqa: E402
+import raven_home  # noqa: E402
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 
@@ -54,7 +55,6 @@ RANDOM_TRACES = 100
 MAX_STEPS = "40"
 MAX_SAMPLES = "2000"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-BUILD_PATHS = "vendor/raven/cli/build_paths.py"
 ODIN_PATHS = "scripts/odin_paths.py"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 
@@ -112,49 +112,18 @@ class PlacementError(Exception):
     """The configured Raven placement cannot be established or has drifted."""
 
 
-def _one_path(flag, proc):
-    if proc.returncode != 0:
-        raise PlacementError(f"{flag} lookup failed with exit {proc.returncode}: {proc.stderr.strip()}")
-    lines = proc.stdout.splitlines()
-    if len(lines) != 1 or not lines[0].strip() or not os.path.isabs(lines[0]):
-        raise PlacementError(f"{flag} lookup did not print exactly one absolute path: {proc.stdout!r}")
-    try:
-        path = Path(lines[0]).resolve(strict=True)
-    except OSError as err:
-        raise PlacementError(f"{flag} lookup names an unusable directory {lines[0]!r}: {err}")
-    if not path.is_dir():
-        raise PlacementError(f"{flag} lookup names a non-directory {lines[0]!r}")
-    return path
-
-
-def _lookup(repo, env, flag):
-    # Use the driver's own interpreter; PATH may resolve python3 to an older build.
-    argv = [sys.executable, "-I", "-B", str(repo / BUILD_PATHS), "--project", str(repo), flag]
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=check_jobs.TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as err:
-        raise PlacementError(f"{flag} lookup could not run: {err}")
-    return _one_path(flag, proc)
-
-
 def admit_placement(repo, env):
-    """Prove that the checkout's .raven is the configured directory, without writing anything.
-
-    Returns the canonical directory. Raises PlacementError on any mismatch, dangling link,
-    missing slot or failed lookup; nothing is repaired or migrated."""
-    configured = _lookup(repo, env, "--print-path")
-    active = _lookup(repo, env, "--print-home")
-    slot = repo / ".raven"
+    """Admit an existing configured Raven output directory without writing."""
     try:
-        local = slot.resolve(strict=True)
-    except OSError as err:
-        raise PlacementError(f"{slot.name} is missing or dangling: {err}")
-    if not local.is_dir():
-        raise PlacementError(f"{slot.name} does not resolve to a directory")
-    if not (os.path.samefile(configured, active) and os.path.samefile(configured, local)):
-        raise PlacementError(
-            "configured placement, active home and .raven disagree; inspect with raven home and raven builds path")
-    return local
+        configured = raven_home.configured_dir(repo, env)
+        active = raven_home.active_dir(repo, env)
+        if not configured.is_dir() or not active.is_dir():
+            raise PlacementError("Raven output directory missing; run mise run builds:prepare")
+        if not configured.samefile(active):
+            raise PlacementError("configured placement and active home disagree; inspect with raven home and raven builds path")
+    except (ValueError, OSError) as error:
+        raise PlacementError(f"Raven placement lookup failed: {error}") from error
+    return active
 
 
 def _configured_leaf(env):
@@ -431,12 +400,10 @@ class Gate:
             f"{PKG}/native_smoke", f"{PKG}/fixture_gen", DEPS, "vendor/raven/cli",
         ):
             ok &= self.need((REPO / need).exists(), name, f"missing {need}")
-        # Raven: reuse .raven/raven, else bootstrap it from vendor/raven/cli into .raven.
-        raven = self.home / "raven"
-        if ok and not raven.exists():
-            code, _ = self.run_step("build-raven", [odin, "build", "vendor/raven/cli", f"-out:{raven}"])
-            ok &= self.need(code == 0 and raven.exists(), name, "cannot bootstrap the Raven executable")
-        self.raven = raven
+        try:
+            self.raven = raven_home.raven(REPO)
+        except ValueError as error:
+            return self.fail(name, str(error))
         self.say(f"environment: {json.dumps(versions)} seed={SEED} run={self.run}")
         return ok
 
@@ -692,7 +659,7 @@ class Gate:
         iso = self.run / name
         for package in ("odin/document", "odin/rich", PKG):
             shutil.copytree(REPO / package, iso / package,
-                            ignore=shutil.ignore_patterns("*.o", ".raven"))
+                            ignore=shutil.ignore_patterns("*.o"))
         source = iso / PKG / "session.odin"
         pristine = source.read_bytes()
         old = b"\treturn begin_request(impl, &job, nv.position_slot, true)\n"
@@ -867,7 +834,7 @@ class Gate:
         expected_step = steps[0]
         iso = self.run / "negative-control"
         ignore = shutil.ignore_patterns(
-            "avfoundation", "native_smoke", "fixture_gen", "consumer", "tests", "proofs", "*.o", ".raven", "*.itf.json"
+            "avfoundation", "native_smoke", "fixture_gen", "consumer", "tests", "proofs", "*.o", "*.itf.json"
         )
         for rel, ign in (("odin/rich", shutil.ignore_patterns("*.o")), ("odin/document", shutil.ignore_patterns("*.o")),
                          ("vendor/raven/quint-odin", shutil.ignore_patterns("*.o")), (PKG, ignore)):
@@ -937,7 +904,7 @@ class Gate:
         for rel in ("odin/rich", "odin/document", "vendor/raven/quint-odin"):
             shutil.copytree(REPO / rel, iso / rel, ignore=shutil.ignore_patterns("*.o"))
         shutil.copytree(REPO / PKG, iso / PKG, ignore=shutil.ignore_patterns(
-            "avfoundation", "native_smoke", "fixture_gen", "consumer", "replay", "tests", "proofs", "*.o", ".raven", "*.itf.json"))
+            "avfoundation", "native_smoke", "fixture_gen", "consumer", "replay", "tests", "proofs", "*.o", "*.itf.json"))
         source = iso / PKG / "session.odin"
         pristine = source.read_text(encoding="utf-8")
         if not self.need(pristine.count(self.STALE_OLD) == 1, name, "the publication identity guard was not found exactly once"):

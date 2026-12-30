@@ -1,9 +1,9 @@
 """Measured reachability of the random Quint traces of input.qnt.
 
 Usage (from the repository root, after the randomized run has written its ITF
-traces, for example under .raven/traces.NNNNNNNNNN):
+traces, for example under traces.NNNNNNNNNN in the Raven output directory):
 
-    python3 -I odin/drawing_input/coverage.py .raven/traces.NNNNNNNNNN [more dirs]
+    python3 -I odin/drawing_input/coverage.py traces.NNNNNNNNNN in the Raven output directory [more dirs]
 
 It counts, over every state of every `*.itf.json` file, the events that the
 invariants of input.qnt are vacuous without, prints the totals, and exits 1 if

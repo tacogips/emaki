@@ -4,7 +4,7 @@ package editor_scene
 // Headless Gekko adapter tests: a real ui.Window, a deterministic shaped-text
 // fixture and assertions on the committed commands, focus and capture.
 // Run from the repository root with:
-//   odin test odin/editor_scene -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-scene-test
+//   odin test odin/editor_scene -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$(raven home --create)/editor-scene-test"
 
 import "core:testing"
 import "core:mem"

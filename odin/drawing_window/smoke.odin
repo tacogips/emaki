@@ -27,7 +27,7 @@ import window "../../vendor/gekko/window"
 
 SMOKE_MAX_DRAWS :: 96
 SMOKE_WATCHDOG_NS :: i64(15_000_000_000)
-SMOKE_FIXTURE_PATH :: ".raven/drawing-window-smoke/fixture.json"
+SMOKE_FIXTURE_PATH :: "drawing-window-smoke/fixture.json"
 SMOKE_RESIZE_W :: 1040.0
 SMOKE_RESIZE_H :: 680.0
 

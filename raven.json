@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "models": {
+    "odin/document/history.qnt": {
+      "verify": [
+        "safe"
+      ]
+    },
+    "odin/protocol/protocol.qnt": {
+      "runs": "_run$"
+    },
+    "odin/rich_codec/codec.qnt": [
+      {
+        "runs": "_run$"
+      },
+      {
+        "runs": "_refusal$"
+      }
+    ],
+    "odin/window_commands/commands.qnt": [
+      {
+        "runs": "^(writer_order|json_first|branch_after_undo|camera_interrupt|close_during_capture|read_only|detach)_run$"
+      },
+      {
+        "runs": "_run$"
+      }
+    ]
+  },
+  "replays": {
+    "odin/pdf_bridge/window_replay": {
+      "models": [
+        "odin/pdf_bridge/window.qnt"
+      ]
+    },
+    "odin/video_pass/decisions/ownership_replay": {
+      "models": [
+        "odin/video_pass/decisions/ownership.qnt"
+      ]
+    },
+    "odin/video_pass/decisions/replay": {
+      "models": [
+        "odin/video_pass/decisions/disposition.qnt"
+      ]
+    },
+    "odin/workspace_host/clipboard_replay": {
+      "models": [
+        "odin/workspace_host/clipboard.qnt"
+      ]
+    },
+    "odin/workspace_host/navigation_replay": {
+      "models": [
+        "odin/workspace_host/reading/pair.qnt",
+        "odin/workspace_host/reading/embed.qnt",
+        "odin/workspace_host/diagram_pane/fit.qnt"
+      ]
+    },
+    "odin/workspace_host/replay": {
+      "models": [
+        "odin/workspace_host/workspace.qnt"
+      ]
+    },
+    "odin/workspace_host/wake_replay": {
+      "models": [
+        "odin/workspace_host/wake.qnt"
+      ]
+    },
+    "tests/lasso_retained": {
+      "models": [
+        "odin/lasso/retained.qnt"
+      ]
+    },
+    "tests/workspace_host/video/replay": {
+      "models": [
+        "odin/workspace_host/video/mount.qnt"
+      ]
+    },
+    "tests/pdf_embed/replay": {
+      "models": [
+        "odin/pdf_embed/embed.qnt"
+      ],
+      "flags": [
+        "-collection:emaki=odin"
+      ]
+    },
+    "tests/document_pdf/replay": {
+      "models": [
+        "odin/document_pdf/host.qnt"
+      ],
+      "flags": [
+        "-collection:emaki=odin"
+      ]
+    },
+    "odin/terminal/emphasis/replay": {
+      "models": [
+        "odin/terminal/emphasis/cache.qnt"
+      ],
+      "flags": [
+        "-define:TERMINAL_TRACK_IMAGES=true"
+      ]
+    }
+  },
+  "traces": {
+    "odin/lasso/tests/immediate.itf.json": "odin/lasso/replay",
+    "odin/strip/tests/basic.itf.json": "odin/strip/replay",
+    "odin/strip_controller/tests": "odin/strip_controller/replay",
+    "odin/strip_gesture/tests": "odin/strip_gesture/replay",
+    "tests/typeset/traces/prepare.itf.json": "odin/typeset/replay"
+  },
+  "skip": {
+    "odin/lasso/tests/altered-selection.itf.json": "Altered fixture. the package replay test requires a replay mismatch.",
+    "odin/strip/tests/altered-camera.itf.json": "Altered fixture. the package replay test requires a replay mismatch.",
+    "odin/strip_gesture/tests/altered-camera.itf.json": "Altered fixture. the package replay test requires a replay mismatch.",
+    "odin/strip_layout/tests/altered-divider.itf.json": "Altered fixture. the package replay test requires a replay mismatch.",
+    "odin/hop/tests/altered-selection.itf.json": "Altered fixture. replay:hop requires a replay mismatch.",
+    "odin/hop/tests/altered-rust-jump.itf.json": "Altered fixture. replay:hop requires a replay mismatch.",
+    "odin/hop/tests/altered-rust-narrowed.itf.json": "Altered fixture. replay:hop requires a replay mismatch.",
+    "tests/regression/mac-hop-caret-mutant.itf.json": "verify:mac-hop requires a replay mismatch.",
+    "tests/typeset/traces/prepare-altered-phase.itf.json": "Altered fixture. verify:typeset-full requires a replay mismatch.",
+    "tests/typeset/traces/grammar-depth.itf.json": "verify:typeset-full runs the grammar-depth replay.",
+    "tests/typeset/traces/grammar-depth-altered.itf.json": "verify:typeset-full requires a grammar replay mismatch.",
+    "odin/vim_status/tests": "The replay tests in odin/vim_status load these traces directly.",
+    "tests/catalog-view/hidden-replace.itf.json": "The catalog-view check replays this in its staged tree.",
+    "odin/video_source/region/tests/skip.itf.json": "The region check replays this trace through its staged driver.",
+    "tests/core_oracle/Oracle.lean": "The native oracle task compiles and runs this program with imports from other Lean roots.",
+    "tests/core_oracle/HopDecorOracle.lean": "The native oracle task compiles and runs this program with imports from other Lean roots.",
+    "tests/document_oracle/Oracle.lean": "The native oracle task compiles and runs this program with imports from other Lean roots.",
+    "tests/history_oracle/Oracle.lean": "The native oracle task compiles and runs this program with imports from other Lean roots.",
+    "tests/mac_offsets_oracle/Oracle.lean": "The native oracle task compiles and runs this program with imports from other Lean roots.",
+    "tests/ffmpeg_source/replay": "The ffmpeg-source check generates the decoder and builds the runner in a private copy.",
+    "tests/catalog-view/replay": "The catalog-view check generates the main package in its staged tree.",
+    "odin/workspace_host/proofs/StripReturn.lean": "test:workspace-host proves this Lean fragment after Workspace.lean in the same compilation unit.",
+    "odin/text_cache/replay": "verify:text-cache bakes the measured charges into a model copy and replays its directed and random traces with this program."
+  }
+}

@@ -12,7 +12,9 @@ import "../../../vendor/gekko/gputest"
 
 @(test)
 raw_csv_export_reports_refusal :: proc(t: ^testing.T) {
-	root, e := os.make_directory_temp(".raven", "raw-csv-*", context.temp_allocator)
+	base := test_root()
+	if !testing.expect(t, base != "") {return}
+	root, e := os.make_directory_temp(base, "raw-csv-*", context.temp_allocator)
 	if !testing.expect(t, e == nil) {return}
 	recs := []Pair_Record{
 		{idx = 0, order = "AB", a = {cpu_ms = 1, gpu_ms = 2}, b = {cpu_ms = 3, gpu_ms = 4}, cpu_dp = 5, gpu_dp = 6},
@@ -281,4 +283,18 @@ single_pair_has_an_empty_reverse_group :: proc(t: ^testing.T) {
 	testing.expect_value(t, counting.calls, len(Series) - 2 + 4)
 	testing.expect_value(t, stats.median[.Cpu_Pct_AB], 10)
 	testing.expect(t, math.is_nan(stats.median[.Cpu_Pct_BA]) && math.is_nan(stats.median[.Gpu_Pct_BA]))
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

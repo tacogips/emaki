@@ -10,6 +10,8 @@ import time
 
 import check_jobs
 
+import raven_home
+
 # Seconds between SIGTERM and SIGKILL of expired or interrupted work.
 GRACE = 10
 # The real class: run_bounded substitutes its own for the length of one call.
@@ -199,7 +201,7 @@ def prepare_raven(timeout=6500):
                          text=True, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stdout or "Raven build failed")
-    home = run_bounded([".raven/raven", "home"], env=env, capture_output=True,
+    home = run_bounded([str(raven_home.raven(Path.cwd())), "home"], env=env, capture_output=True,
                        text=True, timeout=check_jobs.TIMEOUT)
     lines = (home.stdout or "").splitlines()
     if home.returncode or len(lines) != 1 or not Path(lines[0]).is_absolute():
@@ -211,15 +213,15 @@ def prepare_raven(timeout=6500):
 
 
 def prepare_storage():
-    """Configure .raven for checks that need a log before building the CLI."""
+    """Configure the Raven output directory for checks that need a log before building the CLI."""
     import json
     try:
         result = run_bounded(["mise", "run", "builds:prepare"], capture_output=True,
                              text=True, timeout=check_jobs.TIMEOUT)
         if result.returncode:
             raise ValueError(result.stderr or result.stdout or "storage setup failed")
-        if not Path(".raven").is_dir():
-            raise ValueError("storage setup did not prepare .raven")
+        if not raven_home.active_dir(Path.cwd()).is_dir():
+            raise ValueError("storage setup did not prepare the Raven output directory")
     except subprocess.TimeoutExpired as error:
         print(json.dumps(dict(passed=False, incomplete=str(error))))
         raise SystemExit(0)

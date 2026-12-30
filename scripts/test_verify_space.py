@@ -15,7 +15,9 @@ class SpaceSuite(unittest.TestCase):
         self.root = Path(scratch.name)
         self.home = self.root / "external home"
         self.home.mkdir()
-        (self.root / ".raven").symlink_to(self.home, target_is_directory=True)
+        active = patch.object(suite.raven_home, "active_dir", return_value=self.home)
+        active.start()
+        self.addCleanup(active.stop)
         self.base = self.home / "standalone-test"
         self.base.mkdir()
         prepared = patch.object(suite, "prepare_raven", return_value=(self.home, ""))

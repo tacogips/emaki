@@ -17,7 +17,7 @@ import mutation_check
 
 class EvidencePathTests(unittest.TestCase):
     def test_replay_inventory(self):
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             root = Path(directory)
             for i in range(100):
                 (root / f'{i}.itf.json').write_text(json.dumps({'states': [{}] * 61}))
@@ -36,7 +36,7 @@ class EvidencePathTests(unittest.TestCase):
                 check.replay_inventory(root)
 
     def test_stage_log_inventory(self):
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             out = Path(directory)
             stages = {stage: stage + '.log' for stage in check.STAGES}
             for name in stages.values():
@@ -67,7 +67,7 @@ class EvidencePathTests(unittest.TestCase):
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 1800)
         self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 1800)
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 1800)
-        # czrsq3re regression: each smoke:mac* mise task rebuilt .raven/emaki
+        # czrsq3re regression: each smoke:mac* mise task rebuilt emaki in the Raven output directory
         # (~137-180s each) under an old 180s limit, so smoke:mac and
         # smoke:mac-vim timed out during compilation before any smoke ran.
         self.assertEqual(check.command_timeout('editor', check.SMOKES), 1800)
@@ -106,8 +106,8 @@ class EvidencePathTests(unittest.TestCase):
             self.assertIn('command exceeded', log.read())
 
     def test_gate(self):
-        check.RAVEN.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='vim-status-path-test-', dir=check.RAVEN) as name:
+        check.raven_output().mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='vim-status-path-test-', dir=check.raven_output()) as name:
             base = Path(name)
             empty = base / 'empty'
             empty.mkdir()
@@ -123,7 +123,7 @@ class EvidencePathTests(unittest.TestCase):
             parent_alias.symlink_to(nested, target_is_directory=True)
             regular = base / 'regular'
             regular.write_text('not a directory')
-            for raw in ('', 'relative', str(check.RAVEN), str(filled), str(alias),
+            for raw in ('', 'relative', str(check.raven_output()), str(filled), str(alias),
                         str(parent_alias / 'child'), str(regular),
                         str(base / '..' / 'outside'), str(base / 'missing'), '/private/tmp'):
                 with self.subTest(path=raw), patch.dict(os.environ, {'EMAKI_VIM_STATUS_EVIDENCE': raw}):
@@ -170,7 +170,7 @@ class EvidencePathTests(unittest.TestCase):
                 self.assertFalse(check.bad_diagnostics(text))
 
     def test_failed_mutation_baseline_stops_before_any_edits(self):
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory).resolve() / "isolated"
             tool = str(Path(sys.executable).resolve())
             with patch.object(mutation_check.subprocess, "check_output", return_value=tool + "\n") as lookup, \
@@ -269,7 +269,7 @@ class EvidencePathTests(unittest.TestCase):
 
     def test_source_inventory(self):
         check.check_test_inventory(check.ROOT / 'odin/vim_status')
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as tmp:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as tmp:
             root = Path(tmp)
             (root / 'consumer').mkdir()
             (root / 'main.odin').write_text('@(test)\n' * 23)
@@ -307,7 +307,7 @@ class DeadlineTests(unittest.TestCase):
 
     def test_every_child_wait_has_the_floor(self):
         done = subprocess.CompletedProcess([], 0, "out\n", "")
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory) / "work"
             work.mkdir()
             for name, call, count in self.waits(work):
@@ -322,7 +322,7 @@ class DeadlineTests(unittest.TestCase):
 
     def test_every_expiry_leaves_exit_evidence(self):
         expired = subprocess.TimeoutExpired(["child"], self.FLOOR)
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory) / "work"
             work.mkdir()
             done = subprocess.CompletedProcess([], 0, "built\n", "")
@@ -337,7 +337,7 @@ class DeadlineTests(unittest.TestCase):
 
     def test_compiler_lookup_expiry_runs_nothing(self):
         expired = subprocess.TimeoutExpired(["mise", "which", "odin"], self.FLOOR)
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             work = Path(directory).resolve() / "isolated"
             with patch.object(mutation_check.subprocess, "check_output", side_effect=expired) as lookup, \
                     patch.object(mutation_check, "run_suite") as suite, \
@@ -380,7 +380,7 @@ class DeadlineTests(unittest.TestCase):
 
     def audit(self, results):
         """Finish an otherwise passing audit with the four version probes stubbed."""
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             out = Path(directory)
             for stage in check.STAGES:
                 (out / (stage + '.log')).write_text('completed\n')
@@ -420,7 +420,7 @@ class DeadlineTests(unittest.TestCase):
     def test_isolated_copies_import_their_drivers(self):
         program = ("import sys; sys.path.insert(0, 'odin/vim_status'); import check, mutation_check, check_jobs, "
                    "check_modes; print(check_jobs.__file__); print(check_modes.__file__)")
-        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output()) as directory:
             for name, copy in (("closure", mutation_check.copy_closure), ("mac", mutation_check.copy_mac_closure)):
                 with self.subTest(copy=name):
                     work = Path(directory).resolve() / name

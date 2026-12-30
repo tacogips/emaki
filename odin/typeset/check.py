@@ -3,10 +3,10 @@
 From the checkout root, with the pinned Raven executable built (`mise run build:port-raven`) and the
 separately pinned Typst compiler on PATH:
 
-    mise exec typst@0.15.1 -- .raven/raven builds run -- python -B odin/typeset/check.py
+    mise exec typst@0.15.1 -- bin/raven builds run -- python -B odin/typeset/check.py
 
 or `mise run --jobs 1 verify:typeset`. Everything runs in the foreground in a fresh
-.raven/typeset-<nonce> directory. Each command's argv, cwd, duration, expected and actual status and
+typeset-<nonce> in the Raven output directory. Each command's argv, cwd, duration, expected and actual status and
 complete combined output go to <out>/commands.log, and a JSON manifest with that absolute path and
 one status per stage is printed last.
 
@@ -29,7 +29,9 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
@@ -37,7 +39,7 @@ PKG = Path("odin/typeset")
 MARKUP = Path("odin/markup")
 CACHE = Path("odin/markup_cache")
 SPAWN_ATTRS = Path("vendor/gekko/spawn_attrs")  # the only Gekko package the provider imports
-RAVEN = ROOT / ".raven/raven"
+RAVEN = None
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
@@ -86,9 +88,8 @@ FAMILIES = ("fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "p
             "wrap")
 
 HOME_ENV = dict(os.environ)
-(ROOT / ".raven").mkdir(exist_ok=True)
-OUT = Path(tempfile.mkdtemp(prefix="typeset-", dir=ROOT / ".raven")).resolve()
-LOG = OUT / "commands.log"
+OUT = None
+LOG = None
 COMMANDS = []
 RESULTS = {}
 NOTES = {}
@@ -308,7 +309,7 @@ def stage_preflight():
     if "dev-2026-12" not in ver:
         fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
     if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
-        fail("missing .raven/raven; run `mise run build:port-raven` first")
+        fail('missing bin/raven; run `mise run build:port-raven` first')
     if "0.35.0" not in run("quint", "--version").stdout:
         fail("Quint 0.35.0 is required")
     run("lean", "--version")
@@ -936,6 +937,10 @@ def write_manifest(status):
 
 
 def main():
+    global OUT, LOG, RAVEN
+    OUT = Path(tempfile.mkdtemp(prefix="typeset-", dir=raven_home.output_dir())).resolve()
+    RAVEN = raven_home.raven()
+    LOG = OUT / "commands.log"
     log(f"artifacts {OUT}")
     log(f"checkout {ROOT}")
     exit_code = 1

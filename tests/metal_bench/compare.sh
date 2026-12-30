@@ -2,7 +2,7 @@
 # Run from the Emaki checkout. An optional path selects the candidate Gekko.
 set -eu
 candidate=$(cd "${1:-vendor/gekko}" && pwd -P)
-raven_home=$(sh scripts/raven_home.sh)
+raven_home=$(bin/raven home --create)
 work=$(mktemp -d "$raven_home/sprite-compare.XXXXXX")
 mkdir -p "$work/odin" "$work/vendor/gekko/original"
 # Stage only the package receiving the extra test. Keep sibling imports

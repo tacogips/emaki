@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -62,7 +65,7 @@ def accept():
     os.chdir(ROOT)
     try:
         directory = Path(os.environ['RIELA_VERIFICATION_DIR']) if os.environ.get('RIELA_VERIFICATION_DIR') \
-            else Path('.raven/verification')
+            else (raven_home.output_dir() / 'verification')
         check_receipt(directory, HERE.name, ROOT, receipt_skip(HERE.name))
     except (OSError, ValueError, RuntimeError) as exc:
         print(json.dumps(dict(accepted=False, error=str(exc))))
@@ -81,7 +84,7 @@ def verify(base, log, prove):
         raise ValueError('contract changed since proof gate, repeat design and review')
     out = Path(tempfile.mkdtemp(dir=base, prefix='pdf-bridge.'))
     print('Evidence', out, file=log, flush=True)
-    raven = '.raven/raven'
+    raven = str(raven_home.raven())
     source = PKG + '/' + DESIGN[1]
     run(log, [raven, 'lean', 'prove', source],
         r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
@@ -123,7 +126,7 @@ def main(prove):
     result = dict(passed=False)
     try:
         base, build = prepare_raven()
-        if not base.samefile('.raven'):
+        if not base.samefile(raven_home.active_dir(ROOT)):
             raise ValueError('Raven home mismatch')
         path = base / ('pdf-bridge-prove.log' if prove else 'pdf-bridge-verify.log')
         result['log'] = str(path)

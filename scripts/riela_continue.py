@@ -14,6 +14,8 @@ import tempfile
 
 from riela_codex import check_models
 
+import raven_home
+
 
 def failed_worker(name, events):
     """Retry only a terminated local agent. Never advance past an unfinished step."""
@@ -178,7 +180,7 @@ def check_latest(name, session, entry, store):
 
 def stopped_evidence(log, *, supervised=False):
     if (not log.is_file() or log.is_symlink() or (not supervised and log.name != "run.jsonl")
-            or not log.resolve(strict=True).is_relative_to(Path(".raven").resolve(strict=True))):
+            or not log.resolve(strict=True).is_relative_to(raven_home.output_dir(Path.cwd()).resolve(strict=True))):
         raise ValueError("expected a checkout-local Raven log")
     st = log.stat()
     if st.st_nlink != 1:
@@ -204,7 +206,7 @@ def follow(name, pid, *, terminal=None):
                 raise ValueError("ambiguous workflow definitions")
             defs = Path(matches[0])
     if defs.resolve(strict=True) != Path(".riela/workflows").resolve() and not defs.resolve().is_relative_to(
-            Path(".raven").resolve()):
+            raven_home.output_dir(Path.cwd()).resolve()):
         raise ValueError("foreign workflow definitions")
     source = defs / name
     if not source.resolve(strict=True).is_relative_to(defs.resolve()) or any(p.is_symlink() for p in source.rglob("*")):
@@ -215,7 +217,7 @@ def follow(name, pid, *, terminal=None):
     has_proof_gate = any(step["id"] == "prove" for step in graph["steps"])
     has_revision = any(step["id"] == "design-revision" for step in graph["steps"])
     original = signature(source)
-    state = Path(".raven") / ("continue-" + name)
+    state = raven_home.output_dir(Path.cwd()) / ("continue-" + name)
     state.mkdir(exist_ok=True)
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -13,7 +13,7 @@ package main
 // ill-typed values fail decoding. An operation that carries an input it does not use is rejected,
 // as is an operation that the production machine does not enable. The quint-odin driver runs under
 // a tracking allocator, so a leak fails the replay. A mismatch prints
-// "<path> step <n> action <name> kind <KIND>" first (the shrink.py format).
+// "<path> step <n> action <name> kind <KIND>" first (the raven quint shrink format).
 //
 // A coverage line is printed on success and enforced by check.py.
 

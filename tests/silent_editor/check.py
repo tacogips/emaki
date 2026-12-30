@@ -6,12 +6,12 @@ does this):
 
     python -B tests/silent_editor/check.py
 
-Stages, each with its own log under .raven/silent-editor/ (paths are printed relative
+Stages, each with its own log under silent-editor in the Raven output directory/ (paths are printed relative
 to the checkout): policy, lean, quint, replay, editors, native. No stage is skipped:
 a missing tool, an unavailable Metal device or a timeout is that stage's failure.
 Every child is a direct, bounded child with stdin closed; no launcher, no `open`, no
 terminal and no activation helper. The native stage runs separate processes whose windows
-are never ordered, shown, key or active. All artifacts stay under .raven; the isolated
+are never ordered, shown, key or active. All artifacts stay under the Raven output directory; the isolated
 Raven project used for random replay lives in an owned run directory that is removed
 afterwards (same convention as tests/reading_session).
 """
@@ -25,13 +25,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tests" / "reading_session"))
 import owned_scratch  # noqa: E402  (shared runner convention: owned, self-cleaning scratch)
 
-OUT = ROOT / ".raven" / "silent-editor"
-RAVEN = ROOT / ".raven" / "raven"
+OUT = None
+RAVEN = None
 QNT = HERE / "silent.qnt"
 MODES = ["edit", "stop", "range", "reject"]
 TRACES = [
@@ -162,7 +165,7 @@ def stage_replay(traces: Path, scratch: Path) -> Stage:
     if st.ok:
         proj = scratch / "proj"
         proj.mkdir(parents=True, exist_ok=True)
-        for name in ["odin", "vendor", "tests", "lean-odin"]:
+        for name in ["odin", "vendor", "tests"]:
             if not (proj / name).exists():
                 (proj / name).symlink_to(ROOT / name)
         shutil.copyfile(ROOT / "mise.toml", proj / "mise.toml")
@@ -229,6 +232,9 @@ def stage_native() -> Stage:
 
 
 def main() -> int:
+    global OUT, RAVEN
+    OUT = raven_home.output_dir() / "silent-editor"
+    RAVEN = raven_home.raven()
     OUT.mkdir(parents=True, exist_ok=True)
     scratch = owned_scratch.make_run(ROOT)
     traces = OUT / "traces"
@@ -248,7 +254,7 @@ def main() -> int:
         ):
             st = make()
             ok = st.finish()
-            print(f"{'PASS' if ok else 'FAIL'} {name} log={st.path.relative_to(ROOT)}")
+            print(f"{'PASS' if ok else 'FAIL'} {name} log={st.path}")
             if not ok:
                 failed.append(name)
     finally:

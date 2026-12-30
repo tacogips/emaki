@@ -3,11 +3,11 @@
     mise exec -- python -B odin/list_nav/check.py [--seed N] [--promote-regressions]
 
 Scope: this package only. It never runs the repository-wide `mise run test` and
-never rebuilds .raven/raven. Every command is a foreground subprocess started
+never rebuilds bin/raven. Every command is a foreground subprocess started
 from an argument array. Per-run evidence (manifest.json, combined.log and one
-log per stage) goes to a fresh .raven/list-nav-run.* directory; scratch space is
+log per stage) goes to a fresh list-nav-run.* in the Raven output directory; scratch space is
 a private run directory under $ODIN_BUILD_ROOT/<checkout>-<hash> (resolved by
-scripts/odin_paths.py, ODIN_BUILD_ROOT pinned below .raven) that is removed on
+scripts/odin_paths.py, ODIN_BUILD_ROOT pinned below the Raven output directory) that is removed on
 exit. HOME is preserved so offline tool caches resolve.
 
 Stages, in order (a failure stops the run and the verdict is "fail"):
@@ -34,14 +34,18 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
 import recorded  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "odin" / "list_nav"
-RAVEN = ROOT / ".raven"
+def raven_output():
+    return raven_home.output_dir()
+
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
 MODES = check_modes.modes()
 DIRECTED = ["composingTest", "staleEnterTest", "outdatedTest", "blankTest", "stepTest", "shrinkTest"]
@@ -64,7 +68,6 @@ def sha256(data):
 
 class Gate:
     def __init__(self, seed, promote):
-        RAVEN.mkdir(exist_ok=True)
         self.seed = seed
         self.promote = promote
         self.started = time.time()
@@ -72,11 +75,11 @@ class Gate:
         self.facts = {}
         self.verdict = "fail"
         self.error = None
-        self.evidence = Path(tempfile.mkdtemp(prefix="list-nav-run.", dir=RAVEN))
+        self.evidence = Path(tempfile.mkdtemp(prefix="list-nav-run.", dir=raven_output()))
         (self.evidence / "stages").mkdir()
         self.combined = open(self.evidence / "combined.log", "w", encoding="utf-8")
         self.env = os.environ.copy()
-        self.env["ODIN_BUILD_ROOT"] = str(RAVEN / "odin-build")
+        self.env["ODIN_BUILD_ROOT"] = str(raven_output() / "odin-build")
         self.scratch = None
         self.say(f"manifest: {self.evidence / 'manifest.json'}")
         self.say(f"combined log: {self.evidence / 'combined.log'}")
@@ -142,9 +145,9 @@ def require_tools(g):
     for tool in ("odin", "lean", "quint", "mise", "git", "otool"):
         if not shutil.which(tool):
             raise Fail(f"missing tool: {tool}")
-    cli = RAVEN / "raven"
+    cli = raven_home.raven()
     if not (cli.is_file() and os.access(cli, os.X_OK)):
-        raise Fail(".raven/raven is missing; the workflow builds it (build:port-raven)")
+        raise Fail('bin/raven is missing; the workflow builds it (build:port-raven)')
     g.facts["raven_cli_sha256"] = sha256(cli.read_bytes())
     _, out, err = g.run("version-odin", ["odin", "version"])
     if "dev-2026-12" not in out + err:
@@ -180,8 +183,8 @@ def scratch_dir(g):
     _, out, _ = g.run("odin-paths", [sys.executable, "-B", "scripts/odin_paths.py"])
     # odin_paths resolves the checkout's output link before adding its hash.
     root = Path(out.strip()).resolve()
-    if not root.is_dir() or root.parent != RAVEN.resolve() / "odin-build":
-        raise Fail(f"build root is not below .raven: {root}")
+    if not root.is_dir() or root.parent != raven_output().resolve() / "odin-build":
+        raise Fail(f"build root is not below the Raven output directory: {root}")
     g.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=root))
     for key in ("TMPDIR", "TMP", "TEMP"):
         g.env[key] = str(g.scratch)
@@ -483,7 +486,7 @@ def stage_lean(g, cases, allp):
     if re.search(r"\b(sorry|admit|axiom)\b", code):
         raise Fail("ListNav.lean uses sorry, admit or axiom")
     g.facts["lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
-    g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "odin/list_nav/ListNav.lean"], extra_env=env)
+    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/list_nav/ListNav.lean"], extra_env=env)
     g.run("lean-olean", ["lean", "--root=odin/list_nav", "-DwarningAsError=true", "-o", olean / "ListNav.olean",
                          "odin/list_nav/ListNav.lean"], extra_env=env)
     _, out, err = g.run("lean-oracle", ["lean", "--run", "odin/list_nav/Oracle.lean", str(cases.bits)], stdin_path=allp,
@@ -495,7 +498,7 @@ def stage_lean(g, cases, allp):
 
 def stage_quint(g):
     spec = "odin/list_nav/list_nav.qnt"
-    g.run("quint-check", [RAVEN / "raven", "quint", "check", spec])
+    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
     itf = g.evidence / "itf"
     (itf / "test").mkdir(parents=True)
     (itf / "run").mkdir()
@@ -734,7 +737,7 @@ def shrink_control(g, mutant_replay, trace, directed):
     the failing mutant (must still fail) and the corrected baseline (must pass)."""
     reduced = g.evidence / "shrunk" / "composing-enter.itf.json"
     reduced.parent.mkdir(exist_ok=True)
-    g.run("shrink", [RAVEN / "raven", "quint", "shrink", trace, str(reduced), "--runner", str(mutant_replay)])
+    g.run("shrink", [raven_home.raven(), "quint", "shrink", trace, str(reduced), "--runner", str(mutant_replay)])
     if not reduced.is_file():
         raise Fail("shrink produced no trace")
     base = g.evidence / "bin" / "replay-base-none"

@@ -118,9 +118,9 @@ movie_paint :: proc(user: rawptr, enc: ^gpu.Encoder, stage: vp.Stage, req: rp.Me
 @(test)
 editor_movie_play_seek_and_retire :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	root, err := os.get_working_directory(context.temp_allocator)
-	if !testing.expect(t, err == nil) {return}
-	path := fmt.tprintf("%s/.raven/editor-movie-%d.mov", root, os.get_pid())
+	root := test_root()
+	if !testing.expect(t, root != "") {return}
+	path := fmt.tprintf("%s/editor-movie-%d.mov", root, os.get_pid())
 	frames: [4]fg.Frame_Spec
 	for &frame, i in frames {
 		frame = {pts_value=i64(i)*100, quad={{230,30,30},{30,200,30},{30,30,230},{230,230,30}}, marker={30,230,230}}
@@ -356,4 +356,18 @@ editor_movie_play_seek_and_retire :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

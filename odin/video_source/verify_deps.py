@@ -5,7 +5,9 @@ import re
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,4 +100,4 @@ def verify(work):
 
 
 if __name__ == "__main__":
-    verify(Path(tempfile.mkdtemp(prefix="video-deps.", dir=ROOT/".raven")))
+    verify(Path(tempfile.mkdtemp(prefix="video-deps.", dir=raven_home.output_dir())))

@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
@@ -16,7 +20,7 @@ try:
                             text=True, timeout=6500)
     if result.returncode:
         raise ValueError(result.stdout or "Raven build failed")
-    home = subprocess.run([".raven/raven", "home"], env=env, capture_output=True,
+    home = subprocess.run([str(raven_home.raven()), "home"], env=env, capture_output=True,
                           text=True, timeout=30)
     if home.returncode or not home.stdout.strip() or len(home.stdout.splitlines()) != 1:
         raise ValueError("Raven home lookup failed")

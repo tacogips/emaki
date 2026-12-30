@@ -3,8 +3,12 @@ from pathlib import Path
 import resource
 import subprocess
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-binary = Path(".raven/heightmap-guards")
+binary = (raven_home.output_dir() / 'heightmap-guards')
 subprocess.run(["odin", "build", "tests/heightmap_guards",
                 "-disable-assert", f"-out:{binary}"], check=True)
 for case, message in {

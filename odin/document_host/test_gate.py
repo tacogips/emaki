@@ -1,6 +1,10 @@
 """Focused control for the vector-summary gate; run from the checkout root."""
 import ast
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import re
 from types import SimpleNamespace
 
@@ -95,7 +99,7 @@ def exercise(summary):
     ns = dict(test_names=lambda: ["case"], run=lambda *a, **kw: SimpleNamespace(stdout=summary),
               finished=lambda *a: None, fail=fail, re=re, PKG=Path("odin/document_host"),
               COLL="", MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="",
-              OUT=Path(".raven"), PASSED=[], log=lambda s: None,
+              OUT=raven_home.output_dir(), PASSED=[], log=lambda s: None,
               ROOT=Path.cwd(), SUITES={}, binary_record=lambda *a: None)
     exec(compile(ast.Module(body=[function], type_ignores=[]), "check.py", "exec"), ns)
     ns["odin_tests"](Vectors())
@@ -300,7 +304,7 @@ def check_tree(package, name, which):
 
 
 def orchestrate(tamper=None):
-    scratch = tempfile.TemporaryDirectory(prefix="document-host-gate-", dir=Path(".raven").resolve())
+    scratch = tempfile.TemporaryDirectory(prefix="document-host-gate-", dir=raven_home.output_dir())
     out = Path(scratch.name)
     builds, runs, logs = [], [], []
     ns = {}
@@ -465,7 +469,7 @@ allocation = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.n
 def allocation_control(summary):
     ns = dict(run=lambda *a, **kw: SimpleNamespace(stdout=summary), finished=lambda *a: None,
               fail=fail, log=lambda s: None, re=re, PKG=Path("odin/document_host"), COLL="",
-              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=Path(".raven"), PASSED=[],
+              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=raven_home.output_dir(), PASSED=[],
               SUITES={"none": None}, run_test=lambda *a, **kw: SimpleNamespace(stdout=summary))
     exec(compile(ast.Module(body=[allocation], type_ignores=[]), "check.py", "exec"), ns)
     ns["allocation"]()
@@ -505,7 +509,6 @@ print("allocation counter encoding control passed")
 # Exercise the actual timeout path with a real child: output must survive and the
 # killed process must be counted before fail constructs the manifest.
 import subprocess
-import sys
 import time
 run_function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run")
 logs, commands = [], []
@@ -661,7 +664,7 @@ def fake_native_run(*args, **kwargs):
     return SimpleNamespace(stdout="")
 native_ns = dict(DRAW_TRACES_CACHE=None, draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
                  native_test_count=lambda: 38, re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
-                 FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
+                 FAIL_BAD="", OUT=raven_home.output_dir(), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
 try:
     native_ns["native_render"]()
@@ -791,7 +794,7 @@ def main_control(pending):
              "publication_traces": group("publication traces", ("pub-focused", "pub-random")),
              "publication_replay": group("publication replay"),
              "interaction_replay": group("interaction replay"),
-             "OUT": Path(".raven"), "PUB_MUTANTS": [], "INT_MUTANTS": [],
+             "OUT": raven_home.output_dir(), "PUB_MUTANTS": [], "INT_MUTANTS": [],
              "mutations_model": lambda _, __, name, flags: invoked.append(name + " mutations"),
              "mutations_native_overlay": group("overlay mutations"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),

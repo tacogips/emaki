@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import re
 
 
 def build_root(repo: Path) -> Path:
@@ -48,13 +49,20 @@ def raven_env(run: Path, name: str = "raven-build") -> dict[str, str]:
 
 
 def link_problem(proj: Path, run: Path, name: str = "raven-build") -> str | None:
-    """None when proj/.raven resolves under the owned run's private Raven root."""
+    """Accept direct output or an older link into the owned Raven root."""
     link = proj / ".raven"
     if not link.is_symlink() and not link.exists():
-        return "isolated project has no .raven link after a successful invocation"
+        private = run / name
+        if private.is_dir() and any(
+            item.is_dir() and not item.is_symlink()
+            and re.fullmatch(re.escape(proj.resolve().name) + r"-[0-9a-f]{16}", item.name)
+            for item in private.iterdir()
+        ):
+            return None
+        return "isolated project has no output directory under the owned scratch"
     target = link.resolve()
     if not target.is_relative_to((run / name).resolve()):
-        return "isolated project .raven does not resolve under the owned scratch"
+        return "isolated project the Raven output directory does not resolve under the owned scratch"
     return None
 
 

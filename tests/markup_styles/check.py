@@ -83,7 +83,7 @@ def mutations(out):
     tree = out / "tree"
     for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
         # Links stay links, so that one package never has two paths.
-        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
+        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     for i, package in enumerate((STYLES, NATIVE, PANE)):
         names = sorted({m[5] for m in MUTATIONS if m[4] is package})
         code, ran, text = run(tree, out, f"baseline-{i}", package, names)

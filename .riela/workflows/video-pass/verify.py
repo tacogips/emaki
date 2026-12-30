@@ -7,6 +7,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 
 def unique(pairs):
     result = {}
@@ -23,7 +26,7 @@ name = Path(__file__).parent.name
 sys.path.insert(0, str(root / "scripts"))
 from raven_workflow import prepare_storage
 prepare_storage()
-base = (root / ".raven").resolve(strict=True)
+base = (raven_home.output_dir()).resolve(strict=True)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_pass/check.py']]
 regression = ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor', ':::', 'test:rich-paint']
@@ -34,7 +37,7 @@ with log.open("w") as out:
         for index, command in enumerate(commands):
             env = dict(os.environ, MISE_JOBS="1")
             if index == len(commands) - 1:
-                home = subprocess.run([".raven/raven", "home"], env=env, capture_output=True,
+                home = subprocess.run([str(raven_home.raven()), "home"], env=env, capture_output=True,
                                       text=True, check=True, timeout=30).stdout.splitlines()
                 if len(home) != 1 or not Path(home[0]).is_absolute() or Path(home[0]).resolve(strict=True) != base:
                     raise ValueError("Raven home changed during setup")

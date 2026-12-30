@@ -5,7 +5,7 @@ package emaki_drawing_window
 //
 //   drawing-window [--read-only] [--file FILE]
 //   drawing-window --smoke
-//   drawing-window --smoke --file .raven/drawing-window-smoke/fixture.json
+//   drawing-window --smoke --file drawing-window-smoke/fixture.json
 //
 // Options may appear in either order, once each. FILE is one nonempty argument immediately
 // after --file with no leading dash (use ./ for such names). Smoke accepts only the two

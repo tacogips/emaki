@@ -83,7 +83,7 @@ Use matched Rust workloads before drawing cross-language conclusions.
 4. Integrate Bukko canvas, library, persistence, document popups and readers via pinned Gekko and Emaki modules. Port indexing, OCR, graph/search, client/server, AI chat, CLI and settings. Verify compatibility on disposable database copies and format fixtures.
 5. Inventory every Rust crate, feature, test and example against Odin equivalents. Check recursive clean builds, native interaction, memory ownership and performance. Require Sol 6.2 review, resolved findings and passing mise run test in each checkout before cutover.
 
-For each slice record the source contracts before implementation. Use Raven Lean for proofs with axiom audit and Quint for state invariants plus actual Odin replay. Generated outputs belong under .raven. Keep minimized regression traces under tests. Track proof assumptions and sampled coverage separately.
+For each slice record the source contracts before implementation. Use Raven Lean for proofs with axiom audit and Quint for state invariants plus actual Odin replay. Generated outputs belong in the directory reported by `raven home`. Keep minimized regression traces under tests. Track proof assumptions and sampled coverage separately.
 
 ## Verification boundaries
 
@@ -116,7 +116,7 @@ cover all seven reachability witnesses and replay against the real sync
 adapter. Random walks exercise additional action combinations.
 
 Raven isolates each custom replay executable under a fresh directory in
-`.raven`. The mise tasks can run packages with the same basename concurrently.
+the directory reported by `raven home`. The mise tasks can run packages with the same basename concurrently.
 The default replay driver retains its existing path.
 
 Bukko embeds Hako as a separate Odin library for scoped FTS5 search with
@@ -138,7 +138,7 @@ budgets. This also covers the JSON tokenizer's owned stack.
 
 Run `mise run parity:highlight` with Rust 1.100.1 for a differential test.
 It extracts the original lexers from the pinned Emaki Git history into
-`.raven`. The comparison includes byte offsets, tags, language detection,
+the directory reported by `raven home`. The comparison includes byte offsets, tags, language detection,
 LF and CRLF lines, nested comments, and full scans after edits above the
 viewport. Rust is used only by the independent comparison.
 
@@ -226,7 +226,7 @@ checks the Lean budget and offset proofs and replays the Quint controller.
   reachable dependency commits before distributing a recursive checkout.
   Run `mise run test:storage` for adapter validation including the busy-put
   regression. Soko's TLS preparation copies the Odin core package under
-  `.raven` and checks the zero-progress read and write guards. Recheck the
+  the directory reported by `raven home` and checks the zero-progress read and write guards. Recheck the
   upstream implementation on toolchain upgrades.
 
 ## Editor and command checks
@@ -243,7 +243,7 @@ checks the Lean budget and offset proofs and replays the Quint controller.
   precedence and edit mapping independently of the renderer.
 - `mise run test:window-commands` checks the main-thread JSONL bridge.
   Build the executable with `mise run build:window-commands` and supply
-  `.raven/window-commands [--read-only] PATH`. Edits are in memory only.
+  `"$(bin/raven home)/window-commands" [--read-only] PATH`. Edits are in memory only.
 - In Bukko, `mise run bench:canvas-interleave` first validates identical
   pixel output and then runs diagnostics and timing with validation off.
   The single-pass path was retained for Bukko. Emaki's diagram renderer
@@ -256,7 +256,7 @@ checks the Lean budget and offset proofs and replays the Quint controller.
 
 ## Native Vim and editor styles
 
-Run `mise run build:mac` then `.raven/emaki --vim [PATH]` to opt into modal editing.
+Run `mise run build:mac` then `"$(bin/raven home)/emaki" --vim [PATH]` to opt into modal editing.
 Without the switch the native text client remains the default. The host handles
 argument-free `:w` and `:write`; unsupported commands show a diagnostic.
 `mise run smoke:mac-vim` checks real AppKit delivery and completed Metal frames
@@ -386,8 +386,8 @@ pins both cases.
 
 ## Drawing application
 
-Run `mise run build:drawing-window` and launch `.raven/drawing-window` for
-a temporary canvas. Use `.raven/drawing-window --read-only --file FILE`
+Run `mise run build:drawing-window` and launch `"$(bin/raven home)/drawing-window"` for
+a temporary canvas. Use `"$(bin/raven home)/drawing-window" --read-only --file FILE`
 to inspect the first canvas of an existing emaki-doc-v1 document. Omit
 `--read-only` to edit an eligible local file. Command-S saves, Command-Z
 undoes, Shift-Command-Z redoes, and Escape cancels a gesture. A dirty

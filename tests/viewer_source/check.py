@@ -3,7 +3,7 @@
 
     python -B tests/viewer_source/check.py
 
-Stages, each with a log under .raven/viewer-source/: boundary, policy, lean, quint,
+Stages, each with a log under viewer-source in the Raven output directory/: boundary, policy, lean, quint,
 replay, mutants, native. No stage is skipped. A missing tool, a build error or a
 timeout is that stage's failure. Every child is a bounded foreground child with stdin
 closed. Mutants run in copies under a private run directory below the checkout's
@@ -22,16 +22,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PKG = ROOT / "odin" / "viewer_source"
 sys.path.insert(0, str(ROOT / "tests" / "reading_session"))
 import owned_scratch  # noqa: E402
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 
-OUT = ROOT / ".raven" / "viewer-source"
-RAVEN = ROOT / ".raven" / "raven"
+OUT = None
+RAVEN = None
 QNT = PKG / "viewer_source.qnt"
 LEAN = PKG / "ViewerSource.lean"
 SEED = "12345"
@@ -275,7 +277,7 @@ def entry_rule_control(st: Stage, traces: Path, scratch: Path) -> None:
     """A wrong production entry decision must fail the entry movement witness."""
     proj = scratch / "entry-rule"
     (proj / "tests" / "viewer_source").mkdir(parents=True)
-    shutil.copytree(ROOT / "odin", proj / "odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", "__pycache__"))
+    shutil.copytree(ROOT / "odin", proj / "odin", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(HERE / "replay", proj / "tests" / "viewer_source" / "replay")
     (proj / "vendor").symlink_to(ROOT / "vendor")
     rel = "odin/document_view/model.odin"
@@ -340,7 +342,7 @@ def stage_replay(traces: Path, scratch: Path) -> Stage:
     selection_rule_control(st, traces, scratch)
     proj = scratch / "proj"
     proj.mkdir(parents=True, exist_ok=True)
-    for name in ["odin", "vendor", "tests", "lean-odin"]:
+    for name in ["odin", "vendor", "tests"]:
         if not (proj / name).exists():
             (proj / name).symlink_to(ROOT / name)
     shutil.copyfile(ROOT / "mise.toml", proj / "mise.toml")
@@ -436,7 +438,7 @@ def stage_mutants(scratch: Path) -> Stage:
 def copy_project(scratch: Path, tag: str) -> Path:
     proj = scratch / tag
     (proj / "tests").mkdir(parents=True)
-    shutil.copytree(ROOT / "odin", proj / "odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", "__pycache__"))
+    shutil.copytree(ROOT / "odin", proj / "odin", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / "tests/document_viewer", proj / "tests/document_viewer")
     (proj / "vendor").symlink_to(ROOT / "vendor")
     return proj
@@ -512,6 +514,9 @@ def stage_native() -> Stage:
 
 
 def main() -> int:
+    global OUT, RAVEN
+    OUT = raven_home.output_dir() / "viewer-source"
+    RAVEN = raven_home.raven()
     OUT.mkdir(parents=True, exist_ok=True)
     scratch = owned_scratch.make_run(ROOT)
     traces = OUT / "traces"
@@ -530,7 +535,7 @@ def main() -> int:
         ):
             st = make()
             ok = st.finish()
-            print(f"{'PASS' if ok else 'FAIL'} {name} log={st.path.relative_to(ROOT)}")
+            print(f"{'PASS' if ok else 'FAIL'} {name} log={st.path}")
             if not ok:
                 failed.append(name)
     finally:

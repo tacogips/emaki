@@ -6,7 +6,7 @@ package emaki_drawing_window
 // compose_prepare, compose_encode (toolbar_build, toolbar_validate, toolbar_emit and the
 // drawing_view frame) into a private BGRA8 color at 1x and 2x, a staged copy and a waited
 // completion. A missing device, an empty picture or a failed command fails the test (there is
-// no skip path). No AppKit window is created and no file outside a sandbox below .raven is
+// no skip path). No AppKit window is created and no file outside a sandbox below the Raven output directory is
 // touched. Every positive check has a negative control, among them a blank picture, a stale
 // highlight expectation, a wrong attachment, a held frame and a duplicate completion.
 //

@@ -8,10 +8,14 @@ import unittest
 from audit import ROOT, TIMEOUT, artifact, unique, validate_command
 from inputs import inventory, transcript_hashes
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import raven_home
+
 
 class AuditTests(unittest.TestCase):
     def setUp(self):
-        base = ROOT / ".raven"
+        base = raven_home.output_dir()
         base.mkdir(exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(tmp.cleanup)

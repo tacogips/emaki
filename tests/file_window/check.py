@@ -14,7 +14,9 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
@@ -22,7 +24,7 @@ PKG = Path("odin/file_window")
 TESTS = Path("tests/file_window")
 FIXTURE = Path("tests/file_editor/fixture")
 EXAMPLE = Path("examples/file_window")
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_home.raven()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 IMPORTS = ".agents/skills/odin-package-design/scripts/darwin_imports.py"
 COLL = "-collection:emaki=odin"
@@ -113,7 +115,7 @@ def preflight():
     if "dev-2026-12" not in version:
         fail(f"Odin dev-2026-12 is required, found {version.strip()}")
     if not RAVEN.is_file():
-        fail("missing .raven/raven; build Raven first")
+        fail('missing bin/raven; build Raven first')
 
 
 def lean_and_vectors():

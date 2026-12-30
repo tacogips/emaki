@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -47,7 +50,7 @@ def verify(base, log, prove):
         raise ValueError('contract changed since proof gate, repeat design and review')
     out = Path(tempfile.mkdtemp(dir=base, prefix='audio-tail.'))
     print('Evidence', out, file=log, flush=True)
-    raven = '.raven/raven'
+    raven = str(raven_home.raven())
     source = PKG + '/' + DESIGN[1]
     run(log, [raven, 'lean', 'prove', source],
         r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
@@ -74,7 +77,7 @@ def main(prove):
     result = dict(passed=False)
     try:
         base, build = prepare_raven()
-        if not base.samefile('.raven'):
+        if not base.samefile(raven_home.active_dir(ROOT)):
             raise ValueError('Raven home mismatch')
         path = base / ('audio-tail-prove.log' if prove else 'audio-tail-verify.log')
         result['log'] = str(path)

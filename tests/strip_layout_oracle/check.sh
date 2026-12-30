@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-raven_home=$(sh scripts/raven_home.sh)
+raven_home=$(bin/raven home --create)
 d=$(mktemp -d "$raven_home/layout-parity.XXXXXXXX")
 trap 'rm -rf -- "$d"' EXIT
 python3 -B tests/recorded.py tests/strip_layout_oracle/recorded "$d"

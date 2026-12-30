@@ -205,7 +205,7 @@ class GateTests(unittest.TestCase):
             check.require_rollback_regressions(rollback, gpu, reader, ["paper", "letterbox"])
 
     def test_oracle_staging_supplies_vendor_for_relative_imports(self):
-        # Match the failed oracle-build layout, including an external .raven.
+        # Match the failed oracle-build layout, including an external the Raven output directory.
         # Inspect the real staging function immediately before compilation.
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -243,7 +243,7 @@ class GateTests(unittest.TestCase):
                     check.validate_oracle_alias(staged_root, driver, package, vendor)
                 raise check.Fail("reached oracle build boundary")
 
-            with mock.patch.multiple(check, ROOT=checkout, PKG=package, HERE=here, RAVEN=alias), \
+            with mock.patch.multiple(check, ROOT=checkout, PKG=package, HERE=here, raven_output=lambda: alias), \
                  mock.patch.object(check, "build_oracle", side_effect=inspect_build):
                 with self.assertRaisesRegex(check.Fail, "reached oracle build boundary"):
                     check.stage_oracle(gate, base / "cases.txt")
@@ -272,7 +272,7 @@ class GateTests(unittest.TestCase):
                 check.validate_oracle_alias(stage, driver, package, other)
 
     def test_control_mirror_resolves_symlinked_raven_before_build(self):
-        # Exercise staging through the same alias shape as an external .raven.
+        # Exercise staging through the same alias shape as an external the Raven output directory.
         # Stop at the build boundary: executable behavior belongs to check.py.
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -302,7 +302,7 @@ class GateTests(unittest.TestCase):
             with mock.patch.object(check, "ROOT", checkout), \
                  mock.patch.object(check, "PKG", package), \
                  mock.patch.object(check, "HERE", here), \
-                 mock.patch.object(check, "RAVEN", alias), \
+                 mock.patch.object(check, "raven_output", return_value=alias), \
                  mock.patch.object(check.tempfile, "mkdtemp", return_value=str(alias / "mirror")), \
                  mock.patch.object(check, "build_oracle", side_effect=inspect_build):
                 with self.assertRaisesRegex(check.Fail, "reached canonical build"):

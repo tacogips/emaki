@@ -5,13 +5,15 @@ import os
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 prepare_storage()
-log = Path(".raven/page-catalog-workflow.log")
+log = (raven_home.output_dir() / 'page-catalog-workflow.log')
 commands = [['run', 'build:port-raven'], ['exec', '--', 'python', '-B', 'odin/page_catalog/check.py']]
 passed = False
 with log.open("w") as out:

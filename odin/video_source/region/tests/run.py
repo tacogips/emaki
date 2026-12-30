@@ -8,8 +8,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
@@ -229,6 +229,6 @@ def run(destination):
 
 if __name__ == "__main__":
     target = Path(sys.argv[1])
-    if not target.is_absolute() or not target.parent.resolve().is_relative_to(active_home(ROOT)):
-        raise ValueError("expected new directory under .raven")
+    if not target.is_absolute() or not target.parent.resolve().is_relative_to(raven_home.output_dir(ROOT)):
+        raise ValueError("expected new directory under the Raven output directory")
     run(target)

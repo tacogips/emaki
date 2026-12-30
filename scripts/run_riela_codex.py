@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+import raven_home
 from riela_recovery import next_entry, session
 
 from odin_paths import build_dir, logical_build_dir
@@ -57,7 +58,7 @@ def attempt_ref(job, attempt):
 
 
 def verification_bundle(bundle, cwd, job, env):
-    """Initialize configured Raven links and validate every sandbox grant."""
+    """Prepare configured Raven output and validate every sandbox grant."""
     project = Path(__file__).resolve().parents[1]
     python = [sys.executable] if sys.version_info >= (3, 11) else ['mise', 'exec', '--', 'python']
     config = cwd / 'mise.toml'
@@ -68,8 +69,7 @@ def verification_bundle(bundle, cwd, job, env):
     link = cwd / '.raven'
     output = None
     if managed or link.is_symlink():
-        helper = [*python, '-B', str(project / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd)]
-        expected = Path(subprocess.check_output(helper + ['--print-path'], cwd=project, env=env, text=True, timeout=60, stdin=subprocess.DEVNULL).removesuffix('\n'))
+        expected = raven_home.configured_dir(cwd, env)
         def check(path, dest):
             if path.is_symlink():
                 try:
@@ -88,11 +88,19 @@ def verification_bundle(bundle, cwd, job, env):
             child_dest = expected / '_apalache-out'
             if child_dest.is_symlink() or (child_dest.exists() and not child_dest.is_dir()):
                 raise ValueError(f'Raven output conflict: {child_dest}; expected a real directory at {child_dest}. Inspect configuration and reconcile existing output when idle.')
-            subprocess.run(helper, cwd=project, env=env, check=True, timeout=60, stdin=subprocess.DEVNULL)
-            check(link, expected)
-            check(cwd / '_apalache-out', expected / '_apalache-out')
-            if not link.is_symlink() or not (cwd / '_apalache-out').is_symlink():
-                raise ValueError('Raven setup did not create required links')
+            ignore = cwd / '.gitignore'
+            legacy = link.is_symlink() or (ignore.is_file() and '.raven' in ignore.read_text().splitlines())
+            if legacy:
+                subprocess.run(
+                    [raven_home.raven(cwd), 'builds', 'prepare', '--project', cwd],
+                    env=env, check=True, timeout=1800, stdin=subprocess.DEVNULL,
+                )
+                check(link, expected)
+                check(cwd / '_apalache-out', expected / '_apalache-out')
+                if not link.is_symlink() or not (cwd / '_apalache-out').is_symlink():
+                    raise ValueError('Raven setup did not create required links')
+            elif raven_home.output_dir(cwd, env) != expected:
+                raise ValueError('Raven output changed during setup')
         else:
             check(link, expected)
         if not expected.is_relative_to(cwd):

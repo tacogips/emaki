@@ -10,12 +10,17 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
-RAVEN = (ROOT / '.raven').resolve()
+def raven_output():
+    return (raven_home.output_dir()).resolve()
+
 STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', *(('speed',) if check_modes.release() else ()),
           'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
@@ -152,13 +157,13 @@ def evidence_path():
     raw = os.environ.get('EMAKI_VIM_STATUS_EVIDENCE', '')
     p = Path(raw)
     if not raw or not p.is_absolute() or '..' in p.parts:
-        raise ValueError('EMAKI_VIM_STATUS_EVIDENCE must be an absolute path under .raven')
+        raise ValueError('EMAKI_VIM_STATUS_EVIDENCE must be an absolute path under the Raven output directory')
     # The runner resolves the configured Raven home. Reject aliases below it.
     for parent in (p, *p.parents):
         if parent.is_symlink():
             raise ValueError(f'symlink in evidence path: {parent}')
-    if not p.is_relative_to(RAVEN) or p == RAVEN or not p.is_dir() or any(p.iterdir()):
-        raise ValueError('evidence must be a fresh empty directory under .raven')
+    if not p.is_relative_to(raven_output()) or p == raven_output() or not p.is_dir() or any(p.iterdir()):
+        raise ValueError('evidence must be a fresh empty directory under the Raven output directory')
     return p
 
 # One mise graph builds the optimized editor once for all three launches.
@@ -343,7 +348,7 @@ def main():
             failures.append(stage + ': ' + MISSING[stage])
             continue
         if stage == 'lean':
-            commands = [['mise', 'exec', '--', '.raven/raven', 'lean', 'prove',
+            commands = [['mise', 'exec', '--', str(raven_home.raven()), 'lean', 'prove',
                          'odin/vim_status/proofs/Bounds.lean']]
         elif stage == 'vectors':
             commands = [['python3', '-B', 'odin/vim_status/proofs/vectors.py', '--check'],
@@ -368,9 +373,9 @@ def main():
                          '-out:' + str(out / 'replay-' + mode)]
                           for mode in check_modes.modes()]]
         elif stage == 'quint':
-            commands = [['mise', 'exec', '--', '.raven/raven', 'quint', 'check', 'odin/vim_status/cache.qnt'],
+            commands = [['mise', 'exec', '--', str(raven_home.raven()), 'quint', 'check', 'odin/vim_status/cache.qnt'],
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
-                        ['mise', 'exec', '--', '.raven/raven', 'quint', 'simulate', 'odin/vim_status/cache.qnt', 'safe', '100', '60', '12345']]
+                        ['mise', 'exec', '--', str(raven_home.raven()), 'quint', 'simulate', 'odin/vim_status/cache.qnt', 'safe', '100', '60', '12345']]
         elif stage == 'mutations':
             commands = [['python3', '-B', 'odin/vim_status/mutation_check.py',
                          '--work-dir', str(out / 'mutations-work')]]

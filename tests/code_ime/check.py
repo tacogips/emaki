@@ -162,7 +162,7 @@ def run_mutations(out, traces):
         raise AssertionError(f"named traces differ: {found}")
     tree = out / "mutation-tree"
     for part in ("odin", "vendor/gekko", "vendor/raven/quint-odin"):
-        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
+        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     # One runner of the unchanged tree serves every clean input; each change gets its own.
     clean = build_runner(tree, out, "baseline")
     for trace in sorted({m[4] for m in MUTATIONS}):

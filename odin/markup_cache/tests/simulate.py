@@ -13,13 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 root, model, seed, dest = (Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4]))
 sys.path.insert(0, str(root / "scripts"))
 from checkout_simulation import prepared_home, reported_traces  # noqa: E402
 
 home = prepared_home(root)
 run_dir = Path(os.environ["RAVEN_RUN_DIR"])
-proc = subprocess.run([str(root / ".raven/raven"), "quint", "simulate", model, "safe", "100", "40", seed],
+proc = subprocess.run([str(raven_home.raven()), "quint", "simulate", model, "safe", "100", "40", seed],
                       cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3000)
 print(proc.stdout, end="", flush=True)
 if proc.returncode != 0:

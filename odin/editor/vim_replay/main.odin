@@ -15,7 +15,7 @@ package main
 // run_cli wraps in a tracking allocator. cleanup releases everything on every exit
 // path.
 //
-// Run: RAVEN_RUNNER=odin/editor/vim_replay .raven/raven quint test \
+// Run: RAVEN_RUNNER=odin/editor/vim_replay bin/raven quint test \
 //        odin/editor/vim_binding.qnt safe 100 60 12345
 
 import "core:fmt"

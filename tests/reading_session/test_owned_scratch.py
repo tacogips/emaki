@@ -73,6 +73,10 @@ class OwnedScratch(unittest.TestCase):
         (proj / ".raven").unlink()
         (proj / ".raven").symlink_to(self.root, target_is_directory=True)
         self.assertIsNotNone(o.link_problem(proj, run))
+        (proj / ".raven").unlink()
+        self.assertIsNotNone(o.link_problem(proj, run))
+        (target.parent / "proj-1234567890abcdef").mkdir()
+        self.assertIsNone(o.link_problem(proj, run))
 
 
 if __name__ == "__main__":

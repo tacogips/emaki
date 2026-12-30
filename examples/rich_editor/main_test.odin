@@ -12,7 +12,9 @@ import editor "../../odin/rich_editor"
 
 @(test)
 save_reopen :: proc(t: ^testing.T) {
-	dir, e := os.make_directory_temp(".raven", "snapshots-*", context.temp_allocator)
+	base := test_root()
+	if !testing.expect(t, base != "") {return}
+	dir, e := os.make_directory_temp(base, "snapshots-*", context.temp_allocator)
 	if !testing.expect(t, e == nil) {return}
 	defer testing.expect(t, os.remove(dir) == nil)
 	a := App{directory=dir}
@@ -116,7 +118,9 @@ scripted_write :: proc(fd: p.FD, data: string) -> int {
 
 @(test)
 publish_retries_interrupted_writes :: proc(t: ^testing.T) {
-	dir, e := os.make_directory_temp(".raven", "writes-*", context.temp_allocator)
+	base := test_root()
+	if !testing.expect(t, base != "") {return}
+	dir, e := os.make_directory_temp(base, "writes-*", context.temp_allocator)
 	if !testing.expect(t, e == nil) {return}
 	defer testing.expect(t, os.remove(dir) == nil)
 	data := "Emaki 日本語🍵 snapshot"
@@ -144,4 +148,18 @@ publish_retries_interrupted_writes :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(entries), 0)
 		os.file_info_slice_delete(entries, context.allocator)
 	}
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

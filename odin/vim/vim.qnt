@@ -767,8 +767,8 @@ module vim {
   //
   // Each `run` drives a fixed action sequence and asserts `safe` plus the exact result.
   // The random sampler rarely reaches these cases, so
-  //   quint test odin/vim/vim.qnt --backend typescript --out-itf '.raven/vim-{test}.itf.json'
-  // writes one ITF trace per run and `.raven/vim-replay <files>` replays each against the
+  //   quint test odin/vim/vim.qnt --backend typescript --out-itf "$(raven home --create)/vim-{test}.itf.json"
+  // writes one ITF trace per run and `"$(raven home --create)/vim-replay" <files>` replays each against the
   // real controller. Every run also asserts that its `never_*` witness is violated.
 
   action k(x: str): bool = key_do(x, false)

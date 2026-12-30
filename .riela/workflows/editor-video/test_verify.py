@@ -28,14 +28,14 @@ def main():
                 calls = []
 
                 def run(command, *, env, **kwargs):
-                    if command == [".raven/raven", "home"]:
-                        value = "relative" if case == "bad_home" else str((root / ".raven").resolve())
+                    if Path(command[0]).name == "raven" and command[1:2] == ["home"]:
+                        value = "relative" if case == "bad_home" else str((root / "mock-output").resolve())
                         return subprocess.CompletedProcess(command, 0, stdout=value + "\n")
                     if not calls:
-                        if case == "valid" and (root / ".raven").exists():
+                        if case == "valid" and (root / "mock-output").exists():
                             raise AssertionError("created local storage before the build")
-                        (root / ".raven").mkdir(exist_ok=True)
-                    calls.append(command)
+                        (root / "mock-output").mkdir(exist_ok=True)
+                    calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
                     if "EMAKI_EDITOR_VIDEO_EVIDENCE" in env and case != "stale":
                         base = Path(env["EMAKI_EDITOR_VIDEO_EVIDENCE"])
                         groups = "lean vectors quint replay debug speed deps native mutations editor"

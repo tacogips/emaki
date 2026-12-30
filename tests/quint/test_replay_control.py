@@ -8,10 +8,14 @@ from unittest.mock import patch
 
 import replay_control
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 
 class ReplayControl(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=".raven")
+        tmp = tempfile.TemporaryDirectory(dir=raven_home.output_dir())
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.source = self.root / "submitOnceTest.itf.json"

@@ -5,6 +5,10 @@ import shutil
 import subprocess
 import tempfile
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 VP = "odin/video_pass"
 EMIT = "emit :: proc(ctx: vs.Pass_Context, w: ^Walk, stage: Stage) -> pb.Status {"
@@ -44,7 +48,7 @@ CASES = [
 
 
 def verify():
-    with tempfile.TemporaryDirectory(dir=ROOT / ".raven", prefix="pass-mutants.") as tmp:
+    with tempfile.TemporaryDirectory(dir=raven_home.output_dir(), prefix="pass-mutants.") as tmp:
         tree = Path(tmp)
         for name in ("vendor", "tests"):
             (tree / name).symlink_to(ROOT / name, target_is_directory=True)
@@ -52,7 +56,7 @@ def verify():
         for folder in (ROOT / "odin").iterdir():
             dest = tree / "odin" / folder.name
             if folder.name in ("rich_paint", "video_pass"):
-                shutil.copytree(folder, dest, ignore=shutil.ignore_patterns(".raven", ".git", "__pycache__"))
+                shutil.copytree(folder, dest, ignore=shutil.ignore_patterns(".git", "__pycache__"))
             elif folder.is_dir():
                 dest.symlink_to(folder, target_is_directory=True)
 

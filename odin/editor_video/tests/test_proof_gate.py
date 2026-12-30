@@ -5,6 +5,10 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 STAGE = Path(__file__).resolve().parents[1] / "verify_proofs.py"
 spec = importlib.util.spec_from_file_location("proof_stage", STAGE)
 stage = importlib.util.module_from_spec(spec)
@@ -26,8 +30,7 @@ class ProofGate(unittest.TestCase):
     @patch.object(stage, "prove", side_effect=RuntimeError("baseline failed"))
     @patch.object(stage, "check_mutation")
     def test_failed_baseline_stops_before_mutation(self, mutation, prove):
-        (stage.ROOT / ".raven").mkdir(exist_ok=True)
-        with stage.tempfile.TemporaryDirectory(dir=stage.ROOT / ".raven") as tmp:
+        with stage.tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as tmp:
             patcher = patch.object(stage.tempfile, "mkdtemp", return_value=tmp)
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -229,9 +229,9 @@ combined_oracle_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Dra
 @(test)
 editor_text_image_video_ordered :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	root, err := os.get_working_directory(context.temp_allocator)
-	if !testing.expect(t, err == nil) {return}
-	path := fmt.tprintf("%s/.raven/editor-combined-%d.mov", root, os.get_pid())
+	root := test_root()
+	if !testing.expect(t, root != "") {return}
+	path := fmt.tprintf("%s/editor-combined-%d.mov", root, os.get_pid())
 	frames: [4]fg.Frame_Spec
 	for &frame, i in frames {
 		frame = {pts_value=i64(i)*100, quad={{230,30,30},{30,200,30},{30,30,230},{230,230,30}}, marker={30,230,230}}
@@ -431,4 +431,18 @@ editor_text_image_video_ordered :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, gutter_ink > 0)
 	testing.expectf(t, bad == 0, "combined mismatched pixels %d", bad)
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

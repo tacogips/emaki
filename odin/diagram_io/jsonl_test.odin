@@ -1,6 +1,6 @@
 // jsonl_test.odin: behaviour tests for parse_doc_jsonl / serialize_doc_jsonl. Expected bytes are
 // derived from the Rust oracle's rules (jsonl.rs, model.rs, serde_json 1.0.157) and reviewed by
-// hand; oracle_cases_test.odin carries the table the Rust harness under .raven regenerates.
+// hand; oracle_cases_test.odin carries the table the Rust harness under the Raven output directory regenerates.
 #+test
 package emaki_diagram_io
 

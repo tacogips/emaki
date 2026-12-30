@@ -93,7 +93,10 @@ def normalize_scratch(text):
     text = re.sub(r'checkout-specific scratch\s+(?:from|as in) AGENTS\.md', 'private TMPDIR for scratch', text, flags=re.I)
     text = re.sub(r'For cleanup use only a\s+private temporary directory created for that invocation under the hashed Odin\s+build root\.', 'Leave private TMPDIR cleanup to the runner.', text, flags=re.I)
     text = re.sub(r'a private Ember copy under `\.raven`', 'a private Ember copy under TMPDIR', text, flags=re.I)
-    text = re.sub(r'When using a clean Odin snapshot, copy the verified \.raven/media-reference directory into the snapshot first\.', 'Read the verified .raven/media-reference directory in the original checkout; do not copy it into a snapshot.', text, flags=re.I)
+    text = re.sub(
+        r'When using a clean Odin snapshot, copy the verified \.raven/media-reference directory into the snapshot first\.',
+        'Read the verified media-reference directory under the output reported by raven home in the original checkout.',
+        text, flags=re.I)
     text = re.sub(r'disposable synthetic coordinator fixture below \.raven', 'disposable synthetic coordinator fixture under private TMPDIR', text, flags=re.I)
     text = re.sub(r'checkout-hashed scratch', 'private TMPDIR for scratch', text, flags=re.I)
     text = re.sub(r'Use private \.raven runs and hashed build roots(?: as in scripts/odin_paths\.py)?', 'Use private TMPDIR for disposable work', text, flags=re.I)

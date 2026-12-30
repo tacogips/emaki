@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import raven_home
+
 MAX_LOG_BYTES = 16 * 1024 * 1024
 OUTPUT_EDGE_CHARS = 8192
 
@@ -28,14 +30,8 @@ def append_capped_log(path, text, max_bytes=MAX_LOG_BYTES):
 
 
 def prepared_home(root):
-    root = Path(root)
-    result = subprocess.run([str(root / '.raven/raven'), 'home'], cwd=root,
-                            capture_output=True, text=True, timeout=30, check=True)
-    lines = result.stdout.splitlines()
-    if len(lines) != 1 or not lines[0] or not Path(lines[0]).is_absolute():
-        raise ValueError('invalid Raven home report')
-    home = Path(lines[0])
-    if not home.is_dir() or not home.samefile(root / '.raven'):
+    home = raven_home.active_dir(root)
+    if not home.is_dir() or home != raven_home.configured_dir(root):
         raise ValueError('Raven home does not match checkout')
     return home
 
@@ -51,7 +47,7 @@ def reported_traces(stdout, home, run_dir, seed, count):
     if not run_dir.is_dir() or not run_dir.parent.samefile(home):
         raise ValueError('managed run outside Raven home')
     reports = [line for line in stdout.splitlines() if line.startswith('ITF directory ')]
-    pattern = (r'ITF directory \.raven/' + re.escape(run_dir.name) +
+    pattern = (r'ITF directory ' + re.escape(str(run_dir)) +
                r'/(traces\.[A-Za-z0-9_-]+) \(seed ' + re.escape(str(seed)) + r'\)')
     if len(reports) != 1 or not (match := re.fullmatch(pattern, reports[0])):
         raise ValueError('invalid simulation report')
@@ -83,7 +79,7 @@ def managed_entry(root, argv, prefix="gate-", *, emit_verdict=False):
     status = 1
     error = None
     try:
-        status = subprocess.run([str(root / '.raven/raven'), 'builds', 'run', '--', *argv],
+        status = subprocess.run([str(raven_home.raven(root)), 'builds', 'run', '--', *argv],
                                 cwd=root, env=env).returncode
     except (OSError, subprocess.SubprocessError) as exc:
         error = str(exc)

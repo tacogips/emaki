@@ -7,7 +7,7 @@ Run from the repository root: mise run verify:gekko-image-codec
    every image property as a float, and a program that links the image and PDF packages.
 3. Mutation controls: each edits one line of a private copy and must fail one named test.
 
-Builds run at most two at a time, fewer when MISE_JOBS says so, each in its own directory under .raven. Nothing in the
+Builds run at most two at a time, fewer when MISE_JOBS says so, each in its own directory under the Raven output directory. Nothing in the
 checkout is edited.
 """
 
@@ -20,7 +20,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -99,8 +101,7 @@ def edit(path, old, new):
 
 class Gate:
     def __init__(self):
-        (REPO / ".raven").mkdir(exist_ok=True)
-        self.run = Path(tempfile.mkdtemp(prefix="gekko-image-codec-check.", dir=REPO / ".raven"))
+        self.run = Path(tempfile.mkdtemp(prefix="gekko-image-codec-check.", dir=raven_home.output_dir()))
         self.failures = []
 
     def report(self, name, problem=None):

@@ -8,11 +8,13 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
 # Resolve the configured storage root only. Inspect every supplied component
 # below it with lstat so a linked run or ancestor cannot redirect evidence.
-RAVEN = active_home(ROOT)
+def raven_output():
+    return raven_home.output_dir(ROOT)
+
 
 
 def evidence_directory(value):
@@ -25,8 +27,8 @@ def evidence_directory(value):
     if any(part in (".", "..") for part in value.split(os.sep)):
         raise ValueError("evidence destination must not contain traversal or aliases")
     path = Path(value)
-    if str(path) != value or path == RAVEN or RAVEN not in path.parents:
-        raise ValueError("evidence destination must be strictly under .raven")
+    if str(path) != value or path == raven_output() or raven_output() not in path.parents:
+        raise ValueError("evidence destination must be strictly under the Raven output directory")
     # Inspect every component, including ancestors, without following symlinks.
     current = Path(parts[0])
     for part in parts[1:]:

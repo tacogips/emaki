@@ -7,6 +7,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -50,7 +53,7 @@ def main():
         model = "odin/diagram/camera.qnt"
         subprocess.run(["quint", "test", model, "--backend", "rust", "--seed=12345",
                         "--out-itf", out / "{test}.itf.json"], check=True, cwd=ROOT)
-        subprocess.run([ROOT / ".raven/raven", "quint", "test", model, "safe", "100", "60", "12345",
+        subprocess.run([raven_home.raven(), "quint", "test", model, "safe", "100", "60", "12345",
                         "--after-replay", sys.executable, "-B", str(Path(__file__).resolve()),
                         "--raven-replay-callback", bukko, nodetto, str(out)], check=True, cwd=ROOT,
                        env=dict(os.environ, RAVEN_RUNNER="odin/diagram/camera_replay"))
@@ -62,7 +65,7 @@ def main():
         bukko = args.bukko.resolve(strict=True)
         nodetto = args.nodetto.resolve(strict=True)
         with tempfile.TemporaryDirectory(dir=build_dir(ROOT), prefix="run.") as scratch:
-            subprocess.run([ROOT / ".raven/raven", "builds", "run", "--", sys.executable, "-B",
+            subprocess.run([raven_home.raven(), "builds", "run", "--", sys.executable, "-B",
                             str(Path(__file__).resolve()), "--raven-camera-probe", str(bukko), str(nodetto)],
                            check=True, cwd=ROOT, env=dict(os.environ, TMPDIR=scratch, TMP=scratch, TEMP=scratch))
 

@@ -15,6 +15,9 @@ from unittest import mock
 
 import check
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 REAL_MKDIR = Path.mkdir
 REAL_CLEANUP = check.Gate.cleanup
 REAL_MAKE_RUN = check.owned_scratch.make_run
@@ -73,7 +76,7 @@ class Probe:
 class Ownership(unittest.TestCase):
     def setUp(self):
         home = Path(check.subprocess.check_output(
-            [str(check.REPO / ".raven" / "raven"), "home"], text=True).strip()).resolve(strict=True)
+            [str(raven_home.raven()), "home"], text=True).strip()).resolve(strict=True)
         outside = tempfile.TemporaryDirectory(prefix="ownership-sentinel.", dir=home)
         self.addCleanup(outside.cleanup)
         self.sentinel = Path(outside.name) / "sentinel"

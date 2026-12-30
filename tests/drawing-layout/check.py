@@ -6,9 +6,9 @@ Run from the checkout root:
     mise exec -- python -B tests/drawing-layout/check.py
 
 Every gate runs in the foreground. Logs, binaries, proof products and vectors live under a
-unique .raven/drawing-layout-<id> directory; scratch lives under a private run.XXXXXXXX
+unique drawing-layout-<id> in the Raven output directory; scratch lives under a private run.XXXXXXXX
 directory below ODIN_BUILD_ROOT and only that directory is removed. The aggregate result is
-published atomically in .raven/drawing-layout-check.log. Any missing proof, command error,
+published atomically in drawing-layout-check.log. in the Raven output directory Any missing proof, command error,
 skipped or truncated comparison fails the check. Gates after the first failure are reported
 as not run (unverified).
 """
@@ -27,7 +27,9 @@ import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +37,7 @@ HERE = ROOT / "tests" / "drawing-layout"
 PKG = ROOT / "odin" / "drawing_window"
 FIXTURE_SHA = "9c4afd0da02cd25f626dd9283e78ebcbb919d0cba8cf3dd6eb4e02cf3c9cd354"
 LEAN_VERSION = "4.36.0"
-PUBLISHED = ROOT / ".raven" / "drawing-layout-check.log"
+PUBLISHED = None
 DEN = 2**70
 
 NEW_TESTS = [
@@ -143,8 +145,7 @@ def sha256(path):
 class Run:
     def __init__(self):
         self.started = time.time()
-        (ROOT / ".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="drawing-layout-", dir=ROOT / ".raven"))
+        self.evidence = Path(tempfile.mkdtemp(prefix="drawing-layout-", dir=raven_home.output_dir()))
         self.logs = self.evidence / "logs"
         self.logs.mkdir()
         self.bin = self.evidence / "bin"
@@ -381,9 +382,9 @@ def gate_lean(run):
     shutil.copyfile(adapter_src, adapter)
     if sha256(adapter) != sha256(adapter_src):
         raise Fail("staged Adapter.lean digest differs")
-    os.symlink(ROOT / "vendor" / "raven" / "lean-odin", wd / "lean-odin")
     olean = run.evidence / "olean"
     olean.mkdir()
+    env["RAVEN_BUILD_ROOT"] = str(run.evidence / "raven")
     env["RAVEN_LEAN_SRC"] = "."
     env["RAVEN_LEAN_OLEAN"] = str(olean)
     env["LEAN_PATH"] = str(olean)
@@ -400,7 +401,7 @@ def gate_lean(run):
     run.command("lean-prove", mise(run, *pinned, run.bin / "raven", "lean", "prove", "Adapter.lean"), cwd=wd, env=env)
     run.command("lean-audit", mise(run, *pinned, run.bin / "raven", "lean", "audit", "Adapter.lean"), cwd=wd, env=env)
     run.command("lean-kernel-replay",
-                mise(run, *pinned, "python3", "-B", "lean-odin/audit_axioms.py", "axioms", "Adapter.lean"),
+                mise(run, *pinned, run.bin / "raven", "lean", "audit-file", "axioms", "Adapter.lean"),
                 cwd=wd, env=env)
 
     checked = wd / "Checked.lean"
@@ -777,6 +778,8 @@ def publish(run):
 
 
 def main():
+    global PUBLISHED
+    PUBLISHED = raven_home.output_dir() / "drawing-layout-check.log"
     os.chdir(ROOT)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     prior = PUBLISHED.read_text() if PUBLISHED.exists() else None

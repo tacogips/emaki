@@ -1,7 +1,7 @@
 #+test
 package markup_cache
 
-// The fixtures of .raven/markup-reference/src/tests.rs and
+// The fixtures of "$(raven home --create)/markup-reference/src/tests.rs" and
 // src/typeset/cache/tests.rs run through the public document API: each source is
 // parsed by markup, every request is rendered directly and through the cache
 // (cold, then warm) with a synthetic host, and the visible results are compared.

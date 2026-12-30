@@ -4,7 +4,7 @@ package metalview
 
 // View behavior on a real engine, scene and Metal device (uploads need one), without
 // presenting anything. GPU pixel readback lives in gpu_test.odin.
-// Run: odin test odin/metalview -out:.raven/metalview-test
+// Run: odin test odin/metalview -out:"$(raven home --create)/metalview-test"
 
 import "core:math"
 import "core:mem"

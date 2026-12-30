@@ -4,7 +4,7 @@ package metalview
 
 // Display-map tests: tabs, UTF-8, the CRLF omission and the hard-break replacement
 // policy. Pure CPU; no GPU or fonts.
-// Run: odin test odin/metalview -out:.raven/metalview-test
+// Run: odin test odin/metalview -out:"$(raven home --create)/metalview-test"
 
 import "core:testing"
 

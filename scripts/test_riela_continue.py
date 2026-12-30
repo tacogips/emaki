@@ -83,8 +83,9 @@ class Follow(unittest.TestCase):
                     "workflowId": "flow", "loop": {"kind": "design-implement-review"},
                     "steps": [{"id": "verify"}, {"id": "review"}],
                 }))
-                Path(".raven").mkdir()
-                log = Path(".raven/previous.jsonl").resolve()
+                output = Path(directory).resolve() / "output"
+                output.mkdir()
+                log = output / "previous.jsonl"
                 log.write_text("".join(json.dumps(e) + "\n" for e in expired("review")))
                 info = ["riela workflow run flow", f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
 
@@ -93,7 +94,8 @@ class Follow(unittest.TestCase):
                     stdout.write('{"status":"completed"}\n')
                     return subprocess.CompletedProcess(cmd, 0)
 
-                with patch("riela_continue.subprocess.check_output", side_effect=info), \
+                with patch("riela_continue.raven_home.output_dir", return_value=output) as locate, \
+                     patch("riela_continue.subprocess.check_output", side_effect=info), \
                      patch("riela_continue.os.kill", side_effect=ProcessLookupError), \
                      patch("riela_continue.subprocess.run", side_effect=launch) as run, \
                      patch("builtins.print", side_effect=[None, BrokenPipeError()]):
@@ -101,7 +103,8 @@ class Follow(unittest.TestCase):
                         follow("flow", 333)
                 self.assertEqual(end.exception.code, 0)
                 run.assert_called_once()
-                state = Path(".raven/continue-flow")
+                locate.assert_called_with(Path(directory).resolve())
+                state = output / "continue-flow"
                 self.assertEqual(json.loads((state / "flow-session-9/run.jsonl").read_text())["status"], "completed")
                 self.assertIn("continuing flow-session-9 verify", (state / "monitor.log").read_text())
             finally:
@@ -121,8 +124,9 @@ class Follow(unittest.TestCase):
                         "workflowId": "flow", "loop": {"kind": "design-implement-review"},
                         "steps": [{"id": step} for step in steps],
                     }))
-                    Path(".raven").mkdir()
-                    log = Path(".raven/previous.jsonl").resolve()
+                    output = Path(directory).resolve() / "output"
+                    output.mkdir()
+                    log = output / "previous.jsonl"
                     log.write_text("".join(json.dumps(e) + "\n" for e in expired("design")))
                     info = ["riela workflow run flow", f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
 
@@ -130,12 +134,14 @@ class Follow(unittest.TestCase):
                         self.assertEqual(cmd[cmd.index("--entry-step") + 1], expected)
                         return subprocess.CompletedProcess(cmd, 0)
 
-                    with patch("riela_continue.subprocess.check_output", side_effect=info), \
+                    with patch("riela_continue.raven_home.output_dir", return_value=output) as locate, \
+                         patch("riela_continue.subprocess.check_output", side_effect=info), \
                          patch("riela_continue.os.kill", side_effect=ProcessLookupError), \
                          patch("riela_continue.subprocess.run", side_effect=launch) as run:
                         with self.assertRaises(SystemExit):
                             follow("flow", 333)
                     run.assert_called_once()
+                    locate.assert_called_with(Path(directory).resolve())
                 finally:
                     os.chdir(original)
 
@@ -198,7 +204,8 @@ class LocalTimeout(unittest.TestCase):
                 events[-1][field] = val
                 self.assertIsNone(muse_quota("flow", events, source))
             (root / ".riela/sessions").mkdir()
-            log = root / ".raven/foo/run.jsonl"
+            output = root / "output"
+            log = output / "foo/run.jsonl"
             log.parent.mkdir(parents=True)
             log.write_text("".join(json.dumps(item) + "\n" for item in failure("test")))
             def launch(cmd, **kwargs):
@@ -215,8 +222,9 @@ class LocalTimeout(unittest.TestCase):
                 os.chdir(root)
                 current = dict(workflowName="flow", sessionId="flow-session-10", status="failed",
                                currentStepId="test", sessionStore=str(root / ".riela/sessions"))
-                with patch("riela_continue.subprocess.run", side_effect=launch) as run, patch(
-                        "riela_continue.subprocess.check_output") as latest:
+                with patch("riela_continue.raven_home.output_dir", return_value=output) as locate, \
+                     patch("riela_continue.subprocess.run", side_effect=launch) as run, \
+                     patch("riela_continue.subprocess.check_output") as latest:
                     with self.assertRaises(ValueError):
                         follow("flow", 2, terminal=log)
                     for change in (dict(status="running"), dict(sessionId="flow-session-11"),
@@ -245,7 +253,7 @@ class LocalTimeout(unittest.TestCase):
                             previous.write_bytes(log.read_bytes())
                             with self.assertRaisesRegex(ValueError, "checkout-local"):
                                 follow("flow", None, terminal=previous)
-                            custom = root / ".raven/long path with spaces/definitions"
+                            custom = output / "long path with spaces/definitions"
                             import shutil
                             shutil.copytree(source, custom / "flow")
                             cmd = f"riela workflow run flow --workflow-definition-dir {custom} -o jsonl"
@@ -264,6 +272,8 @@ class LocalTimeout(unittest.TestCase):
                     with self.assertRaises(FileExistsError):
                         follow("flow", None, terminal=log)
                     run.assert_called_once()
+                    self.assertTrue(locate.call_args_list)
+                    self.assertTrue(all(call.args == (root,) for call in locate.call_args_list))
                 self.assertEqual(json.loads((nodes / "node-test.json").read_text()), muse)
             finally:
                 os.chdir(prev)

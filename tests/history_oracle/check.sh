@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
+raven_output=$(bin/raven home --create)
 lean_bin=$(mise which lean)
-out=.raven/history-oracle
+out="$raven_output/history-oracle"
 mkdir -p "$out/Emaki"
 odin build tests/history_oracle -out:"$out/rows"
 "$out/rows" > "$out/actual"

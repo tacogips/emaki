@@ -2,7 +2,7 @@
 
 Invocation, from the checkout root, with the pinned tools and a private run directory:
 
-    mise exec -- .raven/raven builds run -- sh -e -c "python -B odin/pdf_embed/verify_vectors.py"
+    mise exec -- bin/raven builds run -- sh -e -c "python -B odin/pdf_embed/verify_vectors.py"
 
 RAVEN_RUN_DIR must name the private run directory. Everything is written below it:
 Vectors.lean (proofs/Embed.lean plus proofs/Vectors.lean.fragment), lean-rows.txt, the Odin
@@ -41,7 +41,7 @@ ODIN_OK = re.compile(r"pdf_embed vectors: ok rows=(\d+) axis=(\d+) point=(\d+) d
 FORBIDDEN = re.compile(r"\b(sorry|admit|axiom|native_decide)\b")
 
 if "RAVEN_RUN_DIR" not in os.environ:
-    print("GATE FAILED: RAVEN_RUN_DIR is not set; run through .raven/raven builds run")
+    print("GATE FAILED: RAVEN_RUN_DIR is not set; run through bin/raven builds run")
     raise SystemExit(1)
 RUN = Path(os.environ["RAVEN_RUN_DIR"]) / "pdf-embed-vectors"
 LOG = RUN / "pdf-embed-vectors.log"

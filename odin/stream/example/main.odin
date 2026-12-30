@@ -12,7 +12,7 @@ package main
 //   (1, Assistant, "a", false)
 //   next_id=2 composer=""
 //
-// Run: odin run odin/stream/example -out:.raven/stream-example
+// Run: odin run odin/stream/example -out:"$(raven home --create)/stream-example"
 
 import "core:fmt"
 import "core:os"

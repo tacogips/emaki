@@ -46,28 +46,28 @@ def main():
                          "default_release", *EXPIRED, *RELEASE_CASES):
                 if case == "linked":
                     target = root / "external builds"
-                    (root / ".raven").rename(target)
-                    (root / ".raven").symlink_to(target, target_is_directory=True)
+                    (root / "mock-output").rename(target)
+                    (root / "mock-output").symlink_to(target, target_is_directory=True)
                 calls, limits = [], []
 
                 def run(command, *, env, timeout=None, **kwargs):
                     if timeout is None:
                         raise AssertionError(("unbounded child", command))
-                    home = command == [".raven/raven", "home"]
+                    home = Path(command[0]).name == "raven" and command[1:2] == ["home"]
                     limits.append(timeout)
                     if timeout < SHARED or (home and case == "expired_home") or (
                             not home and EXPIRED.get(case) == len(calls) + 1):
                         if not home:
-                            calls.append(command)
+                            calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
                         raise subprocess.TimeoutExpired(command, timeout)
                     if home:
-                        value = "relative" if case == "bad_home" else str((root / ".raven").resolve())
+                        value = "relative" if case == "bad_home" else str((root / "mock-output").resolve())
                         return subprocess.CompletedProcess(command, 0, stdout=value + "\n")
                     if not calls:
-                        if case == "valid" and (root / ".raven").exists():
+                        if case == "valid" and (root / "mock-output").exists():
                             raise AssertionError("created local storage before the build")
-                        (root / ".raven").mkdir(exist_ok=True)
-                    calls.append(command)
+                        (root / "mock-output").mkdir(exist_ok=True)
+                    calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
                     if "RIELA_VIDEO_EVIDENCE" in env and case != "stale":
                         base = Path(env["RIELA_VIDEO_EVIDENCE"])
                         groups = RELEASE_STAGES if case.startswith("release") or case == "default_release" else DEFAULT_STAGES

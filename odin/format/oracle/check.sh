@@ -4,12 +4,12 @@
 #
 #   sh odin/format/oracle/check.sh
 #
-# Builds into .raven. The Rust differential lives in tests/format_oracle and is
+# Builds in the Raven output directory. The Rust differential lives in tests/format_oracle and is
 # owned by the coordinator; this script only checks the CLI contract.
 set -eu
+raven_output=$(bin/raven home --create)
 
-mkdir -p .raven
-work=$(mktemp -d "$PWD/.raven/format-oracle-check.XXXXXXXX")
+work=$(mktemp -d "$raven_output/format-oracle-check.XXXXXXXX")
 odin build odin/format/oracle -vet -out:"$work/oracle"
 bin="$work/oracle"
 fails=0

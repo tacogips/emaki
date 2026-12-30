@@ -2,7 +2,7 @@
 #+test
 package emaki_document_file
 
-// The transaction under each named rule, over private fixtures below .raven: conflicts,
+// The transaction under each named rule, over private fixtures below the Raven output directory: conflicts,
 // short writes, injected failures, the disabled state, descriptors and residue.
 
 import "core:c"
@@ -48,11 +48,8 @@ put :: proc(path, data: string) -> bool {
 }
 
 sandbox :: proc(t: ^testing.T, name: string) -> (dir, path: string, ok: bool) {
-	os.make_directory(".raven")
-	// .raven may link to per-checkout storage. Resolve only that root, so the no-follow
-	// walk meets no link of the fixture's own making.
-	root, rerr := os.get_absolute_path(".raven", context.temp_allocator)
-	testing.expect(t, rerr == nil)
+	root := test_root()
+	if !testing.expect(t, root != "") {return "", "", false}
 	dir = fmt.tprintf("%s/document-file-%s-%d", root, name, sys_getpid())
 	os.make_directory(dir)
 	path = fmt.tprintf("%s/doc.txt", dir)
@@ -256,4 +253,18 @@ exercise_residue :: proc(t: ^testing.T, policy: Policy, name: string) {
 test_failed_rollback_is_reported :: proc(t: ^testing.T) {
 	exercise_residue(t, OPEN_PARENT, "residue-open")
 	exercise_residue(t, STRICT, "residue-strict")
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

@@ -2,7 +2,7 @@
 package editor
 
 // Acceptance tests for the engine. Rust provenance: crates/emaki-core/src/editor.rs
-// at 6937479. Run: odin test odin/editor -out:.raven/editor-test
+// at 6937479. Run: odin test odin/editor -out:"$(raven home --create)/editor-test"
 // The Rust test highlight_status_and_catch_up_converge_after_offscreen_edit is
 // BLOCKED on the unported highlighter: only its fixture is kept below and it is
 // not counted as passing.

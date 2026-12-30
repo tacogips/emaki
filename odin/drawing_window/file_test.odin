@@ -2,7 +2,7 @@
 #+build darwin
 package emaki_drawing_window
 
-// File-safety tests in disposable synthetic sandboxes below .raven. Nothing outside the
+// File-safety tests in disposable synthetic sandboxes below the Raven output directory. Nothing outside the
 // sandbox is created, read or modified. Positive cases compare saved bytes and reopen the
 // result independently; negative controls cover conflicts, links, special files, failed
 // reads, injected faults and the absence of writes on load and close.
@@ -20,7 +20,7 @@ EXPECTED_AFTER_SAVE_SUFFIX :: `"kind":{"a":{"x":40,"y":48},"b":{"x":160,"y":112}
 // A sandbox holding the frozen fixture, unwritten by the host until an explicit Save.
 fixture_sandbox :: proc(t: ^testing.T) -> (dir, path: string, ok: bool) {
 	dir = sandbox_make()
-	testing.expect(t, dir != "", "the sandbox directory is created below .raven")
+	testing.expect(t, dir != "", "the sandbox directory is created below the Raven output directory")
 	if dir == "" {
 		return "", "", false
 	}

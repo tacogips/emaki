@@ -3,7 +3,7 @@ package vim
 
 // Deterministic acceptance tests for the controller. Rust provenance:
 // crates/emaki-core/src/vim.rs tests and motions.rs at 6937479, extended with
-// the design.md acceptance matrix. Run: odin test odin/vim -vet -out:.raven/vim-test
+// the design.md acceptance matrix. Run: odin test odin/vim -vet -out:"$(raven home --create)/vim-test"
 //
 // Every test builds a Host: a real document, a controller and a host selection.
 // Host.press performs the documented host contract (Move sets the selection,

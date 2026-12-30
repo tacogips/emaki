@@ -58,20 +58,19 @@ hidden directories. Use the compiler closure check below for indirect imports.
    directories for optional required or forbidden subtrees.
 
    ```sh
-   mise exec -- python .agents/skills/odin-package-design/scripts/deps.py counter
+   mise exec -- python .agents/skills/odin-package-design/scripts/deps.py odin/hop/session
    ```
 
-   The helper checks the configured Raven output directory before compiling.
-   It prepares both `.raven` and `_apalache-out` through Raven. If either
-   conflicts with the configuration, inspect both entries and resolve the
-   conflict before retrying. The helper never migrates existing data.
+   Run `mise run build:cli` first. The helper asks Raven for the active
+   output directory. Use `raven verify PACKAGE` to run the formal checks
+   that Raven discovers for a package.
 
-   Replace `counter` with the actual entry directory. Reproduce local
+   Replace `odin/hop/session` with the actual entry directory. Reproduce local
    collection flags with `--collection name=path` for each collection.
    Pass each project-defined compiler attribute as `--attribute NAME`.
-   The helper builds an object under .raven and reports the repository
+   The helper builds an object in the Raven output directory and reports the repository
    directories in the compiler's source list. For example, add
-   `--forbid vendor/gui` to check a headless library or `--require counter`
+   `--forbid vendor/gui` to check a headless library or `--require odin/hop/session`
    for its consumer. This is a transitive source list for one build.
    Inspect direct imports to explain a path and check the final linked
    binary separately for native dependencies.

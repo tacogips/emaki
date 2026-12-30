@@ -1,8 +1,9 @@
 # Tests and verification evidence
 
-Run `mise exec -- python -B odin/text_cache/check.py` from the repository
-root with the pinned Raven CLI built. Per-run logs are in the reported
-`.raven/text-cache-*/commands.log` directory.
+Run `mise run verify:text-cache` from the repository root. It depends on
+`test:rich-layout-native` for the full layout suite. The focused check
+writes `text-cache-*/commands.log` under the directory reported by
+`bin/raven home`.
 
 ## Verified results
 
@@ -46,9 +47,11 @@ code 1 from a completed test run with the named failing test.
 
 1. Dependency closure: `text_cache` free of Gekko/Raven/rich_paint; replay
    requires text_cache and quint-odin; `rich_layout` requires text_cache.
-2. `odin check` and `odin test` (`-vet`, `-o:none` and `-o:speed`, bad-memory
-   failure, single test thread) for `text_cache` and `rich_layout`; the
-   `MEASURE` counters must be identical across modes.
+2. Check both packages and run the complete `text_cache` suite in the
+   selected modes with bad-memory failure and one test thread. In each
+   mode, run five `rich_layout` tests covering the measurements and clean
+   baselines for the three layout mutants. The `MEASURE` counters must
+   match across modes in the release check.
 3. Build `replay`, read base charges, bake them into a scratch copy of
    `cache.qnt`.
 4. Quint 0.35.0 `--backend rust`: typecheck, `safe` invariant run, directed
@@ -61,7 +64,7 @@ code 1 from a completed test run with the named failing test.
    `rich_layout` (copied into a scratch tree with symlinked siblings):
    lattice membership check removed, live-workspace re-init guard removed,
    a CoreFoundation release dropped from shape entry destruction.
-6. `.raven/raven lean prove odin/text_cache/proofs/Verified.lean`.
+6. `bin/raven lean prove odin/text_cache/proofs/Verified.lean`.
 
 ## Test inventory
 

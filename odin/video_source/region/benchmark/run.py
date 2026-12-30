@@ -14,8 +14,8 @@ from inputs import digest, inventory, transcript_hashes
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
 sys.path.append(str(ROOT / "scripts"))
 import check_jobs  # noqa: E402
 
@@ -178,14 +178,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.output is not None:
         output = args.output
-        if not output.is_absolute() or not output.parent.resolve().is_relative_to(active_home(ROOT)):
-            parser.error("output must be an absolute path under .raven")
+        if not output.is_absolute() or not output.parent.resolve().is_relative_to(raven_home.output_dir(ROOT)):
+            parser.error("output must be an absolute path under the Raven output directory")
         output.mkdir()
         print(output, flush=True)
         run(output, dict(os.environ, MTL_DEBUG_LAYER="1"))
         raise SystemExit(0)
     root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
-    home = active_home(ROOT)
+    home = raven_home.output_dir(ROOT)
     home.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="region-cost.", dir=home))
     print(directory, flush=True)

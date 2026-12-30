@@ -16,15 +16,19 @@ import time
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 
-RAVEN = active_home(ROOT)
+def raven_output():
+    return raven_home.output_dir(ROOT)
+
 REQUIRED = (
     "lean", "vectors", "quint", "replay", "debug", *(("speed",) if check_modes.release() else ()), "deps",
     "native", "mutations", *(("benchmark",) if check_modes.release() else ()),
@@ -97,9 +101,9 @@ def audit_shared_commands(stdout, stderr, status):
 
 def evidence_directory(value):
     if not value:
-        raise ValueError("RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven")
+        raise ValueError("RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under the Raven output directory")
     path = Path(value)
-    message = "RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven without symlinks"
+    message = "RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under the Raven output directory without symlinks"
     if not path.is_absolute() or not path.is_dir():
         raise ValueError(message)
     # Check every component before resolving: even an in-tree symlink can
@@ -107,7 +111,7 @@ def evidence_directory(value):
     if any(part.is_symlink() for part in (path, *path.parents)):
         raise ValueError(message)
     try:
-        relative = path.relative_to(RAVEN)
+        relative = path.relative_to(raven_output())
     except ValueError as exc:
         raise ValueError(message) from exc
     if not relative.parts or ".." in relative.parts or any(path.iterdir()):
@@ -255,7 +259,7 @@ def lean_stage(evidence):
         raise ValueError("incomplete or unsafe Lean theorem inventory")
     name = run_stage(evidence, "lean", [
         ["lean", "--version"],
-        [".raven/raven", "lean", "prove", str(proof)],
+        [str(raven_home.raven()), "lean", "prove", str(proof)],
         ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
     ], env=lean_environment())
     output = (evidence / name).read_text(encoding="utf-8")
@@ -417,7 +421,7 @@ def region_model_control(evidence, env=None):
         ["quint", "typecheck", model],
         *[["quint", "test", model, "--backend=rust", "--match=^" + test + "$",
            "--seed=69374795", "--max-samples=1"] for test in names],
-    ], env=env, cwd=RAVEN, results=results)
+    ], env=env, cwd=raven_output(), results=results)
     if len(results) != 2 + len(names) or results[0][0].strip() != "0.35.0":
         raise ValueError("incomplete region model transcript or wrong Quint version")
     for test, (stdout, stderr, status) in zip(names, results[2:]):

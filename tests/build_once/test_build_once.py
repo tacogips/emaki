@@ -1,4 +1,4 @@
-"""The two Raven build tasks under overlap, replacement and failure.
+"""The Raven build task under overlap, replacement and failure.
 
 The run lines come from mise.toml and run in a disposable project against a fake
 compiler, which writes its output in place and slowly, as a linker may. Overlap is
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 from check_jobs import TIMEOUT  # noqa: E402
 
-TASKS = {"build:cli": "bin/raven", "build:port-raven": ".raven/raven"}
+TASKS = {"build:cli": "bin/raven"}
 
 # The fake compiler logs each call, writes half an image, waits for the gate and
 # writes the rest. The image is a script that can install and link itself.
@@ -82,14 +82,16 @@ class BuildOnce(unittest.TestCase):
         self.addCleanup(holder.cleanup)
         self.project = Path(holder.name).resolve()
         self.state = self.project / "state"
-        for part in ("state", "tools", "scripts", ".raven", "vendor/raven/cli",
-                     "vendor/raven/ir/args"):
-            (self.project / part).mkdir(parents=True, exist_ok=True)
+        for part in ("state", "tools", "scripts"):
+            (self.project / part).mkdir()
         if (ROOT / "scripts/build_once.py").exists():
             shutil.copy(ROOT / "scripts/build_once.py", self.project / "scripts")
-        for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
-            (self.project / "vendor/raven/cli" / name).write_text("raven-v1\n")
-        (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        for pattern in tasks["build:cli"]["sources"]:
+            if pattern.startswith("vendor/"):
+                source = self.project / pattern.replace("*", "main")
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text("raven-v1\n")
         tool = self.project / "tools/odin"
         tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
         tool.chmod(0o755)
@@ -220,7 +222,6 @@ class BuildOnce(unittest.TestCase):
                 self.assertEqual(self.launch(dest), "next-v2")
 
     def test_clean_bootstrap_links_aliases_and_restores_a_missing_one(self):
-        shutil.rmtree(self.project / ".raven")
         self.build("build:cli")
         alias = self.project / "bin/raven-quint"
         self.assertTrue(os.path.samefile(alias, self.project / "bin/raven"))

@@ -160,7 +160,7 @@ class CodexProfile(unittest.TestCase):
         wrapper = """import os, pathlib, subprocess, sys
 original = subprocess.Popen
 def record(args, **kwargs):
-    if len(args) > 3 and args[1:4] == ['-I', '-B', '-c']:
+    if args[1:3] == ['builds', 'path']:
         pathlib.Path(os.environ['PROBE_RECORD']).write_text(kwargs['cwd'])
     return original(args, **kwargs)
 subprocess.Popen = record
@@ -172,6 +172,7 @@ exec(sys.argv.pop(1))
              sys.executable, '-c', command], cwd=checkout, env=env, text=True)
         self.assertTrue(json.loads(result)['passed'], result)
         parent = build / (checkout.name + '-' + hashlib.sha256(os.fsencode(checkout.resolve())).hexdigest()[:12])
+        self.assertTrue(probe_record.is_file(), 'Raven lookup wrapper did not fire')
         probe = Path(probe_record.read_text())
         self.assertEqual(probe.parent, parent)
         self.assertTrue(probe.name.startswith('run.'))
@@ -355,8 +356,12 @@ exec(sys.argv.pop(1))
         env.pop('RAVEN_BUILD_ROOT', None)
         bundle = self.root / generate('hako', self.root)
         verification_bundle(bundle, cwd, self.root / 'job', env)
-        self.assertTrue(str((cwd / '.raven').resolve()).endswith(' '))
-        self.assertEqual((cwd / '_apalache-out').resolve(), (cwd / '.raven').resolve() / '_apalache-out')
+        import raven_home
+        expected = raven_home.configured_dir(cwd, env)
+        self.assertTrue(str(expected).endswith(' '))
+        self.assertTrue(expected.is_dir())
+        self.assertFalse((cwd / '.raven').exists())
+        self.assertFalse((cwd / '_apalache-out').exists())
         env['ODIN_BUILD_ROOT'] = str(self.root / 'odin build')
         env.pop('TMPDIR', None)
         env.pop('RIELA_VERIFICATION_DIR', None)
@@ -402,17 +407,25 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         self.assertEqual(verification_bundle(bundle, cwd, job, env), bundle)
         link = cwd / '.raven'
-        self.assertTrue(link.is_symlink())
+        import raven_home
+        destination = raven_home.configured_dir(cwd, env)
+        self.assertTrue(destination.is_dir())
+        self.assertFalse(os.path.lexists(link))
         for source in (bundle / 'nodes').glob('*.json'):
             node = json.loads(source.read_text())
             if node['id'] in ('implement', 'test'):
                 self.assertEqual(node['variables']['claudeAdditionalArgs'],
-                                 ['--add-dir', str(link.resolve())])
+                                 ['--add-dir', str(destination)])
+        link.symlink_to(destination)
+        self.assertEqual(verification_bundle(bundle, cwd, job, env), bundle)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(strict=True), destination)
         link.unlink()
         link.symlink_to(self.root / 'missing')
         with self.assertRaisesRegex(ValueError, 'Raven output conflict'):
             verification_bundle(bundle, cwd, job, env)
         self.assertTrue(link.is_symlink())
+        self.assertEqual(link.readlink(), self.root / 'missing')
 
     def test_retry_excludes_outputs_and_replaces_old_guidance(self):
         from run_riela_codex import retry_definitions
@@ -513,7 +526,7 @@ exec(sys.argv.pop(1))
                 'a disposable synthetic coordinator fixture below .raven. Read .raven/proof.log.')
         result = normalize_scratch(text)
         self.assertNotIn('copy the verified', result)
-        self.assertIn('original checkout', result)
+        self.assertIn('media-reference directory under the output reported by raven home in the original checkout', result)
         self.assertIn('private TMPDIR for scratch and Raven home for evidence', result)
         self.assertIn('fixture under private TMPDIR', result)
         self.assertIn('Read .raven/proof.log.', result)
@@ -551,7 +564,7 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        expected = Path(subprocess.check_output([sys.executable, str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
+        expected = Path(subprocess.check_output([str(ROOT / 'bin/raven'), 'builds', 'path', '--project', str(cwd)], env=env, text=True).strip())
         expected.parent.mkdir(parents=True)
         expected.write_text('preserve')
         with self.assertRaisesRegex(ValueError, 'reconcile existing output when idle'):
@@ -565,8 +578,8 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        helper = ROOT / 'vendor/raven/cli/build_paths.py'
-        expected = Path(subprocess.check_output([sys.executable, str(helper), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
+        helper = ROOT / 'bin/raven'
+        expected = Path(subprocess.check_output([str(helper), 'builds', 'path', '--project', str(cwd)], env=env, text=True).strip())
         expected.mkdir(parents=True)
         (expected / '_apalache-out').write_text('preserve')
         with self.assertRaisesRegex(ValueError, 'Raven output conflict'):
@@ -604,9 +617,9 @@ exec(sys.argv.pop(1))
         (cwd / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
         bundle = self.root / generate('hako', self.root)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'external output'))
-        helper = ROOT / 'vendor/raven/cli/build_paths.py'
+        helper = ROOT / 'bin/raven'
         expected = subprocess.check_output(
-            [sys.executable, str(helper), '--project', str(cwd), '--print-path'],
+            [str(helper), 'builds', 'path', '--project', str(cwd)],
             env=env, text=True).removesuffix('\n')
         graph = json.loads((bundle / 'workflow.json').read_text())
         item = next(item for item in graph['nodes'] if item['id'] == 'implement')
@@ -741,7 +754,7 @@ exec(sys.argv.pop(1))
                 env.update(PATH=str(stub_dir) + os.pathsep + env['PATH'],
                            MISE_STUB_LOG=str(self.root / f'mise-log-{index}'),
                            MISE_STUB_PYTHON=sys.executable)
-                expected = Path(real_check([sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip())
+                expected = Path(real_check([str(ROOT / 'bin/raven'), 'builds', 'path', '--project', str(cwd)], env=env, text=True).strip())
                 if output_kind == 'internal':
                     (cwd / '.raven').mkdir()
                 elif output_kind in ('matching', 'wrong'):
@@ -854,7 +867,7 @@ exec(sys.argv.pop(1))
                     self.assertIn('Raven output conflict', str(error.exception))
                     self.assertIn(str(path), str(error.exception))
                     expected = Path(subprocess.check_output(
-                        [sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'],
+                        [str(ROOT / 'bin/raven'), 'builds', 'path', '--project', str(cwd)],
                         text=True).removesuffix('\n'))
                     destination = expected if entry == '.raven' else expected / '_apalache-out'
                     self.assertIn(f'expected {destination}', str(error.exception))
@@ -1221,7 +1234,7 @@ exec(sys.argv.pop(1))
         source_graph['steps'].append(optimize_step)
         write(self.root / name / 'workflow.json', source_graph)
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'output with spaces'))
-        output = subprocess.check_output([sys.executable, '-B', str(ROOT / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd), '--print-path'], env=env, text=True).strip()
+        output = subprocess.check_output([str(ROOT / 'bin/raven'), 'builds', 'path', '--project', str(cwd)], env=env, text=True).strip()
         for item in source_graph['nodes']:
             if item['id'] in ('implement', 'test', 'optimize'):
                 path = self.root / name / item['nodeFile']
@@ -1255,15 +1268,15 @@ exec(sys.argv.pop(1))
             (project / 'mise.toml').write_text('[tasks."builds:prepare"]\nrun="true"\n')
             env['RAVEN_BUILD_ROOT'] = str(self.root / 'output with spaces')
             if not expected_output:
-                helper = ROOT / 'vendor/raven/cli/build_paths.py'
+                helper = ROOT / 'bin/raven'
                 expected_output.append(Path(subprocess.check_output(
-                    [sys.executable, '-B', str(helper), '--project', str(project), '--print-path'],
+                    [str(helper), 'builds', 'path', '--project', str(project)],
                     env=env, text=True).strip()))
         def run(command, **kwargs):
             if command[0] == 'riela':
-                self.assertTrue((cwd / '.raven').is_symlink())
-                self.assertEqual((cwd / '.raven').resolve(), expected_output[0])
-                self.assertEqual((cwd / '_apalache-out').resolve(), expected_output[0] / '_apalache-out')
+                self.assertTrue(expected_output[0].is_dir())
+                self.assertFalse((cwd / '.raven').exists())
+                self.assertFalse((cwd / '_apalache-out').exists())
                 staged = Path(command[command.index('--workflow-definition-dir') + 1]) / name
                 self.assertTrue(staged.is_relative_to(Path(kwargs['env']['TMPDIR'])))
                 for excluded in ('.raven', '_apalache-out', '.riela', 'build', 'bin', 'sentinel.o'):
@@ -1291,8 +1304,10 @@ exec(sys.argv.pop(1))
                 return real_popen(command, **kwargs)
             staged = Path(command[command.index('--workflow-definition-dir') + 1]) / name
             graph = json.loads((staged / 'workflow.json').read_text())
-            output = (cwd / '.raven').resolve()
-            self.assertEqual((cwd / '_apalache-out').resolve(), output / '_apalache-out')
+            output = expected_output[0]
+            self.assertTrue(output.is_dir())
+            self.assertFalse((cwd / '.raven').exists())
+            self.assertFalse((cwd / '_apalache-out').exists())
             for item in graph['nodes']:
                 node = json.loads((staged / item['nodeFile']).read_text())
                 if node.get('executionBackend') in PROVIDERS:
@@ -2489,6 +2504,10 @@ esac
         subprocess.run(['git', '-C', str(self.root), 'update-index', '--force-remove',
                         'vendor/raven/descendant'], check=True)
         pin(current)
+        binary = self.root / 'bin/raven'
+        binary.parent.mkdir()
+        binary.write_text('#!/bin/sh\nexit 99\n')
+        binary.chmod(0o700)
         for status in ('0', '9'):
             result = run(status)
             self.assertEqual(result['exitCode'], int(status))
@@ -2496,8 +2515,19 @@ esac
             self.assertIn('Bootstrap:', Path(result['log']).read_text())
         calls = (self.root / 'calls').read_text().splitlines()
         self.assertEqual(calls, ['run', '--jobs', '1', 'build:raven',
-                                 'exec', '--', '.raven/raven', 'builds', 'run', '--', *cmd,
+                                 'exec', '--', str((self.root / 'bin/raven').resolve()), 'builds', 'run', '--', *cmd,
                                  'run', '--jobs', '1', 'build:raven'])
+        binary.unlink()
+        legacy = self.root / '.raven/raven'
+        legacy.parent.mkdir()
+        legacy.write_text('#!/bin/sh\nexit 99\n')
+        legacy.chmod(0o700)
+        (self.root / 'calls').unlink()
+        self.assertEqual(run()['exitCode'], 0)
+        self.assertEqual((self.root / 'calls').read_text().splitlines(),
+                         ['run', '--jobs', '1', 'build:raven',
+                          'exec', '--', '.raven/raven', 'builds', 'run', '--', *cmd])
+        legacy.unlink()
         # Run each generated parity command through the managed cold-start path.
         python = self.root / 'python3'
         python.write_text('#!/bin/sh\nprintf "parity\\n" >> "$CALLS"\n')
@@ -2961,7 +2991,7 @@ exec(sys.argv.pop(1))
 original = subprocess.Popen
 def replace_link(args, **kwargs):
     process = original(args, **kwargs)
-    if len(args) > 3 and args[1:4] == ['-I', '-B', '-c']:
+    if args[1:3] == ['builds', 'path']:
         os.replace('replacement', '.raven')
     return process
 subprocess.Popen = replace_link
@@ -2972,6 +3002,7 @@ exec(sys.argv.pop(1))
              sys.executable, '-c', 'from pathlib import Path; Path(%r).touch()' % str(sentinel)],
             cwd=checkout, env=env, text=True)
         self.assertEqual(json.loads(result)['exitCode'], 127, result)
+        self.assertFalse(os.path.lexists(checkout / 'replacement'), 'Raven lookup wrapper did not fire')
         self.assertFalse(sentinel.exists())
 
     def test_probe_rejects_relink_after_admission(self):

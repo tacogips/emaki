@@ -126,7 +126,7 @@ def load_inspector():
 
 
 def copy_sources(dest):
-    ignore = shutil.ignore_patterns("*.o", ".raven", "__pycache__")
+    ignore = shutil.ignore_patterns("*.o", "__pycache__")
     for rel in ("odin/rich", "odin/document", PKG):
         shutil.copytree(REPO / rel, dest / rel, ignore=ignore)
     for rel in ("vendor/gekko", "vendor/raven/quint-odin"):

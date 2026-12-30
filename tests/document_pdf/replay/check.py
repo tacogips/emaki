@@ -1,7 +1,7 @@
 """Replay the document_pdf host model through the production Panel.
 
 Run from the checkout root with RAVEN_RUN_DIR set, normally through odin/document_pdf/check.py,
-which runs under `.raven/raven builds run` so the pinned `quint` and `odin` are on PATH. Every
+which runs under `bin/raven builds run` so the pinned `quint` and `odin` are on PATH. Every
 step runs in the foreground with a timeout. Complete output goes to
 RAVEN_RUN_DIR/document-pdf-replay/replay.log.
 
@@ -21,12 +21,13 @@ import re
 import shutil
 import subprocess
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 MODEL = Path("odin/document_pdf/host.qnt")
 SRC = Path("tests/document_pdf/replay")
-SHRINK = Path("quint-odin/shrink.py")
 COLLECTION = "-collection:emaki=odin"
 TIMEOUT = 900
 DIRECTED_SEED = 20261222
@@ -37,6 +38,7 @@ DIRECTED = {
     "hideShowAndGestureTest": 22,
     "editDeleteUndoTest": 19,
     "releaseTest": 12,
+    "inputBeforeDocumentTest": 6,
 }
 OPS = ("init", "configure", "replace", "visible", "draw", "submit", "commit", "settle", "abandon",
        "down", "up", "wheel", "close")
@@ -297,7 +299,7 @@ def mutations(directed):
 
 def shrink_report(binary, seed, path):
     shrunk = WORK / f"shrunk-seed-{seed}.itf.json"
-    run(sys.executable, "-B", SHRINK, path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
+    run(raven_home.raven(), "quint", "shrink", path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
     fail(f"seeded trace for seed {seed} diverged; saved {path}, shrunk to {shrunk}")
 
 
@@ -313,7 +315,7 @@ def main():
     LOG.write_text("")
     for var in ("TMPDIR", "TMP", "TEMP"):
         os.environ[var] = str(WORK / "tmp")
-    for path in (MODEL, SHRINK, SRC / "main.odin"):
+    for path in (MODEL, SRC / "main.odin"):
         if not Path(path).is_file():
             fail(f"missing required file {path}")
     audit_sources()

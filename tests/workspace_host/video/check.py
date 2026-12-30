@@ -5,7 +5,7 @@ Run from the checkout root after `mise run build:port-raven`:
     mise run verify:workspace-video
 
 Every command runs in the foreground with a timeout. Output goes to
-.raven/workspace-video.*/commands.log, whose path is printed last. A missing
+workspace-video.*/commands.log in the Raven output directory, whose path is printed last. A missing
 tool, a timeout, an unexpected status or an unexpected count fails the gate.
 """
 
@@ -19,7 +19,9 @@ import subprocess
 import sys
 import tempfile
 import zlib
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
@@ -27,7 +29,7 @@ PKG = Path("odin/workspace_host/video")
 TESTS = Path("tests/workspace_host/video")
 MODEL = PKG / "mount.qnt"
 PROOF = PKG / "proofs/Verified.lean"
-RAVEN = ".raven/raven"
+RAVEN = str(raven_home.raven())
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("checked", ["-o:none", "-debug"]), ("speed", ["-o:speed"])))
 TRACES = 10
@@ -380,8 +382,7 @@ def main():
         fail("build the pinned Raven first: mise run build:port-raven")
     root = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
     scratch = Path(tempfile.mkdtemp(prefix="run.", dir=root))
-    run = Path(tempfile.mkdtemp(prefix="workspace-video.", dir=ROOT / ".raven"))
-    run = run.relative_to(ROOT)
+    run = Path(tempfile.mkdtemp(prefix="workspace-video.", dir=raven_home.output_dir()))
     env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), MTL_DEBUG_LAYER="1")
     gate = Gate(run, env)
     print(f"evidence log: {ROOT / gate.log}", flush=True)

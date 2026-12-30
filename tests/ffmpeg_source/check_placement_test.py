@@ -28,8 +28,8 @@ sys.path.append(str(REAL / "scripts"))
 import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
-COPIED = (GATE, "odin/media_playback/check.py", "vendor/raven/cli/build_paths.py", "scripts/odin_paths.py",
-          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/quint_evaluator.py",
+COPIED = (GATE, "odin/media_playback/check.py", "bin/raven", "scripts/odin_paths.py",
+          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
 # so nothing is started and each limit is only recorded.
@@ -161,7 +161,7 @@ class Placement(unittest.TestCase):
         self.work = self.base / "check out" / "work tree"
         for rel in COPIED:
             (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(REAL / rel, self.work / rel)
+            shutil.copy2(REAL / rel, self.work / rel)
         self.alias = self.base / "alias"
         self.alias.symlink_to(self.work, target_is_directory=True)
         self.home = self.base / "user home"
@@ -185,10 +185,10 @@ class Placement(unittest.TestCase):
         self.evaluator = script(self.home / ".quint" / f"rust-evaluator-{RELEASE}" / "quint_evaluator",
                                 "exit 0")
 
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
-                        "--project", self.work], self.env())
+        self.raven = self.work / "bin/raven"
+        proc = self.sh([self.raven, "home", "--create", "--project", self.work], self.env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.raven = script(self.work / ".raven" / "raven", "exit 0")
+        self.output = Path(proc.stdout.strip())
 
     # -- helpers ---------------------------------------------------------------------------
 
@@ -254,7 +254,7 @@ class Placement(unittest.TestCase):
         self.assertEqual(env["HOME"], str(scratch / "home"))
         self.assertEqual(env["QUINT_HOME"], str(scratch / "home" / ".quint"))
         self.assertEqual({env[v] for v in ("TMPDIR", "TMP", "TEMP")}, {str(scratch)})
-        self.assertTrue(Path(report["run"]).parent.samefile(self.work / ".raven"))
+        self.assertTrue(Path(report["run"]).parent.samefile(self.output))
         self.assertFalse(scratch.exists())
         self.assertEqual(snapshot(self.home / ".quint"), before)
 
@@ -282,45 +282,41 @@ class Placement(unittest.TestCase):
 
     def test_refuses_forged_placement(self):
         slot = self.work / ".raven"
-        target = slot.resolve()
         self.raven.chmod(0o644)
-        self.refuse("executable .raven/raven")
+        self.refuse("executable bin/raven")
         self.raven.unlink()
-        self.refuse("executable .raven/raven")
+        self.refuse("executable bin/raven")
         self.raven.mkdir()
-        self.refuse("executable .raven/raven")
+        self.refuse("executable bin/raven")
         self.raven.rmdir()
-        script(self.raven, "exit 0")
+        shutil.copy2(REAL / "bin/raven", self.raven)
 
-        slot.unlink()
-        self.refuse("missing or dangling")
+        self.output.rmdir()
+        self.refuse("output directory missing")
+        self.output.mkdir()
         slot.symlink_to(self.base / "gone", target_is_directory=True)
         self.refuse("lookup")
         slot.unlink()
         other = self.base / "other storage"
-        script(other / "raven", "exit 0")
+        other.mkdir()
         slot.symlink_to(other, target_is_directory=True)
         self.refuse("disagree")
         slot.unlink()
-        script(slot / "raven", "exit 0")
+        slot.mkdir()
         self.refuse("disagree")
+        slot.rmdir()
 
-        shutil.rmtree(slot)
-        slot.symlink_to(target, target_is_directory=True)
-        stub = self.work / "vendor/raven/cli/build_paths.py"
-        stub.write_text("import sys\n"
-                        f"print({str(other)!r} if sys.argv[-1] == '--print-home' else {str(target)!r})\n",
-                        encoding="utf-8")
+        self.raven.unlink()
+        script(self.raven, f'if [ "$1" = home ]; then echo {shlex.quote(str(other))}; '
+                           f'else echo {shlex.quote(str(self.output))}; fi')
         self.refuse("disagree")
-        stub.write_text(f"print({str(target)!r})\nraise SystemExit(1)\n", encoding="utf-8")
+        script(self.raven, f"echo {shlex.quote(str(self.output))}\nexit 1")
         self.refuse("lookup failed")
 
     def test_refuses_drift_under_private_home(self):
-        target = str((self.work / ".raven").resolve())
-        (self.work / "vendor/raven/cli/build_paths.py").write_text(
-            "import os\n"
-            f"same = os.environ['HOME'] == {str(self.home)!r}\n"
-            f"print({target!r} if same else {str(self.base)!r})\n", encoding="utf-8")
+        self.raven.unlink()
+        script(self.raven, f'if [ "$HOME" = {shlex.quote(str(self.home))} ]; '
+                           f'then echo {shlex.quote(str(self.output))}; else echo {shlex.quote(str(self.base))}; fi')
         proc = self.drive(REPORT)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("does not survive the sterile HOME", proc.stderr)

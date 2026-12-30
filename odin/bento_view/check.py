@@ -5,13 +5,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 package = Path("odin/bento_view")
 model = package / "view.qnt"
-raven = ".raven/raven"
-out = Path(tempfile.mkdtemp(prefix="bento-view.", dir=".raven"))
+raven = str(raven_home.raven())
+out = Path(tempfile.mkdtemp(prefix="bento-view.", dir=raven_home.output_dir()))
 print("Artifacts", out, flush=True)
 
 

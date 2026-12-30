@@ -19,7 +19,7 @@ def main():
         root = Path(directory).resolve()
         home = root / "external storage"
         home.mkdir()
-        (root / ".raven").symlink_to(home, target_is_directory=True)
+        (root / "mock-output").symlink_to(home, target_is_directory=True)
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
@@ -30,8 +30,11 @@ def main():
                 calls = []
 
                 def run(command, *, env, **kwargs):
-                    calls.append(command)
-                    if command == [".raven/raven", "home"]:
+                    if Path(command[0]).name == "raven" and "--project" in command:
+                        assert command[1:] == ["home", "--project", root]
+                        return subprocess.CompletedProcess(command, 0, str(home) + "\n", "")
+                    calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
+                    if Path(command[0]).name == "raven" and command[1:2] == ["home"]:
                         where = root if case == "foreign" else home
                         return subprocess.CompletedProcess(command, 0, str(where) + "\n", "")
                     if "EMAKI_VIM_STATUS_EVIDENCE" in env and case != "stale":
@@ -89,7 +92,7 @@ def main():
                         if exc.code != 0 or case not in ("build", "foreign"):
                             raise
                 gate = json.loads(output.getvalue())
-                expected = [['mise', 'run', 'build:port-raven'], ['.raven/raven', 'home'], ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py'], ['mise', 'run', 'test:vim-route', ':::', 'test:mac', ':::', 'test:metalview', ':::', 'verify:packages', ':::', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']]
+                expected = [['mise', 'run', 'build:port-raven'], ['raven', 'home'], ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py'], ['mise', 'run', 'test:vim-route', ':::', 'test:mac', ':::', 'test:metalview', ':::', 'verify:packages', ':::', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']]
                 limit = 1 if case == "build" else 2 if case == "foreign" else 4 if case in ("valid", "regression") else 3
                 if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))

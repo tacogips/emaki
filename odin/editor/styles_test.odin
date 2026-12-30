@@ -5,7 +5,7 @@ package editor
 // Engine (style_docs/design.md acceptance matrix). New tests only; the legacy
 // test files are unchanged and their helpers (make_engine, Fail_Alloc, snap_of,
 // expect_ok, sel) are reused. Run:
-//   odin test odin/editor -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/editor-styles-test
+//   odin test odin/editor -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:"$(raven home --create)/editor-styles-test"
 
 import "core:fmt"
 import "core:strings"

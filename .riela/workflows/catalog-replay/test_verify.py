@@ -27,19 +27,19 @@ def main():
             for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside"):
                 if case == "linked":
                     target = root / "external builds"
-                    (root / ".raven").rename(target)
-                    (root / ".raven").symlink_to(target, target_is_directory=True)
+                    (root / "mock-output").rename(target)
+                    (root / "mock-output").symlink_to(target, target_is_directory=True)
                 calls = []
 
                 def run(command, *, env, **kwargs):
-                    if command == [".raven/raven", "home"]:
-                        value = "relative" if case == "bad_home" else str((root / ".raven").resolve())
+                    if Path(command[0]).name == "raven" and command[1:2] == ["home"]:
+                        value = "relative" if case == "bad_home" else str((root / "mock-output").resolve())
                         return subprocess.CompletedProcess(command, 0, stdout=value + "\n")
                     if not calls:
-                        if case == "valid" and (root / ".raven").exists():
+                        if case == "valid" and (root / "mock-output").exists():
                             raise AssertionError("created local storage before the build")
-                        (root / ".raven").mkdir(exist_ok=True)
-                    calls.append(command)
+                        (root / "mock-output").mkdir(exist_ok=True)
+                    calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
                     if "CATALOG_REPLAY_EVIDENCE" in env and case != "stale":
                         base = Path(env["CATALOG_REPLAY_EVIDENCE"])
                         groups = "lean witnesses random replay worker vetted closure mutations"

@@ -5,7 +5,7 @@ Run from the repository root with the pinned Raven executable built:
     mise exec -- python3 -B odin/sprite_cache/check.py
 
 Every step runs in the foreground, appends its command, complete output and exit
-status to <out>/commands.log (<out> is a fresh .raven/sprite-cache.XXXXXXXX
+status to <out>/commands.log (<out> is a fresh sprite-cache.XXXXXXXX in the Raven output directory
 directory printed first) and the script stops at the first failure. Missing tools,
 missing evidence (zero tests, missing banners, missing traces) and partial output
 are failures, never skips. Mutation controls pass only when the unmodified copy
@@ -21,7 +21,9 @@ import struct
 import subprocess
 import sys
 import tempfile
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 
@@ -29,7 +31,7 @@ ROOT = Path.cwd()
 package = Path("odin/sprite_cache")
 strip = Path("odin/strip_window")
 model = package / "cache.qnt"
-raven = ".raven/raven"
+raven = str(raven_home.raven())
 SEED = "12345"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
@@ -47,8 +49,7 @@ def setup():
                                 stdout=subprocess.PIPE).stdout.strip()
     Path(build_root).mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="run.", dir=build_root))
-    (ROOT / ".raven").mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="sprite-cache.", dir=ROOT / ".raven"))
+    out = Path(tempfile.mkdtemp(prefix="sprite-cache.", dir=raven_home.output_dir()))
     BASE_ENV = {**os.environ, "TMPDIR": str(run_dir), "TMP": str(run_dir), "TEMP": str(run_dir)}
     LOG = out / "commands.log"
 

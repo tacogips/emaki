@@ -3,7 +3,7 @@
   implemented by `odin/highlight` (package `emaki_highlight`).
 
   Part 1 keeps the `Emaki.Highlight` baseline of
-  `.raven/emaki-baseline/proofs/Emaki/Highlight.lean` (commit 6937479) verbatim:
+  the Lean baseline of commit 6937479 verbatim:
   runLines_append, take_eq_of_prefix_eq, invalidateFrom_valid, take_split,
   advanceFrom_eq_full, incremental_tokens_eq_full and converge_checkpoint.
 

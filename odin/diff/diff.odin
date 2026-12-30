@@ -1,7 +1,7 @@
 // Package diff is the Myers shortest edit script, checked script application
 // and split-pane hunk alignment.
 //
-// Port of crates/emaki-core/src/diff.rs (baseline .raven/emaki-baseline) on
+// Port of crates/emaki-core/src/diff.rs (baseline "$(raven home --create)/emaki-baseline") on
 // Odin dev-2026-12, 64-bit targets. A pure sequence transformation: no IO, no
 // line splitting, no renderer, no verification runtime. See design.md and
 // implementation.md.

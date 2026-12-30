@@ -5,7 +5,7 @@ From the checkout root, with the pinned Raven executable already built (`mise ru
     mise exec -- python -B odin/element_host/check.py
 
 It never rebuilds Raven and never runs the repository-wide `mise run test`; run that separately.
-Everything runs in the foreground in a fresh .raven/element-host-<nonce> directory. Each command's
+Everything runs in the foreground in a fresh element-host-<nonce> in the Raven output directory. Each command's
 argv, cwd, duration, expected and actual status and complete combined output go to
 <out>/commands.log, mirrored to stdout, and a JSON manifest naming that absolute path is printed
 last. A missing tool, a timeout, an unexpected status or an empty evidence set fails the gate.
@@ -38,12 +38,14 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/element_host")
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_home.raven()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
@@ -185,7 +187,7 @@ def preflight():
     if "dev-2026-12" not in ver:
         fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
     if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
-        fail("missing .raven/raven; build Raven first")
+        fail('missing bin/raven; build Raven first')
     run(LEAN, "--version")
     log(f"output {OUT}")
 

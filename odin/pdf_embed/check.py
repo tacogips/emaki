@@ -3,7 +3,7 @@ the public consumer and isolated negative controls (design.md, Proof and replay 
 Verification handoff).
 
 Run through `mise run verify:pdf-embed`, which supplies RAVEN_RUN_DIR and the pinned tools by
-wrapping `.raven/raven builds run`. Every step runs in the foreground with a timeout. Complete
+wrapping `bin/raven builds run`. Every step runs in the foreground with a timeout. Complete
 output goes to RAVEN_RUN_DIR/pdf-embed.log. Binaries, mirrors and temporary files live in
 RAVEN_RUN_DIR/pdf-embed. A missing tool, an unexpected status, a timeout, a missing or extra
 native test or an incomplete result fails the gate. All steps run, then the gate reports every
@@ -38,7 +38,9 @@ import re
 import shutil
 import subprocess
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 PKG = Path("odin/pdf_embed")
@@ -47,7 +49,7 @@ REPLAY = Path("tests/pdf_embed/replay")
 VECTORS_SCRIPT = PKG / "verify_vectors.py"
 REPLAY_SCRIPT = REPLAY / "check.py"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-RAVEN = Path(".raven/raven")
+RAVEN = raven_home.raven()
 PACKAGE_NAME = "pdf_embed"
 COLL_NAME = "emaki"
 CHECKS = ("-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -551,7 +553,7 @@ def make_mirror(name):
     shutil.rmtree(root, ignore_errors=True)
     (root / "odin").mkdir(parents=True)
     for entry in sorted(Path(".").iterdir()):
-        if entry.name not in ("odin", ".git", ".raven"):
+        if entry.name not in ("odin", ".git"):
             (root / entry.name).symlink_to(entry.resolve())
     for entry in sorted(Path("odin").iterdir()):
         if entry.name != PKG.name:

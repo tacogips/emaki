@@ -6,9 +6,9 @@ Run from the repository root:
 
 ffmpeg and ffprobe are found on the operator PATH here, in the coordinator, and
 passed to the provider as absolute paths. Odin, Quint and Lean come from mise and
-must report the versions pinned in mise.toml. Nothing is written until .raven is
-the configured Raven placement. A missing tool, codec, test or artifact fails the
-gate. Binaries, vectors, traces and logs stay in one .raven run directory.
+must report the versions pinned in mise.toml. Nothing is written until Raven confirms
+the configured output directory. A missing tool, codec, test or artifact fails the
+gate. Binaries, vectors, traces and logs stay in one Raven run directory.
 Fixtures, isolated source copies and a private HOME live in a temporary run that
 this script removes. A failed removal fails the gate.
 
@@ -31,7 +31,9 @@ import sys
 import tempfile
 import time
 import tomllib
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -111,10 +113,12 @@ def executable(path):
 
 
 def admit(env):
-    """Return the canonical .raven directory without writing anything."""
-    admitted = placement.admit_placement(REPO, env)
-    need(executable(admitted / "raven"), "build:port-raven did not produce an executable .raven/raven")
-    return admitted
+    """Return the canonical Raven output directory without writing."""
+    try:
+        raven_home.raven(REPO)
+    except ValueError as error:
+        raise Failed(f"expected executable bin/raven: {error}") from error
+    return placement.admit_placement(REPO, env)
 
 
 def real_program(name, mise, env):
@@ -210,7 +214,7 @@ class Gate:
         self.scratch = scratch
         self.env = env
         self.count = 0
-        self.raven = REPO / ".raven" / "raven"
+        self.raven = raven_home.raven()
         self.tools = tools
 
     def step(self, name, argv, expect=0, cwd=REPO, env=None, timeout=check_jobs.TIMEOUT):
@@ -403,7 +407,6 @@ class Gate:
         shutil.copytree(REPO / PARENT, iso / PARENT, ignore=nested)
         for rel in ("odin/rich", "odin/document", SPAWN_ATTRS, "quint-odin", f"{HERE}/replay"):
             shutil.copytree(REPO / rel, iso / rel, ignore=shutil.ignore_patterns("*.o"))
-        (iso / ".raven").mkdir()
         return iso
 
     def private_access(self):
@@ -450,9 +453,9 @@ class Gate:
 
     def generate(self, iso):
         manifest = f"{HERE}/replay/raven.model.json"
-        codegen = iso / "quint-odin" / "codegen.py"
-        for command in ("generate", "check"):
-            self.step(f"codegen-{command}-{iso.name}", [sys.executable, "-B", codegen, command, manifest], cwd=iso)
+        env = {"RAVEN_BUILD_ROOT": str(self.scratch / "raven")}
+        for command in ("codegen", "check-codegen"):
+            self.step(f"{command}-{iso.name}", [self.raven, "quint", command, manifest], cwd=iso, env=env)
 
     def replay(self, child, directed, sampled):
         iso = self.isolate("replay")

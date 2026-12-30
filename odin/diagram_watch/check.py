@@ -3,13 +3,13 @@
 Usage: python3 -B odin/diagram_watch/check.py [STEP...]
 
 Each step runs one argument-array subprocess, writes its complete combined output to
-.raven/diagram-watch-<step>.log (command first, exit status last) and prints
+diagram-watch-<step>.log in the Raven output directory (command first, exit status last) and prints
 "<step> exit=<n> log=<path>". Exits non-zero when any step failed. Nothing is downloaded,
-committed or published; generated files stay under .raven. Temporary files go to a private
+committed or published; generated files stay under the Raven output directory. Temporary files go to a private
 run directory under the per-checkout build root from scripts/odin_paths.py and only that run
 is removed on exit.
 
-Retrying: read .raven/diagram-watch-check.log (the summary of the last run) and
+Retrying: read diagram-watch-check.log in the Raven output directory (the summary of the last run) and
 odin/diagram_watch/review-loop.md first and resolve the most recent failure first.
 """
 
@@ -22,12 +22,16 @@ import subprocess
 import sys
 import tempfile
 
-RAVEN = ".raven/raven"
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
+RAVEN = str(raven_home.raven())
 QNT = "odin/diagram_watch/watch.qnt"
-TRACE_DIR = ".raven/diagram-watch-traces"
+TRACE_DIR = str((raven_home.output_dir() / 'diagram-watch-traces'))
 SEED = "12345"
 # The workflow captures stdout in diagram-watch-check.log.
-SUMMARY = ".raven/diagram-watch-summary.log"
+SUMMARY = str((raven_home.output_dir() / 'diagram-watch-summary.log'))
 BAD_MEMORY = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 NEGATIVES = {
@@ -38,7 +42,7 @@ NEGATIVES = {
     "quota": "quota exact fit accepted:",
 }
 WINDOW_QNT = "odin/diagram_window/window.qnt"
-WINDOW_TRACES = ".raven/diagram-watch-window-traces"
+WINDOW_TRACES = str((raven_home.output_dir() / 'diagram-watch-window-traces'))
 WINDOW_REGRESSION = "odin/diagram_window/tests/reload-empty-undo.itf.json"
 
 
@@ -51,7 +55,7 @@ def window_cases():
 
 
 CONSUMER_QNT = "odin/diagram_window/consumer.qnt"
-CONSUMER_TRACES = ".raven/diagram-watch-consumer-traces"
+CONSUMER_TRACES = str((raven_home.output_dir() / 'diagram-watch-consumer-traces'))
 
 
 def consumer_cases():
@@ -64,11 +68,11 @@ def consumer_cases():
 
 
 def test_cmd(pkg, out):
-    return ["odin", "test", pkg, "-vet", BAD_MEMORY, f"-out:.raven/{out}"]
+    return ["odin", "test", pkg, "-vet", BAD_MEMORY, f"-out:{raven_home.output_dir()}/{out}"]
 
 
 def steps():
-    replay_bin = ".raven/diagram-watch-replay"
+    replay_bin = str((raven_home.output_dir() / 'diagram-watch-replay'))
     traces = lambda: sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))
     table = [
         ("odin-check", lambda: ["odin", "check", "odin/diagram_watch", "-no-entry-point", "-vet"]),
@@ -78,7 +82,7 @@ def steps():
         ("test-window", lambda: test_cmd("odin/diagram_window", "diagram-watch-window-tests")),
         (
             "build-cli",
-            lambda: ["odin", "build", "odin/diagram_window/app", "-vet", "-out:.raven/diagram-watch-cli"],
+            lambda: ["odin", "build", "odin/diagram_window/app", "-vet", '-out:' + str((raven_home.output_dir() / 'diagram-watch-cli'))],
         ),
         ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_watch/Watch.lean"]),
         ("lean-vectors", lambda: [sys.executable, "-B", "odin/diagram_watch/check.py", "--vectors"]),
@@ -108,12 +112,12 @@ def steps():
             "window-replay-build",
             lambda: [
                 "odin", "build", "odin/diagram_window/replay", "-vet", "-vet-packages:main",
-                "-out:.raven/diagram-watch-window-replay",
+                '-out:' + str((raven_home.output_dir() / 'diagram-watch-window-replay')),
             ],
         ),
         (
             "window-directed",
-            lambda: [".raven/diagram-watch-window-replay", *window_cases()],
+            lambda: [str((raven_home.output_dir() / 'diagram-watch-window-replay')), *window_cases()],
         ),
         (
             "window-replay",
@@ -139,12 +143,12 @@ def steps():
             "consumer-replay-build",
             lambda: [
                 "odin", "build", "odin/diagram_window/consumer_replay", "-vet", "-vet-packages:main",
-                "-out:.raven/diagram-watch-consumer-replay",
+                '-out:' + str((raven_home.output_dir() / 'diagram-watch-consumer-replay')),
             ],
         ),
         (
             "consumer-directed",
-            lambda: [".raven/diagram-watch-consumer-replay", *consumer_cases()],
+            lambda: [str((raven_home.output_dir() / 'diagram-watch-consumer-replay')), *consumer_cases()],
         ),
         (
             "consumer-replay",
@@ -244,7 +248,7 @@ def vectors_identical():
 
 
 def run_step(name, argv, env):
-    log = f".raven/diagram-watch-{name}.log"
+    log = f"{raven_home.output_dir()}/diagram-watch-{name}.log"
     expect_fail = name.startswith("replay-negative-")
     with open(log, "w", encoding="utf-8") as out:
         out.write("$ " + " ".join(argv) + "\n")
@@ -286,7 +290,6 @@ def main():
         return assets_identical()
     if sys.argv[1:] == ["--vectors"]:
         return vectors_identical()
-    os.makedirs(".raven", exist_ok=True)
     shutil.rmtree(TRACE_DIR, ignore_errors=True)
     os.makedirs(TRACE_DIR, exist_ok=True)
     shutil.rmtree(WINDOW_TRACES, ignore_errors=True)

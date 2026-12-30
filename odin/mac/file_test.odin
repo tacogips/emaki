@@ -2,11 +2,12 @@
 #+test
 package main
 
-// File transaction tests on isolated generated fixtures under .raven (never smoke).
+// File transaction tests on isolated generated fixtures under the Raven output directory (never smoke).
 
 import "../editor"
 import "core:c"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
@@ -29,8 +30,6 @@ Dirent :: struct {
 
 @(default_calling_convention = "c")
 foreign libc_test {
-	@(link_name = "mkdtemp")
-	sys_mkdtemp :: proc(template: cstring) -> cstring ---
 	@(link_name = "symlink")
 	sys_symlink :: proc(target: cstring, path: cstring) -> c.int ---
 	@(link_name = "link")
@@ -51,11 +50,11 @@ foreign libc_test {
 
 // Each test owns a newly created directory even under parallel execution.
 fixture_dir :: proc() -> string {
-	sys_mkdir(".raven", 0o755)
-	sys_mkdir(".raven/mac-file-tests", 0o755)
-	cp := strings.clone_to_cstring(".raven/mac-file-tests/case-XXXXXX", context.temp_allocator)
-	if sys_mkdtemp(cp) == nil {panic("could not create file test fixture")}
-	return string(cp)
+	root := test_root()
+	if root == "" {panic("could not resolve test output directory")}
+	dir, err := os.make_directory_temp(root, "mac-file-test-*", context.temp_allocator)
+	if err != nil {panic("could not create file test fixture")}
+	return dir
 }
 
 fx_path :: proc(dir, name: string) -> string {
@@ -606,4 +605,18 @@ test_save_reports_a_stranded_temporary :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "one\n")
 	testing.expect(t, h.dirty && !h.fs.save_disabled)
 	testing.expect_value(t, len(fx_names(dir)), 2)
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

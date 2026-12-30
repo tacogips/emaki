@@ -6,9 +6,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-RAVEN_HOME = active_home(ROOT)
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
+def raven_output():
+    return raven_home.output_dir(ROOT)
+
 SOURCE = ROOT / "odin/video_pass/decisions"
 # Each trace starts with step zero. The first divergence must be at the
 # actual decision, not at decode, compilation, an earlier event or teardown.
@@ -27,8 +29,8 @@ CASES = (
 
 def verify(traces):
     traces = traces.resolve(strict=True)
-    if RAVEN_HOME not in traces.parents:
-        raise ValueError("expected traces below .raven")
+    if raven_output() not in traces.parents:
+        raise ValueError("expected traces below the Raven output directory")
     with tempfile.TemporaryDirectory(dir=traces) as tmp:
         base = Path(tmp)
         stage = base / "odin/video_pass/decisions"

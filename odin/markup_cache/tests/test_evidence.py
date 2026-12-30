@@ -9,6 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("cache_check", ROOT / "odin/markup_cache/check.py")
 gate = importlib.util.module_from_spec(spec)
@@ -17,7 +21,7 @@ spec.loader.exec_module(gate)
 
 class EvidenceTest(unittest.TestCase):
     def test_later_stage_cannot_close_interrupted_section(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-boundary-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-boundary-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             log.write_text(
@@ -103,7 +107,7 @@ class EvidenceTest(unittest.TestCase):
                     os.environ[name] = value
 
     def check_incomplete_evidence_rejected(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-exit-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-exit-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             log.write_text("")
@@ -153,7 +157,7 @@ class EvidenceTest(unittest.TestCase):
                     os.environ.update(original)
 
     def test_expected_failure_requires_nonzero_normal_exit(self):
-        with tempfile.TemporaryDirectory(prefix="command-test-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="command-test-", dir=raven_home.output_dir()) as tmp:
             log = Path(tmp) / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
                     patch.object(gate.subprocess, "run") as runner:
@@ -168,7 +172,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertEqual([c["status"] for c in gate.COMMANDS], [1])
 
     def test_sections_and_stale_completion(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-test-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-test-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             log.write_text("=== stage first ===\n$ true\nexit 0\nexpected 0; duration 0.0s [end of command]\n=== stage first: PASSED ===\n")
@@ -197,7 +201,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertTrue((dest / "one.log").read_text().endswith("INCOMPLETE one\n"))
 
     def test_pass_marker_without_successful_command_is_incomplete(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-empty-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-empty-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "EVIDENCE_GROUPS", {"one": ("first",)}), \
@@ -213,7 +217,7 @@ class EvidenceTest(unittest.TestCase):
                     self.assertTrue((dest / "one.log").read_text().endswith("INCOMPLETE one\n"), body)
 
     def test_evidence_rejects_wrong_expected_status_and_signals(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-status-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-status-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "EVIDENCE_GROUPS", {"one": ("first",)}), \
@@ -227,7 +231,7 @@ class EvidenceTest(unittest.TestCase):
                     self.assertFalse((dest / "complete.json").exists())
 
     def test_status_must_precede_command_end(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-order-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-order-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             log.write_text("=== stage first ===\n$ command\n"
@@ -241,7 +245,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertTrue((dest / "one.log").read_text().endswith("INCOMPLETE one\n"))
 
     def test_nested_transcript_is_output_not_gate_commands(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-nested-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-nested-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
@@ -261,7 +265,7 @@ class EvidenceTest(unittest.TestCase):
                                  {"passed": True, "skipped": []})
 
     def test_expected_failure_alongside_clean_baseline_is_complete(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-control-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-control-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             log.write_text("=== stage first ===\n"
@@ -277,7 +281,7 @@ class EvidenceTest(unittest.TestCase):
                                  {"passed": True, "skipped": []})
 
     def test_nested_stage_markers_cannot_close_gate_section(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-stage-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-stage-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
@@ -297,7 +301,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertTrue(section.endswith("PASS one\n"))
 
     def test_nested_success_marker_cannot_complete_unfinished_stage(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-stage-open-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-stage-open-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
@@ -317,7 +321,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertIn("| === stage first: PASSED ===\n", (dest / "one.log").read_text())
 
     def test_duplicate_stage_sections_are_incomplete(self):
-        with tempfile.TemporaryDirectory(prefix="evidence-duplicate-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="evidence-duplicate-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
             section = ("=== stage first ===\n$ good\nexit 0\n"
@@ -332,7 +336,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertTrue((dest / "one.log").read_text().endswith("INCOMPLETE one\n"))
 
     def test_interrupted_and_unstarted_commands_are_recorded(self):
-        with tempfile.TemporaryDirectory(prefix="command-errors-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="command-errors-", dir=raven_home.output_dir()) as tmp:
             log = Path(tmp) / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
                     patch.object(gate.subprocess, "run") as runner:
@@ -354,7 +358,7 @@ class PackageOnlyTest(unittest.TestCase):
     def run_main(self, argv, stages, env, groups=None):
         """Runs main() against a private out directory and returns (exit code, log text, out, calls)."""
         calls = []
-        with tempfile.TemporaryDirectory(prefix="package-only-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="package-only-", dir=raven_home.output_dir()) as tmp:
             out = Path(tmp) / "out"
             out.mkdir()
             log = out / "commands.log"
@@ -405,7 +409,7 @@ class PackageOnlyTest(unittest.TestCase):
     def test_package_only_refuses_external_evidence_before_running_anything(self):
         for kind in ("directory", "empty"):
             with self.subTest(kind=kind):
-                with tempfile.TemporaryDirectory(prefix="package-only-evidence-", dir=ROOT / ".raven") as tmp:
+                with tempfile.TemporaryDirectory(prefix="package-only-evidence-", dir=raven_home.output_dir()) as tmp:
                     dest = Path(tmp) / "evidence"
                     dest.mkdir()
                     (dest / "complete.json").write_text("previous")
@@ -437,7 +441,7 @@ class PackageOnlyTest(unittest.TestCase):
         self.assertNotIn("ALL CHECKS PASSED", text)
 
     def test_exhaustive_run_keeps_repository_stage_and_evidence(self):
-        with tempfile.TemporaryDirectory(prefix="exhaustive-evidence-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="exhaustive-evidence-", dir=raven_home.output_dir()) as tmp:
             dest = Path(tmp)
             code, text, manifest, calls, evidence = self.run_main(
                 [], [("first", lambda: None), ("repo_tests", lambda: None)],
@@ -486,7 +490,7 @@ class PackageOnlyTest(unittest.TestCase):
         self.assertEqual(tuple(seen["kwargs"]["unset"]), (gate.EVIDENCE_VAR,))
 
     def test_unset_applies_only_to_the_child_environment(self):
-        with tempfile.TemporaryDirectory(prefix="unset-test-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="unset-test-", dir=raven_home.output_dir()) as tmp:
             log = Path(tmp) / "commands.log"
             base = {"PATH": "p", gate.EVIDENCE_VAR: "/evidence", "KEEP": "1"}
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
@@ -535,7 +539,7 @@ class PackageOnlyTest(unittest.TestCase):
         self.assertNotIn("PACKAGE CHECKS PASSED", text)
 
     def test_run_failure_carries_the_exact_command(self):
-        with tempfile.TemporaryDirectory(prefix="run-failure-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="run-failure-", dir=raven_home.output_dir()) as tmp:
             log = Path(tmp) / "commands.log"
             with patch.object(gate, "LOG", log), patch.object(gate, "COMMANDS", []), \
                     patch.object(gate.subprocess, "run") as runner:

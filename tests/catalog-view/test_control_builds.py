@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
@@ -146,8 +149,7 @@ class Recorder:
 
 class ControlBuilds(unittest.TestCase):
     def controls(self, after=None, **options):
-        (ROOT / ".raven").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="control-builds-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="control-builds-", dir=raven_home.output_dir()) as tmp:
             recorder = Recorder(Path(tmp).resolve(), after, **options)
 
             def audit(images, scale):

@@ -8,7 +8,9 @@ import re
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -98,7 +100,7 @@ def verify(work):
 
     if "version 4.36.0," not in run("version", "lean", "--version"):
         raise ValueError("expected Lean 4.36.0")
-    proved = run("prove", ".raven/raven", "lean", "prove", PROOF)
+    proved = run("prove", str(raven_home.raven()), "lean", "prove", PROOF)
     if "axiom audit ok:" not in proved:
         raise ValueError("Raven did not complete axiom audit")
     audit(proved)
@@ -116,6 +118,6 @@ def verify(work):
 
 
 if __name__ == "__main__":
-    work = Path(tempfile.mkdtemp(prefix="video-vectors.", dir=ROOT/".raven"))
+    work = Path(tempfile.mkdtemp(prefix="video-vectors.", dir=raven_home.output_dir()))
     print(work, flush=True)
     verify(work)

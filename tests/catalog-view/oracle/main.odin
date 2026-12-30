@@ -5,7 +5,7 @@ package main
 // Native side of the Lean comparison. Reads the case lines check.py produced, calls the real
 // public procedures window_slot, focus_step and nearest_offset of odin/catalog_view and prints
 // one result line per case in the exact format of tests/catalog-view/proofs/Oracle.lean. It
-// compares nothing itself. Staged by check.py under .raven with a checked alias to the
+// compares nothing itself. Staged by check.py under the Raven output directory with a checked alias to the
 // checkout packages and only the leading test tag removed.
 //
 //   W START STOP ID LENGTH        S OFFSET | N

@@ -201,6 +201,7 @@ test_cli_rejects :: proc(t: ^testing.T) {
 		{"p", "--smoke", "--smoke"},
 		{"p", "--smoke", "--read-only"},
 		{"p", "--smoke", "--file", "other.json"},
+		{"p", "--smoke", "--file", ".raven/drawing-window-smoke/fixture.json"},
 		{"p", "--file", SMOKE_FIXTURE_PATH, "--smoke"},
 		{"p", "--smoke", "extra"},
 		{"p", "--"},

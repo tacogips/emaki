@@ -34,6 +34,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 from odin_snapshot import snapshot_odin
 import owned_scratch
 
@@ -177,10 +179,8 @@ class Stage:
 
 def isolated_project(scratch: Path) -> Path:
     proj = scratch / "proj"
-    # Raven owns proj/.raven (a link into its home); a pre-created
-    # directory conflicts with the expected output.
     proj.mkdir(parents=True, exist_ok=True)
-    for name in ["odin", "vendor", "tests", "lean-odin"]:
+    for name in ["odin", "vendor", "tests"]:
         target = proj / name
         if not target.exists():
             target.symlink_to(ROOT / name)
@@ -189,7 +189,7 @@ def isolated_project(scratch: Path) -> Path:
 
 
 def raven_bin() -> Path:
-    return ROOT / ".raven" / "raven"
+    return raven_home.raven()
 
 
 def proj_env(scratch: Path, proj: Path, **extra: str) -> dict[str, str]:
@@ -202,7 +202,7 @@ def proj_env(scratch: Path, proj: Path, **extra: str) -> dict[str, str]:
 
 def check_link(st: Stage, scratch: Path, proj: Path) -> None:
     problem = owned_scratch.link_problem(proj, scratch)
-    st.note(f"disposable .raven placement: {problem or 'under owned scratch'}")
+    st.note(f"disposable Raven output placement: {problem or 'under owned scratch'}")
     if problem:
         st.ok = False
 
@@ -501,7 +501,7 @@ def main() -> int:
         f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in STAGES
     )
     print(summary)
-    # Never append to .raven/reading-session-check.log here: the
+    # Never append to reading-session-check.log in the Raven output directory here: the
     # verify step holds that file open, and racing appends corrupt
     # its evidence. Stage logs and this summary are the record.
     if failed:

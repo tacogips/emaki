@@ -1,7 +1,7 @@
 """Run the shared native rich layout tests: two packages, debug, plus speed in the release check.
 
 `mise run test:rich-layout-native` and `odin/font_catalog/check.py` both run
-this through `.raven/raven builds run`, which supplies a private
+this through `bin/raven builds run`, which supplies a private
 RAVEN_RUN_DIR. Every invocation runs every cell; nothing is remembered
 between runs. At most check_jobs.workers() cells run at once.
 """

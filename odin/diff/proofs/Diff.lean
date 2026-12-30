@@ -1,7 +1,7 @@
 /-
   Diff.lean: model and proofs for odin/diff (Myers script, checked application,
   split-pane alignment), derived from crates/emaki-core/src/diff.rs and
-  .raven/emaki-baseline/proofs/Emaki/Diff.lean.
+  the Lean baseline of commit 6937479.
 
   Scope. Core Lean only (lists, Nat/Int arithmetic, omega); no Mathlib. Proved:
     * checked application: `applyDiff ops a = some b` iff the source projection

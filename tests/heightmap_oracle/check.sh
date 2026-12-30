@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
+raven_output=$(bin/raven home --create)
 lean_bin=$(mise which lean)
-out=.raven/heightmap-oracle
+out="$raven_output/heightmap-oracle"
 mkdir -p "$out/odin/heightmap/proofs"
 odin build tests/heightmap_oracle -out:"$out/rows"
 "$out/rows" > "$out/actual"

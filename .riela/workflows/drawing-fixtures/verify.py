@@ -6,6 +6,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 root = Path(__file__).resolve().parents[3]
@@ -22,10 +24,10 @@ commands = [
     ["python", "-B", "tests/drawing_bench/check.py", "--mode", "verify",
      "--scale", "both", "--warmup", "1", "--pairs", "2", "--scroll-cycles", "1"],
 ]
-log = Path(".raven/drawing-fixtures-check.log")
+log = (raven_home.output_dir() / 'drawing-fixtures-check.log')
 prepare_storage()
 passed = False
-with log.open("w") as out, tempfile.TemporaryDirectory(dir=".raven") as temp:
+with log.open("w") as out, tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as temp:
     try:
         for area in areas:
             if area == "odin/drawing_window":

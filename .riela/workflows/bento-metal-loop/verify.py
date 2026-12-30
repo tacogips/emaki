@@ -6,6 +6,8 @@ import os
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 # The CLI runs command nodes from the project root. Never read a prior verdict.
@@ -13,8 +15,8 @@ root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 prepare_storage()
 Path.home().joinpath(".builds/odin").mkdir(parents=True, exist_ok=True)
-log = Path(".raven/port-check.log")
-commands = [['run', 'build:port-raven'], ['exec', '--', 'odin', 'test', 'odin/bento_view/interaction', '-vet', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:.raven/loop-interaction'], ['exec', '--', 'python', '-B', 'odin/bento_view/check.py']]
+log = (raven_home.output_dir() / 'port-check.log')
+commands = [['run', 'build:port-raven'], ['exec', '--', 'odin', 'test', 'odin/bento_view/interaction', '-vet', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:' + str((raven_home.output_dir() / 'loop-interaction'))], ['exec', '--', 'python', '-B', 'odin/bento_view/check.py']]
 passed = False
 with log.open("w") as out:
     try:

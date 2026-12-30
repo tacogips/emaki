@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import time
 
+import raven_home
+
 IMPLEMENTER = "muse-ember-1.1"
 LIMIT = re.compile(
     r"\busage_limit(?:_reached|_exceeded)?\b|"
@@ -151,7 +153,7 @@ def main():
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
         parser.error("invalid workflow name")
     defs = Path(".riela/workflows")
-    root = Path(".raven")
+    root = raven_home.output_dir()
     root.mkdir(exist_ok=True)
     if args.watch:
         log = args.log

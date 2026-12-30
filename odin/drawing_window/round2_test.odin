@@ -6,7 +6,7 @@ package emaki_drawing_window
 // answers, the work a modal alert queues, the deferred-draw unwind, the draw-layer completion
 // protocol (drain, reconcile, bounded close wait, service tick), the file-safety rules and
 // the rich-row comparison of the independent verification. Every file lives in a disposable
-// sandbox below .raven; nothing outside it is created, read or modified. Each positive case
+// sandbox below the Raven output directory; nothing outside it is created, read or modified. Each positive case
 // has a negative control.
 
 import "base:intrinsics"

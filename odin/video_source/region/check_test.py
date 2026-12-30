@@ -116,7 +116,7 @@ class ReplayControls(unittest.TestCase):
                     replay_control.table("producer")
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-replay-test-")
+        self.temp = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-replay-test-")
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "trace.itf.json"
         number = lambda value: {"#bigint": str(value)}
@@ -693,7 +693,7 @@ class TraceEnvelopeControls(unittest.TestCase):
 
 class StageTranscriptControls(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-stage-test-")
+        self.temp = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-stage-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
@@ -750,7 +750,7 @@ class StageTranscriptControls(unittest.TestCase):
 
 class ModelControlTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-model-test-")
+        self.temp = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-model-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
@@ -759,7 +759,8 @@ class ModelControlTests(unittest.TestCase):
                    f"ok {second} passed 1 test(s)\n1 passing (1ms)\n"]
         results = [subprocess.CompletedProcess([], 0, stdout=out, stderr="") for out in outputs]
         results[-1].returncode = status
-        with mock.patch.object(check.subprocess, "run", side_effect=results) as runner:
+        with mock.patch.object(check, "raven_output", return_value=self.root), \
+                mock.patch.object(check.subprocess, "run", side_effect=results) as runner:
             result = check.region_model_control(self.root)
         return result, runner
 
@@ -767,20 +768,27 @@ class ModelControlTests(unittest.TestCase):
         result, runner = self.run_control()
         self.assertEqual(result, "region-model-control.log")
         self.assertEqual(runner.call_count, 4)
+        for call in runner.call_args_list:
+            self.assertEqual(call.kwargs["cwd"], self.root)
         self.assertIn("--match=^skipRetryTest$", runner.call_args_list[2].args[0])
         self.assertIn("--match=^sharedSkipTest$", runner.call_args_list[3].args[0])
 
     def test_wrong_version_wrong_test_and_failure_are_rejected(self):
-        for kwargs in ({"version": "0.34.0\n"}, {"second": "other"}, {"status": 1}):
+        cases = (
+            ({"version": "0.34.0\n"}, "wrong Quint version"),
+            ({"second": "other"}, "invalid directed Quint verdict"),
+            ({"status": 1}, "region-model-control exited 1"),
+        )
+        for kwargs, message in cases:
             with self.subTest(kwargs=kwargs):
                 (self.root / "region-model-control.log").unlink(missing_ok=True)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, message):
                     self.run_control(**kwargs)
 
 
 class EvidenceControls(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-gate-test-")
+        self.temp = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-gate-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
@@ -881,7 +889,7 @@ class EvidenceControls(unittest.TestCase):
 
 class ManifestControls(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-manifest-test-")
+        self.temp = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-manifest-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.started = time.time_ns()
@@ -1137,7 +1145,7 @@ class DirectEntryEvaluator(unittest.TestCase):
     PASSED = "ok {} passed 1 test(s)\n1 passing (1ms)\n"
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-evaluator-test-")
+        temporary = tempfile.TemporaryDirectory(dir=check.raven_output(), prefix="region-evaluator-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.quint = self.root / "quint"

@@ -7,6 +7,9 @@ import tempfile
 import time
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 
 def check_commands(report, expected):
     for key in ("statuses", "commands", "command_statuses"):
@@ -42,8 +45,8 @@ from raven_workflow import prepare_raven
 
 try:
     base, build_log = prepare_raven()
-    if not base.samefile(root / ".raven"):
-        raise ValueError("Raven home and the checkout link disagree")
+    if not base.samefile(raven_home.active_dir(root, os.environ)):
+        raise ValueError("Raven home changed during setup")
 except (OSError, ValueError, subprocess.TimeoutExpired) as error:
     print(json.dumps(dict(passed=False, error=str(error))))
     raise SystemExit(0)

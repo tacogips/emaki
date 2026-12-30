@@ -16,6 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
 import check_jobs  # noqa: E402
@@ -23,7 +26,7 @@ COPY_DIRS = ('odin/vim_status', 'odin/vim', 'odin/document',
              'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/atlas',
              'vendor/gekko/metal', 'vendor/gekko/paths', 'vendor/raven/quint-odin')
 # Modules of scripts/ that the copied drivers import.
-COPY_FILES = ('scripts/check_jobs.py', 'scripts/check_modes.py')
+COPY_FILES = ('scripts/check_jobs.py', 'scripts/check_modes.py', 'scripts/raven_home.py')
 EXPECTED_TESTS = 23
 TIMEOUT = check_jobs.TIMEOUT
 
@@ -222,10 +225,10 @@ def main(argv=None):
     parser.add_argument('--work-dir', required=True)
     args = parser.parse_args(argv)
     work = Path(args.work_dir)
-    raven = (ROOT / '.raven').resolve()
+    raven = (raven_home.output_dir()).resolve()
     resolved = work.resolve()
     if not resolved.is_relative_to(raven) or any(p.is_symlink() for p in (work, *work.parents)):
-        print('FAIL: mutation work directory must be a non-symlink path under .raven', flush=True)
+        print('FAIL: mutation work directory must be a non-symlink path under the Raven output directory', flush=True)
         return 2
     if work.exists() and any(work.iterdir()):
         print('FAIL: mutation work directory must be fresh and empty: ' + str(work), flush=True)

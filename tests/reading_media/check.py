@@ -33,13 +33,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 from odin_snapshot import snapshot_odin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reading_session"))
 import owned_scratch
 
 REPO = Path.cwd().resolve()
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 STAGES = ("lean", "consumer", "debug", *(("speed",) if check_modes.release() else ()),
           "native", "failures", "mutations")
@@ -105,7 +106,7 @@ class Gate:
 
     def _fresh_evidence(self):
         home = Path(subprocess.check_output(
-            [str(REPO / ".raven" / "raven"), "home"], text=True).strip()).resolve(strict=True)
+            [str(raven_home.raven()), "home"], text=True).strip()).resolve(strict=True)
         env = os.environ.get("READING_MEDIA_EVIDENCE", "").strip()
         if not env:
             return Path(tempfile.mkdtemp(prefix="reading-media.", dir=home))
@@ -236,23 +237,17 @@ class Gate:
     # -- stages ---------------------------------------------------------------
 
     def stage_lean(self):
-        raven = REPO / ".raven" / "raven"
+        raven = raven_home.raven()
         if not self.need("lean", raven.is_file(), "raven binary missing; run mise run build:port-raven first"):
             return
-        # Isolated project (design evidence): local .raven, linked tests and
-        # lean-odin, RAVEN_LEAN_SRC at the checkout. Works where the root
-        # .raven symlink target is not writable, and audits identically.
         proj = self.scratch / "leanproj"
-        # Raven owns proj/.raven (a link into its home); never pre-create it.
         proj.mkdir(parents=True, exist_ok=True)
-        for name in ("tests", "lean-odin"):
-            link = proj / name
-            if link.is_symlink() or link.exists():
-                link.unlink()
-            link.symlink_to(REPO / name, target_is_directory=True)
+        tests = proj / "tests"
+        tests.unlink(missing_ok=True)
+        tests.symlink_to(REPO / "tests", target_is_directory=True)
         # RAVEN_BUILD_ROOT: the isolated project's Raven output lives in the
         # owned scratch (removed with it); the checkout's Raven home is untouched.
-        env = {"RAVEN_LEAN_SRC": str(REPO), "RAVEN_LEAN_OLEAN": str(proj / ".raven" / "olean"),
+        env = {"RAVEN_LEAN_SRC": str(REPO), "RAVEN_LEAN_OLEAN": str(self.scratch / "lean-olean"),
                **owned_scratch.raven_env(self.scratch)}
         for rel in ("tests/reading_session/Session.lean", "tests/reading_media/Provider.lean"):
             code, text = self.run_step("lean", [str(raven), "lean", "prove", rel],
@@ -262,7 +257,7 @@ class Gate:
                           f"axiom audit line missing for {rel}")
                 problem = owned_scratch.link_problem(proj, self.scratch)
                 with open(self.logs["lean"], "a", encoding="utf-8") as f:
-                    f.write(f"# disposable .raven placement: {problem or 'under owned scratch'}\n")
+                    f.write(f"# disposable Raven output placement: {problem or 'under owned scratch'}\n")
                 self.need("lean", problem is None, problem or "")
 
     def audit_imports(self):

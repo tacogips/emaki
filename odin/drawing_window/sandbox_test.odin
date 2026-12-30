@@ -3,8 +3,7 @@
 package emaki_drawing_window
 
 // Test-only helpers for disposable synthetic sandboxes. Every file a test creates lives in
-// a unique directory below .raven (relative to the repository root, the directory the test
-// binary runs in). No test touches a path outside it.
+// a unique directory below the test output root. No test touches a path outside it.
 
 import "core:c"
 import "core:fmt"
@@ -36,14 +35,8 @@ cstr :: proc(s: string) -> cstring {
 
 // Creates a fresh 0700 sandbox directory and returns its resolved path (temp allocated).
 sandbox_make :: proc() -> string {
-	_ = sys_mkdir(".raven", 0o755)
-	// Raven may link its output root to per-checkout storage. Resolve just
-	// that root before creating fixtures. Leave all test paths below it
-	// untouched so file_open still rejects symlinks at any depth.
-	root, err := os.get_absolute_path(".raven", context.temp_allocator)
-	if err != nil {
-		return ""
-	}
+	root := test_root()
+	if root == "" {return ""}
 	rnd: [4]u8
 	sys_random(&rnd[0], len(rnd))
 	dir := fmt.tprintf("%s/drawing-window-test-%02x%02x%02x%02x", root, rnd[0], rnd[1], rnd[2], rnd[3])
@@ -119,4 +112,18 @@ sandbox_remove :: proc(dir: string, names: ..string) {
 		_ = sys_unlink(cstr(sandbox_path(dir, n)))
 	}
 	_ = sys_rmdir(cstr(dir))
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

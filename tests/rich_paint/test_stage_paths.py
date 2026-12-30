@@ -1,4 +1,4 @@
-"""The staged build must be accepted through a symlinked .raven and refused for foreign files."""
+"""The staged build must be accepted through a symlinked Raven output directory and refused for foreign files."""
 import sys
 import tempfile
 import unittest

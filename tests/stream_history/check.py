@@ -121,7 +121,7 @@ def mutant(scratch, suites, row):
     for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
         # Links stay links, so that one package never has two paths.
         shutil.copytree(ROOT / part, tree / part, symlinks=True,
-                        ignore=shutil.ignore_patterns(".git", ".raven"))
+                        ignore=shutil.ignore_patterns(".git"))
     path = tree / file
     original = path.read_text()
     if original.count(old) != 1:

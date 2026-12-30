@@ -63,9 +63,9 @@ class Placement(unittest.TestCase):
         self.home = self.base / "user home"
         (self.home / ".config").mkdir(parents=True)
         self.work = self.base / "check out" / "work tree"
-        for rel in ("vendor/raven/cli/build_paths.py", "scripts/odin_paths.py", "scripts/check_modes.py", "scripts/check_jobs.py"):
+        for rel in ("bin/raven", "scripts/odin_paths.py", "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/raven_home.py"):
             (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(REAL / rel, self.work / rel)
+            shutil.copy2(REAL / rel, self.work / rel)
         deps = self.work / DEPS
         deps.parent.mkdir(parents=True)
         deps.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
@@ -101,15 +101,13 @@ class Placement(unittest.TestCase):
         return subprocess.run([str(a) for a in argv], capture_output=True, text=True, env=env,
                               cwd=cwd or self.work, check=False, timeout=check_jobs.TIMEOUT)
 
-    def lookup(self, flag, env):
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
-                        "--project", self.work, flag], env)
+    def lookup(self, command, env):
+        proc = self.sh([self.work / "bin/raven", *command.split(), "--project", self.work], env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return Path(proc.stdout.rstrip("\n")).resolve()
 
     def prepare(self, env):
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
-                        "--project", self.work], env)
+        proc = self.sh([self.work / "bin/raven", "home", "--create", "--project", self.work], env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def probe(self, body, env, cwd):
@@ -144,7 +142,7 @@ print(json.dumps({"repo": str(repo), "admitted": str(admitted), "scratch": str(s
         canonical = self.work.resolve()
         self.assertEqual(result["repo"], str(canonical))
         admitted, scratch, env1 = Path(result["admitted"]), Path(result["scratch"]), result["env"]
-        self.assertTrue(admitted.samefile(canonical / ".raven"))
+        self.assertTrue(admitted.samefile(self.lookup("home", env)))
         # Hashed Odin scratch: <checkout>-<12 hex of the canonical path>, unique run.* leaf.
         digest = hashlib.sha256(os.fsencode(canonical)).hexdigest()[:12]
         self.assertEqual(scratch.parent.name, f"{canonical.name}-{digest}")
@@ -154,8 +152,8 @@ print(json.dumps({"repo": str(repo), "admitted": str(admitted), "scratch": str(s
         self.assertEqual(env1["HOME"], str(scratch / "home"))
         self.assertEqual(env1["XDG_CONFIG_HOME"], str(scratch / "home" / ".config"))
         # Both lookups still agree after HOME changed.
-        self.assertEqual(self.lookup("--print-path", env1), admitted)
-        self.assertEqual(self.lookup("--print-home", env1), admitted)
+        self.assertEqual(self.lookup("builds path", env1), admitted)
+        self.assertEqual(self.lookup("home", env1), admitted)
         self.assertFalse(self.marker.exists(), "PATH python3 was used")
         return admitted, env1
 
@@ -244,12 +242,15 @@ print(json.dumps({"failures": gate.failures}))
         self.assertFalse(any("media-playback-check" in key for key in snapshot(self.base)))
 
     def configured(self, env):
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
-                        "--project", self.work, "--print-path"], env)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        path = Path(proc.stdout.rstrip("\n"))
+        path = self.lookup("builds path", env)
         path.mkdir(parents=True)
         return path
+
+    def stub_raven(self, source):
+        path = self.work / "bin/raven"
+        path.unlink(missing_ok=True)
+        path.write_text(f"#!{sys.executable}\n" + source, encoding="utf-8")
+        path.chmod(0o755)
 
     def stale_executable(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
@@ -278,10 +279,19 @@ print(json.dumps({"failures": gate.failures}))
         (self.work / ".raven").symlink_to(self.base / "gone", target_is_directory=True)
         self.refuse(env)
 
-    def test_refuse_missing_slot(self):
+    def test_admits_output_without_link(self):
         env = self.env(RAVEN_BUILD_ROOT=self.root)
-        self.configured(env)
+        target = self.configured(env)
+        before = snapshot(self.base)
+        admitted = self.probe("print(json.dumps(str(check.admit_placement(check.REPO, dict(os.environ)))))", env, self.alias)
+        self.assertEqual(Path(admitted), target)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_refuses_missing_output_directory(self):
+        env = self.env(RAVEN_BUILD_ROOT=self.root)
+        target = self.lookup("builds path", env)
         self.refuse(env)
+        self.assertFalse(target.exists())
 
     def test_refuse_invalid_config(self):
         for text in ('[build]\nbuild-dir = ""\n', "build = 3\n", "not toml ["):
@@ -292,26 +302,24 @@ print(json.dumps({"failures": gate.failures}))
     def test_refuse_failed_lookup_with_plausible_stdout(self):
         env = self.env(RAVEN_BUILD_ROOT=self.root)
         self.prepare(env)
-        good = self.lookup("--print-path", env)
-        stub = self.work / "vendor/raven/cli/build_paths.py"
-        for failing in ("--print-path", "--print-home"):
+        good = self.lookup("builds path", env)
+        for failing in ("builds", "home"):
             with self.subTest(failing=failing):
-                stub.write_text(
+                self.stub_raven(
                     "import sys\n"
                     f"print({str(good)!r})\n"
-                    f"sys.exit(1 if sys.argv[-1] == {failing!r} else 0)\n", encoding="utf-8")
+                    f"sys.exit(1 if sys.argv[1] == {failing!r} else 0)\n")
                 self.refuse(env)
 
     def test_refuse_stale_active_home_when_path_and_slot_agree(self):
         env = self.env(RAVEN_BUILD_ROOT=self.root)
         self.prepare(env)
-        good = self.lookup("--print-path", env)
+        good = self.lookup("builds path", env)
         stale = self.base / "stale home"
         self.stale_executable(stale)
-        (self.work / "vendor/raven/cli/build_paths.py").write_text(
+        self.stub_raven(
             "import sys\n"
-            f"print({str(stale)!r} if sys.argv[-1] == '--print-home' else {str(good)!r})\n",
-            encoding="utf-8")
+            f"print({str(stale)!r} if sys.argv[1] == 'home' else {str(good)!r})\n")
         self.refuse(env)
 
     def test_sterile_env_refuses_drift_from_admitted_placement(self):
@@ -332,10 +340,9 @@ except check.PlacementError:
     def test_refuse_empty_or_relative_lookup(self):
         env = self.env(RAVEN_BUILD_ROOT=self.root)
         self.prepare(env)
-        stub = self.work / "vendor/raven/cli/build_paths.py"
         for output in ("", "relative/path", "two\nlines"):
             with self.subTest(output=output):
-                stub.write_text(f"print({output!r})\n", encoding="utf-8")
+                self.stub_raven(f"print({output!r})\n")
                 self.refuse(env)
 
 

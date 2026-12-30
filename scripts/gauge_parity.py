@@ -228,7 +228,7 @@ def run_native(command, env, timeout=3600):
             signal.signal(signal.SIGTERM, previous)
 
 
-def main():
+def main(output_dir=None):
     profile = sys.argv[1] if sys.argv[1:2] in (['noko'], ['emaki'], ['bukko']) else 'gauge'
     if profile == 'gauge':
         cases = inventory()
@@ -240,7 +240,9 @@ def main():
     print(json.dumps(dict(reference=revision, required=sorted(cases))), flush=True)
     if sys.argv[-1:] == ['--inventory']:
         return
-    root = Path(subprocess.check_output(['.raven/raven', 'home'], text=True).strip())
+    if output_dir is None:
+        from raven_home import output_dir
+    root = output_dir()
     if not root.is_absolute() or not root.is_dir():
         raise ValueError('invalid Raven home directory')
     folder = Path(tempfile.mkdtemp(prefix='native-parity.', dir=root))

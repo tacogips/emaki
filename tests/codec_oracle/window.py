@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))
 import recorded  # noqa: E402
 
-FILE = Path('.raven/drawing-window-smoke/fixture.json')
+FILE = Path('drawing-window-smoke/fixture.json')
 INITIAL = b'{"format":"emaki-doc-v1","docFormat":"rich","language":null,"text":"drawing-window-smoke-v1","spans":[],"blocks":[],"elements":[],"canvases":[{"camera":{"panX":0,"panY":0,"zoom":1},"id":1,"shapes":[],"title":"Edit"},{"camera":{"panX":2,"panY":-4,"zoom":1.5},"id":2,"shapes":[],"title":"Keep"}]}'
 
 

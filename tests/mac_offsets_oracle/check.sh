@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-out=.raven/mac-offset-oracle
+raven_output=$(bin/raven home --create)
+out="$raven_output/mac-offset-oracle"
 mkdir -p "$out"
 lean_bin=$(mise which lean)
 odin build tests/mac_offsets_oracle -vet -out:"$out/rows"

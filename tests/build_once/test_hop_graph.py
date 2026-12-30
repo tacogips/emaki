@@ -1,4 +1,4 @@
-"""One Hop proof, directed export and seeded replay per resolved task graph. Reads mise.toml only."""
+"""The directed Hop export and Raven project verification in the task graph. Reads mise.toml only."""
 from pathlib import Path
 import re
 import tomllib
@@ -37,11 +37,11 @@ def counts(names):
 class HopGraph(unittest.TestCase):
     def test_shared_work_is_scheduled_once(self):
         for names, want in (
-            (PARENTS, (1, 1, 1)),
-            (["verify:hop"], (1, 1, 1)),
-            (["verify:emcore-parity"], (1, 1, 1)),
-            (["verify:code-editor"], (1, 0, 0)),
-            (["test"], (1, 1, 1)),
+            (PARENTS, (0, 1, 0)),
+            (["verify:hop"], (0, 1, 0)),
+            (["verify:emcore-parity"], (0, 1, 0)),
+            (["verify:code-editor"], (0, 0, 0)),
+            (["test"], (0, 1, 0)),
         ):
             with self.subTest(names=names):
                 self.assertEqual(counts(plan(*names)), want)
@@ -66,12 +66,13 @@ class HopGraph(unittest.TestCase):
 
     def test_parents_keep_their_own_work(self):
         for parent, needed in (
-            ("verify:hop", ["--max-samples=1000", "odin test odin/hop -vet"]),
-            ("verify:emcore-parity", ["odin/lasso/proofs/Lasso.lean", "odin test odin/hop -vet", "odin/lasso/replay"]),
-            ("verify:code-editor", ["odin/code_input/proofs/Keymap.lean"]),
+            ("verify:hop", ["odin test odin/hop -vet"]),
+            ("verify:emcore-parity", ["odin test odin/hop -vet", "odin/lasso/replay"]),
+            ("verify:code-editor", ["quint replay"]),
         ):
             for text in needed:
                 self.assertIn(text, body(parent), parent)
+        self.assertIn("verify:formal", plan("test"))
         self.assertIn("parity:hop", plan("verify:hop"))
         self.assertIn("verify:code-ime", plan("verify:code-editor"))
 

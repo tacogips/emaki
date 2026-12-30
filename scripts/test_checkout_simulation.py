@@ -15,13 +15,15 @@ import ast
 from checkout_simulation import (MAX_LOG_BYTES, OUTPUT_EDGE_CHARS, append_capped_log, clip_output,
                                  managed_entry, prepared_home, reported_traces)
 
+import raven_home
+
 ROOT = Path(__file__).resolve().parent.parent
-RAVEN = ROOT / '.raven/raven'
+RAVEN = raven_home.raven()
 
 
 def check_managed_environment():
     flags = {'RAVEN_KEEP_TEST_SCRATCH': '1', 'RAVEN_QUINT_KEEP_ALL': '1'}
-    with tempfile.TemporaryDirectory(dir=ROOT / '.raven') as directory:
+    with tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as directory:
         with patch.dict(os.environ, flags), patch('checkout_simulation.prepared_home', return_value=Path(directory)), \
                 patch('checkout_simulation.subprocess.run') as run:
             run.return_value.returncode = 7
@@ -66,7 +68,7 @@ def check_report_validation(home):
             directory.mkdir()
             trace = directory / '0.itf.json'
             trace.write_text('{}')
-            report = f'ITF directory .raven/{run.name}/traces.test (seed 194)'
+            report = f'ITF directory {directory} (seed 194)'
             assert reported_traces(report, home, run, '194', 1) == [trace]
             for invalid in ('', report + '\n' + report, report.replace('194', '195'),
                             report.replace('traces.test', '../escape'), 'x' * 4097 + report):
@@ -242,8 +244,7 @@ def check_gate_call_sites(directory):
 
 def check_gate_logs():
     check_clip_output()
-    (ROOT / '.raven').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / '.raven') as directory:
+    with tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as directory:
         check_append_capped_log(directory)
         check_gate_call_sites(directory)
 

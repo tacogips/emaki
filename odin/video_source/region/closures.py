@@ -7,8 +7,8 @@ import sys
 
 from benchmark.inputs import PACKAGES, SHADERS, ROOT
 
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
 import check_jobs  # noqa: E402
 
@@ -102,7 +102,7 @@ def verify(work):
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
-    if not folder.is_absolute() or not folder.parent.resolve(strict=True).is_relative_to(active_home(ROOT)):
-        raise ValueError("expected a new output directory under .raven")
+    if not folder.is_absolute() or not folder.parent.resolve(strict=True).is_relative_to(raven_home.output_dir(ROOT)):
+        raise ValueError("expected a new output directory under the Raven output directory")
     folder.mkdir(mode=0o700)
     verify(folder)

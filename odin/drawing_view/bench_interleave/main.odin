@@ -13,7 +13,7 @@ package main
 // no native handle, selector, descriptor, blit or instrumentation of its own. Observed call and
 // instance counts are measured by `gputest.observe` outside timing, never derived from payloads.
 //
-// Usage (built from the staged workspace under .raven):
+// Usage (built from the staged workspace under the Raven output directory):
 //   bench_interleave [--mode verify|bench] [--scale 1|2|both] [--case all|<name>]
 //                    [--warmup N] [--pairs N] [--scroll-cycles N] [--start ab|ba]
 //                    [--csv <path>]

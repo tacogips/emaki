@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import checkout_simulation as simulation
 
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -46,7 +48,7 @@ home = simulation.prepared_home(ROOT)
 real_run = simulation.subprocess.run
 observed = []
 def launch(argv, **kwargs):
-    if argv[1:] == ['home']:
+    if argv[1] == 'home' or argv[1:3] == ['builds', 'path']:
         return real_run(argv, **kwargs)
     evidence = Path(kwargs['env']['EMAKI_GATE_EVIDENCE'])
     assert evidence.is_dir() and evidence.parent.samefile(home)
@@ -54,7 +56,7 @@ def launch(argv, **kwargs):
     assert (evidence / 'commands.log').is_file()
     assert kwargs['env']['EMAKI_GATE_MANAGED'] == '1'
     assert kwargs['cwd'] == ROOT
-    assert argv == [str(ROOT / '.raven/raven'), 'builds', 'run', '--', 'child']
+    assert argv == [str(raven_home.raven()), 'builds', 'run', '--', 'child']
     observed.append(evidence)
     return type('Result', (), {'returncode': 0})()
 with patch.object(simulation.subprocess, 'run', side_effect=launch):

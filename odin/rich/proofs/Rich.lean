@@ -1,7 +1,7 @@
 /-
   Rich.lean: mathematical model and proofs for odin/rich, derived from
   crates/emaki-core/src/rich.rs, rich/playback.rs and
-  .raven/emaki-baseline/proofs/Emaki/Rich.lean.
+  the Lean baseline of commit 6937479.
 
   Self-contained core Lean (Nat arithmetic and omega; no Mathlib, no imports,
   no native Lean runtime or FFI, no sorry, admit or new axioms).

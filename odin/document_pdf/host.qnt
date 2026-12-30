@@ -120,12 +120,14 @@ module docpdf {
   // A down on a displayed PDF slot starts a gesture bound to the panel generation.
   pure def tDown(s: State): Step =
     if (gated(s)) refuse(s, "closed")
+    else if (not(s.hasDoc)) refuse(s, "disagree")
     else if (not(s.shown)) refuse(s, "no_frame")
     else if (s.cap) refuse(s, "stale")
     else { st: { ...s, cap: true, capSerial: s.capSerial + 1 }, out: { err: "none", display: false, capOut: s.capSerial + 1 } }
 
   pure def tUp(s: State, cur: bool): Step =
     if (gated(s)) refuse(s, "closed")
+    else if (not(s.hasDoc)) refuse(s, "disagree")
     else if (not(s.shown)) refuse(s, "no_frame")
     else if (cur and s.cap) accept({ ...s, cap: false })
     else refuse(s, "stale")
@@ -133,6 +135,7 @@ module docpdf {
   // A wheel over a page pans the document and invalidates the frame.
   pure def tWheel(s: State): Step =
     if (gated(s)) refuse(s, "closed")
+    else if (not(s.hasDoc)) refuse(s, "disagree")
     else if (not(s.shown)) refuse(s, "no_frame")
     else if (s.cap) refuse(s, "stale")
     else accept(invalidate(s))
@@ -250,4 +253,11 @@ module docpdf {
     .then(doAbandon).expect(not(obs.busy) and safe)
     .then(doClose).expect(obs.closed and obs.gen == 0 and not(obs.vis) and safe)
     .then(doDown).expect(out.err == "closed" and safe)
+
+  // Before the first replace there is no document for the Host and the embeds to agree on.
+  run inputBeforeDocumentTest = init
+    .then(doDown).expect(out.err == "disagree" and safe)
+    .then(doWheel).expect(out.err == "disagree" and safe)
+    .then(doReplace(1)).then(doDown).expect(out.err == "no_frame" and safe)
+    .then(doWheel).expect(out.err == "no_frame" and safe)
 }

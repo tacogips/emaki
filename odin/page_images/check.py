@@ -6,10 +6,10 @@ Run from the repository root:
 
 Every child runs in the foreground to terminal exit with an argument array. Each step
 writes its complete combined output to its own log inside one unique run directory below
-.raven, and the gate writes a manifest (commands, tool versions, seeds, counts, statuses and
+the Raven output directory, and the gate writes a manifest (commands, tool versions, seeds, counts, statuses and
 absolute log paths). The gate fails on a missing tool, a timeout, a signal, a partial log, a
 missing test or evidence, or any unexpected status. Nothing is downloaded, committed or
-published. A summary is also written to .raven/page-images-check.log.
+published. A summary is also written to page-images-check.log. in the Raven output directory
 
 Proof scope and sampled checks are reported separately: the Lean theorems are universal
 statements about naturals with stated machine bounds; the Odin tests, the oracle
@@ -28,7 +28,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
@@ -36,7 +38,7 @@ PKG = "odin/page_images"
 CODEC = ("vendor/gekko/image_codec", "vendor/gekko/image_codec/container")
 HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 SEED = "165"
-RAVEN = ".raven/raven"
+RAVEN = str(raven_home.raven())
 TIMEOUT = 3600
 MODES = check_modes.modes()
 REQUIRED_FRAMEWORKS = {
@@ -63,7 +65,7 @@ class Gate:
         self.failures = []
         self.steps = []
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.run = (REPO / ".raven" / f"page-images-check-{stamp}-{secrets.token_hex(4)}").resolve()
+        self.run = (raven_home.output_dir() / f"page-images-check-{stamp}-{secrets.token_hex(4)}").resolve()
         self.run.mkdir(parents=True)
         self.logs = self.run / "logs"
         self.logs.mkdir()
@@ -224,7 +226,7 @@ class Gate:
                 for f in files:
                     raw = f if isinstance(f, str) else f.get("name") or f.get("path") or ""
                     paths.append(Path(raw).resolve())
-                local = [p for p in paths if str(p).startswith(str(REPO) + os.sep) and ".raven" not in p.relative_to(REPO).parts]
+                local = [p for p in paths if str(p).startswith(str(REPO) + os.sep) and not p.is_relative_to(raven_home.output_dir())]
                 dirs = {str(p.parent.relative_to(REPO)) for p in local}
                 # vendored or toolchain sources outside the listed local packages are not allowed
                 extra = dirs - chains[label]

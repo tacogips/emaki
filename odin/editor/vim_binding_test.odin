@@ -4,7 +4,7 @@ package editor
 // Tests for the optional Vim binding (see vim_design.md). They drive the real
 // ../vim controller through the engine. Fixtures are initialized in place by
 // pointer; an initialized Engine is never returned or copied by value.
-// Run: odin test odin/editor -out:.raven/editor-test
+// Run: odin test odin/editor -out:"$(raven home --create)/editor-test"
 
 import "base:runtime"
 import "core:fmt"

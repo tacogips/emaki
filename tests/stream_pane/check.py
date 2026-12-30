@@ -178,7 +178,7 @@ def run_mutations(out, suites):
     for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
         # Links stay links, so that one package never has two paths.
         shutil.copytree(part, tree / part, symlinks=True,
-                        ignore=shutil.ignore_patterns(".git", ".raven"))
+                        ignore=shutil.ignore_patterns(".git"))
     for name, file, old, new, package, test in MUTATIONS:
         # The clean baseline is the suite binary of the unmutated sources.
         code, output = run_test(suites / f"{SUITES[package]}-{check_modes.modes()[0]}", None, test)

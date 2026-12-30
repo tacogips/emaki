@@ -11,12 +11,10 @@
 #    fail to compile. Each probe differs from the passing control only in the
 #    name, so a failure can only come from visibility.
 #
-# Generated probes live under .raven (they import ../../../odin/format, so the
-# work directory must stay exactly two levels below the checkout root).
 set -eu
+raven_output=$(bin/raven home --create)
 
-mkdir -p .raven
-work=$(mktemp -d "$PWD/.raven/format-visibility.XXXXXXXX")
+work=$(mktemp -d "$raven_output/format-visibility.XXXXXXXX")
 fails=0
 
 fail() {
@@ -43,7 +41,7 @@ write_probe() {
   mkdir -p "$1"
   {
     echo "package probe"
-    echo 'import format "../../../odin/format"'
+    echo 'import format "emaki:format"'
     echo "main :: proc() {"
     printf "%s\n" "$2"
     echo "}"
@@ -53,7 +51,7 @@ write_probe() {
 # check_probe DIR: sets probe_status, stderr in DIR/err.
 check_probe() {
   set +e
-  odin check "$1" >"$1/out" 2>"$1/err"
+  odin check "$1" -collection:emaki="$PWD/odin" >"$1/out" 2>"$1/err"
   probe_status=$?
   set -e
 }

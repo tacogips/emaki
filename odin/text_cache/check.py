@@ -1,15 +1,16 @@
 """Focused checks for odin/text_cache and its rich_layout integration.
 
-Run from the project root with the pinned Raven executable built:
-
-    mise exec -- python -B odin/text_cache/check.py
+Run `mise run verify:text-cache` from the project root to include the full
+layout suite. With the pinned Raven executable built, a direct invocation
+(`mise exec -- python -B odin/text_cache/check.py`) runs only the layout
+measurement and mutation tests alongside the text cache checks.
 
 Every step runs in the foreground, logs its command and exit status to
-<out>/commands.log (<out> is a fresh .raven/text-cache-XXXXXXXX directory
+<out>/commands.log (<out> is a fresh text-cache-XXXXXXXX in the Raven output directory
 printed first), and stops at the first failure. Nothing here passes unless the
 command it ran exited zero (negative controls pass only when the mutated
 production code is rejected by a real test failure, not by a compile error).
-The workflow records the complete stdout as .raven/text-cache-check.log; that
+The workflow records the complete stdout as text-cache-check.log in the Raven output directory; that
 file is current only when it ends with ALL CHECKS PASSED from this revision.
 """
 import json
@@ -20,14 +21,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 package = Path("odin/text_cache")
 layout = Path("odin/rich_layout")
 model = package / "cache.qnt"
-raven = ".raven/raven"
+raven = str(raven_home.raven())
 SEED = "12345"
 
 # Isolate temporary files, preserving the toolchain home. Quint caches its
@@ -36,8 +40,7 @@ build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], che
                             stdout=subprocess.PIPE).stdout.strip()
 Path(build_root).mkdir(parents=True, exist_ok=True)
 run_dir = Path(tempfile.mkdtemp(prefix="run.", dir=build_root))
-(ROOT / ".raven").mkdir(exist_ok=True)
-out = Path(tempfile.mkdtemp(prefix="text-cache-", dir=ROOT / ".raven"))
+out = Path(tempfile.mkdtemp(prefix="text-cache-", dir=raven_home.output_dir()))
 REAL_HOME = Path.home()
 BASE_ENV = {**os.environ, "TMPDIR": str(run_dir), "TMP": str(run_dir),
             "TEMP": str(run_dir)}
@@ -96,6 +99,17 @@ def run(*args, expect_fail=False, capture=False, **env):
     return proc
 
 
+def run_layout_tests(label, directory, tests, mode):
+    binary = out / label
+    selected = [f"rich_layout.{test}" for test in tests]
+    flags = ("-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true")
+    log(f"test_binary {directory} -> {binary} {' '.join(flags)} -tests:{','.join(selected)}")
+    status, output = check_jobs.test_binary(directory, binary, selected, flags, env=BASE_ENV)
+    log(output)
+    log(f"exit {status}")
+    return subprocess.CompletedProcess([str(binary)], status, output)
+
+
 def deps():
     script = ".agents/skills/odin-package-design/scripts/deps.py"
     boundary = ("--forbid-tests-under", "odin")
@@ -109,17 +123,23 @@ def deps():
 def odin_tests():
     run("odin", "check", package, "-no-entry-point", "-vet")
     run("odin", "check", layout, "-no-entry-point", "-vet")
+    layout_tests = (
+        "measured_warm_frames_do_no_shaping_and_changing_widths_do",
+        "constrained_budget_evicts_the_previous_layout_and_keeps_the_shape",
+        *(EXPECTED_TEST[label] for label in LAYOUT_MUTANTS),
+    )
     for mode in check_modes.modes():
         proc = run("odin", "test", package, "-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                    "-define:ODIN_TEST_THREADS=1", f"-out:{out}/cache-{mode}")
         log(f"text_cache -o:{mode}: {tests_run(proc.stdout, 'text_cache')} tests")
-        proc = run("odin", "test", layout, "-vet", f"-o:{mode}",
-                   "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1",
-                   f"-out:{out}/layout-{mode}")
-        log(f"rich_layout -o:{mode}: {tests_run(proc.stdout, 'rich_layout')} tests")
-        measures = [l for l in proc.stdout.splitlines() if "MEASURE" in l]
-        if not measures:
-            raise SystemExit("No MEASURE lines: the native measurement test did not run")
+        proc = run_layout_tests(f"layout-{mode}", layout, layout_tests, mode)
+        if proc.returncode != 0 or tests_run(proc.stdout, "rich_layout") != len(layout_tests):
+            raise SystemExit(f"rich_layout -o:{mode}: expected {len(layout_tests)} passing tests")
+        log(f"rich_layout -o:{mode}: {len(layout_tests)} tests")
+        measures = [line for line in proc.stdout.splitlines() if line.startswith("MEASURE ")]
+        if not (any(line.startswith("MEASURE constrained budget=") for line in measures)
+                and any(line.startswith("MEASURE uncached ") for line in measures)):
+            raise SystemExit("Expected MEASURE lines from both native measurement tests")
         (out / f"measure-{mode}.txt").write_text("\n".join(measures) + "\n")
     # Deterministic: the counters must be identical between optimisation modes.
     if check_modes.release():
@@ -257,11 +277,14 @@ EXPECTED_TEST = {
     "live-workspace-reinit": "reinitialising_a_live_workspace_is_rejected_without_leaking",
     "cf-release": "cf_creates_retains_and_releases_balance_on_every_lifecycle_path",
 }
+LAYOUT_MUTANTS = ("lattice", "live-workspace-reinit", "cf-release")
 
 
 def require_detection(label, proc):
     test = EXPECTED_TEST[label]
-    finished = re.search(r"^Finished [1-9]\d* tests? in .+\. [1-9]\d* tests? failed\.$", proc.stdout, re.M)
+    finished = re.search(
+        r"^Finished (?:1 test in .+\. The test failed|[1-9]\d* tests? in .+\. [1-9]\d* tests? failed)\.$",
+        proc.stdout, re.M)
     diagnostic = re.search(rf"^\[ERROR\].*\.odin:\d+:{re.escape(test)}\(\)\]", proc.stdout, re.M)
     if proc.returncode != 1 or not finished or not diagnostic or diagnostic.start() > finished.start():
         raise SystemExit(f"Mutation {label}: expected exit 1 and a completed failure in {test}")
@@ -302,8 +325,7 @@ def mutate_layout(label, rel, old, new):
     if text.count(old) != 1:
         raise SystemExit(f"Mutation {label}: pattern not found exactly once in {rel}")
     path.write_text(text.replace(old, new))
-    proc = run("odin", "test", copy, "-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-               "-define:ODIN_TEST_THREADS=1", f"-out:{out}/mut-layout-{label}-bin", expect_fail=True)
+    proc = run_layout_tests(f"mut-layout-{label}-bin", copy, (EXPECTED_TEST[label],), check_modes.modes()[0])
     require_detection(label, proc)
 
 

@@ -4,10 +4,10 @@
 
 Run from the repository root after `mise run build:port-raven`. Scope: odin/terminal/view and
 odin/terminal/emphasis only. It never runs the repository-wide `mise run test`, never rebuilds
-.raven/raven and never edits a shared source: every negative control works on a private copy of
-the source closure under a unique .raven run directory. Each command is a foreground
+bin/raven and never edits a shared source: every negative control works on a private copy of
+the source closure under a unique the Raven output directory run directory. Each command is a foreground
 subprocess started from an argument array and waited to exit. Evidence (manifest.json,
-combined.log, one log per command) goes to a fresh .raven/emphasis-run.* directory; scratch
+combined.log, one log per command) goes to a fresh emphasis-run.* in the Raven output directory; scratch
 space is a private run directory under the root printed by scripts/odin_paths.py and is
 removed on exit.
 
@@ -36,13 +36,17 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PKG = ROOT / "odin" / "terminal" / "emphasis"
 VIEW = ROOT / "odin" / "terminal" / "view"
-RAVEN = ROOT / ".raven"
+def raven_output():
+    return raven_home.output_dir()
+
 EMPHASIS_SHA256 = "3c020569d6a504b762b6db945ea924577566f488ecf231731fab32acadfa69a8"
 EMPHASIS_COMMIT = "0582489755ec7d68949e891acf6c941ce485fa49"
 MODES = dict(check_modes.select(("none", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -69,14 +73,13 @@ def sha256(data):
 
 class Gate:
     def __init__(self, seed):
-        RAVEN.mkdir(exist_ok=True)
         self.seed = seed
         self.started = time.time()
         self.stages = []
         self.facts = {}
         self.verdict = "fail"
         self.error = None
-        self.evidence = Path(tempfile.mkdtemp(prefix="emphasis-run.", dir=RAVEN))
+        self.evidence = Path(tempfile.mkdtemp(prefix="emphasis-run.", dir=raven_output()))
         (self.evidence / "stages").mkdir()
         self.combined = open(self.evidence / "combined.log", "w", encoding="utf-8")
         self.env = os.environ.copy()
@@ -153,9 +156,9 @@ def require_tools(g):
     for tool in ("odin", "lean", "quint", "mise", "git", "otool"):
         if not shutil.which(tool):
             raise Fail(f"missing tool: {tool}")
-    cli = RAVEN / "raven"
+    cli = raven_home.raven()
     if not (cli.is_file() and os.access(cli, os.X_OK)):
-        raise Fail(".raven/raven is missing; run `mise run build:port-raven` first")
+        raise Fail('bin/raven is missing; run `mise run build:port-raven` first')
     g.facts["raven_cli_sha256"] = sha256(cli.read_bytes())
     _, out, err = g.run("version-odin", ["odin", "version"])
     if "dev-2026-12" not in out + err:
@@ -395,7 +398,7 @@ def stage_consumer_and_lean(g):
     if re.search(r"\b(sorry|admit|axiom)\b", code):
         raise Fail("Mapping.lean uses sorry, admit or axiom")
     g.facts["lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
-    g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "odin/terminal/emphasis/Mapping.lean"], extra_env=env)
+    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/terminal/emphasis/Mapping.lean"], extra_env=env)
     g.run("lean-olean", ["lean", "--root=odin/terminal/emphasis", "-o", olean / "Mapping.olean", "odin/terminal/emphasis/Mapping.lean"], extra_env=env)
     _, out, _ = g.run("lean-oracle", ["lean", "--run", "odin/terminal/emphasis/Oracle.lean"], extra_env=env)
     lean_rows = parse_rows(out, "lean-oracle")
@@ -436,7 +439,7 @@ def trace_ops(path):
 
 def stage_quint(g):
     spec = "odin/terminal/emphasis/cache.qnt"
-    g.run("quint-check", [RAVEN / "raven", "quint", "check", spec])
+    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
     itf = g.evidence / "itf"
     (itf / "test").mkdir(parents=True)
     (itf / "run").mkdir()
@@ -706,11 +709,11 @@ def stage_controls(g, lean_rows, lean_env):
     lines = mutant.read_text().splitlines()
     start = next(i for i, l in enumerate(lines, 1) if l.startswith("theorem oblique_iff_visible_and_italic"))
     end = next((i for i, l in enumerate(lines, 1) if i > start and (l.startswith("theorem ") or l.startswith("end "))), len(lines)) - 1
-    text = must_fail(g, "control-lean-mutant", [RAVEN / "raven", "lean", "prove", mutant], [r"Mapping\.lean:\d+:\d+"], extra_env=lean_env)
+    text = must_fail(g, "control-lean-mutant", [raven_home.raven(), "lean", "prove", mutant], [r"Mapping\.lean:\d+:\d+"], extra_env=lean_env)
     hit = sorted({int(n) for n in re.findall(r"Mapping\.lean:(\d+):\d+: error: unsolved goals", text)})
     if not any(start <= n <= end for n in hit):
         raise Fail(f"Lean mutant failed, but not in the slant theorem lines {start}-{end}: errors at {hit}")
-    g.run("control-lean-restored", [RAVEN / "raven", "lean", "prove", "odin/terminal/emphasis/Mapping.lean"], extra_env=lean_env)
+    g.run("control-lean-restored", [raven_home.raven(), "lean", "prove", "odin/terminal/emphasis/Mapping.lean"], extra_env=lean_env)
     records.append({"id": "lean-drop-oblique", "theorem": "oblique_iff_visible_and_italic", "error_lines": hit, "theorem_lines": [start, end]})
     after = hash_sources(g)
     if before != after:

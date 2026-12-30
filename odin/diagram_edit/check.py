@@ -3,9 +3,9 @@
 Usage: python odin/diagram_edit/check.py [STEP...]
 
 Each step runs one argument-array subprocess, writes its complete combined output to
-.raven/diagram-edit-<step>.log (command first, exit status last) and prints
+diagram-edit-<step>.log in the Raven output directory (command first, exit status last) and prints
 "<step> exit=<n> log=<path>". Exits non-zero when any step failed. Nothing is downloaded,
-committed or published; generated files stay under .raven.
+committed or published; generated files stay under the Raven output directory.
 """
 
 import glob
@@ -13,22 +13,26 @@ import os
 import subprocess
 import sys
 
-RAVEN = ".raven/raven"
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
+RAVEN = str(raven_home.raven())
 QNT = "odin/diagram_edit/reducer.qnt"
-TRACE_DIR = ".raven/diagram-edit-traces"
+TRACE_DIR = str((raven_home.output_dir() / 'diagram-edit-traces'))
 SEED = "0x0123456789abcdef"
 
 
 def steps():
     return [
         ("odin-check", lambda: ["odin", "check", "odin/diagram_edit", "-no-entry-point", "-vet"]),
-        ("odin-test", lambda: ["odin", "test", "odin/diagram_edit", "-vet", "-out:.raven/diagram-edit-tests"]),
+        ("odin-test", lambda: ["odin", "test", "odin/diagram_edit", "-vet", '-out:' + str((raven_home.output_dir() / 'diagram-edit-tests'))]),
         # -vet is scoped: the vendored raven/quint-odin package is not ours to vet.
         (
             "replay-build",
             lambda: [
                 "odin", "build", "odin/diagram_edit/replay", "-vet",
-                "-vet-packages:main,emaki_diagram_edit", "-out:.raven/diagram-edit-replay",
+                "-vet-packages:main,emaki_diagram_edit", '-out:' + str((raven_home.output_dir() / 'diagram-edit-replay')),
             ],
         ),
         ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_edit/Reducer.lean"]),
@@ -43,12 +47,12 @@ def steps():
             ],
         ),
         ("quint-witnesses", lambda: ["quint", "test", QNT, "--main", "reducer", "--match", "_run$"]),
-        ("replay", lambda: [".raven/diagram-edit-replay", *sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))]),
+        ("replay", lambda: [str((raven_home.output_dir() / 'diagram-edit-replay')), *sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))]),
     ]
 
 
 def run_step(name, argv):
-    log = f".raven/diagram-edit-{name}.log"
+    log = f"{raven_home.output_dir()}/diagram-edit-{name}.log"
     with open(log, "w", encoding="utf-8") as out:
         out.write("$ " + " ".join(argv) + "\n")
         out.flush()
@@ -63,7 +67,6 @@ def run_step(name, argv):
 
 
 def main():
-    os.makedirs(".raven", exist_ok=True)
     os.makedirs(TRACE_DIR, exist_ok=True)
     table = dict(steps())
     wanted = sys.argv[1:] or [n for n, _ in steps()]

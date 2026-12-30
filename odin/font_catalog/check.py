@@ -9,13 +9,16 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 HERE = Path(__file__).resolve().parent
 ENTRIES = ('catalog_check.py', 'native_check.py')
 
 
 def main(execute=subprocess.run):
     for name in ENTRIES:
-        result = execute(['.raven/raven', 'builds', 'run', '--', sys.executable, '-B', str(HERE / name)])
+        result = execute([str(raven_home.raven()), 'builds', 'run', '--', sys.executable, '-B', str(HERE / name)])
         if result.returncode != 0:
             return result.returncode
     return 0

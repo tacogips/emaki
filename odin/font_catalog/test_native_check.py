@@ -16,6 +16,10 @@ import tomllib
 import unittest
 from unittest import mock
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
 os.environ["MISE_JOBS"] = "1"  # call order; the concurrency cases choose their own workers
 import check  # noqa: E402
@@ -317,7 +321,7 @@ class Entries(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual([name for _, name in calls], ['catalog_check.py', 'native_check.py'])
         for prefix, _ in calls:
-            self.assertEqual(prefix, ['.raven/raven', 'builds', 'run', '--'])
+            self.assertEqual(prefix, [str(raven_home.raven()), 'builds', 'run', '--'])
 
     def test_direct_entry_propagates_failures(self):
         status, calls = self.dispatch([3])
@@ -391,7 +395,7 @@ class Tasks(unittest.TestCase):
         self.assertLessEqual({'parity:rich-layout', 'build:port-raven', COMMON},
                              set(self.tasks['test:rich-layout']['depends']))
         for task, script in ((COMMON, 'native_check.py'), ('verify:font-catalog', 'catalog_check.py')):
-            self.assertIn(f'.raven/raven builds run -- python -B odin/font_catalog/{script}', self.runs(task))
+            self.assertIn(f'bin/raven builds run -- python -B odin/font_catalog/{script}', self.runs(task))
 
     def test_no_freshness_cache(self):
         for task in (*PARENTS, COMMON):

@@ -11,13 +11,16 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
 
 VP = Path("odin/video_pass")
 D = VP / "decisions"
-RAVEN = Path(".raven/raven")
+RAVEN = raven_home.raven()
 GROUPS = set("lean vectors quint replay debug deps native mutations editor".split())
 if check_modes.release():
     GROUPS.add("speed")

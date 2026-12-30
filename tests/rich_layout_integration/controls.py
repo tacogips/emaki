@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import clean_sources  # noqa: E402
 import check_modes  # noqa: E402
@@ -127,7 +129,7 @@ def check(tree, name, cases, clean=None, failure=None):
 def main():
     if len(FAULTS) != CONTROLS or len({(f[1], f[2], f[3]) for f in FAULTS}) != CONTROLS:
         raise SystemExit(f"Expected {CONTROLS} unique controls")
-    tree = Path(tempfile.mkdtemp(dir=(ROOT / ".raven").resolve(), prefix="rich-controls."))
+    tree = Path(tempfile.mkdtemp(dir=(raven_home.output_dir()).resolve(), prefix="rich-controls."))
     print(tree, flush=True)
     shutil.copytree(ROOT / PKG, tree / PKG)
     shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)

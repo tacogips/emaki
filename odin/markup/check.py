@@ -6,7 +6,7 @@ From the checkout root, with the pinned Raven executable built (`mise run build:
 
     mise exec -- python -B odin/markup/check.py
 
-Everything runs in the foreground in a fresh .raven/markup-djot-<nonce> directory. Each command's
+Everything runs in the foreground in a fresh markup-djot-<nonce> in the Raven output directory. Each command's
 argv, cwd, duration, expected and actual status and complete combined output go to
 <out>/commands.log, and a JSON manifest with that absolute path is printed last. A missing tool, a
 timeout, an unexpected status, an empty or short evidence set and every control that does not fail
@@ -24,13 +24,15 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/markup")
 MODEL = PKG / "markup.qnt"
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_home.raven()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 SEED = "194"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
@@ -141,7 +143,7 @@ def preflight():
     if "dev-2026-12" not in ver:
         fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
     if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
-        fail("missing .raven/raven; run `mise run build:port-raven` first")
+        fail('missing bin/raven; run `mise run build:port-raven` first')
     if "0.35.0" not in run("quint", "--version").stdout:
         fail("Quint 0.35.0 is required")
     lean = subprocess.run([tool("lean"), "--version"], cwd=ROOT, env=BASE_ENV, text=True, stdout=subprocess.PIPE,

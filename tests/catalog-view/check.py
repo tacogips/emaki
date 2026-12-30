@@ -5,12 +5,12 @@ Run from the repository root, after `mise run build:port-raven`:
     mise exec -- python -B tests/catalog-view/check.py
 
 Stages (all foreground subprocesses, each with a numeric exit status and a complete log under a
-fresh .raven/catalog-view-run.* directory, all failures fail closed):
+fresh catalog-view-run.* in the Raven output directory, all failures fail closed):
 
   harness     exhaustive small scroll oracle and false-evidence controls
-  tools       odin dev-2026-12, mise-resolved Lean 4.36.0, pinned .raven/raven, reference hashes
+  tools       odin dev-2026-12, mise-resolved Lean 4.36.0, pinned bin/raven, reference hashes
   audit       #+test on every test-only Odin source, production import allowlist
-  lean        proof audit (no sorry/admit/axiom/unsafe/IO), `.raven/raven lean prove`, olean
+  lean        proof audit (no sorry/admit/axiom/unsafe/IO), `bin/raven lean prove`, olean
               build with warnings as errors, executable oracle on the case set
   oracle      the SAME case set through the public Odin procedures (-vet), compared with the
               Lean output AND an independent Python reference, line by line
@@ -40,13 +40,18 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from catalog_capture import run_capture
 import check_modes  # noqa: E402
 HERE = ROOT / "tests" / "catalog-view"
 PKG = ROOT / "odin" / "catalog_view"
-RAVEN = ROOT / ".raven"
+def raven_output():
+    return raven_home.output_dir()
+
 SEED = 12345
 U32 = 0xFFFFFFFF
 U64 = 0xFFFFFFFFFFFFFFFF
@@ -83,11 +88,10 @@ def sha256(data):
 
 class Gate:
     def __init__(self):
-        RAVEN.mkdir(exist_ok=True)
         self.started = time.time()
         self.stages = []
         self.facts = {}
-        self.evidence = Path(tempfile.mkdtemp(prefix="catalog-view-run.", dir=RAVEN))
+        self.evidence = Path(tempfile.mkdtemp(prefix="catalog-view-run.", dir=raven_output()))
         (self.evidence / "stages").mkdir()
         self.combined = open(self.evidence / "combined.log", "w", encoding="utf-8")
         self.env = os.environ.copy()
@@ -319,9 +323,9 @@ def audit_references(directory):
 
 
 def stage_tools(g):
-    cli = RAVEN / "raven"
+    cli = raven_home.raven()
     if not (cli.is_file() and os.access(cli, os.X_OK)):
-        raise Fail(".raven/raven is missing: run `mise run build:port-raven` first")
+        raise Fail('bin/raven is missing: run `mise run build:port-raven` first')
     g.facts["raven_sha256"] = sha256(cli.read_bytes())
     _, out, err = g.run("version-odin", ["odin", "version"])
     if "dev-2026-12" not in out + err:
@@ -336,7 +340,7 @@ def stage_tools(g):
     if "4.36.0" not in out + err:
         raise Fail(f"Lean is not the pinned 4.36.0: {(out + err).strip()}")
     g.facts["lean"] = (out + err).strip()
-    g.facts["reference_sha256"] = audit_references(RAVEN / "reference" / "page-catalog")
+    g.facts["reference_sha256"] = audit_references(raven_output() / "reference" / "page-catalog")
     _, out, _ = g.run("odin-paths", [sys.executable, "-B", "scripts/odin_paths.py"])
     root = Path(out.strip())
     if not root.is_dir():
@@ -474,7 +478,7 @@ def stage_lean(g, cases_path):
     olean = g.evidence / "olean"
     olean.mkdir()
     env = {"RAVEN_LEAN_OLEAN": str(olean), "LEAN_PATH": str(olean)}
-    _, stdout, stderr = g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
+    _, stdout, stderr = g.run("lean-prove", [raven_home.raven(), "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
     g.facts["lean_audited"] = validate_lean_audit(stdout + "\n" + stderr, g.facts["lean_theorems"])
     unchanged()
     required = {"windowSlot_inverse", "windowSlot_unique", "windowSlot_no_wrap",
@@ -531,7 +535,7 @@ def build_oracle(g, tag, root, drv, binary, nav, *, production_alias=False):
 
 
 def validate_oracle_alias(root, driver, package, vendor):
-    """Require the staged import to resolve to this checkout, even through .raven."""
+    """Require the staged import to resolve to this checkout, even through the Raven output directory."""
     root, driver, package = root.resolve(), driver.resolve(), package.resolve()
     if driver.parents[2] != root or (driver / "../../../odin/catalog_view").resolve() != package:
         raise Fail("staged oracle does not resolve to the checkout package")
@@ -540,8 +544,8 @@ def validate_oracle_alias(root, driver, package, vendor):
 
 
 def stage_oracle(g, cases_path):
-    """Stage a driver under .raven with imports bound to the real checkout."""
-    run = Path(tempfile.mkdtemp(prefix="catalog-view-oracle.", dir=RAVEN)).resolve()
+    """Stage a driver under the Raven output directory with imports bound to the real checkout."""
+    run = Path(tempfile.mkdtemp(prefix="catalog-view-oracle.", dir=raven_output())).resolve()
     (run / "odin").symlink_to(ROOT / "odin", target_is_directory=True)
     # Relative imports may resolve through the lexical staged package path.
     (run / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
@@ -562,7 +566,7 @@ def stage_oracle(g, cases_path):
 
 def stage_controls(g, cases, expected, clean):
     """Matching baseline on a staged mirror, then one mutation at a time with an exact diff."""
-    mirror = Path(tempfile.mkdtemp(prefix="catalog-view-mirror.", dir=RAVEN)).resolve()
+    mirror = Path(tempfile.mkdtemp(prefix="catalog-view-mirror.", dir=raven_output())).resolve()
     for sub in ("odin/page", "odin/page_catalog"):
         shutil.copytree(ROOT / sub, mirror / sub, ignore=shutil.ignore_patterns("*_test.odin", "*.md", "*.py", "*.lean", "*.qnt"))
     cases_path = g.evidence / "cases.txt"
@@ -846,7 +850,7 @@ def turn_rows(data, number, scenario=None):
 
 
 def stage_turns(g):
-    g.run("turn-check", [RAVEN / "raven", "quint", "check", TURN_MODEL])
+    g.run("turn-check", [raven_home.raven(), "quint", "check", TURN_MODEL])
     named, random = g.evidence / "turn-named", g.evidence / "turn-random"
     named.mkdir()
     random.mkdir()
@@ -861,7 +865,7 @@ def stage_turns(g):
     if "[ok] No violation found" not in out:
         raise Fail("turn invariant check did not finish")
     files = [(named_trace_path(named, n), n) for n in TURN_SCENARIOS]
-    files.extend((p, None) for p in validate_random_trace_dir(random, RAVEN))
+    files.extend((p, None) for p in validate_random_trace_dir(random, raven_output()))
     ops, rows = bytearray(), []
     for number, (path, scenario) in enumerate(files):
         actions, states = turn_rows(path.read_bytes(), number, scenario)
@@ -951,7 +955,7 @@ def stage_pressure(g, binaries):
 
 
 def stage_consumer(g):
-    run = Path(tempfile.mkdtemp(prefix="catalog-view-consumer.", dir=RAVEN))
+    run = Path(tempfile.mkdtemp(prefix="catalog-view-consumer.", dir=raven_output()))
     binary = run / "consumer"
     g.run("consumer-build", ["odin", "build", "tests/catalog-view/consumer", "-vet", "-collection:emaki=odin",
                              f"-out:{binary}"])
@@ -1758,16 +1762,8 @@ def validate_replay_staging(drv, root):
     except ValueError:
         raise Fail("replay staging: driver outside staging root")
     parts = rel_root.parts
-    # Canonical: <root>/.raven/<run>/replay relative to ROOT is 3 deep from
-    # ROOT; mirror: <root>/x/y/replay is 3 deep from the mirror root. In
-    # both shapes the driver directory itself is exactly 3 levels below
-    # its staging root anchor (ROOT resp. mirror root).
-    if parts[-1] != "replay" or len(parts) < 1:
+    if not parts or parts[-1] != "replay":
         raise Fail(f"replay staging: driver not staged as .../replay: {rel_root}")
-    # Depth from the anchor that owns odin/vendor siblings: find it by
-    # walking up until a sibling odin/ exists; depth must be exactly 3
-    # (anchor/x/y/replay) or 1 under .raven/<run> whose parent chain to
-    # ROOT is .raven/<run> (total 3 from ROOT).
     anchor = None
     for cand in [drv.resolve(), *drv.resolve().parents]:
         if (cand / "odin").is_dir() and (cand / "vendor").is_dir():
@@ -1776,10 +1772,8 @@ def validate_replay_staging(drv, root):
     if anchor is None:
         raise Fail("replay staging: no staging anchor with odin/vendor siblings")
     depth = len(drv.resolve().relative_to(anchor).parts)
-    if depth not in (1, 3):
-        raise Fail(f"replay staging: driver depth {depth} from anchor {anchor}, expected 1 (.raven) or 3 (mirror x/y)")
-    if depth == 1 and anchor.parent.name != ".raven":
-        raise Fail("replay staging: depth-1 driver not under .raven/<run>")
+    if depth != 3:
+        raise Fail(f"replay staging: driver depth {depth} from anchor {anchor}, expected 3 (mirror x/y)")
     for pkg in ("catalog_view", "page_catalog", "page", "pdf_reader", "pdf_cache"):
         target = drv / "../../../odin" / pkg
         if not target.is_dir():
@@ -1794,11 +1788,11 @@ def validate_replay_staging(drv, root):
 
 
 def validate_random_trace_dir(path, raven_root):
-    """Fresh random ITF directory: under .raven, exact regular inventory."""
+    """Fresh random ITF directory: under the Raven output directory, exact regular inventory."""
     path = Path(path)
     root = Path(raven_root).resolve()
     if path.is_symlink() or not path.resolve().is_relative_to(root):
-        raise Fail(f"random run: stale or foreign ITF directory {path} is not under .raven")
+        raise Fail(f"random run: stale or foreign ITF directory {path} is not under the Raven output directory")
     if not path.is_dir():
         raise Fail(f"random run: ITF directory {path} missing")
     entries = sorted(p.name for p in path.iterdir())
@@ -1845,18 +1839,8 @@ REPLAY_VENDOR_PACKAGES = ["gpu", "images", "paths", "text", "metal", "ui"]
 
 
 def _stage_replay_driver(g, tag, root):
-    """Stage replay/main.odin at depth 3 under root; return the driver dir.
-
-    root is the staging root: the driver lives at root/replay when the
-    canonical .raven layout applies, else root/x/y/replay with root/odin and
-    root/vendor resolving to the verified trees (symlinks or mirror copies).
-    Only the leading #+test line is stripped; all remaining bytes match.
-    """
-    root = Path(root)
-    if (root / "x").is_dir() and (root / "x" / "y" / "replay").is_dir():
-        drv = root / "x" / "y" / "replay"
-    else:
-        drv = root / "replay"
+    """Stage the driver three levels below the mirror root."""
+    drv = Path(root) / "x" / "y" / "replay"
     drv.mkdir(parents=True, exist_ok=True)
     original = REPLAY_DRIVER.read_bytes()
     if not original.startswith(b"#+test\n"):
@@ -1872,19 +1856,13 @@ def _stage_replay_driver(g, tag, root):
 
 def _replay_stage_layout(g, mirror=False):
     """Return (stage_root, driver_dir) for a pristine staged build."""
-    if mirror:
-        root = Path(tempfile.mkdtemp(prefix="catalog-replay-mirror.", dir=RAVEN)).resolve()
-        (root / "odin").symlink_to(ROOT / "odin", target_is_directory=True)
-        (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
-        drv = root / "x" / "y" / "replay"
-        drv.mkdir(parents=True)
-        return root, drv
-    if RAVEN.resolve().is_relative_to(ROOT.resolve()):
-        root = Path(tempfile.mkdtemp(prefix="catalog-replay-stage.", dir=RAVEN)).resolve()
-        drv = root / "replay"
-        drv.mkdir(parents=True)
-        return root, drv
-    return _replay_stage_layout(g, mirror=True)
+    prefix = "catalog-replay-mirror." if mirror else "catalog-replay-stage."
+    root = Path(tempfile.mkdtemp(prefix=prefix, dir=raven_home.output_dir())).resolve()
+    (root / "odin").symlink_to(ROOT / "odin", target_is_directory=True)
+    (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    drv = root / "x" / "y" / "replay"
+    drv.mkdir(parents=True)
+    return root, drv
 
 
 def validate_replay_closure(report_text, driver, roots, compiler_root, changed=None):
@@ -2054,7 +2032,7 @@ def _stage_replay_inner(g, evidence, logs):
     facts["replay_lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
     olean = g.evidence / "replay-olean"
     olean.mkdir()
-    _, lout, lerr = g.run("replay-lean-prove", [RAVEN / "raven", "lean", "prove", "tests/catalog-view/replay-spec/Replay.lean"],
+    _, lout, lerr = g.run("replay-lean-prove", [raven_home.raven(), "lean", "prove", "tests/catalog-view/replay-spec/Replay.lean"],
           extra_env={"RAVEN_LEAN_OLEAN": str(olean), "LEAN_PATH": str(olean)})
     require_complete_stage_log(_stage_log_text(g, "replay-lean-prove"), "replay-lean-prove")
     require_marker(lout + lerr, "axiom audit ok", "replay-lean-prove")
@@ -2083,8 +2061,8 @@ def _stage_replay_inner(g, evidence, logs):
     ])
 
     # --- witnesses: quint check + named ITF generation and validation ---
-    g.run("replay-quint-check", [RAVEN / "raven", "quint", "check", "tests/catalog-view/model.qnt"])
-    named_dir = Path(tempfile.mkdtemp(prefix="catalog-replay-named.", dir=RAVEN)).resolve()
+    g.run("replay-quint-check", [raven_home.raven(), "quint", "check", "tests/catalog-view/model.qnt"])
+    named_dir = Path(tempfile.mkdtemp(prefix="catalog-replay-named.", dir=raven_output())).resolve()
     _, nout, nerr = g.run("replay-named-gen", ["quint", "test", "tests/catalog-view/model.qnt", "--backend", "rust",
                               "--match", "Test$", "--max-samples=1",
                               f"--seed={REPLAY_SEED_NAMED}", "--out-itf", str(named_dir / "{test}.itf.json")])
@@ -2115,7 +2093,7 @@ def _stage_replay_inner(g, evidence, logs):
     ])
 
     # --- random: pinned raven runner over the staged driver ---
-    _, rout, _ = g.run("replay-random", [RAVEN / "raven", "quint", "test", "tests/catalog-view/model.qnt",
+    _, rout, _ = g.run("replay-random", [raven_home.raven(), "quint", "test", "tests/catalog-view/model.qnt",
                                          "safe", str(REPLAY_RANDOM_TRACES), str(REPLAY_DEPTH),
                                          str(REPLAY_SEED_RANDOM)],
                        extra_env={"RAVEN_RUNNER": str(drv), "RAVEN_QUINT_KEEP_ALL": "1"})
@@ -2128,7 +2106,7 @@ def _stage_replay_inner(g, evidence, logs):
     if not rand_dir.is_absolute():
         rand_dir = (ROOT / hits[0])
     rand_dir = rand_dir.resolve()
-    files = validate_random_trace_dir(rand_dir, RAVEN)
+    files = validate_random_trace_dir(rand_dir, raven_output())
     histogram = {}
     rand_hashes = {}
     for path in files:
@@ -2159,7 +2137,7 @@ def _stage_replay_inner(g, evidence, logs):
     _, rout2, _ = g.run("replay-named-run", [binary] + [str(named[n]) for n in REPLAY_TESTS])
     require_replayed(rout2, "replay-named-run", len(REPLAY_TESTS))
     # Pinned Raven quint replay on every named trace with the staged driver.
-    _, pout, perr = g.run("replay-pinned-run", [RAVEN / "raven", "quint", "replay"] + [str(named[n]) for n in REPLAY_TESTS],
+    _, pout, perr = g.run("replay-pinned-run", [raven_home.raven(), "quint", "replay"] + [str(named[n]) for n in REPLAY_TESTS],
                           extra_env={"RAVEN_RUNNER": str(drv)})
     require_replayed(pout + perr, "replay-pinned-run", len(REPLAY_TESTS))
     logs["replay"] = _evidence_compose(g, evidence, "replay", [
@@ -2214,7 +2192,7 @@ def require_control_success(stdout, stderr, stage):
 
 def _replay_mutations(g, named):
     """Single-anchor semantic mutations with exact first divergences."""
-    mirror = Path(tempfile.mkdtemp(prefix="catalog-replay-mirror-src.", dir=RAVEN)).resolve()
+    mirror = Path(tempfile.mkdtemp(prefix="catalog-replay-mirror-src.", dir=raven_output())).resolve()
     for pkg in REPLAY_PROD_PACKAGES:
         dst = mirror / "odin" / pkg
         dst.mkdir(parents=True)

@@ -1,6 +1,6 @@
 """Run the font_catalog proof, model, replay, mutation and package gates.
 
-Run through `.raven/raven builds run -- python -B odin/font_catalog/catalog_check.py`
+Run through `bin/raven builds run -- python -B odin/font_catalog/catalog_check.py`
 so RAVEN_RUN_DIR names a private run directory. The rich layout native tests live
 in native_check.py; check.py runs both. Every step is a foreground command.
 Generated traces, binaries and logs stay under that directory. The sources are
@@ -15,12 +15,14 @@ import subprocess
 import sys
 
 from source_set import require_unchanged, snapshot
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 P = Path('odin/font_catalog')
 D = Path(os.environ['RAVEN_RUN_DIR'])
-RAVEN = '.raven/raven'
+RAVEN = str(raven_home.raven())
 MODEL = P / 'catalog.qnt'
 LOG = D / 'font-catalog-check.log'
 SUMMARY = []
@@ -107,7 +109,7 @@ MUTANTS = [
 
 def copy_tree(root):
     for rel in ('odin/typography', 'odin/font_catalog', 'vendor/raven/quint-odin'):
-        shutil.copytree(rel, root / rel, ignore=shutil.ignore_patterns('replay-*', '.raven', '*.log'))
+        shutil.copytree(rel, root / rel, ignore=shutil.ignore_patterns('replay-*', '*.log'))
 
 
 def mutations(traces):

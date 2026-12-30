@@ -9,7 +9,9 @@ import time
 import os
 from pathlib import Path
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
@@ -40,8 +42,8 @@ PYTHON = [sys.executable, "-B"]
 
 def under_raven(path, *, direct=False):
     # A checkout can link its evidence root to per-checkout SSD storage.
-    from build_paths import active_home
-    base = active_home(ROOT)
+    import raven_home
+    base = raven_home.active_dir(ROOT)
     actual = path.resolve(strict=True)
     return actual.parent == base if direct else base in actual.parents
 
@@ -81,24 +83,13 @@ def lean_evidence(work, name, command):
     return json.dumps(record) + "\n" + output
 
 
-def configured_raven_root(resolver=None, env=None):
-    """Return the configured Raven build root, resolved before HOME is redirected.
-
-    Uses --print-path (the configured destination), never the active .raven link,
-    so a stale link cannot define the policy. The checkout directory is
-    <root>/<name>-<hash>; its parent is what RAVEN_BUILD_ROOT must name.
-    """
-    resolver = resolver or ROOT / "vendor/raven/cli/build_paths.py"
-    proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
-                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT)
-    value = proc.stdout.strip()
-    require(proc.returncode == 0 and value and Path(value).is_absolute(),
-            f"cannot resolve the configured Raven placement (got {value!r}: {proc.stderr.strip()!r})")
-    return Path(value).parent
+def configured_raven_root(env=None):
+    """Read the configured Raven build root before changing HOME."""
+    return raven_home.configured_dir(ROOT, env).parent
 
 
-def environment(run, resolver=None):
-    raven_root = configured_raven_root(resolver)
+def environment(run):
+    raven_root = configured_raven_root()
     def resolve(*args):
         return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip())
 
@@ -171,7 +162,7 @@ class Gate:
         proof = "odin/video_source/proofs/Verified.lean"
         for name, command in (
             ("version", ["lean", "--version"]),
-            ("prove", [".raven/raven", "lean", "prove", proof]),
+            ("prove", [str(raven_home.raven()), "lean", "prove", proof]),
             ("axioms", ["lean", "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
         ):
             self.log("lean", lean_evidence(work, name, command))
@@ -309,7 +300,7 @@ def main() -> int:
         print("FAIL: verification harness is incomplete", file=sys.stderr)
         return 1
     try:
-        require(under_raven(evidence), "use evidence under .raven")
+        require(under_raven(evidence), "use evidence under the Raven output directory")
         root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
         with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
             Gate(evidence.resolve(strict=True), environment(Path(run))).verify()

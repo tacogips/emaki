@@ -82,7 +82,7 @@ def copy(work, name):
     tree = work / name
     for part in TREES:
         shutil.copytree(ROOT / part, tree / part, symlinks=True,
-                        ignore=shutil.ignore_patterns(".git", ".raven"))
+                        ignore=shutil.ignore_patterns(".git"))
     return tree
 
 

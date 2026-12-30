@@ -14,18 +14,19 @@ from unittest.mock import patch
 def main():
     subprocess.run(["mise", "run", "builds:prepare"], check=True)
     source = Path(__file__).resolve()
-    with tempfile.TemporaryDirectory(dir=".raven") as directory:
+    home = subprocess.check_output(["bin/raven", "home"], text=True).strip()
+    with tempfile.TemporaryDirectory(dir=home) as directory:
         root = Path(directory).resolve()
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
         (root / "scripts").mkdir()
         # The helper and what it imports; nothing else of the checkout is visible to the fixture.
-        for helper in ("raven_workflow.py", "check_jobs.py"):
+        for helper in ("raven_workflow.py", "check_jobs.py", "raven_home.py"):
             shutil.copyfile(Path("scripts") / helper, root / "scripts" / helper)
         external = root / "external builds"
         external.mkdir()
-        (root / ".raven").symlink_to(external, target_is_directory=True)
+        (root / "mock-output").symlink_to(external, target_is_directory=True)
         previous = Path.cwd()
         os.chdir(root)
         try:
@@ -35,10 +36,10 @@ def main():
                 def run(command, *, env=None, **kwargs):
                     if command == ["mise", "run", "builds:prepare"]:
                         return subprocess.CompletedProcess(command, 0)
-                    if command == [".raven/raven", "home"]:
-                        home = root if case == "home-mismatch" else external
+                    if Path(command[0]).name == "raven" and command[1:2] == ["home"]:
+                        home = root if case == "home-mismatch" and "--project" not in command else external
                         return subprocess.CompletedProcess(command, 0, str(home) + "\n")
-                    calls.append(command)
+                    calls.append(["raven", *command[1:]] if Path(command[0]).name == "raven" else command)
                     if "EMAKI_VIDEO_PASS_EVIDENCE" in env and case != "stale":
                         base = Path(env["EMAKI_VIDEO_PASS_EVIDENCE"])
                         assert base.parent == external

@@ -132,9 +132,30 @@ TASKS = {
     'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Keep standalone tests independent of other checkouts. Require tests/check_build_consumers.py with explicit Raven and ign-template checkout arguments to exercise the real loader and Odin wrapper offline. Cover paths with spaces, overrides, symlinks, compiler failure, cleanup and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
+def parity_gate():
+    # The verifier runs this with python -c in another checkout.
+    lookup = '''
+def parity_output_dir():
+    output = os.environ.get("RAVEN_OUTPUT_DIR")
+    if output:
+        return Path(output)
+    cli = next((str(candidate) for candidate in (Path("bin/raven"), Path(".raven/raven"))
+                if candidate.is_file() and os.access(candidate, os.X_OK)), "raven")
+    result = subprocess.check_output([cli, "home"], text=True, timeout=1800)
+    lines = result.splitlines()
+    if len(lines) != 1:
+        raise ValueError("invalid Raven home directory")
+    return Path(lines[0])
+
+'''
+    gate = Path(__file__).with_name('gauge_parity.py').read_text()
+    start = gate.index("if __name__ ==")
+    return gate[:start] + lookup + gate[start:].replace("main()", "main(parity_output_dir)")
+
+
 CHECKS = {
     'gauge-parity': ['sh', '-ec', 'mise run --jobs 1 build:port-raven && exec python3 -B -c "$1"',
-                     'native-parity', Path(__file__).with_name('gauge_parity.py').read_text()],
+                     'native-parity', parity_gate()],
     'rich-lasso': ['sh', '-ec', 'mise run --jobs 1 verify:rich-lasso && mise run --jobs 1 test:rich-editor'],
     'neko-input': ['mise', 'run', '--jobs', '1', 'test'],
     'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],
@@ -175,7 +196,7 @@ def parity_program():
     # Embed the inventory in the independent verification node. An application
     # patch cannot remove obligations or replace the gate on the next retry.
     inventory = Path(__file__).with_name('migration_inventory.py').read_text()
-    gate = Path(__file__).with_name('gauge_parity.py').read_text()
+    gate = parity_gate()
     return inventory.split("if __name__ ==", 1)[0] + gate.replace(
         "        from migration_inventory import cases_for, BASES", "")
 
@@ -270,7 +291,7 @@ PROFILES = {
     }.items()},
 }
 
-BUILD_PATHS = Path(__file__).resolve().parents[1].joinpath('vendor/raven/cli/build_paths.py').read_text()
+RAVEN_BINARY = Path(__file__).resolve().parents[1] / "bin/raven"
 
 VERIFY = """import contextlib,errno,fcntl,hashlib,json,os,secrets,shutil,stat,subprocess,sys,tempfile,time,threading
 from pathlib import Path
@@ -406,32 +427,30 @@ def inspect_raven(checkout):
     if raven.resolve(strict=True) != target:
         raise ValueError('Raven link resolves elsewhere')
     return target
+def configured_raven(checkout, env=None, *, cwd=None):
+    result=subprocess.run([RAVEN_EXECUTABLE, 'builds', 'path', '--project', str(checkout)],
+                          env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise ValueError('configured Raven lookup failed: '+result.stderr.strip())
+    lines=result.stdout.splitlines()
+    if len(lines)!=1 or not Path(lines[0]).is_absolute():
+        raise ValueError('invalid configured Raven destination')
+    return Path(lines[0])
 def raven_dir(checkout, scratch):
     raven=checkout/'.raven'
+    env=os.environ.copy()
+    env.update({name:str(scratch) for name in ('TMPDIR','TMP','TEMP')})
+    if not os.path.lexists(raven):
+        target=private_dir(configured_raven(checkout, env, cwd=str(scratch)), private=False)
+        if target == checkout or checkout in target.parents or target in checkout.parents:
+            raise ValueError('Raven target overlaps checkout')
+        return target
     info=os.lstat(raven)
     admitted=inspect_raven(checkout)
     admitted_info=os.stat(admitted)
     if not stat.S_ISLNK(info.st_mode):
         return admitted
-    env=os.environ.copy()
-    env.update({name:str(scratch) for name in ('TMPDIR','TMP','TEMP')})
-    env['MISE_STATE_DIR']=str(scratch/'mise-state')
-    if sys.version_info >= (3, 11):
-        python=sys.executable
-    else:
-        result=subprocess.run(['mise','where','python@3.13'],cwd=str(scratch),env=env,
-                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-        if result.returncode:
-            raise ValueError('installed TOML-capable Python unavailable')
-        python=str(Path(result.stdout.strip())/'bin'/'python3')
-    probe="namespace={'__name__':'embedded_build_paths'}; exec(compile("+repr(BUILD_PATHS_SOURCE)+", 'build_paths.py', 'exec'), namespace); print(namespace['configured_dir'](Path(sys.argv[1])))"
-    probe='from pathlib import Path; import sys; '+probe
-    result=subprocess.run([python,'-I','-B','-c',probe,str(checkout)],cwd=str(scratch),env=env,
-                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-    if result.returncode:
-        raise ValueError('configured Raven lookup failed: '+result.stderr.strip())
-    target=Path(result.stdout[:-1] if result.stdout.endswith('\\n') else result.stdout)
-    private_dir(target, private=False)
+    target=private_dir(configured_raven(checkout, env, cwd=str(scratch)), private=False)
     if target != admitted or inspect_raven(checkout) != admitted:
         raise ValueError('configured Raven destination differs from admitted target')
     if target == checkout or checkout in target.parents or target in checkout.parents:
@@ -501,6 +520,17 @@ try:
         archive_path=Path(archive_value).resolve()
         protected.extend((archive_path, archive_path.parent, archive_path.parent.parent))
     raven_path=checkout/'.raven'
+    direct_raven=None
+    mise_file=checkout/'mise.toml'
+    raven_managed=(checkout/'bin/raven').is_file() or (
+        mise_file.is_file() and any(
+            line.strip() in ('[tasks."builds:prepare"]', "[tasks.'builds:prepare']")
+            for line in mise_file.read_text().splitlines()))
+    if not os.path.lexists(raven_path) and raven_managed:
+        configured=configured_raven(checkout)
+        if configured.is_dir():
+            direct_raven=private_dir(configured, private=False)
+            protected.append(direct_raven)
     if os.path.lexists(raven_path):
         try:
             protected.append(raven_path.resolve())
@@ -528,7 +558,7 @@ try:
         private_dir(odin_parent, private=False)
     needs_raven=not archive_value or (scratch_value and Path(scratch_value).parent != odin_parent)
     raven_identity=os.lstat(raven_path) if needs_raven and os.path.lexists(raven_path) else None
-    admitted=inspect_raven(checkout) if raven_identity is not None else None
+    admitted=inspect_raven(checkout) if raven_identity is not None else direct_raven
     admitted_identity=os.stat(admitted) if admitted is not None else None
     if admitted is not None:
         reject_system_temp(admitted, checkout)
@@ -550,12 +580,16 @@ try:
             private_dir(scratch)
     probe_run=None
     if admitted is not None:
+        if direct_raven is not None and os.path.lexists(raven_path):
+            raise ValueError('Raven link appeared during direct output admission')
         probe_run=Path(tempfile.mkdtemp(prefix='run.', dir=odin_parent))
         probe_identity=os.lstat(probe_run)
         raven=raven_dir(checkout, probe_run)
-        current_link=os.lstat(raven_path)
+        current_link=os.lstat(raven_path) if os.path.lexists(raven_path) else None
         current_target=os.stat(raven)
-        if ((raven_identity.st_dev, raven_identity.st_ino) != (current_link.st_dev, current_link.st_ino) or
+        def identity(info):
+            return (info.st_dev, info.st_ino) if info is not None else None
+        if (identity(raven_identity) != identity(current_link) or
             (admitted_identity.st_dev, admitted_identity.st_ino) != (current_target.st_dev, current_target.st_ino) or
             raven != admitted):
             raise ValueError('Raven destination changed since scratch admission')
@@ -762,12 +796,16 @@ with transcript() as f:
             preamble='mise run --jobs 1 '+profile[1]+' && exec python3 -B -c "$1"'
             if cmd[:3]==['sh','-ec',preamble] or cmd[:3]==['sh','-ec',preamble+' "$2"']:
                 inner=['sh','-ec',cmd[2].split(' && ',1)[1],*cmd[3:]]
-            launch=['mise','exec','--','.raven/raven','builds','run','--',*inner]
+            cli=next((str(candidate) for candidate in (Path('bin/raven'), Path('.raven/raven'))
+                      if candidate.is_file() and os.access(candidate, os.X_OK)), RAVEN_EXECUTABLE)
+            if cli == 'bin/raven':
+                cli=str(Path(cli).resolve())
+            launch=['mise','exec','--',cli,'builds','run','--',*inner]
         if code==0 and base.name=='odin-followup-bukko-graph-camera':
             camera=attempt/'graph-camera'
             camera.mkdir()
             camera_identity=os.stat(camera).st_dev,os.stat(camera).st_ino
-            prefix=['mise','exec','--','.raven/raven','builds','run','--'] if managed else []
+            prefix=['mise','exec','--',cli,'builds','run','--'] if managed else []
             env=os.environ.copy()
             env['RIELA_GRAPH_CAMERA_EVIDENCE_DIR']=str(camera.resolve())
             task=prefix+['mise','run','--jobs','1','verify:graph-camera']
@@ -1059,7 +1097,7 @@ os.close(scratch_fd)
 os.close(archive_fd)
 print(result)
 """
-VERIFY = VERIFY.replace("BUILD_PATHS_SOURCE", repr(BUILD_PATHS))
+VERIFY = VERIFY.replace("RAVEN_EXECUTABLE", repr(str(RAVEN_BINARY)))
 VERIFY = VERIFY.replace("RECEIPT_SOURCE", ''.join(inspect.getsource(f) for f in (input_digest, checkout_binding)))
 
 

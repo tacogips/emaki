@@ -3,7 +3,7 @@
 // Pure helpers (number formatter, escaping, shade, sorting) are checked against values fixed by
 // the Rust semantics. Whole-document tests build real edit.Session revisions. Allocator tests
 // fail every allocation and resize in turn. Rust byte comparisons for the same fixtures are
-// produced by the oracle driver described in implementation.md (kept under .raven).
+// produced by the oracle driver described in implementation.md (kept under the Raven output directory).
 #+test
 package emaki_diagram_svg
 

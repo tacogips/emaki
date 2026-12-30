@@ -4,6 +4,10 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import raven_home
 from unittest.mock import MagicMock, patch
 
 from run import ARMS, execution_env, read, recorded_command, summarize
@@ -11,7 +15,7 @@ from run import ARMS, execution_env, read, recorded_command, summarize
 
 class BenchEvidence(unittest.TestCase):
     def test_recorded_files_preserve_child_output_on_all_outcomes(self):
-        root = Path(__file__).resolve().parents[4] / ".raven"
+        root = raven_home.output_dir()
         for outcome in ("success", "failure", "timeout", "oserror"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(dir=root) as folder:
                 out = Path(folder)

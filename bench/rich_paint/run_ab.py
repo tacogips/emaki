@@ -18,12 +18,14 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# .raven may be a link. Odin reports resolved paths, so every stage root is anchored to the real directory.
-RAVEN_DIR = (REPO_ROOT / ".raven").resolve()
+# the Raven output directory may be a link. Odin reports resolved paths, so every stage root is anchored to the real directory.
+RAVEN_DIR = (raven_home.output_dir()).resolve()
 BASE_SRC = RAVEN_DIR / "co-paint-base" / "atlas"
 GEKKO = REPO_ROOT / "vendor/gekko"
 CAND_SRC = GEKKO / "atlas"
@@ -70,7 +72,7 @@ def stage_tree(stage_root: Path, atlas_src: Path) -> None:
         shutil.rmtree(stage_root)
     (stage_root / "odin").mkdir(parents=True, exist_ok=True)
     (stage_root / "bench").mkdir(parents=True, exist_ok=True)
-    (stage_root / ".raven").mkdir(parents=True, exist_ok=True)
+    (stage_root / "artifacts").mkdir(parents=True, exist_ok=True)
 
     # Copy rich_paint and bench/rich_paint so relative imports resolve strictly inside stage_root.
     shutil.copytree(PAINT_SRC, stage_root / "odin" / "rich_paint")
@@ -143,8 +145,8 @@ def check_private_sources(stage_root: Path, deps: dict, label: str) -> None:
 
 def build_staged(stage_root: Path, label: str,
                  mode: str = "speed") -> Path:  # check-modes: timing commands measure optimized code
-    out_bin = stage_root / ".raven" / "paint-bench"
-    deps_file = stage_root / ".raven" / "deps.json"
+    out_bin = stage_root / "artifacts" / "paint-bench"
+    deps_file = stage_root / "artifacts" / "deps.json"
     log_path = RAVEN_DIR / f"build-{label}.log"
     cmd = [
         "mise",
@@ -154,9 +156,9 @@ def build_staged(stage_root: Path, label: str,
         "build",
         "bench/rich_paint",
         "-o:" + mode,
-        "-out:.raven/paint-bench",
+        "-out:" + str(out_bin),
         "-export-dependencies:json",
-        "-export-dependencies-file:.raven/deps.json",
+        "-export-dependencies-file:" + str(deps_file),
     ]
     proc = run_cmd(cmd, cwd=stage_root, log_path=log_path)
     if proc.returncode != 0:
@@ -166,8 +168,8 @@ def build_staged(stage_root: Path, label: str,
     sources = deps["source_files"] + deps["load_files"]
     inputs = {str(f): sha256_file(Path(f)) for f in sources if Path(f).is_file()}
     inputs[str(out_bin)] = sha256_file(out_bin)
-    (stage_root / ".raven/mode").write_text(mode)
-    (stage_root / ".raven/inputs.json").write_text(json.dumps(inputs))
+    (stage_root / "artifacts/mode").write_text(mode)
+    (stage_root / "artifacts/inputs.json").write_text(json.dumps(inputs))
     shutil.copy2(deps_file, RAVEN_DIR / f"deps-{label}.json")
     return out_bin
 
@@ -363,14 +365,14 @@ def cmd_baseline(args: argparse.Namespace) -> int:
 
 def ensure_staged_bin(stage_root: Path, src: Path, label: str, reuse: bool,
                       mode: str = "speed") -> tuple[Path, dict[str, str]]:  # check-modes: timing commands measure optimized code
-    out_bin = stage_root / ".raven" / "paint-bench"
+    out_bin = stage_root / "artifacts" / "paint-bench"
     if reuse and out_bin.exists() and (stage_root / "odin" / "rich_paint").exists():
         hashes = verify_stage_sources(stage_root, src, label)
-        inputs = json.loads((stage_root / ".raven/inputs.json").read_text())
+        inputs = json.loads((stage_root / "artifacts/inputs.json").read_text())
         if (str(out_bin) not in inputs or str(stage_root / "vendor/gekko/atlas/atlas.metal") not in inputs
                 or any(sha256_file(Path(f)) != digest for f, digest in inputs.items())):
             raise RuntimeError(f"Stale {label} binary or dependency. Run without --reuse.")
-        built = stage_root / ".raven/mode"
+        built = stage_root / "artifacts/mode"
         if not built.is_file() or built.read_text() != mode:
             raise RuntimeError(f"{label} binary was not built with -o:{mode}. Run without --reuse.")
         return out_bin, hashes

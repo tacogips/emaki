@@ -3,7 +3,7 @@ package main
 
 // A small macOS file editor. Files are limited to the directory it is launched from.
 //
-//   odin build examples/file_window -vet -out:.raven/file-window
+//   odin build examples/file_window -vet -out:"$(raven home --create)/file-window"
 //   cd <directory> && <path to file-window> [file]
 //
 // `--acceptance` runs the hidden check in acceptance.odin and never shows anything. It

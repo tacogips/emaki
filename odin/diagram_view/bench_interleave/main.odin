@@ -6,9 +6,9 @@ package main
 // same prepared `View` generation, device, queue, target and sprites.
 //
 // Build and run from checkout root:
-//   odin build odin/diagram_view/bench_interleave -vet -o:speed -out:.raven/diagram-interleave-bench
-//   env MTL_DEBUG_LAYER=0 .raven/diagram-interleave-bench [--scale 1|2|both] [--case all|<name>]
-//       [--warmup 30] [--pairs 120] [--raw-dir .raven/raw-run1]
+//   odin build odin/diagram_view/bench_interleave -vet -o:speed -out:"$(raven home --create)/diagram-interleave-bench"
+//   env MTL_DEBUG_LAYER=0 "$(raven home --create)/diagram-interleave-bench" [--scale 1|2|both] [--case all|<name>]
+//       [--warmup 30] [--pairs 120] [--raw-dir "$(raven home --create)/raw-run1"]
 //
 // Prebuilt preparation, BGRA readback parity verification, observed counting and allocation
 // checks run outside timing. Timing uses warmed AB/BA alternating pairs, one command per

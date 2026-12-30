@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
@@ -195,7 +198,7 @@ def check_traces(path, stages, failures, missing):
     spec = "odin/widgets/widgets.qnt"
     itf = path / "itf"
     commands = [
-        base + [".raven/raven", "quint", "check", spec],
+        base + [str(raven_home.raven()), "quint", "check", spec],
         base + ["quint", "test", spec, "--backend", "rust", "--match", "_run$"],
         base + ["python", "-B", "odin/widgets/tests/export_traces.py", str(itf)],
     ]
@@ -210,7 +213,7 @@ def check_traces(path, stages, failures, missing):
     binary = str(path / "widget-replay")
     runner = "odin/widgets/replay"
     commands = [
-        base + [".raven/raven", "quint", "replay", *traces],
+        base + [str(raven_home.raven()), "quint", "replay", *traces],
         base + ["odin", "build", runner, "-vet", "-o:" + check_modes.product(), "-out:" + binary],
         [binary, *traces],
         base + ["python", "-B", "odin/widgets/tests/replay_controls.py", str(path)],
@@ -270,7 +273,7 @@ def main():
                         RAVEN_LEAN_OLEAN=str(modules), LEAN_PATH=str(modules))
         base = ["mise", "exec", "--"]
         lean_commands = [
-            base + [".raven/raven", "lean", op, "odin/widgets/proofs/Verified.lean"]
+            base + [str(raven_home.raven()), "lean", op, "odin/widgets/proofs/Verified.lean"]
             for op in ("prove", "audit", "olean")
         ]
         lean_commands.append(base + ["python", "-B", "odin/widgets/tests/vectors/audit.py"])

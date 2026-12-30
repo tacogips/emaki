@@ -8,7 +8,9 @@ import time
 
 from lifecycle import audit_scenario, audit_transitions, check_controls
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
@@ -296,7 +298,7 @@ def verify(evidence, run_stage, audit_quint_output):
     shutil.copyfile(package / model, work / model)
     quint_home = quint_evaluator.stage(quint_evaluator.pinned_quint(root), os.environ, evidence / "quint-home")
     quint_env = dict(os.environ, QUINT_HOME=str(quint_home))
-    commands = [["quint","--version"], [str(root / ".raven/raven"),"quint","check",model],
+    commands = [["quint","--version"], [str(raven_home.raven()),"quint","check",model],
                 ["quint","typecheck",model]]
     for name in DIRECTED:
         commands.append(["quint","test",model,"--backend=rust",f"--match=^{name}$",
@@ -355,11 +357,11 @@ if __name__ == "__main__":
     from check import audit_quint_output, run_stage
 
     checkout = Path(__file__).resolve().parents[4]
-    sys.path.insert(0, str(checkout / "vendor/raven/cli"))
-    from build_paths import active_home
+    sys.path.insert(0, str(checkout / "scripts"))
+    import raven_home
     destination = Path(sys.argv[1])
-    if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to(active_home(checkout)):
-        raise ValueError("expected evidence path under .raven")
+    if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to(raven_home.output_dir(checkout)):
+        raise ValueError("expected evidence path under the Raven output directory")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)
     print(f"PASS {len(DIRECTED)} directed and 200 random command traces, builds={','.join(check_modes.modes())}, owner reuse and lost sibling controls")

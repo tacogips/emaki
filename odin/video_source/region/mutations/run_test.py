@@ -4,6 +4,11 @@ from unittest.mock import patch
 
 import run
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import raven_home
+
 
 class Controls(unittest.TestCase):
     def test_exact_comparator_only(self):
@@ -40,7 +45,7 @@ class Controls(unittest.TestCase):
         from pathlib import Path
         for failure in (subprocess.CompletedProcess([], 1, "", "compiler error"),
                         subprocess.TimeoutExpired("odin", 120)):
-            with tempfile.TemporaryDirectory(dir=run.ROOT / ".raven") as tmp:
+            with tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as tmp:
                 with patch("subprocess.run", side_effect=[failure]), patch.object(run, "verdict") as verdict:
                     with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
                         run.exercise(Path(tmp), StringIO(), run.inputs(), "debug", "bind", run.FIXTURE)
@@ -51,7 +56,7 @@ class Controls(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        with tempfile.TemporaryDirectory(dir=run.ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as tmp:
             root = Path(tmp)
             snapshots = []
             def execute(cwd, log, cmd):

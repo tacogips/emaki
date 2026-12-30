@@ -4,7 +4,7 @@ From the checkout root, with the pinned Raven executable built (`mise run build:
 
     mise exec -- python -B odin/markup_cache/check.py
 
-Everything runs in the foreground in a fresh .raven/markup-cache-<nonce> directory. Each command's
+Everything runs in the foreground in a fresh markup-cache-<nonce> in the Raven output directory. Each command's
 argv, cwd, duration, expected and actual status and complete combined output go to
 <out>/commands.log, and a JSON manifest with that absolute path and one status per stage is
 printed last.
@@ -47,13 +47,15 @@ import subprocess
 import sys
 import tempfile
 import time
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/markup_cache")
 MARKUP = Path("odin/markup")
-RAVEN = ROOT / ".raven/raven"
+RAVEN = None
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
@@ -85,9 +87,8 @@ REPLAY_MUTANTS = [
 ]
 
 HOME_ENV = dict(os.environ)
-(ROOT / ".raven").mkdir(exist_ok=True)
-OUT = Path(tempfile.mkdtemp(prefix="markup-cache-", dir=ROOT / ".raven")).resolve()
-LOG = OUT / "commands.log"
+OUT = None
+LOG = None
 COMMANDS = []
 RESULTS = {}
 NOTES = {}
@@ -294,8 +295,8 @@ def stage_preflight():
     ver = run("odin", "version").stdout
     if "dev-2026-12" not in ver:
         fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
-    if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
-        fail("missing .raven/raven; run `mise run build:port-raven` first")
+    if RAVEN is None or not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
+        fail('missing bin/raven; run `mise run build:port-raven` first')
     if "0.35.0" not in run("quint", "--version").stdout:
         fail("Quint 0.35.0 is required")
     lean = subprocess.run([tool("lean"), "--version"], cwd=ROOT, env=BASE_ENV, text=True, stdout=subprocess.PIPE,
@@ -568,7 +569,7 @@ def stage_quint_replay():
     model = (ROOT / MODEL).resolve()
     base_tree = replay_tree("replay")
     # deps.py resolves every directory and requires it inside the resolved
-    # checkout. The evidence tree lives under .raven, which may be a symlink
+    # checkout. The evidence tree lives under the Raven output directory, which may be a symlink
     # to a directory outside the checkout, so directory resolution escapes
     # the root and deps.py rejects the staged tree. Run the staged check on
     # a physical copy inside the checkout (removed here) whose resolved
@@ -1007,6 +1008,16 @@ def failure_tail(bad):
 
 
 def main(argv=()):
+    global OUT, LOG, RAVEN
+    try:
+        RAVEN = raven_home.raven()
+    except ValueError:
+        RAVEN = None
+    if OUT is None:
+        if RAVEN is None:
+            raise SystemExit('missing bin/raven; run `mise run build:port-raven` first')
+        OUT = Path(tempfile.mkdtemp(prefix="markup-cache-", dir=raven_home.output_dir())).resolve()
+        LOG = OUT / "commands.log"
     global PACKAGE_ONLY
     PACKAGE_ONLY = parse_args(argv)
     refusal = refuse_start(PACKAGE_ONLY)

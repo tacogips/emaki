@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 
@@ -49,8 +52,7 @@ class Recorder:
 
 class ReplayControlBuilds(unittest.TestCase):
     def controls(self, after=None):
-        (check.ROOT / ".raven").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="code-editor-counts.", dir=check.ROOT / ".raven") as directory:
+        with tempfile.TemporaryDirectory(prefix="code-editor-counts.", dir=raven_home.output_dir()) as directory:
             out = Path(directory) / "out"
             traces = Path(directory) / "traces"
             out.mkdir()

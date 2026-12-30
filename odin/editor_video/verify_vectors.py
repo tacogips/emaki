@@ -6,7 +6,9 @@ import os
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +29,7 @@ def check(data, oracle=None):
 
 
 def main():
-    base = ROOT / ".raven"
+    base = raven_home.output_dir()
     base.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="editor-video-vectors.", dir=base))
     env = dict(os.environ, LEAN_PATH=str(work))

@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,7 +63,7 @@ def verify(path):
     for key, (source, old, new, label, expected, changed) in CASES.items():
         work = path / key
         work.mkdir()
-        shutil.copytree(ROOT/"odin", work/"odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", ".git"))
+        shutil.copytree(ROOT/"odin", work/"odin", symlinks=True, ignore=shutil.ignore_patterns(".git"))
         target = work / "odin" / source
         pristine = target.read_text()
         if pristine.count(old) != 1:
@@ -86,6 +88,6 @@ def verify(path):
 
 
 if __name__ == "__main__":
-    work = Path(tempfile.mkdtemp(prefix="video-controls.", dir=ROOT/".raven"))
+    work = Path(tempfile.mkdtemp(prefix="video-controls.", dir=raven_home.output_dir()))
     print(work, flush=True)
     verify(work)

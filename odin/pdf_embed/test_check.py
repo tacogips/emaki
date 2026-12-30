@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path.cwd()
-(ROOT / ".raven").mkdir(exist_ok=True)
-SCRATCH = tempfile.TemporaryDirectory(prefix="pdf-embed-controls-", dir=ROOT / ".raven")
+SCRATCH = tempfile.TemporaryDirectory(prefix="pdf-embed-controls-", dir=raven_home.output_dir())
 os.environ["RAVEN_RUN_DIR"] = SCRATCH.name
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402

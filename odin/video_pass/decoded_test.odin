@@ -104,9 +104,9 @@ stop_video :: proc(t: ^testing.T, s: ^mp.Session) {
 @(test)
 decoded_opposite_slots_and_late_failure :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	root, err := os.get_working_directory(context.temp_allocator)
-	if !testing.expect(t, err == nil) {return}
-	h := Decoded_Host{path=fmt.tprintf("%s/.raven/decoded-%d.mov", root, os.get_pid())}
+	root := test_root()
+	if !testing.expect(t, root != "") {return}
+	h := Decoded_Host{path=fmt.tprintf("%s/decoded-%d.mov", root, os.get_pid())}
 	quadrants := [4][3]u8{{230,30,30},{30,200,30},{30,30,230},{230,230,30}}
 	frames: [4]fg.Frame_Spec
 	for &frame, i in frames {frame = {pts_value=i64(i)*100, quad=quadrants, marker={30,230,230}}}
@@ -651,4 +651,18 @@ decoded_oracle_bad :: proc(bytes: []u8, w, h: int, scale: f64, parent: gpu.Pixel
 		}
 	}
 	return bad
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

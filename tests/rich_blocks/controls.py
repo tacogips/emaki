@@ -94,7 +94,7 @@ def run_mutation(out, suites, mutation):
     tree = out / f"tree-{name}"
     # Links stay links, so that one package never has two paths.
     for part in ("odin", "tests", "examples"):
-        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
+        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     (tree / "vendor").symlink_to(Path("vendor").resolve())
     path = tree / file
     source = path.read_text()

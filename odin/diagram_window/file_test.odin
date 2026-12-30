@@ -2,10 +2,11 @@
 #+test
 package emaki_diagram_window
 
-// File safety: isolated fixture directories under .raven, real files, real descriptors.
+// File safety: isolated fixture directories under the Raven output directory, real files, real descriptors.
 
 import "core:c"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import window "../../vendor/gekko/window"
@@ -40,9 +41,9 @@ Fixture :: struct {
 }
 
 fixture_make :: proc(name: string) -> Fixture {
-	_ = sys_mkdir(".raven", 0o755)
-	_ = sys_mkdir(".raven/diagram-window-fixtures", 0o755)
-	dir := fmt.tprintf(".raven/diagram-window-fixtures/%s-%d", name, int(sys_getpid()))
+	root := test_root()
+	if root == "" {panic("could not resolve test output directory")}
+	dir := fmt.tprintf("%s/diagram-window-fixture-%s-%d", root, name, int(sys_getpid()))
 	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
 	fx := Fixture{dir}
 	fixture_clear(fx) // leftovers of an interrupted earlier run
@@ -538,4 +539,18 @@ host_save_warns_about_a_stranded_temporary :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.lc.baseline, u64(1))
 	testing.expect(t, !h.lc.clean && !h.lc.save_off)
 	testing.expect_value(t, entry_count(fx), 3)
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

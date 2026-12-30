@@ -10,6 +10,9 @@ import types
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 
@@ -65,8 +68,7 @@ class Recorder:
 
 class SharedSuiteBinaries(unittest.TestCase):
     def check_modes_run(self, release, recorder, then=None):
-        (check.ROOT / ".raven").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="sprite-counts.", dir=check.ROOT / ".raven") as directory, \
+        with tempfile.TemporaryDirectory(prefix="sprite-counts.", dir=raven_home.output_dir()) as directory, \
                 patch.object(check, "run", recorder), patch.object(check, "out", Path(directory)), \
                 patch.object(check, "LOG", None), patch.object(check.check_modes, "release", lambda: release), \
                 patch.dict(getattr(check, "BINARIES", {}), clear=True), patch("builtins.print"):

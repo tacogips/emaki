@@ -5,13 +5,16 @@ from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 original = ('{"k":"doc","v":1,"id":"d","title":"図","libraries":["flowchart"]}\n'
             '{"k":"el","id":"box","shape":"flowchart/rect","x":40,"y":40,"w":100,"h":100,"z":"a"}\n').encode()
 query = '{"cmd":"get_element","id":"box"}'
 move = '{"cmd":"apply_ops","ops":[{"op":"move_elements","ids":["box"],"dx":5,"dy":0}]}'
 lines = ["", '{"cmd":"x"}', query, move, query, '{"cmd":"undo"}', query,
          '{"cmd":"redo"}', query, '{"cmd":"export_jsonl"}']
-with TemporaryDirectory(dir=".raven") as directory:
+with TemporaryDirectory(dir=raven_home.output_dir()) as directory:
     doc = Path(directory) / "図.jsonl"
     doc.write_bytes(original)
     for readonly in [False, True]:

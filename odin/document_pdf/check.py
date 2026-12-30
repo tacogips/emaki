@@ -1,7 +1,7 @@
 """Verify odin/document_pdf: boundaries, proof, model, native tests, public consumer and replay.
 
 Run through `mise run verify:document-pdf`, which supplies RAVEN_RUN_DIR and the pinned tools by
-wrapping `.raven/raven builds run`. Every step runs in the foreground with a timeout. Complete
+wrapping `bin/raven builds run`. Every step runs in the foreground with a timeout. Complete
 output goes to RAVEN_RUN_DIR/document-pdf.log. Binaries and temporary files live in
 RAVEN_RUN_DIR/document-pdf and every executable gets a private TMPDIR there. A missing tool, an
 unexpected status, a timeout, a missing or extra native test or an incomplete result fails the
@@ -29,7 +29,9 @@ import re
 import shutil
 import subprocess
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 PKG = Path("odin/document_pdf")
@@ -37,7 +39,7 @@ CONSUMER = Path("tests/document_pdf/consumer")
 SUPPORT = Path("tests/document_pdf/support")
 REPLAY_SCRIPT = Path("tests/document_pdf/replay/check.py")
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-RAVEN = Path(".raven/raven")
+RAVEN = raven_home.raven()
 MODEL = PKG / "host.qnt"
 LEAN = PKG / "proofs/Verified.lean"
 COLL = "-collection:emaki=odin"
@@ -74,7 +76,8 @@ REQUIRED_THEOREMS = (
     "advance_exhausted", "advance_strict", "advance_ne", "advance_excludes_prior", "release_excludes",
     "released_receipt_never_valid",
 )
-DIRECTED = ("delayedCompletionTest", "hideShowAndGestureTest", "editDeleteUndoTest", "releaseTest")
+DIRECTED = ("delayedCompletionTest", "hideShowAndGestureTest", "editDeleteUndoTest", "releaseTest",
+            "inputBeforeDocumentTest")
 
 PROD_STD = ("base:runtime", "core:math", "core:strings")
 PROD_SIBLINGS = ("../document_host", "../document_host/native", "../element_host", "../page", "../pdf_cache",

@@ -86,7 +86,7 @@ def main():
         # The packages import every vendored library, and their tests share helpers.
         for part in ("odin", "tests", "vendor/gekko", "vendor/odin-pdf", "vendor/raven/quint-odin"):
             shutil.copytree(part, tree / part, symlinks=True,
-                            ignore=shutil.ignore_patterns(".git", ".raven", "__pycache__"))
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
         trees.put(tree)
 
     def control(mutation):

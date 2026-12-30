@@ -1,5 +1,5 @@
 // Bounded model of the library watcher's observable decisions (odin/diagram_watch/watcher.odin,
-// odin/diagram_window/watch.odin). Checked with `.raven/raven quint check` and replayed on a real
+// odin/diagram_window/watch.odin). Checked with `bin/raven quint check` and replayed on a real
 // headless Host by odin/diagram_watch/replay (see check.py). The compatibility conflict cache
 // (a semantic reject keyed by bytes and session generation) needs a document that references a
 // library shape; it is covered by native tests (odin/diagram_window/watch_test.odin), while this

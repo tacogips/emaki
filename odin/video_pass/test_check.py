@@ -13,9 +13,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-RAVEN_HOME = active_home(ROOT)
+sys.path.insert(0, str(ROOT / "scripts"))
+import raven_home
+RAVEN_HOME = raven_home.output_dir(ROOT)
 CHECK = ROOT / "odin/video_pass/check.py"
 
 
@@ -68,13 +68,13 @@ class EvidenceBoundaryTests(unittest.TestCase):
                 (link / "nested", "real directories"),
                 (regular, "real directories"),
                 (file_link, "real directories"),
-                (str(target) + "/", "strictly under .raven"),
-                (str(target) + "//nested", "strictly under .raven"),
+                (str(target) + "/", "strictly under the Raven output directory"),
+                (str(target) + "//nested", "strictly under the Raven output directory"),
                 (str(target) + "/../target", "traversal or aliases"),
                 (str(target) + "/./", "traversal or aliases"),
-                (raven, "strictly under .raven"),
+                (raven, "strictly under the Raven output directory"),
                 (base / "missing", "cannot inspect"),
-                (ROOT, "strictly under .raven"),
+                (ROOT, "strictly under the Raven output directory"),
             )
             for value, reason in cases:
                 with self.subTest(value=value):
@@ -87,16 +87,16 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(regular.read_text(encoding="utf-8"), "preserve")
 
     def test_fresh_absolute_directory_outside_raven_is_rejected(self):
-        # Pin the fixture outside .raven explicitly: the default temp
+        # Pin the fixture outside the Raven output directory explicitly: the default temp
         # location follows TMPDIR, and the checker itself points TMPDIR
-        # at a private run directory that may sit under .raven, which
+        # at a private run directory that may sit under the Raven output directory, which
         # would silently turn this "outside" fixture into an inside one.
         with tempfile.TemporaryDirectory(prefix="video-pass-outside-", dir="/tmp") as tmp:
             destination = Path(tmp)
             self.assertNotIn(RAVEN_HOME, destination.parents)
             result = self.run_check(destination)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("strictly under .raven", result.stderr)
+            self.assertIn("strictly under the Raven output directory", result.stderr)
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_raven_name_prefix_does_not_grant_containment(self):
@@ -104,7 +104,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             destination = Path(tmp)
             result = self.run_check(destination)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("strictly under .raven", result.stderr)
+            self.assertIn("strictly under the Raven output directory", result.stderr)
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_symlinked_ancestor_cannot_redirect_writes(self):

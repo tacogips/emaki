@@ -82,10 +82,9 @@ class Budgets(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(directory)
-                Path(".raven").mkdir()
-                with patch("subprocess.run", self.clock([""], seen)):
+                with patch("subprocess.run", self.clock(["", directory + "\n"], seen)):
                     workflow.prepare_storage()
-                self.assertEqual([limit for _, limit in seen], [SHARED])
+                self.assertEqual([limit for _, limit in seen], [SHARED, SHARED])
             finally:
                 os.chdir(previous)
 
@@ -419,7 +418,7 @@ class WorkflowStorage(unittest.TestCase):
                             [], code, stdout="", stderr="setup refused" if code else "")) as run, \
                             redirect_stdout(output), self.assertRaises(SystemExit):
                         workflow.prepare_storage()
-                    self.assertEqual(run.call_args.args[0], ["mise", "run", "builds:prepare"])
+                    self.assertEqual(run.call_args_list[0].args[0], ["mise", "run", "builds:prepare"])
                     self.assertIs(json.loads(output.getvalue())["passed"], False)
                     self.assertFalse(Path(".raven").exists())
                 finally:
@@ -430,16 +429,17 @@ class WorkflowStorage(unittest.TestCase):
             home = Path(directory) / "with spaces"
             home.mkdir()
             def run(command, **kwargs):
-                self.assertEqual(command, ["mise", "run", "builds:prepare"])
-                Path(".raven").symlink_to(home, target_is_directory=True)
-                return subprocess.CompletedProcess(command, 0)
+                if command == ["mise", "run", "builds:prepare"]:
+                    return subprocess.CompletedProcess(command, 0)
+                self.assertEqual(command[1:], ["home", "--project", Path(directory)])
+                return subprocess.CompletedProcess(command, 0, stdout=str(home) + "\n")
 
             previous = Path.cwd()
             try:
                 os.chdir(directory)
                 with patch("subprocess.run", run):
                     workflow.prepare_storage()
-                self.assertTrue(Path(".raven").samefile(home))
+                self.assertFalse(Path(".raven").exists())
                 with workflow.scratch_run() as other:
                     self.assertNotEqual(directory, other)
                     self.assertEqual(Path(other).parent, home.parent.parent)

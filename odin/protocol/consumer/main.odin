@@ -5,8 +5,8 @@ package main
 // inspect rows and issued IDs, handle errors and release every owner. Private
 // helpers such as parse_frame or the seek table are not reachable from here.
 //
-// Run: odin build odin/protocol/consumer -vet -out:.raven/protocol-consumer
-//      .raven/protocol-consumer
+// Run: odin build odin/protocol/consumer -vet -out:"$(raven home --create)/protocol-consumer"
+//      "$(raven home --create)/protocol-consumer"
 
 import "core:fmt"
 import "core:os"

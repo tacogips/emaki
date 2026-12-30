@@ -6,6 +6,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 root = Path(__file__).resolve().parents[3]
@@ -14,11 +16,11 @@ sys.path.insert(0, str(root / "tests"))
 import gpu_boundary
 
 areas = ['odin/diagram_view', 'odin/diagram_window']
-commands = [['mise', 'run', 'test:diagram-view'], ['mise', 'run', 'test:diagram-window'], ['odin', 'build', 'odin/diagram_view/bench_interleave', '-vet', '-o:speed', '-out:.raven/diagram-fixture-bench'], ['.raven/diagram-fixture-bench', '--warmup', '1', '--pairs', '2']]
-log = Path(".raven/diagram-fixtures-check.log")
+commands = [['mise', 'run', 'test:diagram-view'], ['mise', 'run', 'test:diagram-window'], ['odin', 'build', 'odin/diagram_view/bench_interleave', '-vet', '-o:speed', '-out:' + str((raven_home.output_dir() / 'diagram-fixture-bench'))], [str((raven_home.output_dir() / 'diagram-fixture-bench')), '--warmup', '1', '--pairs', '2']]
+log = (raven_home.output_dir() / 'diagram-fixtures-check.log')
 prepare_storage()
 passed = False
-with log.open("w") as out, tempfile.TemporaryDirectory(dir=".raven") as temp:
+with log.open("w") as out, tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as temp:
     try:
         for area in areas:
             if area.startswith("odin/"):

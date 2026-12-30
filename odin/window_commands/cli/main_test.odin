@@ -7,6 +7,7 @@ package main
 // entered, so the test reads no standard input.
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:testing"
@@ -46,7 +47,9 @@ test_refused_host_exits_without_opening :: proc(t: ^testing.T) {
 	defer mem.tracking_allocator_destroy(&track)
 	deny := Deny_Host{inner = mem.tracking_allocator(&track)}
 
-	path := ".raven/window-command-cli-startup.jsonl"
+	root := test_root()
+	if !testing.expect(t, root != "") {return}
+	path := fmt.tprintf("%s/window-command-cli-startup-%d.jsonl", root, os.get_pid())
 	testing.expect(t, os.write_entire_file(path, transmute([]u8)string(win.SMOKE_FIXTURE)) == nil)
 	defer os.remove(path)
 
@@ -65,4 +68,18 @@ test_refused_host_exits_without_opening :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// The returned path belongs to the test's temporary allocator.
+@(private = "file")
+test_root :: proc() -> string {
+	dir := os.get_env("RAVEN_OUTPUT_DIR", context.temp_allocator)
+	if dir == "" {
+		system, err := os.temp_directory(context.temp_allocator)
+		if err != nil {return ""}
+		dir = system
+	}
+	// Resolve links before handing the fixture to the no-follow file APIs.
+	root, err := os.get_absolute_path(dir, context.temp_allocator)
+	return "" if err != nil else root
 }

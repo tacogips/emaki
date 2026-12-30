@@ -8,7 +8,7 @@
 3. Mutation controls: the scan must reject deleted code put back, and each behaviour mutant
    must build and then fail in the named test.
 
-Logs and private copies stay in a unique .raven/gekko-geometry.* directory.
+Logs and private copies stay in a unique gekko-geometry.* in the Raven output directory.
 """
 import concurrent.futures
 import os
@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -60,6 +62,7 @@ ALLOWED = {
     ("overlap", "odin/pdf_source/images.odin", "clip_bounds"): "PDF page rectangle, headless",
     ("overlap", "odin/drawing_view/geometry.odin", "box_intersect"): "closure of drawing_window, see box_contains",
     # Not an overlap of two rectangles, or an overlap with another rule.
+    ("overlap", "odin/page/text_place.odin", "layer_words_same_line"): "signed overlap of two u16 intervals against half the smaller extent",
     ("overlap", "odin/catalog_view/view.odin", "rect_intersect"): "snapshot reports the extent of an empty clip",
     ("hit", "odin/hop/controller.odin", "ctx_anchor"): "one axis only",
     ("overlap", "odin/metalview/caret_shape.odin", "shaped_caret"): "keeps a zero-width caret",
@@ -208,8 +211,7 @@ def mutant(out, label):
 
 def main():
     scan()
-    (ROOT / ".raven").mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="gekko-geometry.", dir=ROOT / ".raven"))
+    out = Path(tempfile.mkdtemp(prefix="gekko-geometry.", dir=raven_home.output_dir()))
     print("evidence", out, flush=True)
     with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
         jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]

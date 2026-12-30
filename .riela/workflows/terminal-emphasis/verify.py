@@ -7,10 +7,12 @@ import subprocess
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 prepare_storage()
-fd, name = tempfile.mkstemp(prefix="terminal-emphasis-workflow-", suffix=".log", dir=".raven")
+fd, name = tempfile.mkstemp(prefix="terminal-emphasis-workflow-", suffix=".log", dir=raven_home.output_dir())
 log = Path(name)
 commands = [
     ["run", "build:port-raven"],

@@ -2,7 +2,7 @@ package main
 
 // Driver self-tests: the replay must reject malformed or unknown inputs and must
 // fail at the step whose expectation is corrupted. Run:
-//   odin test odin/editor/vim_replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -vet-packages:main -out:.raven/vim-replay-test
+//   odin test odin/editor/vim_replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -vet-packages:main -out:"$(raven home --create)/vim-replay-test"
 
 import "core:testing"
 import q "../../../vendor/raven/quint-odin"

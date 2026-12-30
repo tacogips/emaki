@@ -15,7 +15,7 @@ package main
 // Strict decoding: every record must have exactly the declared fields; unknown, missing,
 // ill-typed and out-of-domain values fail decoding; an unknown operation or token is rejected.
 // The quint-odin driver runs under a tracking allocator, so a leak fails the replay. A mismatch
-// prints "<path> step <n> action <name> kind <KIND>" first (the shrink.py format).
+// prints "<path> step <n> action <name> kind <KIND>" first (the raven quint shrink format).
 //
 // A coverage line is printed on success and enforced by check.py.
 

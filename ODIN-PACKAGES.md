@@ -128,7 +128,7 @@ Use gputest in test harnesses, benchmarks and replay tools. Import
 `vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced
 atlas backends with identical Emaki sources. The baseline is reconstructed
-in `.raven/co-paint-base/atlas`. Run
+in `"$(bin/raven home)/co-paint-base/atlas"`. Run
 `mise exec -- python -B bench/rich_paint/run_ab.py diag` for dispatch counts.
 
 Run from the checkout root after initializing submodules.

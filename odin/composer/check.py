@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 P = Path('odin/composer')
 D = Path(os.environ['RAVEN_RUN_DIR'])
-RAVEN = '.raven/raven'
+RAVEN = str(raven_home.raven())
 
 
 def run(*args, env=None):

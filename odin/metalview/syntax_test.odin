@@ -7,7 +7,7 @@ package metalview
 // shared Metal harness (no native window). The readback test needs a GPU.
 //
 // These depend on text.Color_Run and text.rasterize_styled from the concurrently
-// implemented Gekko styled-text API (.raven/styled-contract/design.md).
+// implemented Gekko styled-text API ("$(raven home --create)/styled-contract/design.md").
 
 import "core:math"
 import "core:mem"

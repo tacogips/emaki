@@ -12,7 +12,7 @@ class ReaderEvidence(unittest.TestCase):
             root = Path(temp)
             home = root / "external builds"
             home.mkdir()
-            alias = root / ".raven"
+            alias = root / "evidence-alias"
             alias.symlink_to(home)
             a = check.fresh_evidence(home, "")
             b = check.fresh_evidence(home, "")

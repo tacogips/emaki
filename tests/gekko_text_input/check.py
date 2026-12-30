@@ -10,7 +10,7 @@
 3. Mutation controls: each edits one line of a private copy, must build, and must fail one
    named test with the listed text.
 
-Builds run at most two at a time, fewer when MISE_JOBS says so, each with its own binary under .raven/gekko-text-input.*.
+Builds run at most two at a time, fewer when MISE_JOBS says so, each with its own binary under gekko-text-input.*. in the Raven output directory
 No checkout file is edited.
 """
 import concurrent.futures
@@ -21,7 +21,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -245,8 +247,7 @@ def main():
     if problems:
         fail("\n".join(problems))
     print(f"scan: {files} files, {matches} matches, {len(ALLOWED)} exceptions, no other")
-    (ROOT / ".raven").mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="gekko-text-input.", dir=ROOT / ".raven"))
+    out = Path(tempfile.mkdtemp(prefix="gekko-text-input.", dir=raven_home.output_dir()))
     print("evidence", out, flush=True)
     controls = planted(out)
     with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:

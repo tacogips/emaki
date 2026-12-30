@@ -4,16 +4,16 @@
     mise exec -- python -B odin/page_catalog/check.py [--seed N] [--promote-regressions]
 
 Scope: this package only. It never runs the repository-wide `mise run test` and
-never rebuilds .raven/raven. Every command is a foreground subprocess started
+never rebuilds bin/raven. Every command is a foreground subprocess started
 from an argument array and waited through terminal exit. Per-run evidence
 (manifest.json, combined.log and one log per stage with command, cwd, seed,
 exit status and completion marker) goes to a fresh exclusive
-.raven/page-catalog-run.* directory. The gate never reads, writes or truncates
-.raven/page-catalog-check.log: the calling workflow owns that file and may hold
+page-catalog-run.* in the Raven output directory. The gate never reads, writes or truncates
+page-catalog-check.log in the Raven output directory: the calling workflow owns that file and may hold
 it open while this process runs (all gate output goes to stdout and the run
 directory). Scratch space is a private run directory under
 $ODIN_BUILD_ROOT/<checkout>-<hash> (resolved by scripts/odin_paths.py with
-ODIN_BUILD_ROOT pinned below .raven) that is removed on exit. HOME is
+ODIN_BUILD_ROOT pinned below the Raven output directory) that is removed on exit. HOME is
 preserved so offline tool caches resolve.
 
 Stages, in order (a failure stops the run and the verdict is "fail"):
@@ -46,12 +46,17 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from catalog_capture import run_capture
 import check_modes  # noqa: E402
 PKG = ROOT / "odin" / "page_catalog"
-RAVEN = ROOT / ".raven"
+def raven_output():
+    return raven_home.output_dir()
+
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
 MODES = check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"]))
 M = 2**32 - 1
@@ -102,7 +107,6 @@ def file_sha(path):
 
 class Gate:
     def __init__(self, seed, promote):
-        RAVEN.mkdir(exist_ok=True)
         self.seed = seed
         self.promote = promote
         self.started = time.time()
@@ -110,12 +114,12 @@ class Gate:
         self.facts = {}
         self.verdict = "fail"
         self.error = None
-        self.evidence = Path(tempfile.mkdtemp(prefix="page-catalog-run.", dir=RAVEN))
+        self.evidence = Path(tempfile.mkdtemp(prefix="page-catalog-run.", dir=raven_output()))
         (self.evidence / "stages").mkdir()
         (self.evidence / "bin").mkdir()
         self.combined = open(self.evidence / "combined.log", "w", encoding="utf-8")
         self.env = os.environ.copy()
-        self.env["ODIN_BUILD_ROOT"] = str(RAVEN / "odin-build")
+        self.env["ODIN_BUILD_ROOT"] = str(raven_output() / "odin-build")
         self.scratch = None
         self.say(f"manifest: {self.evidence / 'manifest.json'}")
         self.say(f"combined log: {self.evidence / 'combined.log'}")
@@ -190,9 +194,9 @@ def require_tools(g):
     for tool in ("odin", "lean", "quint", "mise", "otool"):
         if not shutil.which(tool):
             raise Fail(f"missing tool: {tool}")
-    cli = RAVEN / "raven"
+    cli = raven_home.raven()
     if not (cli.is_file() and os.access(cli, os.X_OK)):
-        raise Fail(".raven/raven is missing; run `mise run build:port-raven` first")
+        raise Fail('bin/raven is missing; run `mise run build:port-raven` first')
     g.facts["raven_cli"] = str(cli)
     g.facts["raven_cli_sha256"] = file_sha(cli)
     _, out, err = g.run("version-odin", ["odin", "version"])
@@ -227,8 +231,8 @@ def scratch_dir(g):
     _, out, _ = g.run("odin-paths", [sys.executable, "-B", "scripts/odin_paths.py"])
     # odin_paths resolves the checkout's output link before adding its hash.
     root = Path(out.strip()).resolve()
-    if not root.is_dir() or root.parent != RAVEN.resolve() / "odin-build":
-        raise Fail(f"build root is not below .raven: {root}")
+    if not root.is_dir() or root.parent != raven_output().resolve() / "odin-build":
+        raise Fail(f"build root is not below the Raven output directory: {root}")
     g.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=root))
     for key in ("TMPDIR", "TMP", "TEMP"):
         g.env[key] = str(g.scratch)
@@ -661,7 +665,7 @@ def stage_lean(g, cases, cases_path):
         raise Fail(f"Verified.lean misses required theorems: {missing}")
     g.facts["lean_theorems"] = sorted(theorems)
     g.facts["verified_lean_sha256"] = digest
-    g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "odin/page_catalog/proofs/Verified.lean"])
+    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/page_catalog/proofs/Verified.lean"])
     run = g.evidence / "olean"
     run.mkdir()
     env = {"LEAN_PATH": str(run)}
@@ -707,7 +711,7 @@ def stage_quint(g):
     spec = "odin/page_catalog/gesture.qnt"
     runner = {"RAVEN_RUNNER": "odin/page_catalog/replay"}
     g.facts["quint_spec_sha256"] = file_sha(ROOT / spec)
-    g.run("quint-check", [RAVEN / "raven", "quint", "check", spec])
+    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
     itf = g.evidence / "itf" / "test"
     itf.mkdir(parents=True)
     directed_seed = 12345 if g.seed == 20261216 else g.seed
@@ -722,14 +726,14 @@ def stage_quint(g):
     extra = sorted(p.name for p in itf.glob("*.itf.json") if p.name not in {f"{n}.itf.json" for n in DIRECTED})
     if extra:
         raise Fail(f"unexpected directed traces (new run not named in DIRECTED): {extra}")
-    _, g.raven_directed_out, _ = g.run("raven-replay-directed", [RAVEN / "raven", "quint", "replay", *directed],
+    _, g.raven_directed_out, _ = g.run("raven-replay-directed", [raven_home.raven(), "quint", "replay", *directed],
                                        extra_env=runner)
     random_seed = 12346 if g.seed == 20261216 else g.seed + 1
     traces, steps = 100, 40
-    _, out, _ = g.run("raven-test-random", [RAVEN / "raven", "quint", "test", spec, "safe", str(traces), str(steps),
+    _, out, _ = g.run("raven-test-random", [raven_home.raven(), "quint", "test", spec, "safe", str(traces), str(steps),
                                             str(random_seed)], extra_env={**runner, "RAVEN_QUINT_KEEP_ALL": "1"})
     g.raven_random_out = out
-    m = re.search(r"ITF directory (\S+) \(seed (\d+)\)", out)
+    m = re.search(r"ITF directory ([^\r\n]+) \(seed (\d+)\)", out)
     if not m or int(m.group(2)) != random_seed:
         raise Fail(f"cannot read the ITF directory of the random run: {out[-300:]!r}")
     rdir = (ROOT / m.group(1)).resolve()
@@ -914,7 +918,7 @@ def shrink_control(g, mutant_replay, clean_replay, trace, m):
     against the mutant (must still fail) and the clean runner (must pass)."""
     reduced = g.evidence / "shrunk" / "skip-release.itf.json"
     reduced.parent.mkdir(exist_ok=True)
-    g.run("shrink", [RAVEN / "raven", "quint", "shrink", trace, reduced, "--runner", mutant_replay])
+    g.run("shrink", [raven_home.raven(), "quint", "shrink", trace, reduced, "--runner", mutant_replay])
     if not reduced.is_file():
         raise Fail("shrink produced no trace")
     g.run("shrink-replay-clean", [clean_replay, reduced])

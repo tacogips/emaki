@@ -6,6 +6,10 @@ import re
 import subprocess
 import tempfile
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 PROOFS = Path(__file__).resolve().parent / "proofs"
 REQUIRED = {
@@ -16,7 +20,7 @@ REQUIRED = {
 
 
 def prove(source, expected, env):
-    cmd = [str(ROOT / ".raven/raven"), "lean", "prove", str(source)]
+    cmd = [str(raven_home.raven()), "lean", "prove", str(source)]
     print(*cmd, flush=True)
     result = subprocess.run(cmd, env=env, cwd=ROOT, text=True, timeout=300,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -39,7 +43,7 @@ def check_mutation(result, path, line):
 
 
 def run():
-    base = ROOT / ".raven"
+    base = raven_home.output_dir()
     base.mkdir(exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="editor-video-proofs.", dir=base))
     print("proof scratch", scratch, flush=True)

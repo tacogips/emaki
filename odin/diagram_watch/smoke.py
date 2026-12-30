@@ -6,12 +6,15 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 
 def main(binary):
     builtin = Path("odin/diagram_catalog/assets/flowchart.shapes.jsonl")
     lines = builtin.read_bytes().splitlines(keepends=True)
     builtin_ids = [json.loads(line)["id"] for line in lines[1:]]
-    with tempfile.TemporaryDirectory(dir=".raven", prefix="watch-smoke.") as tmp:
+    with tempfile.TemporaryDirectory(dir=raven_home.output_dir(), prefix="watch-smoke.") as tmp:
         root = Path(tmp).absolute()
         path = root / "図形 library.jsonl"
         second = root / "other.jsonl"

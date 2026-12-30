@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_jobs
@@ -106,12 +109,12 @@ def mutation(spec, work, logs):
 
 def main(work):
     work.mkdir(parents=True)
-    log_root = ROOT / ".raven" / "emaki-viewer"
+    log_root = raven_home.output_dir() / "emaki-viewer"
     log_root.mkdir(parents=True, exist_ok=True)
     logs = Path(tempfile.mkdtemp(prefix="run.", dir=log_root))
     print(f"Complete child logs: {logs}", flush=True)
     model = "odin/document_host/native/viewer_focus.qnt"
-    if child([ROOT / ".raven" / "raven", "quint", "check", model], ROOT, logs / "quint.log") != 0:
+    if child([raven_home.raven(), "quint", "check", model], ROOT, logs / "quint.log") != 0:
         return 1
     if child(["quint", "run", model, "--invariant=safe", "--max-samples=1000",
               "--max-steps=30", "--seed=12345", "--backend", "rust"],

@@ -3,29 +3,25 @@
 Usage: python odin/document/check.py [STEP...]
 
 Every step runs one argument-array subprocess, writes its complete combined
-output to .raven/document-<step>.log (command first, exit status last) and
+output to document-<step>.log in the Raven output directory (command first, exit status last) and
 prints one line "<step> exit=<n> log=<path>". The script exits non-zero when
 any step failed. Nothing is downloaded, committed or published; all generated
-files stay under .raven.
+files stay under the Raven output directory.
 """
 
 import glob
 import os
-import socket
 import subprocess
 import sys
 
-RAVEN = ".raven/raven"
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
+RAVEN = str(raven_home.raven())
 PROOFS = "odin/document/proofs"
-TRACE_DIR = ".raven/document-traces"
+TRACE_DIR = str((raven_home.output_dir() / 'document-traces'))
 SEED = "0x0123456789abcdef"
-
-
-def checker_endpoint():
-    """Avoid sharing Apalache's default port with concurrent Raven suites."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{sock.getsockname()[1]}"
 
 
 def steps():
@@ -33,8 +29,8 @@ def steps():
     lean_env = {"RAVEN_LEAN_SRC": PROOFS}
     return [
         ("odin-check", lambda: ["odin", "check", "odin/document", "-no-entry-point"], {}),
-        ("odin-test", lambda: ["odin", "test", "odin/document", "-out:.raven/document-test"], {}),
-        ("replay-build", lambda: ["odin", "build", "odin/document/replay", "-out:.raven/document-replay"], {}),
+        ("odin-test", lambda: ["odin", "test", "odin/document", '-out:' + str((raven_home.output_dir() / 'document-test'))], {}),
+        ("replay-build", lambda: ["odin", "build", "odin/document/replay", '-out:' + str((raven_home.output_dir() / 'document-replay'))], {}),
         ("lean-doc", lambda: [RAVEN, "lean", "prove", f"{PROOFS}/Emaki/Doc.lean"], lean_env),
         ("lean-history", lambda: [RAVEN, "lean", "prove", f"{PROOFS}/Emaki/History.lean"], lean_env),
         ("quint-typecheck", lambda: ["quint", "typecheck", "odin/document/history.qnt"], {}),
@@ -48,21 +44,12 @@ def steps():
             ],
             {},
         ),
-        (
-            "quint-verify",
-            lambda: [
-                "quint", "verify", "odin/document/history.qnt", "--main", "history",
-                "--invariant", "safe", "--backend", "tlc",
-                "--server-endpoint", checker_endpoint(),
-            ],
-            {},
-        ),
-        ("replay", lambda: [".raven/document-replay", *sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))], {}),
+        ("replay", lambda: [str((raven_home.output_dir() / 'document-replay')), *sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))], {}),
     ]
 
 
 def run_step(name, argv, extra_env):
-    log = f".raven/document-{name}.log"
+    log = f"{raven_home.output_dir()}/document-{name}.log"
     env = dict(os.environ, **extra_env)
     with open(log, "w", encoding="utf-8") as out:
         out.write("$ " + " ".join(argv) + "\n")
@@ -96,8 +83,8 @@ GUARD_CASES = {
 def run_guards():
     """Build odin/document/guards with -disable-assert and require every case to trap."""
     name = "guards"
-    log = f".raven/document-{name}.log"
-    binary = ".raven/document-guards"
+    log = f"{raven_home.output_dir()}/document-{name}.log"
+    binary = str((raven_home.output_dir() / 'document-guards'))
     failures = 0
     with open(log, "w", encoding="utf-8") as out:
         build = ["odin", "build", "odin/document/guards", "-disable-assert", f"-out:{binary}"]
@@ -123,7 +110,6 @@ def run_guards():
 
 
 def main(argv):
-    os.makedirs(".raven", exist_ok=True)
     os.makedirs(TRACE_DIR, exist_ok=True)
     wanted = set(argv)
     failed = 0

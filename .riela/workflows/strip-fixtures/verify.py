@@ -7,6 +7,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_home
+
 from raven_workflow import prepare_storage
 
 root = Path(__file__).resolve().parents[3]
@@ -25,10 +27,10 @@ required = {'odin/sprite_cache': ['emaki_sprite_cache.frame_sprites_match_the_in
  'odin/strip_window/example': ['emaki_strip_window_example.offscreen_example_panes_render_real_content']}
 areas = ['odin/sprite_cache', 'odin/strip_window']
 commands = [['mise', 'run', 'test:strip-window']]
-log = Path(".raven/strip-fixtures-check.log")
+log = (raven_home.output_dir() / 'strip-fixtures-check.log')
 prepare_storage()
 passed = False
-with log.open("w") as out, tempfile.TemporaryDirectory(dir=".raven") as temp:
+with log.open("w") as out, tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as temp:
     try:
         for mode in ('none', 'speed'):
             for area in ('odin/sprite_cache', 'odin/sprite_cache/consumer'):

@@ -6,10 +6,10 @@ Run from the repository root:
 
 Every child runs in the foreground to terminal exit with an argument array. Each step
 writes its complete combined output to its own log inside one unique run directory below
-.raven, and the gate writes a manifest (commands, tool versions, seeds, counts, statuses and
+the Raven output directory, and the gate writes a manifest (commands, tool versions, seeds, counts, statuses and
 absolute log paths). The gate fails on a missing tool, a timeout, a signal, a partial log, a
 missing test or evidence, or any unexpected status. Nothing is downloaded, committed or
-published. A summary is also written to .raven/scan-reader-check.log.
+published. A summary is also written to scan-reader-check.log. in the Raven output directory
 
 Scope. Lean proves the order, page number, image name and attachment facts of
 odin/scan_reader/proofs/Verified.lean. Odin tests, the oracle comparison, the Quint samples
@@ -33,14 +33,16 @@ import tempfile
 import time
 import zlib
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/scan_reader"
 TESTS = "tests/scan_reader"
 SEED = "2612"
-RAVEN = ".raven/raven"
+RAVEN = str(raven_home.raven())
 TIMEOUT = 3600
 MODES = check_modes.modes()
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -70,7 +72,7 @@ class Gate:
         self.failures = []
         self.steps = []
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.run = (REPO / ".raven" / f"scan-reader-check-{stamp}-{secrets.token_hex(4)}").resolve()
+        self.run = (raven_home.output_dir() / f"scan-reader-check-{stamp}-{secrets.token_hex(4)}").resolve()
         self.run.mkdir(parents=True)
         self.logs = self.run / "logs"
         self.logs.mkdir()
@@ -225,7 +227,7 @@ class Gate:
                     continue
                 files = json.loads(dep_file.read_text(encoding="utf-8")).get("source_files", [])
                 paths = [Path(f if isinstance(f, str) else f.get("name") or f.get("path") or "").resolve() for f in files]
-                local = [p for p in paths if str(p).startswith(str(REPO) + os.sep) and ".raven" not in p.relative_to(REPO).parts]
+                local = [p for p in paths if str(p).startswith(str(REPO) + os.sep) and not p.is_relative_to(raven_home.output_dir())]
                 dirs = {str(p.parent.relative_to(REPO)) for p in local}
                 self.need(not (dirs - allowed), name, f"{label}/{mode}: unexpected local directories {sorted(dirs - allowed)}")
                 self.need(PKG in dirs and "odin/page_images" in dirs and "odin/page" in dirs, name, f"{label}/{mode}: expected packages absent")
@@ -247,7 +249,7 @@ class Gate:
                 continue
             files = json.loads(dep_file.read_text(encoding="utf-8")).get("source_files", [])
             paths = [Path(f if isinstance(f, str) else f.get("name") or f.get("path") or "").resolve() for f in files]
-            rels = {p.relative_to(REPO).as_posix() for p in paths if str(p).startswith(str(REPO) + os.sep) and ".raven" not in p.relative_to(REPO).parts}
+            rels = {p.relative_to(REPO).as_posix() for p in paths if str(p).startswith(str(REPO) + os.sep) and not p.is_relative_to(raven_home.output_dir())}
             self.need(any(r.startswith(f"{PKG}/") for r in rels), name, f"consumer/{mode}: scan_reader is not linked")
             # The consumer package keeps its own pre-existing *_test.odin files in its directory, which
             # odin lists as sources of the package. Only scan_reader and its tests must stay unlinked.
@@ -614,8 +616,7 @@ class Gate:
             *(f"  {f}" for f in self.failures),
         ]
         out = "\n".join(summary) + "\n"
-        (REPO / ".raven").mkdir(exist_ok=True)
-        (REPO / ".raven" / "scan-reader-check.log").write_text(out, encoding="utf-8")
+        (raven_home.output_dir() / "scan-reader-check.log").write_text(out, encoding="utf-8")
         print(out, flush=True)
         shutil.rmtree(self.scratch, ignore_errors=True)
         return 1 if self.failures else 0

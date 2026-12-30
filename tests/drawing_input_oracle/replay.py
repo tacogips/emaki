@@ -4,6 +4,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
+
 
 def main():
     if sys.argv[1:] == ["--raven-replay-callback"]:
@@ -13,7 +16,7 @@ def main():
             raise RuntimeError("unexpected input trace corpus")
         subprocess.run([sys.executable, "-I", "odin/drawing_input/coverage.py", traces], check=True)
     else:
-        subprocess.run([".raven/raven", "quint", "test", "odin/drawing_input/input.qnt",
+        subprocess.run([str(raven_home.raven()), "quint", "test", "odin/drawing_input/input.qnt",
                         "safe", "100", "60", "12345", "--after-replay", sys.executable,
                         "-B", str(Path(__file__).resolve()), "--raven-replay-callback"],
                        env=dict(os.environ, RAVEN_RUNNER="odin/drawing_input/replay"), check=True)

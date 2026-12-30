@@ -1,11 +1,13 @@
-"""Quint Rust traces and independent playback replay. Preserve all evidence under .raven."""
+"""Quint Rust traces and independent playback replay. Preserve all evidence under the Raven output directory."""
 from collections import Counter
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -180,7 +182,7 @@ def pending_mutation(work):
     case = work / "pending-retirement"
     case.mkdir()
     trace = next(work.glob("directed_discardTest_*.itf.json"))
-    shutil.copytree(ROOT/"odin", case/"odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", ".git"))
+    shutil.copytree(ROOT/"odin", case/"odin", symlinks=True, ignore=shutil.ignore_patterns(".git"))
     shutil.copytree(ROOT/"vendor/raven/quint-odin", case/"vendor/raven/quint-odin")
     source = case / PKG / "decisions/decisions.odin"
     before = source.read_text()
@@ -196,7 +198,7 @@ def pending_mutation(work):
         source.write_text(after)
         mutant = build(case, "changed", "none", case)
         small = case / "minimum.itf.json"
-        run(case, "shrink", [".raven/raven", "quint", "shrink", trace, small, "--runner", mutant])
+        run(case, "shrink", [str(raven_home.raven()), "quint", "shrink", trace, small, "--runner", mutant])
         if len(json.loads(small.read_bytes())["states"]) != 8:
             raise ValueError("expected the first pending observation at index 7")
         for name, path in (("full", trace), ("minimum", small)):
@@ -224,6 +226,6 @@ def verify(work):
 
 
 if __name__ == "__main__":
-    dest = Path(tempfile.mkdtemp(prefix="video-lifecycle.", dir=ROOT/".raven"))
+    dest = Path(tempfile.mkdtemp(prefix="video-lifecycle.", dir=raven_home.output_dir()))
     print(dest, flush=True)
     verify(dest)

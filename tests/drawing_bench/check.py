@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import tempfile
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import raven_home
 import check_modes  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -13,8 +15,7 @@ VIEW = ROOT / 'odin/drawing_view'
 
 
 def main():
-    (ROOT / '.raven').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / '.raven') as tmp:
+    with tempfile.TemporaryDirectory(dir=raven_home.output_dir()) as tmp:
         stage = Path(tmp)
         base = stage / 'odin/drawing_view_base'
         base.mkdir(parents=True)
@@ -48,7 +49,7 @@ def main():
                         '-o:' + mode, '-vet', f'-out:{exe}'], check=True)
         if sys.argv[1:] == ["--suite"]:
             from stats import summarize
-            results = Path(tempfile.mkdtemp(prefix="metal-pairs.", dir=ROOT / ".raven"))
+            results = Path(tempfile.mkdtemp(prefix="metal-pairs.", dir=raven_home.output_dir()))
             print(f"Retaining timing samples in {results}", flush=True)
             subprocess.run([exe, "--mode", "verify", "--scale", "both"],
                            env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
