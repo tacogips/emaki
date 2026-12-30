@@ -172,9 +172,10 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	scalar_delta := (count_less(stage.scalar_bytes[:], rebase_uint(old.lines[first].start, win.bytes)) - a.scalars) if shifted else 0
 	out := line_start(stage, a.scalars + scalar_delta)
 	row_delta, piece_delta, glyph_delta := out.rows-a.rows, out.pieces-a.pieces, out.glyphs-a.glyphs
-	pos_delta, run_delta, rect_delta := out.positions-a.positions, out.runs-a.runs, out.rects-a.rects
+	pos_delta, run_delta := out.positions-a.positions, out.runs-a.runs
+	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows, shifted)
+	rect_delta := len(stage.rects) - rects[0]
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
-	bg_delta := out.backgrounds-a.backgrounds
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
 	if !copy_edit_slab(&stage.rows, src.rows[a.rows:b.rows]) ||
@@ -186,8 +187,8 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&stage.runs, src.runs[a.runs:b.runs]) ||
 	   !copy_edit_slab(&stage.ime_stops, src.ime_stops[a.ime_stops:b.ime_stops]) ||
 	   !copy_edit_slab(&stage.ime_glyphs, src.ime_glyphs[a.ime_glyphs:b.ime_glyphs]) ||
-	   !copy_edit_slab(&stage.rects, src.rects[a.rects:b.rects]) ||
-	   !copy_edit_slab(&stage.backgrounds, src.backgrounds[a.backgrounds:b.backgrounds]) ||
+	   !copy_edit_slab(&stage.rects, src.rects[rects[0]:rects[1]]) ||
+	   !copy_edit_slab(&stage.backgrounds, src.backgrounds[backgrounds[0]:backgrounds[1]]) ||
 	   !copy_edit_slab(&stage.heights, src.heights[first:end]) ||
 	   !copy_edit_slab(&m.lines, old.lines[first:end]) ||
 	   !copy_edit_slab(&m.rows, old.rows[a.rows:b.rows]) ||
@@ -250,8 +251,6 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 			cut.runs += run_delta
 			cut.ime_stops += ime_s_delta
 			cut.ime_glyphs += ime_g_delta
-			cut.rects += rect_delta
-			cut.backgrounds += bg_delta
 			cut.stops += stop_delta
 			cut.bounds += bound_delta
 			cut.row_glyphs += row_g_delta
@@ -332,4 +331,24 @@ append_edit_face :: proc(out: ^[dynamic]Face, face: Face, a: A) -> bool {
 		return false
 	}
 	return true
+}
+
+// The copied chunk is either a prefix or a suffix. Its rectangle bounds
+// come from the current row offsets, and only the edit counts its backgrounds.
+// lifetime: the retained plan owns src until the edit finishes.
+@(private)
+edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int, suffix: bool) -> ([2]int, [2]int) {
+	rects := [2]int{0, len(src.rects)}
+	bg_count := 0
+	for row in first ..< end {
+		rm, off := src.measures.rows[row], src.offsets[row]
+		bg_count += rm.fixed_bg + (1 if rm.lead_bg else 0) + off.selection[1] - off.selection[0]
+		when ODIN_TEST {edit_geometry_rows += 1}
+	}
+	if suffix {
+		rects[0] = src.offsets[first].selection[0]
+		return rects, {len(src.backgrounds) - bg_count, len(src.backgrounds)}
+	}
+	if end < len(src.offsets) {rects[1] = src.offsets[end].selection[0]}
+	return rects, {0, bg_count}
 }

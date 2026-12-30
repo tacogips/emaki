@@ -14,6 +14,8 @@ import typography "../../odin/typography"
 // Compare binaries in at least five rounds, alternating execution order.
 // Use each version's lowest round median as the comparison statistic and
 // report the pooled median alongside it. Run an A/A control first.
+Edit_Kind :: enum {Insert, Right, Scroll, Compose_Start, Compose_Update, Compose_Commit}
+
 Edit_Sample :: struct {
 	dispatch_ns, layout_ns: i64,
 }
@@ -79,10 +81,16 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 		font_key = 1, wrap = true, cursor = .Bar,
 		foreground = {0, 0, 0, 1}, caret = {0, 0, 0, 1}, composition = {0.2, 0.2, 0.9, 1},
 	}
-	results, result_err := make([]Edit_Sample, samples + 2 * retained_samples)
+	results, result_err := make([]Edit_Sample, 4 * samples + 2 * retained_samples)
 	if result_err != nil {return false}
 	defer delete(results)
-	by_kind := [3][]Edit_Sample{results[:samples], results[samples:samples + retained_samples], results[samples + retained_samples:]}
+	by_kind: [Edit_Kind][]Edit_Sample
+	offset := 0
+	for kind in Edit_Kind {
+		count := retained_samples if kind == .Right || kind == .Scroll else samples
+		by_kind[kind] = results[offset:offset + count]
+		offset += count
+	}
 	path: Edit_Path
 	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, path = &path)
 	if !ok {return false}
@@ -90,21 +98,29 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	counts: Edit_Allocations
+	counts: [Edit_Kind]Edit_Allocations
 	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, &track, &counts); !tracked_ok {
 		return false
 	}
 	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
-	fmt.printf("EDIT_COLD_BYTES\t%s\t%d\n", name, counts.cold_bytes)
-	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts.calls, counts.bytes, counts.peak)
+	fmt.printf("EDIT_COLD_BYTES\t%s\t%d\n", name, counts[.Insert].cold_bytes)
+	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts[.Insert].calls, counts[.Insert].bytes, counts[.Insert].peak)
 
-	fmt.printf("EDIT_PATH\t%s\t%d\t%d\n", name, path.edited, u64(samples) - path.edited)
+	fmt.printf("EDIT_PATH\t%s\t%d\t%d\n", name, path[.Insert], u64(samples) - path[.Insert])
 
 	layout_times, times_err := make([]i64, max(samples, retained_samples))
 	if times_err != nil {return false}
 	defer delete(layout_times)
-	kinds := [?]string{"insert", "right", "scroll"}
-	for kind, k in kinds {
+	kinds := [Edit_Kind]string{
+		.Insert = "insert", .Right = "right", .Scroll = "scroll",
+		.Compose_Start = "compose_start", .Compose_Update = "compose_update", .Compose_Commit = "compose_commit",
+	}
+	for k in Edit_Kind {
+		kind := kinds[k]
+		if k >= .Compose_Start {
+			fmt.printf("EDIT_PATH\t%s\t%s\t%d\t%d\n", name, kind, path[k], u64(samples) - path[k])
+			fmt.printf("EDIT_ALLOC\t%s\t%s\t%d\t%d\t%d\t%d\n", name, kind, samples, counts[k].calls, counts[k].layout_calls, counts[k].bytes)
+		}
 		times := layout_times[:len(by_kind[k])]
 		for result, i in by_kind[k] {
 			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result.dispatch_ns, result.layout_ns)
@@ -118,12 +134,12 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 }
 
 Edit_Allocations :: struct {
-	calls, bytes, peak, cold_bytes: i64,
+	calls, layout_calls, bytes, peak, cold_bytes: i64,
 }
 
-Edit_Path :: struct {edited: u64}
+Edit_Path :: [Edit_Kind]u64
 
-edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [3][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [Edit_Kind][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^[Edit_Kind]Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
 	allocator := context.allocator
 	if track != nil {allocator = mem.tracking_allocator(track)}
 	panel: re.Panel
@@ -139,53 +155,69 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 	start: time.Tick
 	if track == nil {start = time.tick_now()}
 	if re.layout(&panel) != .None {return 0, false}
-	if track != nil {counts.cold_bytes = track.total_memory_allocated}
+	if track != nil {counts[.Insert].cold_bytes = track.total_memory_allocated}
 	cold: i64
 	if track == nil {cold = time.duration_nanoseconds(time.tick_since(start))}
 
-	events := [?]re.Event{
-		{kind = .Insert, text = "x"},
-		{kind = .Key, key = "right"},
-		{kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
+	events := [Edit_Kind]re.Event{
+		.Insert = {kind = .Insert, text = "x"},
+		.Right = {kind = .Key, key = "right"},
+		.Scroll = {kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
+		.Compose_Start = {kind = .Mark, text = "あ"},
+		.Compose_Update = {kind = .Mark, text = "あい"},
+		.Compose_Commit = {kind = .Commit, text = "あい"},
 	}
 	units := re.utf16_length(body)
-	for event, kind in events {
-		for i in -warmup ..< len(results[kind]) {
-			calls_before, bytes_before: i64
-			if kind == 0 {
+	for first in Edit_Kind {
+		if first > .Compose_Start {break}
+		last := .Compose_Commit if first == .Compose_Start else first
+		for i in -warmup ..< len(results[first]) {
+			if first == .Insert || first == .Compose_Start {
 				positions := [3]uint{0, units / 2, units}
 				position := positions[(i + warmup) % len(positions)]
 				selection := re.Event{kind = .Select, target = {true, {position, position}}}
 				if re.dispatch(&panel, selection).err != .None || re.layout(&panel) != .None {return 0, false}
-				units += 1 // the workload inserts one ASCII character
+				units += 1 if first == .Insert else 2
 			}
-			if track != nil && kind == 0 && i >= 0 {
-				calls_before = track.total_allocation_count
-				bytes_before = track.total_memory_allocated
-				track.peak_memory_allocated = track.current_memory_allocated
-			}
-			edited_before := re.edit_layout_count(&panel)
-			if track == nil {start = time.tick_now()}
-			reply := re.dispatch(&panel, event)
-			d: i64
-			if track == nil {
-				d = time.duration_nanoseconds(time.tick_since(start))
-				start = time.tick_now()
-			}
-			err := re.layout(&panel)
-			if track == nil && i >= 0 {
-				results[kind][i] = {d, time.duration_nanoseconds(time.tick_since(start))}
-			}
-			if reply.err != .None || err != .None || (kind == 0 && !reply.changed) {return 0, false}
-			if kind == 0 && i >= 0 {
-				if path != nil {path.edited += re.edit_layout_count(&panel) - edited_before}
-				if track != nil {
-					counts.calls += track.total_allocation_count - calls_before
-					counts.bytes += track.total_memory_allocated - bytes_before
-					counts.peak = max(counts.peak, track.peak_memory_allocated)
-				}
+			for k in int(first) ..= int(last) {
+				kind := Edit_Kind(k)
+				if !edit_sample(&panel, events[kind], kind, i, results[kind], track, counts, path) {return 0, false}
 			}
 		}
 	}
 	return cold, true
+}
+
+// lifetime: edit_pass owns the panel and borrows the caller-owned counters and samples.
+edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, results: []Edit_Sample,
+	track: ^mem.Tracking_Allocator, counts: ^[Edit_Kind]Edit_Allocations, path: ^Edit_Path) -> bool {
+	count := i >= 0 && (kind == .Insert || kind >= .Compose_Start)
+	calls_before, calls_layout, bytes_before: i64
+	if track != nil && count {
+		calls_before = track.total_allocation_count
+		bytes_before = track.total_memory_allocated
+		track.peak_memory_allocated = track.current_memory_allocated
+	}
+	edited_before := re.edit_layout_count(panel)
+	start, dispatch_ns := time.Tick{}, i64(0)
+	if track == nil {start = time.tick_now()}
+	reply := re.dispatch(panel, event)
+	if track == nil {
+		dispatch_ns = time.duration_nanoseconds(time.tick_since(start))
+		start = time.tick_now()
+	} else if count {
+		calls_layout = track.total_allocation_count
+	}
+	err := re.layout(panel)
+	if track == nil && i >= 0 {results[i] = {dispatch_ns, time.duration_nanoseconds(time.tick_since(start))}}
+	if reply.err != .None || err != .None || (count && !reply.changed) {return false}
+	if count && path != nil {path[kind] += re.edit_layout_count(panel) - edited_before}
+	if count && track != nil {
+		stats := &counts[kind]
+		stats.calls += track.total_allocation_count - calls_before
+		stats.layout_calls += track.total_allocation_count - calls_layout
+		stats.bytes += track.total_memory_allocated - bytes_before
+		stats.peak = max(stats.peak, track.peak_memory_allocated)
+	}
+	return true
 }

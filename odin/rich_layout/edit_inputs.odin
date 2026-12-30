@@ -16,7 +16,7 @@ import t "../typography"
 @(private)
 Line_Start :: struct {
 	rows, pieces, glyphs, positions, runs, ime_stops, ime_glyphs: int,
-	rects, backgrounds, media, raw_media: int,
+	media, raw_media: int,
 	stops, bounds, row_glyphs, row_runs, boxes, scalars: int,
 }
 
@@ -76,8 +76,8 @@ edit_scope :: proc(data: Content, options: Options) -> bool {
 line_start :: proc(s: ^Plan_Data, scalar: int) -> Line_Start {
 	m := &s.measures
 	return {len(s.rows), len(s.pieces), len(s.glyphs), len(s.positions),
-		len(s.runs), len(s.ime_stops), len(s.ime_glyphs), len(s.rects),
-		len(s.backgrounds), len(s.media), len(s.raw_media), len(m.stops),
+		len(s.runs), len(s.ime_stops), len(s.ime_glyphs),
+		len(s.media), len(s.raw_media), len(m.stops),
 		len(m.bounds), len(m.row_glyphs), len(m.row_runs), len(m.boxes), scalar}
 }
 
@@ -139,21 +139,8 @@ capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) ->
 	return true
 }
 
-// Selection and scrolling borrow the measurements until commit, then move
-// them and update the two counts affected by viewport geometry in scope.
-@(private)
-refresh_line_starts :: proc(stage: ^Plan_Data) {
-	m := &stage.measures
-	if !m.edit.enabled {return}
-	bg, row := 0, 0
-	for &start in m.edit.starts {
-		for row < start.rows {
-			off := stage.offsets[row]
-			rm := m.rows[row]
-			bg += rm.fixed_bg + (1 if rm.lead_bg else 0) + off.selection[1] - off.selection[0]
-			row += 1
-		}
-		start.backgrounds = bg
-		start.rects = stage.offsets[row].selection[0] if row < len(stage.offsets) else len(stage.rects)
-	}
+when ODIN_TEST {
+	@(private)
+	@(thread_local)
+	edit_geometry_rows: int
 }

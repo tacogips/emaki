@@ -161,12 +161,10 @@ build_locked :: proc(p: ^Panel) -> Error {
 	saved := p.retained_observed
 	vp := viewport_snapshot(p)
 	vp.scroll = p.retained_vp.scroll
-	retained := p.retained && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp)
+	retained := p.retained && p.plan.invalidated && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp)
+	when ODIN_TEST {retained &= !force_whole_edit_layout}
 	same_owner := now.prev == saved.prev && now.active == saved.active && now.serial == saved.serial
 	compatible := retained && same_owner && now.rev == saved.rev && now.mark == saved.mark && now.len == saved.len
-	// Reuse edited lines only after a bump has revoked the retained plan.
-	edited := retained && same_owner && !now.active && now.rev != saved.rev && p.plan.invalidated
-	when ODIN_TEST {edited &= !force_whole_edit_layout}
 	if src := p.source_previews; p.source_mode && src.resolve != nil {
 		body := rc.text(owner(p))
 		// A resize or scroll can reuse the bindings of the last complete
@@ -177,6 +175,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 			p.preview_slots = src.resolve(src.user,body)
 		}
 	}
+	edited := retained && !compatible
 	if p.plan.revision == max(u64) {
 		return layout_error(.Overflow)
 	}
