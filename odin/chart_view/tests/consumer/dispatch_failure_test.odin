@@ -6,6 +6,7 @@ package chart_view_consumer_test
 // reported, never applies a geometry dependent event and never leaves capture or a pending
 // press alive.
 
+import draw_color "../../../../vendor/gekko/color"
 import "base:runtime"
 import "core:testing"
 import charts "../../../charts"
@@ -598,13 +599,13 @@ test_hsla_to_rgba_survives_nonfinite_components :: proc(t: ^testing.T) {
 		{-7, 0.5, 0.5, 1},
 	}
 	for c, i in bad {
-		rgba := ci.hsla_to_rgba(c)
+		rgba := draw_color.hsla_to_rgba(c)
 		for v in rgba {
 			testing.expectf(t, v >= 0 && v <= 1, "case %d: component %v outside [0, 1]", i, v)
 		}
 	}
 	// Hue 1.0 and above stays on the wheel; a nonfinite hue is treated as zero.
-	testing.expect_value(t, ci.hsla_to_rgba(ci.Hsla{1, 1, 0.5, 1}), ci.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
-	testing.expect_value(t, ci.hsla_to_rgba(ci.Hsla{inf, 1, 0.5, 1}), ci.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
-	testing.expect_value(t, ci.hsla_to_rgba(ci.Hsla{nan, 1, 0.5, 1}), ci.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
+	testing.expect_value(t, draw_color.hsla_to_rgba(ci.Hsla{1, 1, 0.5, 1}), draw_color.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
+	testing.expect_value(t, draw_color.hsla_to_rgba(ci.Hsla{inf, 1, 0.5, 1}), draw_color.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
+	testing.expect_value(t, draw_color.hsla_to_rgba(ci.Hsla{nan, 1, 0.5, 1}), draw_color.hsla_to_rgba(ci.Hsla{0, 1, 0.5, 1}))
 }

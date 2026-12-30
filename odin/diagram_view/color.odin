@@ -62,6 +62,7 @@ hue_channel :: proc(lo, hi, t0: f64) -> f64 {
 	return lo
 }
 
+// Convert the diagram overlay HSL palette in f64 and narrow only the output channels.
 hsl_to_rgba :: proc(hsl: [3]f64, a: f64) -> Rgba {
 	h, s, l := hsl[0], hsl[1], hsl[2]
 	h = h - math.floor(h)

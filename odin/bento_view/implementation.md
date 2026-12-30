@@ -4,7 +4,7 @@
 
 | Path | Package | Imports | Role |
 | --- | --- | --- | --- |
-| `interaction/` | `bento_interaction` | core, `odin/bento_grid` | Headless view: themes, icons (as primitive lists), content store, layout, routing, capture, focus, tooltip, snapshot, frame lifetime state machine. |
+| `interaction/` | `bento_interaction` | core, `odin/bento_grid`, Gekko `color`, `popup`, `ui` | Headless view: themes, icons (as primitive lists), content store, layout, routing, capture, focus, tooltip, snapshot, frame lifetime state machine. |
 | `.` | `bento_view` | interaction, `vendor/gekko/gpu`, `vendor/gekko/shapes`, `vendor/gekko/text` | Ordered shape and sprite painter (SDF instance pipeline in `vendor/gekko/shapes/shapes.metal`, CoreText sprites). No window dependency. |
 | `example/` | `main` | painter, interaction, `vendor/gekko/window` | Interactive window, adapter, service timer, `--smoke`. |
 | `replay/` | `main` | interaction, `vendor/raven/quint-odin` | ITF replay driver. |

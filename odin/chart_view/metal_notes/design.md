@@ -95,7 +95,7 @@ boxes. Skip empty intersections. Preserve original shapes at clip edges.
 
 | Order | Required coverage |
 | --- | --- |
-| Host background, controls and gauges | Apply current dark/light tokens and overrides through interaction.hsla_to_rgba once, preserving straight alpha. Clip each gauge to its assigned box. |
+| Host background, controls and gauges | Apply current dark/light tokens and overrides through color.hsla_to_rgba once, preserving straight alpha. Clip each gauge to its assigned box. |
 | Plot | Clip to plot. Draw enabled 1 pt gridlines, full hovered slot wash including gaps, then positive segments in source order. Use value_text for unnamed series. Round only the upper corners of is_topmost with radius min(configured radius, width/2, height) when positive. Center localized empty text only for zero buckets. |
 | Axes and legend | Clip to respective strips. Right align formatted Y ticks at the supplied clamped tops, respecting grid values even with grid disabled. Use X_Label.left_x, max_width, alignment and global bucket. Draw wrapped legend in actual click rects with round 8 pt swatches and 5 pt gap. Hidden swatch and muted label use .42 opacity. |
 | Tooltip last | Escape plot clip, retain host viewport clip. Paint active bounds with rounded 8 pt panel and border, then clipped header, named rows, swatches, divider and total. Use the current hovered bucket on the first frame. Never reconstruct panel placement. |
@@ -243,7 +243,7 @@ chart_metal_check() {
   printf '%s\t%s\n' "$rc" "$log" >>"$out/status.tsv"
   return "$rc"
 }
-chart_metal_check headless mise exec -- python -B "$deps" "$p/interaction" --forbid vendor/gekko
+chart_metal_check headless mise exec -- python -B "$deps" "$p/interaction" --require vendor/gekko/color --forbid vendor/gekko/gpu --forbid vendor/gekko/window
 chart_metal_check painter mise exec -- python -B "$deps" "$p" --require "$p/interaction" --require odin/charts --require vendor/gekko/metal --require vendor/gekko/paths --require vendor/gekko/text --forbid vendor/gekko/window
 chart_metal_check host mise exec -- python -B "$deps" "$p/example" --require vendor/gekko/window
 chart_metal_check prove mise exec -- .raven/raven lean prove "$notes/Lifetime.lean"

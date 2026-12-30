@@ -7,6 +7,7 @@ package render_consumer
 // probes use opaque colors so equality is exact up to rounding; edges are only probed away
 // from antialiasing (at least one pixel from the analytic boundary).
 
+import draw_color "../../../../vendor/gekko/color"
 import "core:testing"
 import "core:fmt"
 import "core:time"
@@ -122,7 +123,7 @@ release_frame :: proc(t: ^testing.T, sub: Submission, submitted: bool) {
 }
 
 clear_color :: proc(h: ci.Hsla) -> gm.Clear_Color {
-	c := ci.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	return gm.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
@@ -232,13 +233,13 @@ color_differs :: proc(a, b: [3]int, tol: int) -> bool {
 }
 
 rgb8 :: proc(h: ci.Hsla) -> [3]int {
-	c := ci.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	return {int(c[0] * 255 + 0.5), int(c[1] * 255 + 0.5), int(c[2] * 255 + 0.5)}
 }
 
 // `top` composited over an opaque `base`, with an extra opacity factor.
 blend8 :: proc(base: [3]int, top: ci.Hsla, opacity: f32 = 1) -> [3]int {
-	c := ci.hsla_to_rgba(top)
+	c := draw_color.hsla_to_rgba(top)
 	a := c[3] * opacity
 	out: [3]int
 	for i in 0 ..< 3 {
@@ -994,7 +995,7 @@ test_emit_quads_parity :: proc(t: ^testing.T) {
 			quads[i] = gm.Quad {
 				bounds = gm.Rect{f64(x), f64(y), 14.25, 17.5},
 				clip   = gm.Rect{0, 0, W, H},
-				rgba   = ci.hsla_to_rgba(color),
+				rgba   = draw_color.hsla_to_rgba(color),
 			}
 		}
 		for scale in ([2]f64{1, 2}) {

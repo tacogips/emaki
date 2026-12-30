@@ -6,6 +6,7 @@ package consumer
 // Negative controls substitute a faulty mapping (swapped ids, doubled scale, dropped scroll
 // offset) and require the independent expectation to reject it.
 
+import draw_color "../../../../vendor/gekko/color"
 import "core:testing"
 import "core:unicode/utf8"
 import bi "../../interaction"
@@ -172,11 +173,11 @@ test_icon_theme_derives_from_bento_tokens :: proc(t: ^testing.T) {
 test_hsla_conversion_primitives :: proc(t: ^testing.T) {
 	// Pure white and pure black are exact; alpha passes through unchanged and is not
 	// premultiplied.
-	w := bi.hsla_to_rgba(bi.Hsla{0, 0, 1, 0.5})
+	w := draw_color.hsla_to_rgba(bi.Hsla{0, 0, 1, 0.5})
 	testing.expect_value(t, w, [4]f32{1, 1, 1, 0.5})
-	k := bi.hsla_to_rgba(bi.Hsla{0.3, 0.9, 0, 1})
+	k := draw_color.hsla_to_rgba(bi.Hsla{0.3, 0.9, 0, 1})
 	testing.expect_value(t, k, [4]f32{0, 0, 0, 1})
-	g := bi.hsla_to_rgba(bi.Hsla{0, 0, 0.5, 1})
+	g := draw_color.hsla_to_rgba(bi.Hsla{0, 0, 0.5, 1})
 	for i in 0 ..< 3 {
 		testing.expect(t, abs(g[i] - 0.5) < 1e-6, "gray")
 	}

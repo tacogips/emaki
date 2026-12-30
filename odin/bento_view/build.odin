@@ -9,6 +9,7 @@ package bento_view
 // Shapes are culled against their effective clip before any record is written and text is
 // culled before it is shaped.
 
+import draw_color "../../vendor/gekko/color"
 import sc "../sprite_cache"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -122,7 +123,7 @@ b_push :: proc(b: ^B, a: ^[dynamic]$T, v: T) {
 // rgba_of converts once at the drawing boundary. Opacity multiplies alpha; alpha is applied
 // exactly once, by the blend.
 rgba_of :: proc(h: bi.Hsla, opacity: f32 = 1) -> [4]f32 {
-	c := bi.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	c[3] *= opacity
 	for i in 0 ..< 4 {
 		if !(c[i] >= 0) {

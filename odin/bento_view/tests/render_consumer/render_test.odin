@@ -9,6 +9,7 @@ package render_consumer
 // or draw counts. Probes stay at least three logical points from every analytic edge, and
 // sentinel pixels outside every control must equal the backdrop exactly.
 
+import draw_color "../../../../vendor/gekko/color"
 import "core:testing"
 import bv "../.."
 import bi "../../interaction"
@@ -50,7 +51,7 @@ fixture_destroy :: proc(f: ^Fixture) {
 }
 
 clear_color :: proc(h: bi.Hsla) -> gm.Clear_Color {
-	c := bi.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	return gm.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
@@ -120,13 +121,13 @@ pixel :: proc(img: Image, lx, ly: f64, scale: int) -> [3]int {
 }
 
 rgb8 :: proc(h: bi.Hsla) -> [3]int {
-	c := bi.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	return {int(c[0] * 255 + 0.5), int(c[1] * 255 + 0.5), int(c[2] * 255 + 0.5)}
 }
 
 // over is `top` (straight alpha, times opacity) composited over an opaque base.
 over :: proc(base: [3]int, top: bi.Hsla, opacity: f32 = 1) -> [3]int {
-	c := bi.hsla_to_rgba(top)
+	c := draw_color.hsla_to_rgba(top)
 	a := c[3] * opacity
 	out: [3]int
 	for i in 0 ..< 3 {
