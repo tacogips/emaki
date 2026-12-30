@@ -27,7 +27,51 @@
     ]
   },
   "replays": {
+    "odin/bento_view/replay": {"inputs": []},
+    "odin/chart_view/metal_notes/replay": {"inputs": []},
+    "odin/chart_view/replay": {"inputs": []},
+    "odin/code_editor/replay": {"inputs": []},
+    "odin/composer/replay": {"inputs": []},
+    "odin/diagram/camera_replay": {"inputs": []},
+    "odin/diagram_command/replay": {"inputs": []},
+    "odin/diagram_command/shared_replay": {"inputs": []},
+    "odin/diagram_edit/replay": {"inputs": []},
+    "odin/diagram_input/replay": {"inputs": []},
+    "odin/diagram_presenter/replay": {"inputs": []},
+    "odin/diagram_window/consumer_replay": {"inputs": []},
+    "odin/diagram_window/replay": {"inputs": []},
+    "odin/document_view/replay": {"inputs": []},
+    "odin/drawing_window/replay": {"inputs": []},
+    "odin/editable_lasso/replay": {"inputs": []},
+    "odin/editor/replay": {"inputs": []},
+    "odin/editor/style_replay": {"inputs": []},
+    "odin/editor/vim_replay": {"inputs": []},
+    "odin/element_host/replay": {"inputs": []},
+    "odin/mac/replay": {"inputs": []},
+    "odin/mac/vim_replay": {"inputs": []},
+    "odin/media_playback/reader_guard/replay": {"inputs": []},
+    "odin/media_playback/replay": {"inputs": []},
+    "odin/page_catalog/replay": {"inputs": []},
+    "odin/pdf_bridge/replay": {"inputs": []},
+    "odin/pdf_cache/replay": {"inputs": []},
+    "odin/pdf_reader/replay": {"inputs": []},
+    "odin/rich_commands/replay": {"inputs": []},
+    "odin/rich_media/replay": {"inputs": []},
+    "odin/rich_paint/replay": {"inputs": []},
+    "odin/sprite_cache/replay": {"inputs": []},
+    "odin/stream/replay": {"inputs": []},
+    "odin/stream_history/replay": {"inputs": []},
+    "odin/strip_window/replay": {"inputs": []},
+    "odin/terminal/native_notes/replay": {"inputs": []},
+    "odin/typeset/replay": {"inputs": []},
+    "odin/video_source/replay": {"inputs": []},
+    "odin/window_commands/replay": {"inputs": []},
+    "odin/workspace_host/code_ime_replay": {"inputs": []},
+    "tests/file_editor/replay": {"inputs": []},
+    "tests/reading_session/replay": {"inputs": []},
+    "tests/viewer_source/replay": {"inputs": []},
     "odin/pdf_bridge/window_replay": {
+      "inputs": [],
       "models": [
         "odin/pdf_bridge/window.qnt"
       ]
@@ -60,6 +104,7 @@
       ]
     },
     "odin/workspace_host/wake_replay": {
+      "inputs": [],
       "models": [
         "odin/workspace_host/wake.qnt"
       ]
@@ -75,6 +120,7 @@
       ]
     },
     "tests/pdf_embed/replay": {
+      "inputs": [],
       "models": [
         "odin/pdf_embed/embed.qnt"
       ],
