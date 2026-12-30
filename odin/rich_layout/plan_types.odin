@@ -84,6 +84,7 @@ View :: struct {
 	inputs:                Inputs,
 	faces:                 []Face,
 	rows:                  []Row,
+	paint_reach:           Maybe(Paint_Reach),
 	heights:               []f32,
 	line_offsets:          []f32,
 	total_height:          f32,
@@ -111,6 +112,8 @@ Row_Offsets :: struct {
 	// Greatest placed bottom of this row and all before it. Every publication
 	// recomputes it.
 	reach:                                  i32,
+	paint:                                  Paint_Extent,
+	underline:                              f64,
 }
 
 @(private)

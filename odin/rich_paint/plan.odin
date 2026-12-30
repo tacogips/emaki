@@ -26,6 +26,7 @@ Build :: struct {
 	p:           ^Painter,
 	fr:          ^Frame_Rec,
 	view:        rl.View,
+	rows:        []rl.Row,
 	params:      ^Panel_Params,
 	origin:      [2]f64,
 	text_mask:   gpu.Rect,
@@ -270,7 +271,8 @@ build_gutter :: proc(b: ^Build) -> Error {
 		return ferr
 	}
 	scale := b.fr.scale
-	for row in b.view.rows {
+	for row in b.rows {
+		b.p.stats.rows_walked += 1
 		if row.block.present || row.visual.wrap_index != 0 {
 			continue // media blocks consume a row but carry no number; continuations are never relabelled
 		}
@@ -336,6 +338,7 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 
 @(private = "file")
 build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph) -> Error {
+	b.p.stats.glyphs_walked += 1
 	if !color_ok(style.color) {
 		return .Bad_Input
 	}
@@ -474,7 +477,8 @@ build_text :: proc(b: ^Build) -> Error {
 	classes := b.params.meta.classes
 	passes := 2 if len(classes) > 0 else 1
 	for pass in 0 ..< passes {
-		for &row in b.view.rows {
+		for &row in b.rows {
+			b.p.stats.rows_walked += 1
 			if row.block.present {
 					continue // media blocks are not text segments: no class, no glyphs
 				}
@@ -505,7 +509,8 @@ build_text :: proc(b: ^Build) -> Error {
 
 @(private = "file")
 build_overlays :: proc(b: ^Build) -> Error {
-	for row in b.view.rows {
+	for row in b.rows {
+		b.p.stats.rows_walked += 1
 		if len(row.marked) > 0 && (!finite32(row.baseline) || !finite32(row.y) || !finite32(row.height)) {
 			return .Bad_Input
 		}
@@ -521,7 +526,8 @@ build_overlays :: proc(b: ^Build) -> Error {
 			}
 		}
 	}
-	for row in b.view.rows {
+	for row in b.rows {
+		b.p.stats.rows_walked += 1
 		if row.caret.present {
 			if err := push_quad(b, view_rect_to_rect(row.caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
 				return err
@@ -619,6 +625,41 @@ build_media :: proc(b: ^Build) -> Error {
 	return .None
 }
 
+// The layout range is valid for the viewport it was built for. Check the
+// actual masks and reach once before the phases share that row slice.
+// lifetime: build_panel owns b. The layout plan owns the returned rows.
+@(private = "file")
+panel_rows :: proc(b: ^Build) -> []rl.Row {
+	rows := b.view.rows
+	hint, known := b.view.paint_reach.?
+	if !known || hint.viewport != b.view.inputs.viewport || hint.row_count != len(rows) {return rows}
+	lo, hi := hint.rows[0], hint.rows[1]
+	if lo < 0 || hi < lo || hi > len(rows) || !(abs(b.origin.y) <= f64(1 << 32)) {
+		return rows
+	}
+
+	vp := irect_to_rect(b.view.inputs.viewport, {})
+	mask := b.text_mask
+	if !rect_empty(mask) &&
+	   !(mask.x - b.origin.x >= vp.x && mask.x + mask.width - b.origin.x <= vp.x + vp.width &&
+	     mask.y - b.origin.y >= vp.y && mask.y + mask.height - b.origin.y <= vp.y + vp.height) {
+		return rows
+	}
+	g := b.params.gutter
+	gm := b.gutter_mask
+	if g.enabled &&
+	   (!(2 * f64(g.size) + f64(g.line_height) <= hint.margin) ||
+	    (!rect_empty(gm) && !(gm.y - b.origin.y >= vp.y && gm.y + gm.height - b.origin.y <= vp.y + vp.height))) {
+		return rows
+	}
+	for face in b.view.faces {
+		if !(f64(face.size) * GLYPH_REACH <= hint.margin) {
+			return rows
+		}
+	}
+	return rows[lo:hi]
+}
+
 @(private = "file")
 build_panel :: proc(b: ^Build) -> Error {
 	if err := validate_params(b); err != .None {
@@ -634,6 +675,7 @@ build_panel :: proc(b: ^Build) -> Error {
 		gr := gpu.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
 		b.gutter_mask = rect_intersect(gr, panel_clip)
 	}
+	b.rows = panel_rows(b)
 	if resize(&b.p.face_fonts, len(b.view.faces)) != nil {
 		return .Out_Of_Memory
 	}

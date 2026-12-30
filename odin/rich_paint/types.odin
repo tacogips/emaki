@@ -200,6 +200,7 @@ Token :: struct {
 // Counters only ever grow. Region hits/misses are glyph_hits/glyph_misses. A "cold" panel
 // rastered at least one new region, a "warm" panel none.
 Stats :: struct {
+	rows_walked, glyphs_walked: u64,
 	glyph_hits, glyph_misses: u64,
 	uploads:                  u64, // regions written into a page
 	upload_bytes:             u64,

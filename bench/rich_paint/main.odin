@@ -340,6 +340,7 @@ build_shaped_plan :: proc(
 	line_height: f32,
 	wrap := true,
 	cursor := rl.Cursor.Bar,
+	scroll_y: f32 = 0,
 ) -> (
 	rl.View,
 	bool,
@@ -359,6 +360,7 @@ build_shaped_plan :: proc(
 	opts := rl.Options {
 		inputs = rl.Inputs {
 			viewport   = viewport,
+			scroll_y   = scroll_y,
 			wrap_width = viewport.w,
 			wrap       = wrap,
 			selection  = content.selection,
@@ -1000,6 +1002,39 @@ make_diff_adjacent_panels_media :: proc(renderer: ^gpu.Renderer) -> (wl: Workloa
 	return wl, true
 }
 
+make_full_rows :: proc() -> (Workload, bool) {
+	ROWS :: 2048
+	LINE :: "0123456789012345678901234567890123456789"
+	STRIDE :: len(LINE) + 1
+	body, body_err := make([]u8, ROWS * STRIDE - 1)
+	if body_err != nil {return {}, false}
+	for i in 0 ..< ROWS {
+		copy(body[i * STRIDE:], LINE)
+		if i < ROWS - 1 {body[(i + 1) * STRIDE - 1] = '\n'}
+	}
+	wl := Workload{name = "full_rows_2048", logical = {540, 32 * 22}, clear = CLEAR_DEFAULT, expect_ink = true, is_timing = true}
+	if _, err := append(&wl.owned_text, string(body)); err != nil {
+		delete(body)
+		return {}, false
+	}
+	view, built := build_shaped_plan(&wl, rl.Content{text = string(body)}, {40, 0, 500, 32 * 22}, 14, 22, false, .Bar, 1024 * 22)
+	if !built || len(view.rows) != ROWS {
+		workload_destroy(&wl)
+		return {}, false
+	}
+	panels, panel_err := make([]Panel_Spec, 1)
+	if panel_err != nil {
+		workload_destroy(&wl)
+		return {}, false
+	}
+	params := default_params(view, wl.logical)
+	params.gutter = GUTTER_STYLE
+	panels[0] = {view, params}
+	wl.owned_pan = panels
+	wl.panels = panels
+	return wl, true
+}
+
 build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff: bool) -> ([dynamic]Workload, bool) {
 	list := make([dynamic]Workload)
 	add :: proc(list: ^[dynamic]Workload, wl: Workload, ok: bool) -> bool {
@@ -1015,6 +1050,7 @@ build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff: bool) -> ([dy
 	if !add(&list, make_dense_ascii("dense_ascii_frac_clip", true, 32)) {return list, false}
 	if !add(&list, make_dense_ascii("vis_rows_32", false, 32)) {return list, false}
 	if !add(&list, make_dense_ascii("vis_rows_32k", false, 32000)) {return list, false}
+	if !add(&list, make_full_rows()) {return list, false}
 	if !add(&list, make_large_japanese()) {return list, false}
 	if !add(&list, make_styled_ascii()) {return list, false}
 	if !add(&list, make_mixed_fallback()) {return list, false}

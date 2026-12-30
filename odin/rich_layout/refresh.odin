@@ -279,6 +279,7 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 			row_y := line_y + rm.stack_h + rm.hsf
 			row.y = row_y
 			row.baseline = row_y + rm.center + rm.ascent
+			off.paint = {f64(row.baseline), f64(row.baseline)}
 			row.visual.rect.y = sat_i32(floor32(row_y))
 			for &run in stage.runs[old.runs[0]:old.runs[1]] {
 				run.rect.y = row.visual.rect.y
@@ -286,10 +287,13 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 			for p in old.pieces[0] ..< old.pieces[1] {
 				piece := &stage.pieces[p]
 				piece.origin.y = row.baseline - m.piece_y[p] - piece.rise
+				include_paint_decoration(&off.paint, piece.style, row.baseline)
 				span := stage.piece_glyphs[p]
 				when ODIN_TEST {w.audit.glyphs += span[1] - span[0]}
 				for g in span[0] ..< span[1] {
 					stage.glyphs[g].origin.y = row.baseline - m.glyph_y[g] - piece.rise
+					y := f64(stage.glyphs[g].origin.y)
+					include_paint_y(&off.paint, y, y)
 				}
 			}
 
