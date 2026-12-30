@@ -1,6 +1,7 @@
 # Emaki on the raven commands, without `.raven`
 
-The migration is implemented and formal verification passed at gate attempt 2. The full native gate remains open. Base commit `4420d85c`, Raven `a3db4be` (Quint 0.35.0, Veil 2.0). Reference texts are in
+Formal verification passed at gate attempt 2 on the earlier pins. The full suite and formal verification remain open on base `486311be` with Raven `26b6bd4` and Gekko `e8aa78c`.
+The original audit used base `4420d85c` and Raven `a3db4be` (Quint 0.35.0, Veil 2.0). Reference texts are in
 `vendor/raven`: README (Verify a project, Check a Quint model, Update a project with a coding agent) and
 `docs/migration/raven-{veil,init,native,verify,direct-output}.md`. P1 to P12 below are the patterns of
 raven-native.md section 10. There is no Rust reference for this slice. The reference is what the tasks check
@@ -165,7 +166,7 @@ run = "git submodule update --init -- vendor/raven"
 [tasks."build:cli"]
 depends = ["raven:checkout"]
 # run: the present build_once call with --out bin/raven --install, `odin build vendor/raven/cli -o:none -out:{out}`,
-# and in sources and --input the twelve patterns of `[tasks."build:raven"] sources` in vendor/raven/mise.toml, each below vendor/raven/
+# and in sources and --input every pattern (16 at Raven 26b6bd4) of `[tasks."build:raven"] sources` in vendor/raven/mise.toml, each below vendor/raven/
 
 [tasks."builds:prepare"]
 depends = ["build:cli"]
@@ -184,16 +185,16 @@ generator writes that path, so `raven init` is needed. All others import `vendor
 
 ### Tasks that lose their content
 
-The gate refuses a removed task name unless the operator lists it, so the names stay as thin entries. The notes ask the operator for
-`allowRemovedTasks` and give for each name the covering line of `raven verify --list`.
+The base 486311be has already removed these names together with the demo. The branch does not define them again, and the gate compares with
+that base, so no `allowRemovedTasks` is needed.
 
-| Task | New content | Covered by |
+| Task | State | Covered by |
 | --- | --- | --- |
-| `verify`, `prove`, `replay`, `model` | `depends = ["verify:formal"]` | they checked only the demo model and proof |
-| `test:itf`, `test:quint` | `depends = ["verify:formal"]` | tests of Raven's own decoder and generator, which run in Raven's repository; `codegen odin/machine/replay/raven.model.json` covers our use |
-| `verify:lean` | `bin/raven lean prove "$usage_file"`, default `odin/machine/Machine.lean` | itself |
-| `build` | `depends = ["build:cli"]` | compiled the demo bindings only |
-| `run` | `depends = ["build:cli"]`, `run = "bin/raven --help"` | ran the demo only |
+| `verify`, `prove`, `replay`, `model` | removed by the base | they checked only the demo model and proof |
+| `test:itf`, `test:quint` | removed by the base | tests of Raven's own decoder and generator, which run in Raven's repository; `codegen odin/machine/replay/raven.model.json` covers our use |
+| `verify:lean` | removed by the base | `bin/raven lean prove FILE`; every proof is a part of `verify:formal` |
+| `run` | removed by the base | ran the demo only |
+| `build` | `depends = ["build:mac"]`, as in the base | builds the Emaki application; the Raven CLI is `build:cli` |
 
 `[tasks.test] run` keeps `verify:space`, `verify:reader-guard` and `tests/test_catalog_timeout.py`. The starter `raven verify`, `tests/build_paths.py`,
 `tests/negative.py` and the eight IR steps on the two examples go with the demo.
@@ -305,9 +306,9 @@ All other Markdown and the prompts below `.riela` are records of finished work a
 - `tests/reading_session/owned_scratch.py` `link_problem`: Bukko calls it (`tests/epub_handoff/check.py:278`). Keep the signature and the check of an existing link. Without a link the answer is `None`
   only if the private root contains a directory `<project name>-<16 hex digits>`, otherwise a text as today.
 - `verify:paint-pixels` depends on `build:cli`. Its two staged builds each write the binary and dependency manifest under that stage's artifact directory.
-- `tests/build_once`: `TASKS` has one build. The fake project needs a file for each of the twelve patterns. `test_hop_graph.py` expects one directed export and no proof or seeded replay in
+- `tests/build_once`: `TASKS` has one build. The fake project gets a file for each pattern of `sources`. A test compares `sources` and `--input` with `build:raven` of the pinned Raven, so that a new pin cannot leave a pattern out. `test_hop_graph.py` expects one directed export and no proof or seeded replay in
   `mise.toml`, and asserts that `verify:formal` is in the closure of `test`.
-- `tests/suite_tasks/check.py`: update `UNREACHED` to the new graph; the check itself names the differences.
+- `tests/suite_tasks/check.py` checks that the migrated graph still reaches all tasks required by `test`.
 
 ### The demo that goes
 
@@ -333,6 +334,13 @@ It fails when a tracked file outside vendor matches U1, or contains `.raven` as 
 together with `raven builds unlink`. Python, shell, TOML, Odin and `.gitignore` are checked completely. A small table in the file lists exceptions with a reason each: the four `riela_codex` files,
 `owned_scratch.py` and its test, exclusion lists such as `.agents/odin-safety/check.py:20`, and the check itself. An exception without a match is an error. The task joins `[tasks.test] depends`.
 
+### Lean and the linker in isolated drivers
+
+A driver gives the Lean compiler to its children with `lean_tools.pin`: `RAVEN_TOOL_LEAN` names it and Lean's `bin` stays off `PATH`, because that
+directory also holds a `clang`, which would link our programs. The driver calls Lean by the path in `RAVEN_TOOL_LEAN`, not by name.
+Without that directory the linker's `clang` can be a mise shim. A driver that also changes HOME loses the user's trust in `mise.toml`, and the shim
+then refuses to start. Such a driver sets `MISE_TRUSTED_CONFIG_PATHS` to the checkout for its children.
+
 ## 7. Consumers
 
 Read only; none of them is edited.
@@ -351,7 +359,7 @@ Work in this order; run the type check of the brief after each step that touches
 
 1. Save `raven verify --list`, the output of U1, U2 and U3 and the parsed `mise.toml` of the base commit in the notes. `raven veil install --check` must say `ready`; otherwise stop and report.
 2. Bootstrap tasks, `scripts/raven_home.py`, `tests/build_once`. Check: `mise run builds:prepare`, then `mise run verify:build-once`.
-3. Delete the demo, one group of the table at a time with its search. Thin entries for the tasks of section 5.
+3. Delete the demo, one group of the table at a time with its search. Task names as in section 5.
 4. `raven.json` and `verify:formal`. `bin/raven verify --list` must exit 0 with `0 unresolved`. Compare with the list of step 1: a part may be missing only if it is demo or under `skip`.
 5. Rule T by a throwaway script in `$TMPDIR` that prints every deleted line with its part. Review that output and put it into the notes. Then rule S.
 6. Rule P: first items 1 to 3 by the same means, then items 4 to 8 and the special cases by hand. After each driver compile it with `python3 -B -m py_compile` into `$TMPDIR` and run its unit tests.
@@ -407,7 +415,7 @@ Mutation controls, each on a private copy:
 - Remaining Java: none expected.
 - Checks without a verdict: none known. List each one that appears, with its old check kept.
 - Runs saved per `mise run test`: the lines deleted by rule T4 (at most 240), one TLC run and the demo steps, against the parts of `verify:formal` that no task ran before.
-- Each thin task with its covering line, the request for `allowRemovedTasks`, the deleted files with their searches, and the consumer table.
+- Each removed task with its covering line, the deleted files with their searches, and the consumer table.
 - Duration of `verify:formal`. The gate gives the whole `test` 90 minutes. At the load of the design `verify:formal` alone would take about 40 minutes, but it replaces the lines of rule T4.
   If the limit is near, report it; do not leave parts out.
 
@@ -442,14 +450,13 @@ The shared suite uses `-debug` and Odin's default test thread count. The five fo
 - Prompts of finished Riela workflows.
 - The negative probes of `visibility_check.sh` search the compiler output for the name, but the probe's directory `neg_NAME` is in that output too. So a probe that fails for another reason passes; in the design run
   with the broken import only the control probe reported it. This is older than this slice, and the control probe guards the shared part. Record it in the notes.
-- Removing the thin task names, which needs the operator.
 - The length of `test`. The second gate run stopped it at 5,400 seconds on a machine with a load of about 48. No check had failed, and 88 of 205 tasks had not started. `verify:formal` alone took 2,763 seconds in it.
 
 
 ## 13. Implementation evidence
 
-The pinned CLI bootstraps in `bin/raven`. The migrated task graph retains the
-previous task names and adds `verify:formal` and `verify:raven-output` to
+The pinned CLI bootstraps in `bin/raven`. The migrated task graph keeps the
+task names of the base and adds `verify:formal` and `verify:raven-output` to
 `test`. Discovery lists 497 parts, 29 skipped and zero unresolved. The plan
 records where the StripReturn fragment and specialized text cache replay run.
 All 233 removed formal command lines map to parts of the plan.
@@ -483,9 +490,14 @@ The base scanner reproduced the geometry finding. With the recorded interval exc
 The geometry check rejected all four scan controls and five native mutants.
 The shared layout task passed 138 package and 40 integration tests. The focused text-cache check passed 20 cache and five layout tests,
 replayed 15 directed and 50 random traces, rejected 18 altered traces and detected each of the ten mutants.
-The task graph, build-once, check modes, Rust-free and Raven output guards passed. The operator needs to admit the 46 approved demo and helper deletions in the independent gate.
+The task graph, build-once, check modes, Rust-free and Raven output guards passed. The current base comparison identifies five helper and demo files for deletion.
 
 The two completed full formal runs exited 1. The first took 54 minutes. The gate run took 41 minutes and reported 491 passed, 5 failed and 1 blocked part.
 The scoped rerun passed all 20 parts for the corrected areas. Veil held `safe` over 1,944 history states, matching the recorded TLC count.
 The second gate's formal run exited zero with 497 passed and 29 skipped.
 Its native suite exceeded the 5,400-second gate limit and remains open.
+
+Gate attempt 4 reported task-graph and video-source failures after the base merge. The task graph again matches the base's demo removals and routes `build` to `build:mac`.
+The bootstrap tracks all 16 Raven input patterns. Its regression failed on the four missing inputs before the fix and passed afterward.
+The affected video and media drivers again use the pinned Lean executable with the checkout's native tools.
+The operator stopped the attempt 4 formal run and assigned the full suite on the new pins to the `controls-emaki` slice.

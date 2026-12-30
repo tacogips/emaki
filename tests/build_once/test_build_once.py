@@ -7,6 +7,7 @@ build has found the lock held.
 """
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,24 @@ sys.path.append(str(ROOT / "scripts"))
 from check_jobs import TIMEOUT  # noqa: E402
 
 TASKS = {"build:cli": "bin/raven"}
+
+
+class BuildInputs(unittest.TestCase):
+    def test_cli_tracks_pinned_raven_build_inputs(self):
+        task = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["build:cli"]
+        raven_task = tomllib.loads((ROOT / "vendor/raven/mise.toml").read_text())["tasks"]["build:raven"]
+        sources = set(task["sources"])
+        self.assertEqual(
+            {pattern for pattern in sources if pattern.startswith("vendor/")},
+            {f"vendor/raven/{pattern}" for pattern in raven_task["sources"]},
+        )
+        args = shlex.split(task["run"])
+        build_args = args[:args.index("--")]
+        self.assertEqual(
+            {build_args[index + 1] for index, arg in enumerate(build_args) if arg == "--input"},
+            sources - {"scripts/build_once.py"},
+        )
+
 
 # The fake compiler logs each call, writes half an image, waits for the gate and
 # writes the rest. The image is a script that can install and link itself.

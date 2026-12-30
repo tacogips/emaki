@@ -39,6 +39,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_jobs  # noqa: E402
 import raven_home  # noqa: E402
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 REPO = Path.cwd().resolve()
@@ -374,10 +375,14 @@ class Gate:
         except PlacementError as err:
             return self.fail(name, str(err))
         self.env["QUINT_HOME"] = str(quint_home)
-        self.env["RAVEN_TOOL_LEAN"] = lean
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(REPO)
         self.env["PATH"] = os.pathsep.join(
-            [str(Path(odin).parent), str(Path(quint).parent), str(Path(lean).parent), self.env.get("PATH", "")]
+            [str(Path(odin).parent), str(Path(quint).parent), self.env.get("PATH", "")]
         )
+        try:
+            lean_tools.pin(self.env, lean)
+        except (OSError, ValueError) as err:
+            return self.fail(name, str(err))
         versions = {
             "odin": self.capture([odin, "version"]),
             "quint": self.capture([quint, "--version"]),
