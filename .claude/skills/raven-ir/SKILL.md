@@ -52,8 +52,7 @@ Mutants. For each new package re-extract a mutated copy of the Odin source and
 confirm that Apalache names a violated invariant, that the native replay of the
 clean traces diverges (shrink with `raven-quint shrink TRACE NEW --runner BIN`),
 and that the unchanged proof file fails on a named theorem. When a mutant survives, inspect its reachability and strengthen the
-property or inputs if necessary. Run `mise run test` for the starter and use `examples/gate_controller`
-and `examples/fixed_arrays` as core and advanced extraction examples.
+property or inputs if necessary. Raven's core and advanced extraction examples live in its checkout under `vendor/raven`.
 For additional case studies, see tab_focus and bounded_layout in Raven.
 
 State the trust boundary with the result: translators, compiler, Lean, Quint,

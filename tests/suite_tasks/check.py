@@ -19,7 +19,7 @@ for reason, names in {
              "smoke:strip-window smoke:chart-metal smoke:terminal-native smoke:bento-view live:rich-editor "
              "manual:workspace-host"),
     FEEDS: "build:mac-check build:strip-window-check",
-    COMMAND: ("odin build run prove replay verify builds:migrate build:ir build:mac build:drawing-window "
+    COMMAND: ("odin build builds:migrate build:ir build:mac build:drawing-window "
               "build:strip-window example:rich-editor reference:strip"),
     MEASURE: "bench:sprites bench:diagram-interleave bench:drawing-metal",
     "runs `test` itself": "test:release verify:sprite-cache",

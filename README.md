@@ -61,14 +61,14 @@ Run from the project root. Review the configuration before trusting it.
 git submodule update --init --recursive
 mise trust
 mise install
-mise run build:cli
+mise run build
 mise run test
 ```
 
-The first model check downloads Apalache and TLC through Quint. Use
-`mise run verify` for model checking, replay and native proof integration.
-`mise run test` also checks failure handling. The native Raven commands under ignored bin/ are on the
-mise PATH. Prefix commands with `mise exec --` outside an activated shell.
+Some model checks download Apalache and TLC through Quint on their first run.
+`mise run test` runs the product checks, including model replay and failure handling.
+The native Raven commands under ignored `bin/` are on the mise PATH. Prefix
+commands with `mise exec --` outside an activated shell.
 
 ## Build output
 
@@ -114,84 +114,6 @@ Odin removes executables from `run` and `test` after they finish unless you pass
 `-keep-executable`. Raven verification uses `.raven/` for its integration
 outputs and traces.
 
-## From Odin to Quint and Lean
+## Raven examples
 
-Start with a pure Odin package or an explicit state transition. Use the
-compiler check and inspect the reported arithmetic obligations.
-
-```text
-raven-ir check examples/gate_controller
-raven-ir obligations examples/gate_controller
-raven-ir extract-quint examples/gate_controller -o .raven/gate.qnt
-raven-quint check .raven/gate.qnt
-raven-ir extract-lean examples/gate_controller -o .raven/Gate.lean
-raven-lean olean .raven/Gate.lean
-```
-
-The extraction is restricted to the supported verification fragment. Keep
-independent Quint invariants and Lean proofs in separate files. Use
-`raven-ir check-quint SOURCE OUTPUT` and `raven-ir check-lean SOURCE OUTPUT`
-to detect stale generated models. Typechecking generated definitions alone
-does not establish a property of your implementation.
-
-### Checked array updates
-
-The advanced fragment supports fixed arrays, slices, concrete generic
-instances and restricted mutable borrows. Try the grid example with
-checked indexing and arithmetic.
-
-```text
-raven-ir check --fragment=advanced examples/fixed_arrays
-raven-ir extract-quint --fragment=advanced examples/fixed_arrays -o .raven/grid.qnt
-raven-quint check .raven/grid.qnt
-raven-ir extract-lean --fragment=advanced examples/fixed_arrays -o .raven/Grid.lean
-raven-lean olean .raven/Grid.lean
-```
-
-Quint requires finite bounds for loops and recursion. Check
-`raven-ir bounds --fragment=advanced PACKAGE` and supply
-`--quint-bound PROC=K` where needed. Treat a bound failure as a distinct
-outcome and prove the bound separately if the application requires it.
-
-## Quint to Odin
-
-```text
-raven-quint check specs/counter.qnt
-raven-quint verify specs/counter.qnt --backend tlc --invariant safe
-raven-quint simulate specs/counter.qnt safe 10 30 42
-raven-quint test specs/counter.qnt safe 10 30 42
-```
-
-The last three arguments select trace count, step bound and seed. Each run
-prints a fresh directory. Use `raven-quint replay PATH.itf.json` to repeat a
-trace or `raven-quint shrink PATH.itf.json NEW.itf.json` to save the shortest
-failing prefix of a deterministic step mismatch. The original stays intact.
-
-The counter saturates at ten and resets to zero. In replay/main.odin, register
-callbacks in a quint-odin Model parameterized by your state type. The selector
-names a string field of each ITF state. The first operation must be init.
-Callbacks consume inputs from the current row. The comparator checks the
-independently computed state on every row. Use q.integer for signed 64-bit
-integers including ITF #bigint. Other values are raw Odin JSON unions.
-Set RAVEN_RUNNER to select another runner package. TLC checks the model.
-Replay checks only the sampled executions of the implementation.
-
-## Lean to Odin
-
-```text
-raven-lean prove proofs/Verified.lean
-raven-lean bindings
-raven-lean build
-raven-lean run
-```
-
-The example proves an upper bound and preservation below the limit for UInt32
-clamp. Odin calls the compiled function after Lean initialization. The ABI
-generator accepts raven_ exports with supported fixed-width scalar C types.
-Review generated lean-odin/lean.odin when signatures change. Build rejects
-stale bindings. Use relative alphanumeric module paths and a single standalone
-Lean module. The local executable uses the project library and pinned Lean
-runtime. Rebuild after moving the checkout. The proof covers the Lean function.
-The host, compiler, FFI and memory management remain trusted.
-
-Use `raven quint` and `raven lean` as aliases, or `raven verify` to run both.
+Raven's extraction, model, replay and Lean examples live in `vendor/raven`. Product verification tasks use their own models, replay drivers and proofs.
