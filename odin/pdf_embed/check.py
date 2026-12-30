@@ -42,6 +42,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import raven_home
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 
 PKG = Path("odin/pdf_embed")
 CONSUMER = Path("tests/pdf_embed/consumer")
@@ -320,14 +321,11 @@ def capture(*args):
 def tools():
     """Pins lean, odin and quint. An installed elan shim can win on PATH without a selected
     toolchain, so every step (raven lean, verify_vectors.py) gets the mise compiler explicitly."""
-    lean = ENV.get("RAVEN_TOOL_LEAN")
-    if not (lean and Path(lean).is_file()):
-        prefix = capture("mise", "where", "github:leanprover/lean4")
-        lean = str(Path(prefix) / "bin" / "lean") if prefix else ""
-    if not lean or not Path(lean).is_file():
-        fail("the pinned Lean compiler is missing; run through mise")
-    ENV["RAVEN_TOOL_LEAN"] = lean
-    ENV["PATH"] = str(Path(lean).parent) + os.pathsep + ENV.get("PATH", "")
+    try:
+        lean = ENV.get("RAVEN_TOOL_LEAN") or lean_tools.from_mise(Path.cwd(), ENV, 120)
+        lean_tools.pin(ENV, lean)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        fail(f"cannot pin Lean: {error}")
     for tool in ("odin", "quint"):
         if shutil_which(tool) is None:
             found = capture("mise", "which", tool)
