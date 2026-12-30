@@ -22,9 +22,6 @@ for reason, names in {
     COMMAND: ("odin build builds:migrate build:ir build:mac build:drawing-window "
               "build:strip-window example:rich-editor reference:strip"),
     MEASURE: "bench:sprites bench:diagram-interleave bench:drawing-metal",
-    "aliases verification already reached through verify:formal": "prove replay",
-    "shows Raven help": "run",
-    "developer wrapper adds the standalone product build": "verify",
     "runs `test` itself": "test:release test:controls test:timed verify:sprite-cache",
     "writes reference replies, `parity:vim` compares them": "oracle:vim",
     "repeats `verify:video-source`, which runs its stages": "verify:video-region",
