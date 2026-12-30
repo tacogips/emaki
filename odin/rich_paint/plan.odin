@@ -694,7 +694,7 @@ build_panel :: proc(b: ^Build) -> Error {
 	window, accepted := panel_geometry(b)
 	b.check_ascent = accepted
 	b.rows = b.view.rows[window[0]:window[1]]
-	if b.view.paint_reach != nil && len(b.rows) == len(b.view.rows) {
+	if !accepted && b.view.paint_reach != nil {
 		b.p.stats.range_refused += 1
 	}
 	if resize(&b.p.face_fonts, len(b.view.faces)) != nil {

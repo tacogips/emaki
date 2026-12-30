@@ -3,6 +3,7 @@ package main
 
 import "core:fmt"
 import "core:mem"
+import "core:slice"
 import "core:time"
 import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
@@ -10,11 +11,14 @@ import r "../../odin/rich"
 import re "../../odin/rich_editor"
 import typography "../../odin/typography"
 
+// Compare binaries in at least five rounds, alternating execution order.
+// Use each version's lowest round median as the comparison statistic and
+// report the pooled median alongside it. Run an A/A control first.
 Edit_Sample :: struct {
 	dispatch_ns, layout_ns: i64,
 }
 
-run_edit_mode :: proc(filter: string, warmup, samples: int) -> bool {
+run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
 	found := false
 	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048"}
 	for name, index in names {
@@ -22,7 +26,7 @@ run_edit_mode :: proc(filter: string, warmup, samples: int) -> bool {
 			continue
 		}
 		found = true
-		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, warmup, samples) {
+		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, warmup, samples, retained_samples) {
 			fmt.eprintf("ERROR: edit workload %s failed\n", name)
 			return false
 		}
@@ -33,7 +37,7 @@ run_edit_mode :: proc(filter: string, warmup, samples: int) -> bool {
 	return found
 }
 
-edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples: int) -> bool {
+edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, retained_samples: int) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
@@ -75,62 +79,93 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples: in
 		font_key = 1, wrap = true, cursor = .Bar,
 		foreground = {0, 0, 0, 1}, caret = {0, 0, 0, 1}, composition = {0.2, 0.2, 0.9, 1},
 	}
+	results, result_err := make([]Edit_Sample, samples + 2 * retained_samples)
+	if result_err != nil {return false}
+	defer delete(results)
+	by_kind := [3][]Edit_Sample{results[:samples], results[samples:samples + retained_samples], results[samples + retained_samples:]}
+	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind)
+	if !ok {return false}
+
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
+	counts: Edit_Allocations
+	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, &track, &counts); !tracked_ok {
+		return false
+	}
+	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
+	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts.calls, counts.bytes, counts.peak)
+
+	layout_times, times_err := make([]i64, max(samples, retained_samples))
+	if times_err != nil {return false}
+	defer delete(layout_times)
+	kinds := [?]string{"insert", "right", "scroll"}
+	for kind, k in kinds {
+		times := layout_times[:len(by_kind[k])]
+		for result, i in by_kind[k] {
+			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result.dispatch_ns, result.layout_ns)
+			times[i] = result.layout_ns
+		}
+		slice.sort(times)
+		median := times[(len(times) - 1) / 2] + (times[len(times) / 2] - times[(len(times) - 1) / 2]) / 2
+		fmt.printf("EDIT_MEDIAN\t%s\t%s\t%d\n", name, kind, median)
+	}
+	return true
+}
+
+Edit_Allocations :: struct {
+	calls, bytes, peak: i64,
+}
+
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [3][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^Edit_Allocations = nil) -> (i64, bool) {
+	allocator := context.allocator
+	if track != nil {allocator = mem.tracking_allocator(track)}
 	panel: re.Panel
-	// lifetime: track and store remain alive until the panel is destroyed.
-	if re.init(&panel, string(body[:]), &store, style, mem.tracking_allocator(&track)) != .None {return false}
+	// lifetime: the caller owns the store and allocator until the panel is destroyed.
+	if re.init(&panel, body, store, style, allocator) != .None {return 0, false}
 	defer assert(re.destroy(&panel) == .None)
 	box := gpu.Rect{10, 20, 540, 704}
 	vp := re.Viewport{
 		bounds = box, clip = box, focused = true,
 		metrics = window.Metrics{width = 800, height = 800, scale = 2, pixel_w = 1600, pixel_h = 1600, revision = 1},
 	}
-	if re.configure(&panel, vp, style).err != .None {return false}
-	start := time.tick_now()
-	if re.layout(&panel) != .None {return false}
-	cold := time.duration_nanoseconds(time.tick_since(start))
+	if re.configure(&panel, vp, style).err != .None {return 0, false}
+	start: time.Tick
+	if track == nil {start = time.tick_now()}
+	if re.layout(&panel) != .None {return 0, false}
+	cold: i64
+	if track == nil {cold = time.duration_nanoseconds(time.tick_since(start))}
 
 	events := [?]re.Event{
 		{kind = .Insert, text = "x"},
 		{kind = .Key, key = "right"},
 		{kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
 	}
-	kinds := [?]string{"insert", "right", "scroll"}
-	results, result_err := make([][3]Edit_Sample, samples)
-	if result_err != nil {return false}
-	defer delete(results)
-	calls, bytes, peak: i64
 	for event, kind in events {
-		for i in -warmup ..< samples {
-			if kind == 0 && i == 0 {
-				calls, bytes = track.total_allocation_count, track.total_memory_allocated
+		for i in -warmup ..< len(results[kind]) {
+			if track != nil && kind == 0 && i == 0 {
+				counts.calls = track.total_allocation_count
+				counts.bytes = track.total_memory_allocated
 				track.peak_memory_allocated = track.current_memory_allocated
 			}
-			start = time.tick_now()
+			if track == nil {start = time.tick_now()}
 			reply := re.dispatch(&panel, event)
-			d := time.duration_nanoseconds(time.tick_since(start))
-			start = time.tick_now()
-			err := re.layout(&panel)
-			l := time.duration_nanoseconds(time.tick_since(start))
-			if reply.err != .None || err != .None || (kind == 0 && !reply.changed) {return false}
-			if i >= 0 {
-				results[i][kind] = {d, l}
+			d: i64
+			if track == nil {
+				d = time.duration_nanoseconds(time.tick_since(start))
+				start = time.tick_now()
 			}
+			err := re.layout(&panel)
+			if track == nil && i >= 0 {
+				results[kind][i] = {d, time.duration_nanoseconds(time.tick_since(start))}
+			}
+			if reply.err != .None || err != .None || (kind == 0 && !reply.changed) {return 0, false}
 		}
-		if kind == 0 {
-			calls = track.total_allocation_count - calls
-			bytes = track.total_memory_allocated - bytes
-			peak = track.peak_memory_allocated
-		}
-	}
-	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
-	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, calls, bytes, peak)
-	for kind, k in kinds {
-		for result, i in results {
-			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result[k].dispatch_ns, result[k].layout_ns)
+		if track != nil && kind == 0 {
+			counts.calls = track.total_allocation_count - counts.calls
+			counts.bytes = track.total_memory_allocated - counts.bytes
+			counts.peak = track.peak_memory_allocated
 		}
 	}
-	return true
+	return cold, true
 }

@@ -8,7 +8,7 @@ import "core:testing"
 import c "../rich_commands"
 import r "../rich"
 
-EDIT_PROBES_BASE :: 6238438
+EDIT_PROBES_LIMIT :: 372965
 
 @(test)
 edit_search_probes :: proc(tt: ^testing.T) {
@@ -33,7 +33,7 @@ edit_search_probes :: proc(tt: ^testing.T) {
 	err := build_commands(&plan, &work, &commands, test_options(540))
 	fmt.printf("EDIT_PROBES %d\n", search_probes)
 	testing.expect_value(tt, err, Error.None)
-	testing.expect(tt, search_probes <= EDIT_PROBES_BASE / 4, "binary-search probes must fall to one quarter of baseline")
+	testing.expect(tt, search_probes <= EDIT_PROBES_LIMIT, "binary-search probes must stay within the edit budget")
 }
 
 @(test)
@@ -105,7 +105,32 @@ hinted_partitions_match_bisection :: proc(tt: ^testing.T) {
 }
 
 @(test)
+hinted_search_accepts_cursors_outside_the_slice :: proc(tt: ^testing.T) {
+	values := [?]uint{1, 3, 3, 7}
+	for length in ([?]int{0, len(values)}) {
+		for start in ([?]int{1000, -1000}) {
+			for query in ([?]uint{0, 3, 10}) {
+				cursor := start
+				want := count_le(values[:length], query)
+				got := hinted_search(values[:length], query, &cursor, uint_key, count_le, true)
+				testing.expect_value(tt, got, want)
+			}
+		}
+	}
+}
+
+@(test)
 hinted_build_matches_plain_build :: proc(tt: ^testing.T) {
+	compare_search_fixtures(tt, false)
+}
+
+@(test)
+reserved_build_matches_unreserved_build :: proc(tt: ^testing.T) {
+	compare_search_fixtures(tt, true)
+}
+
+// lifetime: the test runner owns tt for the fixture comparisons.
+compare_search_fixtures :: proc(tt: ^testing.T, compare_reservation: bool) {
 	w: Workspace
 	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
 	defer workspace_destroy(&w)
@@ -113,6 +138,7 @@ hinted_build_matches_plain_build :: proc(tt: ^testing.T) {
 	defer plan_destroy(&hinted)
 	defer plan_destroy(&plain)
 	defer search_hints_disabled = false
+	defer whole_reserve_disabled = false
 	corpus := corpus_text()
 	defer delete(corpus)
 	corpus_store: Corpus_Storage
@@ -132,8 +158,10 @@ hinted_build_matches_plain_build :: proc(tt: ^testing.T) {
 		for width in ([?]i32{45, 180, 400}) {
 			options := test_options(width)
 			search_hints_disabled = false
+			whole_reserve_disabled = true
 			if !testing.expect_value(tt, build(&hinted, &w, data, options), Error.None) {return}
-			search_hints_disabled = true
+			search_hints_disabled = !compare_reservation
+			whole_reserve_disabled = !compare_reservation
 			if !testing.expect_value(tt, build(&plain, &w, data, options), Error.None) {return}
 			if !views_equal(tt, view(&hinted), view(&plain), fmt.tprintf("fixture %d width %d", i, width)) {return}
 		}

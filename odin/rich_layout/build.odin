@@ -242,7 +242,7 @@ Builder :: struct {
 	line:            uint,
 	line_from:       uint,
 	line_to:         uint,
-	line_units_lo, line_units_hi: int,
+	line_units_lo, line_units_hi, line_units_hint: int,
 	preview_next:    int,
 	y:               f32,
 	align:           r.Block_Align,
@@ -261,7 +261,19 @@ Builder :: struct {
 @(private)
 build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil, source: ^Plan_Data = nil, capture := false) -> Error {
 	a := w.allocator
+	when ODIN_TEST {
+		if count_slab_growths {
+			// lifetime: the caller owns the stage for the duration of this build.
+			growing_stage = uintptr(stage)
+		}
+	}
+	defer {
+		when ODIN_TEST {growing_stage = 0}
+	}
 	if source == nil {
+		if !reserve_whole(stage, w.whole_counts, len(data.text), capture) {
+			return .Out_Of_Memory
+		}
 		cloned, clone_err := strings.clone(data.text, a)
 		if clone_err != nil {
 			return .Out_Of_Memory
@@ -386,6 +398,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		// The previous line's last entry is its LF (or the document end).
 		// Start just beyond it and advance over this line's scalar starts.
 		builder.line_units_lo = builder.line_units_hi
+		builder.line_units_hint = 0
 		for builder.line_units_hi < len(bytes) && bytes[builder.line_units_hi] <= line_to {
 			builder.line_units_hi += 1
 		}
@@ -407,6 +420,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		return err
 	}
 	stage.measures.complete = capture
+	if source == nil {w.whole_counts = whole_counts(stage)}
 	return .None
 }
 
@@ -557,7 +571,8 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 units_at :: proc(b: ^Builder, offset: uint) -> uint {
 	if b.line_from <= offset && offset <= b.line_to {
 		lo, hi := b.line_units_lo, b.line_units_hi
-		count := count_le(b.scalar_bytes[lo:hi], offset)
+		// lifetime: the builder owns the cursor for this line window.
+		count := hinted_search(b.scalar_bytes[lo:hi], offset, &b.line_units_hint, uint_key, count_le, true)
 		return b.scalar_units[lo + max(count - 1, 0)]
 	}
 	count := count_le(b.scalar_bytes, offset)

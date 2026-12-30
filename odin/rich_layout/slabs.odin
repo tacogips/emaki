@@ -1,0 +1,151 @@
+#+build darwin
+package rich_layout
+
+// Workspace keeps sizes only. The next candidate owns all reserved storage.
+@(private)
+Whole_Counts :: struct {
+	valid: bool,
+	text_len: int,
+	faces: int,
+	face_ascents: int,
+	details: int,
+	rows: int,
+	heights: int,
+	line_offsets: int,
+	visible: int,
+	media: int,
+	raw_media: int,
+	backgrounds: int,
+	pieces: int,
+	piece_glyphs: int,
+	glyphs: int,
+	positions: int,
+	rects: int,
+	runs: int,
+	vis_runs: int,
+	ime_stops: int,
+	ime_glyphs: int,
+	ime_rows: int,
+	offsets: int,
+	vis_offsets: int,
+	scalar_bytes: int,
+	scalar_units: int,
+	measure_rows: int,
+	measure_boxes: int,
+	measure_stops: int,
+	measure_bounds: int,
+	measure_piece_y: int,
+	measure_glyph_y: int,
+	measure_row_glyphs: int,
+	measure_row_runs: int,
+	measure_order: int,
+	measure_lines: int,
+}
+
+@(private)
+whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
+	return {
+		valid = true,
+		text_len = len(stage.text),
+		faces = len(stage.faces),
+		face_ascents = len(stage.face_ascents),
+		details = len(stage.details),
+		rows = len(stage.rows),
+		heights = len(stage.heights),
+		line_offsets = len(stage.line_offsets),
+		visible = len(stage.visible),
+		media = len(stage.media),
+		raw_media = len(stage.raw_media),
+		backgrounds = len(stage.backgrounds),
+		pieces = len(stage.pieces),
+		piece_glyphs = len(stage.piece_glyphs),
+		glyphs = len(stage.glyphs),
+		positions = len(stage.positions),
+		rects = len(stage.rects),
+		runs = len(stage.runs),
+		vis_runs = len(stage.vis_runs),
+		ime_stops = len(stage.ime_stops),
+		ime_glyphs = len(stage.ime_glyphs),
+		ime_rows = len(stage.ime_rows),
+		offsets = len(stage.offsets),
+		vis_offsets = len(stage.vis_offsets),
+		scalar_bytes = len(stage.scalar_bytes),
+		scalar_units = len(stage.scalar_units),
+		measure_rows = len(stage.measures.rows),
+		measure_boxes = len(stage.measures.boxes),
+		measure_stops = len(stage.measures.stops),
+		measure_bounds = len(stage.measures.bounds),
+		measure_piece_y = len(stage.measures.piece_y),
+		measure_glyph_y = len(stage.measures.glyph_y),
+		measure_row_glyphs = len(stage.measures.row_glyphs),
+		measure_row_runs = len(stage.measures.row_runs),
+		measure_order = len(stage.measures.order),
+		measure_lines = len(stage.measures.lines),
+	}
+}
+
+@(private)
+reserve_whole :: proc(stage: ^Plan_Data, counts: Whole_Counts, text_len: int, capture: bool) -> bool {
+	when ODIN_TEST {
+		if whole_reserve_disabled {return true}
+	}
+	previous := counts.text_len
+	if !counts.valid || text_len < previous - previous / 2 || text_len - previous > previous {
+		return true
+	}
+	scalar_limit := min(text_len, max(int) - 1) + 1
+	return reserve_slab(&stage.faces, counts.faces) &&
+	       reserve_slab(&stage.face_ascents, counts.face_ascents) &&
+	       reserve_slab(&stage.details, counts.details) &&
+	       reserve_slab(&stage.rows, counts.rows) &&
+	       reserve_slab(&stage.heights, counts.heights) &&
+	       reserve_slab(&stage.line_offsets, counts.line_offsets) &&
+	       reserve_slab(&stage.visible, counts.visible) &&
+	       reserve_slab(&stage.media, counts.media) &&
+	       reserve_slab(&stage.raw_media, counts.raw_media) &&
+	       reserve_slab(&stage.backgrounds, counts.backgrounds) &&
+	       reserve_slab(&stage.pieces, counts.pieces) &&
+	       reserve_slab(&stage.piece_glyphs, counts.piece_glyphs) &&
+	       reserve_slab(&stage.glyphs, counts.glyphs) &&
+	       reserve_slab(&stage.positions, counts.positions) &&
+	       reserve_slab(&stage.rects, counts.rects) &&
+	       reserve_slab(&stage.runs, counts.runs) &&
+	       reserve_slab(&stage.vis_runs, counts.vis_runs) &&
+	       reserve_slab(&stage.ime_stops, counts.ime_stops) &&
+	       reserve_slab(&stage.ime_glyphs, counts.ime_glyphs) &&
+	       reserve_slab(&stage.ime_rows, counts.ime_rows) &&
+	       reserve_slab(&stage.offsets, counts.offsets) &&
+	       reserve_slab(&stage.vis_offsets, counts.vis_offsets) &&
+	       reserve_slab(&stage.scalar_bytes, counts.scalar_bytes, scalar_limit) &&
+	       reserve_slab(&stage.scalar_units, counts.scalar_units, scalar_limit) &&
+	       (!capture || reserve_measures(&stage.measures, counts))
+}
+
+// An uncaptured plan leaves all measurement storage empty.
+@(private)
+reserve_measures :: proc(measures: ^Measures, counts: Whole_Counts) -> bool {
+	return reserve_slab(&measures.rows, counts.measure_rows) &&
+	       reserve_slab(&measures.boxes, counts.measure_boxes) &&
+	       reserve_slab(&measures.stops, counts.measure_stops) &&
+	       reserve_slab(&measures.bounds, counts.measure_bounds) &&
+	       reserve_slab(&measures.piece_y, counts.measure_piece_y) &&
+	       reserve_slab(&measures.glyph_y, counts.measure_glyph_y) &&
+	       reserve_slab(&measures.row_glyphs, counts.measure_row_glyphs) &&
+	       reserve_slab(&measures.row_runs, counts.measure_row_runs) &&
+	       reserve_slab(&measures.order, counts.measure_order) &&
+	       reserve_slab(&measures.lines, counts.measure_lines)
+}
+
+// Each slab starts at length zero. Appends initialize its live elements before
+// any read, so reservation can skip zeroing the unused capacity.
+@(private)
+reserve_slab :: proc(slab: ^[dynamic]$T, count: int, limit := max(int)) -> bool {
+	slack := count / 8 + 16
+	capacity := count + min(slack, max(int) - count)
+	return non_zero_reserve(slab, min(capacity, limit)) == nil
+}
+
+when ODIN_TEST {
+	@(private, thread_local)
+	whole_reserve_disabled: bool
+}

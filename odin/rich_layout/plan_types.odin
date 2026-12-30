@@ -228,6 +228,7 @@ Workspace :: struct {
 	audit_height_visits, audit_height_index_reads: int,
 	audit: Work_Audit,
 	allocator:    A,
+	whole_counts: Whole_Counts,
 	fonts:        Native_Fonts,
 	seg:          Native_Segment,
 	anchors:      [dynamic]Anchor,

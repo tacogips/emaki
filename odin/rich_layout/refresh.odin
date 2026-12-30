@@ -89,7 +89,9 @@ measures_destroy :: proc(m: ^Measures) {
 @(private)
 append_all :: proc(out: ^[dynamic]$T, src: []T) -> bool {
 	before := len(out)
+	when ODIN_TEST {before_cap := cap(out)}
 	_, err := append(out, ..src)
+	when ODIN_TEST {note_slab_growth(out, before_cap)}
 	return err == nil && len(out) == before + len(src)
 }
 
