@@ -551,9 +551,11 @@ refresh_failures_keep_the_owner :: proc(tt: ^testing.T, w: ^Workspace, state: ^F
 	state.count = 0
 	if !testing.expect_value(tt, build_with(&p, w, data, options, nil), Error.None) {return}
 	plain := state.count
+	before_capture := w.whole_counts
 	state.count = 0
 	if !testing.expect_value(tt, build_with(&p, w, data, options, nil, capture = true), Error.None) {return}
 	measured := state.count
+	after_capture := w.whole_counts
 	m := &p.data.measures
 	testing.expect(tt, m.complete && len(m.rows) == len(p.data.rows) && len(m.boxes) == 3 && len(m.stops) > 0 &&
 		len(m.bounds) > 0 && len(m.piece_y) == len(p.data.pieces) && len(m.glyph_y) == len(p.data.glyphs) &&
@@ -565,12 +567,16 @@ refresh_failures_keep_the_owner :: proc(tt: ^testing.T, w: ^Workspace, state: ^F
 	lines := raw_data(m.lines[:])
 	stamp := p.revision
 	for ordinal in 1 ..= measured {
+		// Replay the measured allocation path with the same reservation history.
+		w.whole_counts = before_capture
 		state.count, state.fail_at = 0, ordinal
 		err := build_with(&p, w, data, options, nil, capture = true)
 		state.fail_at = 0
 		if !testing.expectf(tt, err == .Out_Of_Memory, "capture allocation %d returned %v", ordinal, err) {return}
 		testing.expect(tt, p.revision == stamp && raw_data(view(&p).rows) == rows && raw_data(p.data.measures.stops[:]) == stops && raw_data(p.data.measures.lines[:]) == lines)
+		testing.expect_value(tt, w.whole_counts, before_capture)
 	}
+	w.whole_counts = after_capture
 
 	invalidate(&p)
 	options.inputs.scroll_y = 12.5

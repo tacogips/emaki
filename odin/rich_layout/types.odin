@@ -35,6 +35,7 @@ Error :: enum u8 {
 	Overflow,
 	Out_Of_Memory,
 	Native,
+	Whole_Build, // the edited stage declined reuse; normal command build is required
 }
 
 IRect :: struct {

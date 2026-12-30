@@ -1449,6 +1449,7 @@ main :: proc() {
 	filter_scale := 0
 	warmup := 30
 	samples := 200
+	retained_samples := 201
 	out_dir := ""
 
 	for arg in os.args[1:] {
@@ -1471,12 +1472,23 @@ main :: proc() {
 			if n, ok := strconv.parse_int(arg[len("--samples="):]); ok && n > 0 {
 				samples = n
 			}
+		} else if strings.has_prefix(arg, "--retained-samples=") {
+			if n, ok := strconv.parse_int(arg[len("--retained-samples="):]); ok && n > 0 {
+				retained_samples = n
+			}
 		} else if strings.has_prefix(arg, "--out-dir=") {
 			out_dir = arg[len("--out-dir="):]
 		} else {
 			fmt.eprintf("Unknown arg: %s\n", arg)
 			os.exit(2)
 		}
+	}
+
+	if mode == "edit" {
+		if !run_edit_mode(filter_wl, warmup, samples, retained_samples) {
+			os.exit(1)
+		}
+		return
 	}
 
 	rig: Rig
