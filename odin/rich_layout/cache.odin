@@ -182,7 +182,7 @@ local_face :: proc(nf: ^Native_Fonts, faces: ^[dynamic]Native_Face, id: u32) -> 
 		}
 	}
 	retained := cf_retain(face.font)
-	if !push(faces, Native_Face{retained, face.request}) {
+	if !push(faces, Native_Face{retained, face.request, face.ascent}) {
 		cf_release(retained)
 		return 0, false
 	}

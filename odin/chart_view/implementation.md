@@ -7,7 +7,7 @@ The painter and example use the interaction package. See metal_notes/tests.md fo
 
 ## Delivered
 
-`odin/chart_view/interaction/` (package `chart_interaction`, headless, no Gekko/Metal imports):
+`odin/chart_view/interaction/` (package `chart_interaction`, headless, imports Gekko color):
 
 | File | Content |
 | --- | --- |
@@ -33,7 +33,7 @@ visible-slot range iff, rebasing bounds, edge reset) plus worked examples.
 ## Round 2 changes
 
 `odin/chart_view/replay/` (`main.odin`, `replay_test.odin`, `package main`, imports
-`interaction`, `odin/charts`, `vendor/raven/quint-odin`; no Gekko): builds a fresh production
+`interaction`, `odin/charts`, `vendor/raven/quint-odin`, Gekko color): builds a fresh production
 `Chart` per trace with the model's fixture (bounds `{0,0,48+w,180}`, 10 points per rune
 measurer, min slot 40, fixture tooltip regions for mode 0/1/2), maps each op to the public
 procedures (`chart_set_data`, `chart_set_bounds`, `chart_toggle_series`, `chart_dispatch`
@@ -54,7 +54,7 @@ Interaction fixes (review.md H1-H5, M1, L1-L4):
   the status (H1). `chart_current_scene` gives a non-preparing scene view (H4).
 - `chart_config` returns the real label strings (valid until the next `chart_set_config`) (H2).
 - `layout_changed` stores the clamped offset immediately (H3).
-- `round_half_even`, `donut_text`, `quota_text`, `hsla_to_rgba` reject non-finite and
+- `round_half_even`, `donut_text`, `quota_text`, and Gekko’s `color.hsla_to_rgba` reject non-finite and
   out-of-range values (H5). `chart_legend_press` added (M1).
 - `start_capture` keeps the raw `f64` x (L1); `Viewport` is private (L2), `Data` stays
   public on purpose because the concurrent painter and consumer tests read `Chart.data`

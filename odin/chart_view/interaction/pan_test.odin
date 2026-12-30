@@ -1,6 +1,7 @@
 #+test
 package chart_interaction
 
+import draw_color "../../../vendor/gekko/color"
 import "core:testing"
 
 // Hand-computed expectations; none of them call the code under test to derive values.
@@ -83,7 +84,7 @@ test_palette_is_deterministic_and_distinct :: proc(t: ^testing.T) {
 	testing.expect_value(t, a, b)
 	c := deterministic_key_color("claude-opus", true)
 	testing.expect(t, a != c, "different keys should differ")
-	rgba := hsla_to_rgba(a)
+	rgba := draw_color.hsla_to_rgba(a)
 	for v in rgba {
 		testing.expect(t, v >= 0 && v <= 1)
 	}

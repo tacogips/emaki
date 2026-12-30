@@ -1,15 +1,11 @@
 // Package bento_interaction is the headless view owner of the Bento view. It owns copied
 // content, the public odin/bento_grid layout core, measured geometry, routed input, typed
-// effects and the pure frame-retirement transitions. It imports only the standard library
-// and odin/bento_grid: no Gekko, no Metal, no window. See ../design.md and ../implementation.md.
+// effects and the pure frame-retirement transitions. See ../design.md and ../implementation.md.
 package bento_interaction
 
-import "core:math"
+import draw_color "../../../vendor/gekko/color"
 
-// Hsla is the archived GPUI color: hue, saturation and lightness in [0,1] plus alpha.
-Hsla :: struct {
-	h, s, l, a: f32,
-}
+Hsla :: draw_color.Hsla
 
 hsla :: proc "contextless" (h, s, l, a: f32) -> Hsla {
 	return Hsla{h, s, l, a}
@@ -23,49 +19,6 @@ with_opacity :: proc "contextless" (c: Hsla, factor: f32) -> Hsla {
 // opaque_hsla returns an opaque (a = 1) copy: only alpha changes.
 opaque_hsla :: proc "contextless" (c: Hsla) -> Hsla {
 	return Hsla{c.h, c.s, c.l, 1}
-}
-
-@(private)
-unit :: proc "contextless" (v: f32) -> f32 {
-	if !(v >= 0) {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
-// hsla_to_rgba converts to straight RGBA in [0,1] once at the drawing boundary. Alpha is
-// carried unchanged and applied exactly once by the blend.
-hsla_to_rgba :: proc(c: Hsla) -> [4]f32 {
-	h := c.h
-	if !(h >= 0) || h - h != 0 {
-		h = 0
-	}
-	h = math.mod(h, f32(1.0))
-	h6 := h * 6.0
-	s := unit(c.s)
-	l := unit(c.l)
-	chroma := (1.0 - abs(2.0 * l - 1.0)) * s
-	x := chroma * (1.0 - abs(math.mod(h6, f32(2.0)) - 1.0))
-	m := l - chroma * 0.5
-	r, g, b: f32
-	switch int(h6) {
-	case 0:
-		r, g, b = chroma, x, 0
-	case 1:
-		r, g, b = x, chroma, 0
-	case 2:
-		r, g, b = 0, chroma, x
-	case 3:
-		r, g, b = 0, x, chroma
-	case 4:
-		r, g, b = x, 0, chroma
-	case:
-		r, g, b = chroma, 0, x
-	}
-	return [4]f32{unit(r + m), unit(g + m), unit(b + m), unit(c.a)}
 }
 
 // Bento_Theme mirrors BentoTheme of bento.rs: palette and geometry tokens. Every field is

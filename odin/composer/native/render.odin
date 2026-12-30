@@ -14,7 +14,6 @@ import composer ".."
 import editor "../../editor"
 import editor_scene "../../editor_scene"
 import heightmap "../../heightmap"
-import rich "../../rich"
 import rich_commands "../../rich_commands"
 import rl "../../rich_layout"
 import rp "../../rich_paint"
@@ -477,35 +476,6 @@ build_code_decorations :: proc(a: ^Adapter, eng: ^editor.Engine, pane: Pane, qua
  return true
 }
 
-// Segments are keyed by (line, segment bytes) in increasing order; sized segments are
-// justified blocks or segments overlapped by a font-size span. The caller owns the array and
-// deletes it: its capacity is one entry per row, so a slice of it would not release it whole.
-@(private)
-derive_classes :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, v: rl.View) -> ([dynamic]rp.Segment_Class, bool) {
- spans := rich.spans(&o.store)
- out, merr := make([dynamic]rp.Segment_Class, 0, len(v.rows), a.allocator)
- if merr != nil {return nil, false}
- for row in v.rows {
-  if row.block.present {continue}
-  n := len(out)
-  if n > 0 && out[n - 1].line == row.visual.line && out[n - 1].bytes == row.segment {continue}
-  sized := rich.block(&o.store, row.visual.line).align == .Justify
-  if !sized {
-   for sp in spans {
-    if sp.font_size.present && sp.from < sp.to && max(sp.from, row.segment.from) < min(sp.to, row.segment.to) {
-     sized = true
-     break
-    }
-   }
-  }
-  if _, aerr := append(&out, rp.Segment_Class{line = row.visual.line, bytes = row.segment, sized = sized}); aerr != nil {
-   delete(out)
-   return nil, false
-  }
- }
- return out, true
-}
-
 // lifetime: painter is the adapter's painter, borrowed only for the call that passes this value.
 @(private)
 Panel_Target :: struct {
@@ -518,18 +488,22 @@ prepare_on_painter :: proc(target: Panel_Target, view: rl.View, params: ^rp.Pane
  return rp.prepare_panel(target.painter, target.frame, view, params)
 }
 
-// Classifies the view and prepares the editor panel from it. The class buffer lives only for
+@(private)
+range_on_painter :: proc(target: Panel_Target, view: rl.View, params: ^rp.Panel_Params) -> ([2]int, rp.Error) {
+ return rp.panel_row_range(target.painter, target.frame, view, params)
+}
+
+// Classifies the walked rows and prepares the editor panel from it. The class buffer lives only for
 // this call: prepare copies everything it keeps.
 // lifetime: a, o and view are borrowed for the call. The class buffer is owned and deleted here and
 // only lent to prepare. target belongs to the caller and is not kept.
 @(private)
 prepare_rich_panel :: proc(
  a: ^Adapter, o: ^rich_commands.Rich_Commands, view: rl.View, pane: Pane,
- target: $T, prepare: proc(target: T, view: rl.View, params: ^rp.Panel_Params) -> (rp.Panel_Handle, rp.Error),
+ target: $T,
+ row_range: proc(target: T, view: rl.View, params: ^rp.Panel_Params) -> ([2]int, rp.Error),
+ prepare: proc(target: T, view: rl.View, params: ^rp.Panel_Params) -> (rp.Panel_Handle, rp.Error),
 ) -> (rp.Panel_Handle, bool) {
- classes, cok := derive_classes(a, o, view)
- if !cok {return {}, false}
- defer delete(classes)
  cursor := EDITOR_FOREGROUND
  if !native_focused(a) {cursor[3] = 0}
  bounds := gm.Rect{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD}
@@ -541,8 +515,14 @@ prepare_rich_panel :: proc(
   cursor = cursor,
   content_key = view.inputs.content_key,
   font_key = view.inputs.font_key,
-  meta = rp.Paint_Meta{classes = classes[:], selection = .Native},
+  meta = rp.Paint_Meta{selection = .Native},
  }
+ window, range_err := row_range(target, view, &params)
+ if range_err != .None {return {}, false}
+ classes, class_err := rp.classify_rows(&o.store, view.rows[window[0]:window[1]], a.allocator)
+ if class_err != .None {return {}, false}
+ defer delete(classes)
+ params.meta.classes = classes[:]
  handle, err := prepare(target, view, &params)
  if err != .None {return {}, false}
  return handle, true
@@ -719,7 +699,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
   frame, berr := rp.begin_frame(&r.painter, f.command_buffer, f.pass, target, logical, true, HISTORY_BACKGROUND)
   if berr != .None {return fail(a, s)}
   s.frame, s.has_frame = frame, true
-  handle, ok_panel := prepare_rich_panel(a, o, view, editor_pane, Panel_Target{&r.painter, frame}, prepare_on_painter)
+  handle, ok_panel := prepare_rich_panel(a, o, view, editor_pane, Panel_Target{&r.painter, frame}, range_on_painter, prepare_on_painter)
   if !ok_panel {return fail(a, s)}
   panel = handle
  } else if !rich_mode {

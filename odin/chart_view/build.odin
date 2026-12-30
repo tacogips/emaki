@@ -8,6 +8,7 @@ package chart_view
 // the whole frame). Capacity is kept between frames, so a warmed repeated build makes no
 // heap call.
 
+import draw_color "../../vendor/gekko/color"
 import sc "../sprite_cache"
 import "base:runtime"
 import "core:mem"
@@ -160,7 +161,7 @@ b_push :: proc(b: ^B, a: ^[dynamic]$T, v: T) {
 }
 
 rgba_of :: proc(h: ci.Hsla, opacity: f32 = 1) -> [4]f32 {
-	c := ci.hsla_to_rgba(h)
+	c := draw_color.hsla_to_rgba(h)
 	c[3] *= opacity
 	for i in 0 ..< 4 {
 		if !(c[i] >= 0) {
@@ -247,8 +248,6 @@ b_cmd :: proc(b: ^B, verb: paths.Verb, p0: [2]f64 = {}, p1: [2]f64 = {}, p2: [2]
 	b_push(b, &b.f.cmds, paths.Command{verb = verb, p = {p0, p1, p2}})
 }
 
-KAPPA :: 0.5522847498307936
-
 // rrect_commands writes a closed rounded rectangle with independent corner radii.
 rrect_commands :: proc(b: ^B, x, y, w, h, tl, tr, br, bl: f64) {
 	clear(&b.f.cmds)
@@ -257,25 +256,11 @@ rrect_commands :: proc(b: ^B, x, y, w, h, tl, tr, br, bl: f64) {
 
 // rrect_append adds one more closed rounded rectangle subpath to f.cmds.
 rrect_append :: proc(b: ^B, x, y, w, h, tl, tr, br, bl: f64) {
-	k := KAPPA
-	b_cmd(b, .Move, {x + tl, y})
-	b_cmd(b, .Line, {x + w - tr, y})
-	if tr > 0 {
-		b_cmd(b, .Cubic, {x + w - tr + k * tr, y}, {x + w, y + tr - k * tr}, {x + w, y + tr})
+	commands: [10]paths.Command
+	count := paths.rrect_commands(x, y, x + w, y + h, {tl, tr, br, bl}, &commands)
+	for command in commands[:count] {
+		b_push(b, &b.f.cmds, command)
 	}
-	b_cmd(b, .Line, {x + w, y + h - br})
-	if br > 0 {
-		b_cmd(b, .Cubic, {x + w, y + h - br + k * br}, {x + w - br + k * br, y + h}, {x + w - br, y + h})
-	}
-	b_cmd(b, .Line, {x + bl, y + h})
-	if bl > 0 {
-		b_cmd(b, .Cubic, {x + bl - k * bl, y + h}, {x, y + h - bl + k * bl}, {x, y + h - bl})
-	}
-	b_cmd(b, .Line, {x, y + tl})
-	if tl > 0 {
-		b_cmd(b, .Cubic, {x, y + tl - k * tl}, {x + tl - k * tl, y}, {x + tl, y})
-	}
-	b_cmd(b, .Close)
 }
 
 // b_prepare builds one prepared path from f.cmds. Returns nil when the pool is exhausted

@@ -1182,6 +1182,7 @@ layout_row :: proc(
 		ascent, descent = ascent * ratio, descent * ratio
 	}
 	baseline := row_y + (plan.height - ascent - descent) / 2 + ascent
+	offsets.paint = {f64(baseline), f64(baseline)}
 	if err := emit_pieces(b, range, expanded, runs, xmap.stops, origin_x, baseline, from, to, last_row, &offsets); err != .None {
 		return err
 	}
@@ -1283,6 +1284,7 @@ emit_pieces :: proc(
 				origin  = Point{origin_x + item.x + shift, baseline - item.y - rise},
 				advance = Point{item.adv_x, item.adv_y},
 			}
+			include_paint_y(&offsets.paint, f64(glyph.origin.y), f64(glyph.origin.y))
 			if !push(&stage.glyphs, glyph) || (b.capture && !push(&stage.measures.glyph_y, item.y)) {
 				return .Out_Of_Memory
 			}
@@ -1290,6 +1292,10 @@ emit_pieces :: proc(
 		style := Style{}
 		if len(runs) > 0 {
 			style = runs[min(style_index, len(runs) - 1)].style
+		}
+		include_paint_decoration(&offsets.paint, style, baseline, rise, w.fonts.faces[lead.face].ascent)
+		if style.underline.present {
+			offsets.underline = max(offsets.underline, f64(style.underline.value.thickness))
 		}
 		piece := Piece {
 			display = R{low, high},
@@ -1425,7 +1431,7 @@ trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: u
 // assigns the faces and the view.
 @(private)
 finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
-	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, b.a); err != .None {
+	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, &stage.face_ascents, b.a); err != .None {
 		return err
 	}
 	return publish_slices(stage, b.text, inputs, &b.w.audit)
@@ -1445,6 +1451,17 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 	below := add_i32(inputs.viewport.y, inputs.viewport.h)
 	reach := min(i32)
 	end := 0
+	// Publish space for ordinary gutter styles as well as the largest shaped face.
+	// One extra point covers f64 translation and endpoint rounding when paint
+	// uses an origin bounded by 2^32. All finite endpoints used here are bounded
+	// by 2^32 as well, so their additions lose much less than a point.
+	margin := PAINT_GUTTER_MARGIN
+	for face in stage.faces {
+		margin = max(margin, PAINT_GLYPH_REACH * f64(face.size))
+	}
+	paint_top := f64(inputs.viewport.y) - margin - 1
+	paint_bottom := f64(inputs.viewport.y) + f64(inputs.viewport.h) + margin + 1
+	paint_first, paint_end := len(stage.rows), 0
 	for index in 0 ..< len(stage.rows) {
 		row := &stage.rows[index]
 		reach = max(reach, add_i32(row.visual.rect.y, row.visual.rect.h))
@@ -1459,6 +1476,11 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 		row.positions = stage.positions[off.positions[0]:off.positions[1]]
 		row.selection = stage.rects[off.selection[0]:off.selection[1]]
 		row.marked = stage.rects[off.marked[0]:off.marked[1]]
+		extent := paint_extent(row, off)
+		if extent.bottom >= paint_top && extent.top <= paint_bottom {
+			paint_first = min(paint_first, index)
+			paint_end = index + 1
+		}
 		if !push(&stage.ime_rows, row.ime) {
 			return .Out_Of_Memory
 		}
@@ -1497,7 +1519,14 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 		text        = text,
 		inputs      = inputs,
 		faces       = stage.faces[:],
+		face_ascents = stage.face_ascents[:],
 		rows        = stage.rows[:],
+		paint_reach = Paint_Reach{
+			rows = {paint_first, max(paint_first, paint_end)},
+			margin = margin,
+			viewport = inputs.viewport,
+			row_count = len(stage.rows),
+		},
 		heights     = stage.heights[:],
 		line_offsets = stage.line_offsets[:],
 		total_height = stage.total_height,

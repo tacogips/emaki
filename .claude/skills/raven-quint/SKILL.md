@@ -22,9 +22,9 @@ invocation. Use its printed directory and seed. Failed tests and
 `raven-quint simulate` keep their evidence. A parallel test may be writing
 to a neighboring directory.
 
-For typed models, start from odin/machine/replay/raven.model.json. Map every input
+For typed models, use Raven's lease example under `vendor/raven` as a reference. Map every input
 and observable to its Quint declaration. Run `mise exec -- raven-quint codegen
-odin/machine/replay/raven.model.json` after editing the schema. Review the generated
+PATH/TO/MODEL.json` after editing the schema. Review the generated
 types and adapters, then use `check-codegen` with the same manifest to detect drift.
 Use the Driver callbacks to apply only decoded inputs and compare actual fields
 with the expected state. Copy borrowed strings and collections before retaining

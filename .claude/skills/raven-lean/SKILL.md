@@ -6,7 +6,7 @@ description: Prove Lean 4 functions, maintain scalar Odin bindings and test nati
 State the theorem at the design stage, before the Odin code. Prove it when that
 part is finished; the other proofs wait for the final `mise run test`.
 
-Define the full mathematical contract first. Prove it in proofs/Verified.lean
+Define the full mathematical contract first. Prove it beside the package
 without sorry, admits or new axioms. Run `raven lean prove FILE`. Export a raven_ symbol
 with unsigned fixed-width parameters and return type. Use
 `mise exec -- raven-lean bindings` and inspect the generated ABI diff.

@@ -107,10 +107,11 @@ def check_linkage(binary, forbidden):
 def verify():
     run(sys.executable, "-B", "tests/gekko_boundary.py")
     deps = ".agents/skills/odin-package-design/scripts/deps.py"
-    # Of Gekko the interaction code uses only the two packages that import nothing but core.
-    portable = ["--require", "vendor/gekko/ui", "--require", "vendor/gekko/popup"]
+    # Of Gekko the interaction code uses only packages with no native dependencies.
+    portable_packages = ("color", "popup", "ui")
+    portable = [option for name in portable_packages for option in ("--require", f"vendor/gekko/{name}")]
     for path in sorted(Path("vendor/gekko").iterdir()):
-        if any(path.glob("*.odin")) and path.name not in ("ui", "popup"):
+        if any(path.glob("*.odin")) and path.name not in portable_packages:
             portable += ["--forbid", path]
     run(sys.executable, deps, package / "interaction", "--require", "odin/bento_grid",
         "--forbid-tests-under", "odin", *portable, "--forbid", "vendor/raven")

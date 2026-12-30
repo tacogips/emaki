@@ -167,6 +167,7 @@ Face_Request :: struct {
 Native_Face :: struct {
 	font:    rawptr,
 	request: Face_Request,
+	ascent: f64,
 }
 
 // A request applying to the UTF-16 units from the previous span up to `to`.
@@ -421,7 +422,7 @@ face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32,
 		}
 	}
 	retained := cf_retain(font)
-	if !push(&nf.faces, Native_Face{retained, request}) {
+	if !push(&nf.faces, Native_Face{retained, request, f64(CT.FontGetAscent(CT.FontRef(font)))}) {
 		cf_release(retained)
 		return 0, .Out_Of_Memory
 	}
@@ -431,7 +432,7 @@ face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32,
 // native_faces copies the resolved faces (names owned by `a`) and, aligned with
 // them, the exact identity and origin of each.
 @(private)
-native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]Face_Detail, a: A) -> Error {
+native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]Face_Detail, ascents: ^[dynamic]f64, a: A) -> Error {
 	if len(nf.faces) == 0 {
 		return .None
 	}
@@ -457,7 +458,7 @@ native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]
 		}
 		origin := base
 		origin.size, origin.weight, origin.italic = face.request.size, face.request.weight, face.request.italic
-		if !push(details, Face_Detail{identity, origin}) {
+		if !push(details, Face_Detail{identity, origin}) || !push(ascents, face.ascent) {
 			return .Out_Of_Memory
 		}
 		name_ref := cf_made(ct_font_postscript(font))

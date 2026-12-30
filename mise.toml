@@ -42,7 +42,7 @@ depends = ["build:cli"]
 run = "bin/raven --help"
 
 [tasks.verify]
-depends = ["verify:formal"]
+depends = ["verify:formal", "build:mac"]
 
 [tasks."test:composer"]
 description = "Exercise the portable composer in the selected build modes"
@@ -2178,6 +2178,7 @@ python -B tests/workspace_silent_guard.py .
 python -B tests/workspace_startup.py "$d/startup"
 python -B tests/workspace_input.py "$d/input"
 python -B tests/workspace_teardown.py "$d/teardown"
+python -B tests/test_workspace_drain_probe.py
 python -B tests/workspace_drain.py "$d/drain"
 python -B "$p/decision_controls_test.py"
 python -B "$p/decision_controls.py" "$d"

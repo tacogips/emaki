@@ -695,6 +695,7 @@ foreign test_libc {
 Fifo_Rescue :: struct {
 	path: [PATH_CAP]u8,
 	ready, done: i32,
+	open_count: u64,
 	rescued: bool,
 	planted: bool,
 }
@@ -704,6 +705,9 @@ fifo_rescue :: proc(r: ^Fifo_Rescue) {
 	start := time.tick_now()
 	for sync.atomic_load(&r.done) == 0 {
 		if time.duration_seconds(time.tick_since(start)) >= 1 {
+			// ready publishes the count for this page. A nonblocking reader can
+			// still hold the FIFO open after it has returned from open().
+			if stats_snapshot().fds_opened >= r.open_count {return}
 			fd := c_open(cstring(raw_data(r.path[:])), i32(0x0001 | 0x0004)) // O_WRONLY | O_NONBLOCK
 			if fd >= 0 {
 				r.rescued = true
@@ -776,6 +780,8 @@ tamper_output :: proc(data: rawptr, dir: string) {
 		assert(c_unlink(cstring(raw_data(buf[:]))) == 0)
 		tm.rescue.planted = test_mkfifo(cstring(raw_data(buf[:])), 0o600) == 0
 		copy(tm.rescue.path[:], buf[:])
+		// Collection opens page files in order, once per page.
+		tm.rescue.open_count = stats_snapshot().fds_opened + u64(tm.page)
 		sync.atomic_store(&tm.rescue.ready, 1)
 	case "symlink":
 		buf, tbuf: [PATH_CAP]u8

@@ -5,6 +5,7 @@ package bento_interaction
 // with hand-calculated points and exact ordered effects, grid integration, focus repair,
 // failure atomicity and the lifetime state machine.
 
+import draw_color "../../../vendor/gekko/color"
 import "core:math"
 import "core:testing"
 import bg "../../bento_grid"
@@ -124,12 +125,12 @@ test_icon_theme_default_and_button_colors :: proc(t: ^testing.T) {
 
 @(test)
 test_hsla_to_rgba_known_values :: proc(t: ^testing.T) {
-	w := hsla_to_rgba(Hsla{0, 0, 1, 0.5})
+	w := draw_color.hsla_to_rgba(Hsla{0, 0, 1, 0.5})
 	testing.expect(t, w == [4]f32{1, 1, 1, 0.5})
-	r := hsla_to_rgba(Hsla{0, 1, 0.5, 1})
+	r := draw_color.hsla_to_rgba(Hsla{0, 1, 0.5, 1})
 	testing.expect(t, abs(r[0] - 1) < 1e-6 && abs(r[1]) < 1e-6 && abs(r[2]) < 1e-6)
 	// A hostile hue never leaks NaN.
-	n := hsla_to_rgba(Hsla{math.nan_f32(), 0.5, 0.5, 1})
+	n := draw_color.hsla_to_rgba(Hsla{math.nan_f32(), 0.5, 0.5, 1})
 	for c in n {
 		testing.expect(t, c >= 0 && c <= 1)
 	}

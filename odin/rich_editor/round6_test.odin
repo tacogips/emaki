@@ -18,6 +18,7 @@ import rich "../rich"
 import rl "../rich_layout"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
+import rf "../../vendor/gekko/gputest/frame"
 
 TALL_H :: 150.0
 
@@ -53,7 +54,7 @@ tall_fixture :: proc(tt: ^testing.T, f: ^Fixture, text: string, store: ^rich.Ric
 }
 
 // ---------------------------------------------------------------------------
-// R5-1: derive_classes
+// R5-1: classify_rows
 
 run_classes_case :: proc(tt: ^testing.T, scale: f64) {
 	rig: Rig
@@ -85,8 +86,8 @@ run_classes_case :: proc(tt: ^testing.T, scale: f64) {
 	if !testing.expect(tt, vok, "current view") {
 		return
 	}
-	classes, err := derive_classes(&f.p, v)
-	if !testing.expect_value(tt, err, Error.None) {
+	classes, err := rp.classify_rows(&owner(&f.p).store, v.rows, f.p.allocator)
+	if !testing.expect_value(tt, err, rp.Error.None) {
 		return
 	}
 	defer delete(classes)
@@ -116,12 +117,12 @@ run_classes_case :: proc(tt: ^testing.T, scale: f64) {
 }
 
 @(test)
-gpu_derive_classes_1x :: proc(tt: ^testing.T) {
+gpu_classify_rows_1x :: proc(tt: ^testing.T) {
 	run_classes_case(tt, 1)
 }
 
 @(test)
-gpu_derive_classes_2x :: proc(tt: ^testing.T) {
+gpu_classify_rows_2x :: proc(tt: ^testing.T) {
 	run_classes_case(tt, 2)
 }
 
@@ -357,7 +358,7 @@ class_watch_proc :: proc(
 
 // The class buffer is sized for every row; skipped wraps and blocks must not shorten its release.
 @(test)
-derive_classes_releases_the_whole_buffer :: proc(tt: ^testing.T) {
+classify_rows_releases_the_whole_buffer :: proc(tt: ^testing.T) {
 	f: Fixture
 	if !fixture_init(tt, &f, strings.repeat("word ", 120, context.temp_allocator)) {
 		return
@@ -388,8 +389,8 @@ derive_classes_releases_the_whole_buffer :: proc(tt: ^testing.T) {
 	for rows, i in cases {
 		f.p.allocator = watched
 		{
-			classes, err := derive_classes(&f.p, rl.View{rows = rows})
-			testing.expect_value(tt, err, Error.None)
+			classes, err := rp.classify_rows(&owner(&f.p).store, rows, f.p.allocator)
+			testing.expect_value(tt, err, rp.Error.None)
 			testing.expectf(tt, len(classes) == want[i], "case %d: %d classes", i, len(classes))
 			for c, k in classes {
 				testing.expect(tt, c.line == uint(k) && !c.sized, "ordered and unsized")
@@ -404,24 +405,40 @@ derive_classes_releases_the_whole_buffer :: proc(tt: ^testing.T) {
 	refusal := Fail_State{backing = watched, fail_at = 1}
 	made_before := w.made
 	f.p.allocator = fail_allocator(&refusal)
-	refused, rerr := derive_classes(&f.p, rl.View{rows = cases[0]})
+	refused, rerr := rp.classify_rows(&owner(&f.p).store, cases[0], f.p.allocator)
 	f.p.allocator = owned
-	testing.expect_value(tt, rerr, Error.Allocation)
+	testing.expect_value(tt, rerr, rp.Error.Out_Of_Memory)
 	testing.expect_value(tt, refusal.count, 1)
 	testing.expect_value(tt, refusal.bytes[.Alloc] + refusal.bytes[.Alloc_Non_Zeroed], len(cases[0]) * size_of(rp.Segment_Class))
 	testing.expect(tt, raw_data(refused) == nil && len(refused) == 0 && cap(refused) == 0, "a refused buffer is nil and empty")
 	testing.expect_value(tt, w.made, made_before)
 	testing.expectf(tt, w.bad == 0 && len(w.live) == 0, "refused buffer: bad %d live %d", w.bad, len(w.live))
 
-	// A painter that was never initialized refuses the panel after the classes exist.
-	v, vok := view(&f.p)
-	testing.expect(tt, vok && len(v.rows) > 1, "the line wraps")
+	// The row query refuses an unopened painter before the class allocation.
 	painter: rp.Painter
 	made := w.made
 	f.p.allocator = watched
 	_, perr := prepare(&f.p, &painter, {}, {})
 	f.p.allocator = owned
-	testing.expect(tt, perr != .None, "preparation fails")
+	testing.expect_value(tt, perr, Error.Paint)
+	testing.expect_value(tt, w.made, made)
+
+	// A real frame admits the range, then its one-operation cap rejects the ink.
+	// This still exercises cleanup of a live class allocation on prepare failure.
+	v, vok := view(&f.p)
+	testing.expect(tt, vok && len(v.rows) > 1, "the line wraps")
+	limits := rp.DEFAULT_LIMITS
+	limits.max_ops = 1
+	rig: Rig
+	if !rig_init(tt, &rig, limits) {return}
+	defer rig_destroy(tt, &rig)
+	capture: rf.Frame
+	if !start_frame(tt, &rig, &capture, f.scale) {return}
+	defer rf.release(&capture)
+	f.p.allocator = watched
+	_, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {})
+	f.p.allocator = owned
+	testing.expect_value(tt, err, Error.Busy)
 	testing.expect(tt, w.made > made, "the classes were allocated")
 	testing.expectf(tt, w.bad == 0 && len(w.live) == 0, "failed preparation: bad %d live %d", w.bad, len(w.live))
 }

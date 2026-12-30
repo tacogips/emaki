@@ -14,10 +14,10 @@ Following AGENTS.md and ODIN-PACKAGES.md, keep these boundaries inside
 
 | Entry | Responsibility and allowed project imports |
 | --- | --- |
-| `interaction/` | Headless consumers own a Chart. Expose init/destroy, set_data, configuration, theme and palette, visibility, resize, dispatch, start/latest, read-only snapshots and measured layout. Import only `../../charts` plus Odin standard libraries. No Gekko, window, Raven, OS event loop or GPU setup. |
+| `interaction/` | Headless consumers own a Chart. Expose init/destroy, set_data, configuration, theme and palette, visibility, resize, dispatch, start/latest, read-only snapshots and measured layout. Import `../../charts`, `vendor/gekko/color` and Odin standard libraries. |
 | `.` (chart_view) | Reusable Darwin painter imports interaction, `../charts`, Gekko text, paths and metal. Measure, prepare, encode and retire. Accept a borrowed render target. No window or application singleton. |
 | `example/` | A main package owns the chart, painters and Gekko window hooks. Its injectable adapter translates real window events and consumes chart effects. Keep app-specific controls and smoke state here. |
-| `replay/` | Separate main imports interaction and `vendor/raven/quint-odin`. Decode ITF without loading Gekko. |
+| `replay/` | Separate main imports interaction and `vendor/raven/quint-odin`. Decode ITF without loading native rendering libraries. |
 | `tests/consumer/`, `tests/render_consumer/` | Separate importing packages exercise public headless and drawing APIs respectively. No access to private helpers. |
 
 Keep implementation helpers `@(private)`. Use relative imports and avoid a

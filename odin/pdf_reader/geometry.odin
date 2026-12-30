@@ -8,6 +8,7 @@
 // are reproduced by `fmax` and `fmin`.
 package pdf_reader
 
+import draw_color "../../vendor/gekko/color"
 import "base:runtime"
 import hm "../heightmap"
 import page "../page"
@@ -230,36 +231,12 @@ drag_rect_polygon :: proc "contextless" (a, b: page.Norm_Pt) -> [4]page.Norm_Pt 
 	return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}
 }
 
-// Straight RGBA from HSLA with the gpui formula (hue in turns).
-hsla_to_rgba :: proc "contextless" (h, s, l, a: f32) -> [4]f32 {
-	h6 := h * 6
-	c := (1 - abs(2 * l - 1)) * s
-	k := h6 - 2 * f32(i32(h6 / 2))
-	x := c * (1 - abs(k - 1))
-	m := l - c / 2
-	cm := c + m
-	xm := x + m
-	switch i32(h6) {
-	case 0:
-		return {cm, xm, m, a}
-	case 1:
-		return {xm, cm, m, a}
-	case 2:
-		return {m, cm, xm, a}
-	case 3:
-		return {m, xm, cm, a}
-	case 4:
-		return {xm, m, cm, a}
-	}
-	return {cm, m, xm, a}
-}
-
 SELECTION_FILL :: proc "contextless" () -> [4]f32 {
-	return hsla_to_rgba(0.58, 0.8, 0.5, 0.3)
+	return draw_color.hsla_to_rgba({0.58, 0.8, 0.5, 0.3})
 }
 
 SELECTION_STROKE :: proc "contextless" () -> [4]f32 {
-	return hsla_to_rgba(0.58, 0.8, 0.5, 0.9)
+	return draw_color.hsla_to_rgba({0.58, 0.8, 0.5, 0.9})
 }
 
 // Truncate 255 * component and divide again, as gpui's rgba(u32) does.

@@ -13,7 +13,7 @@ live under `odin/bento_view`. All acceptance evidence is pending.
 
 | Proposed entry | Contract and dependencies |
 | --- | --- |
-| `interaction` | Headless view owner and reducer. Standard libraries and public `odin/bento_grid` only. Export value types for themes, content, controls, stable keys, metrics, measured extents, events, effects and read-only snapshots. Expose init, replace, resize, layout, route, inspect and destroy. Also keep pure frame retirement transitions here so replay exercises production decisions without a GPU. |
+| `interaction` | Headless view owner and reducer. Uses the standard library, `odin/bento_grid` and the headless Gekko packages `color`, `popup` and `ui`. Export value types for themes, content, controls, stable keys, metrics, measured extents, events, effects and read-only snapshots. Expose init, replace, resize, layout, route, inspect and destroy. Also keep pure frame retirement transitions here so replay exercises production decisions without a GPU. |
 | `.` | Reusable painter imports interaction and directly uses `vendor/gekko/gpu`, `vendor/gekko/shapes` and `vendor/gekko/text`. Expose measurement, prepare, encode into a borrowed pass or encoder, discard, observe submission, complete, stats and drained destruction. Support standalone primitives in arbitrary bounds as well as grid scenes. No application singleton or window requirement. |
 | `example` | Real main-thread Gekko window. Own content, view, painter, timer, input translation and effect handling. Use `vendor/gekko/window` hooks for init, resize, pointer, scroll, key, focus, draw and close. Keep demo actions and smoke scheduling here. |
 | `replay` | Import interaction and `vendor/raven/quint-odin` only beyond standard libraries. No window, font service or Metal. |
@@ -301,7 +301,7 @@ deps=.agents/skills/odin-package-design/scripts/deps.py
 odin version
 odin build vendor/raven/cli -out:"$d/raven"
 odin check "$p" -no-entry-point -vet
-python "$deps" "$p/interaction" --require odin/bento_grid --require vendor/gekko/ui --require vendor/gekko/popup --forbid vendor/gekko/gpu --forbid vendor/gekko/window --forbid vendor/raven
+python "$deps" "$p/interaction" --require odin/bento_grid --require vendor/gekko/ui --require vendor/gekko/popup --require vendor/gekko/color --forbid vendor/gekko/gpu --forbid vendor/gekko/window --forbid vendor/raven
 python "$deps" "$p/replay" --require "$p/interaction" --forbid vendor/gekko/gpu --forbid vendor/gekko/window
 python "$deps" "$p" --require vendor/gekko/gpu --require vendor/gekko/shapes --forbid vendor/gekko/window --forbid vendor/raven
 python "$deps" "$p/example" --require vendor/gekko/window --require "$p/interaction"

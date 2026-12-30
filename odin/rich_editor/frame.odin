@@ -5,7 +5,6 @@ package rich_editor
 // painter, rp.Painter, the command buffer, the render pass and the encoder.
 
 import rl "../rich_layout"
-import rich "../rich"
 import rp "../rich_paint"
 
 // prepare builds the panel's draw data from the current layout. The returned panel handle is
@@ -38,11 +37,6 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 	if !p.focused {
 		caret[3] = 0 // hide the caret on blur with a transparent color
 	}
-	classes, cerr := derive_classes(p, v)
-	if cerr != .None {
-		return {}, cerr
-	}
-	defer delete(classes)
 	params := rp.Panel_Params {
 		origin      = {p.vp.bounds.x, p.vp.bounds.y},
 		bounds      = p.vp.bounds,
@@ -52,52 +46,24 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 		cursor      = caret,
 		content_key = v.inputs.content_key,
 		font_key    = v.inputs.font_key,
-		meta        = rp.Paint_Meta{classes = classes[:], selection = .Native},
+		meta        = rp.Paint_Meta{selection = .Native},
 		media       = media,
 	}
+	window, range_err := rp.panel_row_range(painter, frame, v, &params)
+	if range_err != .None {
+		return {}, paint_error(range_err)
+	}
+	classes, cerr := rp.classify_rows(&owner(p).store, v.rows[window[0]:window[1]], p.allocator)
+	if cerr != .None {
+		return {}, paint_error(cerr)
+	}
+	defer delete(classes)
+	params.meta.classes = classes[:]
 	h, err := rp.prepare_panel(painter, frame, v, &params)
 	if err != .None {
 		return {}, paint_error(err)
 	}
 	return h, .None
-}
-
-// derive_classes classifies every text segment of the view like the layout planner: a segment
-// is sized when its block is justified or an active font-size span overlaps it. Segments are
-// keyed by (line, segment bytes), shared by all wraps, in strictly increasing order. Media
-// rows are not text segments and get no class. The caller owns the array and deletes it: its
-// capacity is one entry per row, so a slice of it would not release it whole.
-@(private)
-derive_classes :: proc(p: ^Panel, v: rl.View) -> ([dynamic]rp.Segment_Class, Error) {
-	store := &owner(p).store
-	spans := rich.spans(store)
-	out, merr := make([dynamic]rp.Segment_Class, 0, len(v.rows), p.allocator)
-	if merr != nil {
-		return nil, .Allocation
-	}
-	for row in v.rows {
-		if row.block.present {
-			continue
-		}
-		n := len(out)
-		if n > 0 && out[n - 1].line == row.visual.line && out[n - 1].bytes == row.segment {
-			continue // another wrap of the same segment
-		}
-		sized := rich.block(store, row.visual.line).align == .Justify
-		if !sized {
-			for s in spans {
-				if s.font_size.present && s.from < s.to && max(s.from, row.segment.from) < min(s.to, row.segment.to) {
-					sized = true
-					break
-				}
-			}
-		}
-		if _, aerr := append(&out, rp.Segment_Class{line = row.visual.line, bytes = row.segment, sized = sized}); aerr != nil {
-			delete(out)
-			return nil, .Allocation
-		}
-	}
-	return out, .None
 }
 
 @(private)

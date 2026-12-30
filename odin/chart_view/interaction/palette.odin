@@ -1,18 +1,17 @@
 // Package chart_interaction: the headless half of the chart view. It owns the
 // stacked-bar data, legend visibility, horizontal viewport, hover/tooltip model and
-// pointer reducer, and it composes the pure odin/charts geometry. It imports no
-// Gekko, window, Raven or GPU package. Port of the observable behavior of
+// pointer reducer, composing pure odin/charts geometry and Gekko color values.
+// Port of the observable behavior of
 // crates/emaki-gpui/src/kit/charts at 6937479 (palette, theme, gauges, stacked bar,
 // pan, tooltip); GPUI types and builder signatures are not ported.
 package chart_interaction
 
+import draw_color "../../../vendor/gekko/color"
 import "core:math"
 import "core:unicode/utf8"
 
 // Normalized HSLA: every component in [0, 1], hue turns, straight alpha.
-Hsla :: struct {
-	h, s, l, a: f32,
-}
+Hsla :: draw_color.Hsla
 
 @(private)
 F32_EPSILON :: f32(1.1920929e-7)
@@ -365,47 +364,4 @@ deterministic_key_color :: proc(key: string, is_dark: bool) -> Hsla {
 	l := base_l + f32((h64 >> 24) & 0xff) / 255.0 * 0.12
 	l = clamp_nan_through(l, 0.30, 0.74)
 	return Hsla{h, s, l, 1.0}
-}
-
-// hsla_to_rgba converts to Gekko straight RGBA in [0, 1] once at the drawing boundary.
-hsla_to_rgba :: proc(c: Hsla) -> [4]f32 {
-	h := c.h
-	if !(h >= 0) || h - h != 0 {
-		h = 0
-	}
-	h = math.mod(h, f32(1.0)) // keep 1.0 and above on the wheel
-	h6 := h * 6.0
-	s := unit(c.s)
-	l := unit(c.l)
-	chroma := (1.0 - abs(2.0 * l - 1.0)) * s
-	x := chroma * (1.0 - abs(math.mod(h6, f32(2.0)) - 1.0))
-	m := l - chroma * 0.5
-	r, g, b: f32
-	switch int(h6) {
-	case 0:
-		r, g, b = chroma, x, 0
-	case 1:
-		r, g, b = x, chroma, 0
-	case 2:
-		r, g, b = 0, chroma, x
-	case 3:
-		r, g, b = 0, x, chroma
-	case 4:
-		r, g, b = x, 0, chroma
-	case:
-		r, g, b = chroma, 0, x
-	}
-	return [4]f32{unit(r + m), unit(g + m), unit(b + m), unit(c.a)}
-}
-
-// unit clamps to [0, 1] and maps NaN to 0 so the result is always a valid Gekko color.
-@(private)
-unit :: proc "contextless" (x: f32) -> f32 {
-	if !(x >= 0) {
-		return 0
-	}
-	if x > 1 {
-		return 1
-	}
-	return x
 }

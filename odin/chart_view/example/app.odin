@@ -11,6 +11,7 @@ package main
 // drained close) from the window's committed count and gpu_snapshot.settled. A busy or nested
 // draw writes nothing, asks Gekko to defer and arranges a timer wake.
 
+import draw_color "../../../vendor/gekko/color"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -526,7 +527,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(a, "prepare failed: %v", st)
 		return false
 	}
-	clear_color := ci.hsla_to_rgba(app_background(a))
+	clear_color := draw_color.hsla_to_rgba(app_background(a))
 	cc := gm.Clear_Color{f64(clear_color[0]), f64(clear_color[1]), f64(clear_color[2]), f64(clear_color[3])}
 	if est := cv.painter_encode_pass(&a.painter, tok, f.command_buffer, f.pass, cc, f.sequence); est != .Ok {
 		fail(a, "encode failed: %v", est)
