@@ -83,6 +83,7 @@ Image :: struct {
 // releases it with image_destroy and the same allocator.
 decode_image :: proc(png: []u8, a: runtime.Allocator) -> (img: Image, ok: bool) {
 	info, rgba, err := png_rgba(png, a)
+	bump(&g_stats.images_decoded)
 	if err != .None {
 		return {}, false
 	}

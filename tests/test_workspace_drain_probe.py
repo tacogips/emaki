@@ -3,7 +3,35 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from workspace_drain import journal, probe_events
+from workspace_drain import clocks, journal, probe_events, validate_sample_intervals
+
+
+class DrainClockTest(unittest.TestCase):
+    def test_samples_bracketed_by_child_clock(self):
+        import time
+
+        before = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        sample = clocks()["mach_ns"]
+        after = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        self.assertLessEqual(before, sample)
+        self.assertLessEqual(sample, after)
+
+    def test_detach_order_and_sample_interval(self):
+        def stamps(tick):
+            return {"mach_ns": tick, "realtime_ns": tick + 100}
+
+        record = {"detach_clocks": stamps(1), "samples": [
+            {"start": stamps(1), "observation": stamps(2), "end": stamps(3)},
+            {"start": stamps(5_250_000_004), "end": stamps(5_250_000_005)},
+        ]}
+        validate_sample_intervals(record)
+        record["detach_clocks"]["mach_ns"] = 2
+        with self.assertRaisesRegex(ValueError, r"unordered clocks: mach_ns.*mach_ns.*realtime_ns"):
+            validate_sample_intervals(record)
+        record["detach_clocks"] = stamps(1)
+        record["samples"][1]["start"] = stamps(5_250_000_003)
+        with self.assertRaisesRegex(ValueError, "insufficient sampling interval"):
+            validate_sample_intervals(record)
 
 
 class ProbeJournalTest(unittest.TestCase):

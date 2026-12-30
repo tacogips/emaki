@@ -907,6 +907,7 @@ collect_pages :: proc(f: ^Frame, fl: ^Flight, outdir: string, job: Job) {
 			if ok {
 				perr: Png_Error
 				info, perr = png_validate(data, f.a)
+				bump(&g_stats.pages_validated)
 				ok = perr == .None
 				if perr == .Oom {
 					kind = 1

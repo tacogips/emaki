@@ -19,7 +19,8 @@ LATE = DEBT + ["fault.complete", "fault.close", "fault.close_return", "fault.nat
 
 
 def clocks():
-    # Match the Darwin clock used by the child's Odin time.tick_now().
+    # Odin time.tick_now uses this clock on Darwin. Unlike mach_absolute_time,
+    # CLOCK_MONOTONIC_RAW includes time spent asleep.
     return {"mach_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW), "realtime_ns": time.time_ns(),
             "monotonic_ns": time.monotonic_ns()}
 
@@ -279,6 +280,24 @@ def work_budget(deadline, limit=None):
     return min(limit, budget) if limit is not None else budget
 
 
+def validate_sample_intervals(record):
+    first, second = record["samples"]
+    record["intervals"] = {}
+    ordered = {}
+    for clock in ("mach_ns", "realtime_ns"):
+        detach = record["detach_clocks"][clock]
+        a, b = first["start"][clock], first["end"][clock]
+        c, d = second["start"][clock], second["end"][clock]
+        ordered[clock] = (detach, a, b, c, d)
+    for clock, (detach, a, b, c, d) in ordered.items():
+        require(detach <= a < b < c < d,
+                f"unordered clocks: {clock}; detach, first start/end, second start/end: {ordered}")
+        require(c - b > 5_250_000_000, f"insufficient sampling interval: {clock}")
+        observed = first["observation"][clock]
+        record["intervals"][clock] = {"detach_to_first_observation": observed - detach,
+                                      "between_samples": c - b}
+
+
 def supervise(base, mode):
     nonce = secrets.token_hex(12)
     case = Path(tempfile.mkdtemp(prefix=mode + ".", dir=base))
@@ -350,17 +369,7 @@ def supervise(base, mode):
                     require(status == 0, f"sampling failed at {path}")
                     observed_image = check_stack(path, child.pid, uuids[0])
                     image = same_image(image, observed_image) if i == 2 else observed_image
-                first, second = record["samples"]
-                record["intervals"] = {}
-                for clock in ("mach_ns", "realtime_ns"):
-                    detach = record["detach_clocks"][clock]
-                    a, b = first["start"][clock], first["end"][clock]
-                    observed = first["observation"][clock]
-                    c, d = second["start"][clock], second["end"][clock]
-                    require(detach <= a < b < c < d, f"unordered clocks: {clock}")
-                    require(c - b > 5_250_000_000, f"insufficient sampling interval: {clock}")
-                    record["intervals"][clock] = {"detach_to_first_observation": observed - detach,
-                                                  "between_samples": c - b}
+                validate_sample_intervals(record)
                 journal(case, record, live=True)
                 record["image"] = dict(uuid=image[0], load=hex(image[1]), end=hex(image[2]))
                 resolve = resolver(base / "drain", image[1], lambda: work_budget(deadline, 15))
