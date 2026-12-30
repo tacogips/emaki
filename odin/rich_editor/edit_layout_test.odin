@@ -97,3 +97,123 @@ editor_edits_with_media_use_the_whole_build :: proc(tt: ^testing.T) {
 	testing.expect(tt, ok)
 	testing.expect_value(tt, len(frozen.media), 1)
 }
+
+@(test)
+editor_direct_selection_uses_whole_build :: proc(tt: ^testing.T) {
+	fixture: Fixture
+	if !fixture_init(tt, &fixture, "alpha beta gamma\nsecond line\nthird line") {return}
+	defer fixture_destroy(tt, &fixture)
+	p := &fixture.p
+	rc.set_selection(&p.cmds, {1, 5})
+	if !testing.expect_value(tt, layout(p), Error.None) {return}
+	frozen, ok := view(p)
+	if !testing.expect(tt, ok) {return}
+	testing.expect_value(tt, frozen.inputs.selection, {1, 5})
+	testing.expect_value(tt, p.work.audit_editor_pass_lines[0], 3)
+
+	events := [?]Event{
+		{kind = .Key, key = "right"},
+		{kind = .Select, target = {true, {0, 3}}},
+	}
+	for event in events {
+		if !testing.expect_value(tt, dispatch(p, event).err, Error.None) ||
+		   !testing.expect_value(tt, layout(p), Error.None) {return}
+		testing.expect_value(tt, p.work.audit_editor_pass_lines[0], 0)
+	}
+}
+
+@(test)
+editor_composition_native_line_count :: proc(tt: ^testing.T) {
+	line :: "alpha beta gamma\n"
+	body: [2048 * len(line) - 1]u8
+	for i in 0 ..< 2048 {copy(body[i*len(line):], line)}
+	fixture: Fixture
+	if !fixture_init(tt, &fixture, string(body[:])) {return}
+	defer fixture_destroy(tt, &fixture)
+	p := &fixture.p
+	events := [?]Event{
+		{kind = .Select, target = {true, {5, 5}}},
+		{kind = .Mark, text = "あ"},
+		{kind = .Mark, text = "あい"},
+		{kind = .Commit, text = "あい"},
+	}
+	for event, i in events {
+		if !testing.expect_value(tt, dispatch(p, event).err, Error.None) ||
+		   !testing.expect_value(tt, layout(p), Error.None) {return}
+		if i >= 2 {
+			testing.expect_value(tt, p.work.audit_editor_pass_lines[0], 1)
+			testing.expect(tt, p.work.audit_editor_pass_lines[1] <= 1)
+		}
+	}
+}
+
+@(test)
+editor_composition_publication_matches_whole_build :: proc(tt: ^testing.T) {
+	line :: "あい😀日本語界かな alpha beta gamma\n"
+	body: [96 * len(line) - 1]u8
+	for i in 0 ..< 96 {copy(body[i*len(line):], line)}
+	edited, whole: Fixture
+	if !fixture_init(tt, &edited, string(body[:])) {return}
+	defer fixture_destroy(tt, &edited)
+	if !fixture_init(tt, &whole, string(body[:])) {return}
+	defer fixture_destroy(tt, &whole)
+	defer force_whole_edit_layout = false
+	events := [?]Event{
+		{kind = .Select, target = {true, {910, 914}}},
+		{kind = .Mark, text = "あ"},
+		{kind = .Mark, text = "あ😀い", relative = {true, {1, 3}}},
+		{kind = .Commit, text = "あ😀い"},
+		{kind = .Mark, text = "い"},
+		{kind = .Mark, text = "日本\n語"},
+		{kind = .Cancel},
+		{kind = .Mark, text = "界"},
+		{kind = .Unmark},
+		{kind = .Mark, text = "かな"},
+		{kind = .Insert, text = "x"},
+	}
+	// lifetime: both panels borrow the local fixtures for this loop.
+	panels := [2]^Panel{&edited.p, &whole.p}
+	for event, index in events {
+		for p, i in panels {
+			force_whole_edit_layout = i == 1
+			if !testing.expect_value(tt, dispatch(p, event).err, Error.None) ||
+			   !testing.expect_value(tt, layout(p), Error.None) {return}
+		}
+		a, a_ok := view(&edited.p)
+		b, b_ok := view(&whole.p)
+		if !testing.expect(tt, a_ok && b_ok) || !audit_view_equal(tt, a, b) ||
+		   !testing.expect(tt, a.paint_reach == b.paint_reach &&
+			slice.equal(a.face_ascents, b.face_ascents) && edited.p.scroll_y == whole.p.scroll_y) ||
+		   !testing.expect_value(tt, edit_layout_count(&edited.p), u64(index)) ||
+		   !testing.expect_value(tt, edit_layout_count(&whole.p), u64(0)) {return}
+		mark := marked_range(&edited.p)
+		if !testing.expect_value(tt, mark, marked_range(&whole.p)) ||
+		   !testing.expect_value(tt, selected_range(&edited.p), selected_range(&whole.p)) {return}
+		if mark.present {
+			ra, ea, oka := bounds_for_range_ex(&edited.p, mark.value)
+			rb, eb, okb := bounds_for_range_ex(&whole.p, mark.value)
+			if !testing.expect(tt, ra == rb && ea == eb && oka == okb) {return}
+		}
+	}
+}
+
+@(test)
+editor_failed_composition_uses_whole_build :: proc(tt: ^testing.T) {
+	state := Fail_State{backing = context.allocator}
+	f: Fixture
+	if !fixture_init(tt, &f, "one line\ntwo lines\nthree lines", allocator = fail_allocator(&state)) {return}
+	defer fixture_destroy(tt, &f)
+	p := &f.p
+	if !testing.expect_value(tt, dispatch(p, Event{kind = .Mark, text = "かな"}).err, Error.None) ||
+	   !testing.expect_value(tt, layout(p), Error.None) {return}
+	before := edit_layout_count(p)
+	state.fail_at = state.count + 1
+	result := dispatch(p, Event{kind = .Commit, text = "かな"})
+	state.fail_at = 0
+	if !testing.expect_value(tt, result.err, Error.Allocation) ||
+	   !testing.expect(tt, !marked_range(p).present && rc.text(&p.cmds) == "one line\ntwo lines\nthree lines") ||
+	   !testing.expect(tt, !p.retained) ||
+	   !testing.expect_value(tt, layout(p), Error.None) {return}
+	testing.expect_value(tt, edit_layout_count(p), before)
+	testing.expect_value(tt, p.work.audit_editor_pass_lines[0], 3)
+}

@@ -231,10 +231,6 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 	row_next, box_next, bg_next := 0, 0, 0
 	for height, line in stage.heights {
 		when ODIN_TEST {if audit_refresh {w.audit.lines += 1}}
-		if len(stage.measures.edit.starts) > line {
-			start := &stage.measures.edit.starts[line]
-			start.rects, start.backgrounds = len(stage.rects), len(stage.backgrounds)
-		}
 		for box_next < len(m.boxes) && m.boxes[box_next].line == uint(line) {
 			box := m.boxes[box_next]
 			when ODIN_TEST {w.audit.boxes += 1}
@@ -387,10 +383,6 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 	}
 	if row_next != len(stage.rows) || box_next != len(m.boxes) || bg_next != len(old_backgrounds) {
 		return .Invalid_Data
-	}
-	if len(stage.measures.edit.starts) > len(stage.heights) {
-		end := &stage.measures.edit.starts[len(stage.heights)]
-		end.rects, end.backgrounds = len(stage.rects), len(stage.backgrounds)
 	}
 	return .None
 }

@@ -64,7 +64,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	defer p.busy -= 1
 
 	media_changed := false
-	before := observe(p)
+	before, publication := observe(p), p.plan.revision
 	r: Result
 	switch event.kind {
 	case .Key:
@@ -179,9 +179,9 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if after.mark != before.mark || after.active != before.active || after.serial != before.serial {
 		r.input_changed = true
 	}
-	if after.rev != before.rev || after.prev != before.prev || after.len != before.len || after.active != before.active || after.serial != before.serial {
-		r.changed = true
-	}
+	content_changed := after.rev != before.rev || after.prev != before.prev || after.len != before.len ||
+		after.active != before.active || after.serial != before.serial
+	r.changed |= content_changed
 	if r.changed || after.len != before.len {
 		r.input_changed = true
 	}
@@ -195,15 +195,18 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if r.changed || r.selection_changed || r.input_changed || r.redraw {
 		pure_kind := event.kind == .Key || event.kind == .Select || event.kind == .Down || event.kind == .Drag || event.kind == .Scroll
 		pure := pure_kind && !r.changed && after.mark == before.mark && after.rev == before.rev && after.prev == before.prev && after.active == before.active && after.serial == before.serial && after.len == before.len && (after.sel != before.sel || after.scroll != before.scroll)
-		// A committed edit can compare against the previous publication. A
-		// composition owner switch or failed event still revokes reuse.
-		edit := r.err == .None && after.rev != before.rev && !before.active &&
-			!after.active && after.serial == before.serial
-		bump(p, preserve = pure || edit)
+		// A successful text or composition change can compare against the
+		// old publication. A pointer event can already have published the
+		// accepted composition before using its geometry for the hit.
+		edit := content_changed && p.plan.revision == publication
+		bump(p, preserve = r.err == .None && (pure || edit))
 		r.redraw = true
-	} else if media_changed {
-		visual_damage(p)
-		r.redraw = true
+	} else {
+		if r.err != .None {p.retained = false}
+		if media_changed {
+			visual_damage(p)
+			r.redraw = true
+		}
 	}
 	return r
 }
