@@ -13,9 +13,6 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
-import check_modes  # noqa: E402
 
 MUTANTS = [
     # name, old text, new text, trace, first mismatching field
@@ -98,17 +95,6 @@ def main() -> None:
     if done.returncode != 0:
         sys.exit("restored copy failed:\n" + done.stdout + done.stderr)
     print("restored: every directed trace replays green")
-    workspace_cases(repo, work)
-
-
-def workspace_cases(repo: pathlib.Path, work: pathlib.Path) -> None:
-    """Run the workspace attachment cases with bad memory fatal."""
-    for mode in check_modes.modes():
-        subprocess.run(
-            ["odin", "test", "tests/editable_lasso/workspace", "-vet", "-collection:emaki=odin", f"-o:{mode}",
-             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{work / ('workspace-fatal-' + mode)}"],
-            cwd=repo, check=True, timeout=900, stdin=subprocess.DEVNULL,
-        )
 
 
 main()

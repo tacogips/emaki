@@ -57,9 +57,9 @@ SEED = "20261222"
 DIRECTED = [
     "cleanOpenTest", "dirtyVetoTest", "saveRevertTest", "deferredSaveTest", "forgedTicketTest",
     "externalChangeTest", "equalBytesReplacementTest", "changedAtFinishTest", "closeTest", "newDocTest",
-    "busyTest",
+    "busyTest", "uncertainNewerEditTest",
 ]
-OPS = ["edit", "ext", "open", "new", "save", "begin", "finish", "close", "restart"]
+OPS = ["edit", "ext", "open", "new", "save", "begin", "finish", "uncertain", "close", "restart"]
 SWEEP_TESTS = ["init_allocation_sweep_never_leaks_or_half_initializes",
                "open_and_save_allocation_sweeps_keep_state_and_disk"]
 REPLAY_FLAGS = ("-vet", "-vet-packages:main", COLL)
@@ -225,9 +225,9 @@ def lean_and_vectors():
             fail(f"{name} depends on {sorted(used - ALLOWED_AXIOMS)}")
     log(f"lean: {len(names)} theorems audited")
     vec = run(LEAN, "--run", TESTS / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
-    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("discard", "auth", "ticket", "dirty")]
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("discard", "auth", "ticket", "dirty", "finish")]
     families = collections.Counter(l.split(" ", 1)[0] for l in lines)
-    if dict(families) != {"discard": 12, "auth": 64, "ticket": 96, "dirty": 16} or len(lines) != len(vec.splitlines()):
+    if dict(families) != {"discard": 12, "auth": 64, "ticket": 96, "dirty": 16, "finish": 32} or len(lines) != len(vec.splitlines()):
         fail(f"vector output malformed or incomplete: {dict(families)}")
     if len(lines) != len(set(lines)):
         fail("duplicate oracle vectors")
@@ -255,8 +255,8 @@ def odin_tests(vectors):
         proc = run("odin", "test", TESTS, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/tests-{mode}",
                    env={"FILE_EDITOR_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
-        m = re.search(r"file_editor vectors: compared discard=(\d+) auth=(\d+) ticket=(\d+) dirty=(\d+)", proc.stdout)
-        if not m or [int(x) for x in m.groups()] != [12, 64, 96, 16]:
+        m = re.search(r"file_editor vectors: compared discard=(\d+) auth=(\d+) ticket=(\d+) dirty=(\d+) finish=(\d+)", proc.stdout)
+        if not m or [int(x) for x in m.groups()] != [12, 64, 96, 16, 32]:
             fail(f"tests -o:{mode}: Lean vectors were not compared")
         log(f"tests -o:{mode}: {len(names)} tests; vectors {m.groups()}")
     PASSED.append("odin test")
@@ -369,6 +369,10 @@ def tally(paths, what, exact_states=None):
                 c["pending"] += 1
             if err:
                 c[f"err:{err}"] += 1
+            if s["blocked"] is True:
+                c["blocked"] += 1
+                if op == "uncertain" and s["dirty"] is True and num(s["live"]) != num(s["disk"]):
+                    c["blocked_with_newer_edits"] += 1
             if s["close"] is True:
                 c["close_approved"] += 1
             if op == "finish" and kind == 0:
@@ -408,7 +412,8 @@ def quint_and_replay():
     dt = tally(dpaths, "directed")
     need(dt, ["op:" + o for o in OPS] + ["veto", "veto_callback_failed", "pending", "err:1", "err:2", "err:5",
                                          "close_approved", "finish_commit", "finish_with_newer_edits",
-                                         "save_commit", "open_commit", "new_commit"], "directed witnesses")
+                                         "save_commit", "open_commit", "new_commit", "err:6", "blocked",
+                                         "blocked_with_newer_edits"], "directed witnesses")
     proc = run(RAVEN, "quint", "simulate", ROOT / QNT, "safe", "100", "40", SEED, cwd=ROOT, label="raven quint simulate")
     rpaths = reported_traces(proc.stdout, RAVEN_HOME, MANAGED_RUN, SEED, 100)
     if len(rpaths) != 100:
@@ -419,7 +424,8 @@ def quint_and_replay():
     if len(signatures) < 95:
         fail(f"randomized traces are not diverse: {len(signatures)} distinct of 100")
     need(rt, ["op:" + o for o in OPS] + ["veto", "pending", "err:1", "err:2", "err:5", "close_approved",
-                                         "finish_commit", "save_commit", "open_commit"], "randomized witnesses")
+                                         "finish_commit", "save_commit", "open_commit", "err:6", "blocked"],
+         "randomized witnesses")
     all_paths = [str(p) for p in dpaths + rpaths]
     for mode, flags in MODES:
         exe = OUT / f"replay-{mode}"
@@ -468,6 +474,10 @@ def negative_controls(exe, directed, mode):
     altered_control(exe, directed, mode, "baseline", "deferredSaveTest.itf.json",
                     lambda st: st["op"] == "finish" and num(st["s"]["kind"]) == 0, "base", 3,
                     "field s.base: expected 3 actual 2")
+    # Expected block: an unverified save blocks the binding although newer text is live.
+    altered_control(exe, directed, mode, "block", "uncertainNewerEditTest.itf.json",
+                    lambda st: st["op"] == "uncertain", "blocked", False,
+                    "field s.blocked: expected false actual true")
     ctl = OUT / f"controls-{mode}"
     src = directed / "cleanOpenTest.itf.json"
     doc = json.loads(src.read_text())
@@ -543,6 +553,14 @@ MUTATIONS = {
         "trace": "dirtyVetoTest.itf.json",
         "pick": lambda st: st["op"] == "open" and num(st["s"]["kind"]) == 2 and num(st["s"]["err"]) == 0,
         "fields": ["field s.kind: expected 2 actual 0"],
+    },
+    # Block the binding only while the live text is still the saved snapshot.
+    "block_unedited_only": {
+        "edits": [("session.odin", "if werr == .Post_Publish && p.bound_dest {",
+                   "if werr == .Post_Publish && p.bound_dest && ed.engine_text(s.engine) == p.data {")],
+        "trace": "uncertainNewerEditTest.itf.json",
+        "pick": lambda st: st["op"] == "uncertain",
+        "fields": ["field s.blocked: expected true actual false"],
     },
     # Mark live text clean on completion instead of installing the captured snapshot.
     "live_clean": {

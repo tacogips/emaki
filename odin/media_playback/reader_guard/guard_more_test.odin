@@ -71,7 +71,8 @@ test_latch_between_accept_and_emit_discards :: proc(t: ^testing.T) {
 	token, e1 := mp.cancel_new(a)
 	testing.expect_value(t, e1, mp.Error.None)
 	defer mp.cancel_free(token)
-	cell, intr := new_test_cell(t, a)
+	cell, intr, allocated := new_test_cell(a)
+	if !testing.expect(t, allocated, "cell allocation") {return}
 	testing.expect_value(t, mp.register_interrupt(token, intr), mp.Error.None)
 	releases := 0
 	native_cancels := 0

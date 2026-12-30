@@ -1,0 +1,22 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "8192 compact numbers and 1024 charts.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/charts/mod.rs": "a30d1963f2462d9551a03afe681581b6af72324a",
+  "crates/emaki-core/src/charts/scale.rs": "62b254d17853b0e72efbc7f5166590818fc401e3",
+  "crates/emaki-core/src/charts/tooltip.rs": "3f06ddb6bcc971a6f0f5b260fc320858dfff9b42",
+  "crates/emaki-core/src/charts/arc.rs": "d6d5095f68b1aa91335a323e60704193b808d261"
+ },
+ "helper": {
+  "tests/charts_oracle/reference.rs": "d1ea8555b21ffd0243947edb311285e321affddb5ed0a596d063eaef47a65338"
+ },
+ "files": {
+  "cases.bin": {
+   "stored": "cases.bin.xz",
+   "bytes": 1687745,
+   "sha256": "407a6bc41fdc81e31a08da8d1c6627cb5be97ddd784808a1d191ea2b323341fc"
+  }
+ }
+}

@@ -3,6 +3,7 @@
 package main
 
 import "core:os"
+import p "core:sys/posix"
 import "base:runtime"
 import "core:fmt"
 import "core:testing"
@@ -85,4 +86,62 @@ reject_allocation :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alig
 		return nil, .Out_Of_Memory
 	}
 	return nil, nil
+}
+
+// Each step is one write call: a negative count fails with `errno`, otherwise at most
+// `count` bytes reach the file. Only publish_retries_interrupted_writes uses the script.
+Write_Step :: struct {
+	count: int,
+	errno: p.Errno,
+}
+
+write_script: struct {
+	steps: []Write_Step,
+	next:  int,
+	asked: [8]int,
+}
+
+scripted_write :: proc(fd: p.FD, data: string) -> int {
+	if write_script.next >= len(write_script.steps) {
+		p.set_errno(.EIO)
+		return -1
+	}
+	step := write_script.steps[write_script.next]
+	write_script.asked[write_script.next] = len(data)
+	write_script.next += 1
+	p.set_errno(step.errno)
+	if step.count <= 0 {return step.count}
+	return file_write(fd, data[:min(step.count, len(data))])
+}
+
+@(test)
+publish_retries_interrupted_writes :: proc(t: ^testing.T) {
+	dir, e := os.make_directory_temp(".raven", "writes-*", context.temp_allocator)
+	if !testing.expect(t, e == nil) {return}
+	defer testing.expect(t, os.remove(dir) == nil)
+	data := "Emaki 日本語🍵 snapshot"
+	n := len(data)
+	write_script = {steps = {{-1, .EINTR}, {3, .NONE}, {-1, .EINTR}, {n, .NONE}}}
+	path, ok := publish(dir, data, scripted_write)
+	testing.expect_value(t, write_script.next, 4)
+	testing.expect_value(t, write_script.asked, [8]int{n, n, n - 3, n - 3, 0, 0, 0, 0})
+	if testing.expect(t, ok) {
+		got, err := os.read_entire_file(path, context.allocator)
+		defer delete(got)
+		testing.expect(t, err == nil)
+		testing.expect_value(t, string(got), data)
+		testing.expect(t, os.remove(path) == nil)
+	}
+	// Zero progress is not an interruption even with a stale EINTR, and a hard
+	// error is final. Neither leaves a published or staged copy.
+	for steps in ([][]Write_Step{{{3, .NONE}, {0, .EINTR}}, {{3, .NONE}, {-1, .EIO}}, {{-1, .EINTR}, {-1, .EIO}}}) {
+		write_script = {steps = steps}
+		_, published := publish(dir, data, scripted_write)
+		testing.expect(t, !published)
+		testing.expect_value(t, write_script.next, len(steps))
+		entries, err := os.read_directory_by_path(dir, -1, context.allocator)
+		testing.expect(t, err == nil)
+		testing.expect_value(t, len(entries), 0)
+		os.file_info_slice_delete(entries, context.allocator)
+	}
 }

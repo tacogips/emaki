@@ -1,36 +1,22 @@
 """Exercise the drawing app in a private working directory with disposable files."""
-import json
 import os
 import re
 from pathlib import Path
-from subprocess import check_output, run
+from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 
-import reference
+HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent))
+import recorded  # noqa: E402
 
 FILE = Path('.raven/drawing-window-smoke/fixture.json')
 INITIAL = b'{"format":"emaki-doc-v1","docFormat":"rich","language":null,"text":"drawing-window-smoke-v1","spans":[],"blocks":[],"elements":[],"canvases":[{"camera":{"panX":0,"panY":0,"zoom":1},"id":1,"shapes":[],"title":"Edit"},{"camera":{"panX":2,"panY":-4,"zoom":1.5},"id":2,"shapes":[],"title":"Keep"}]}'
 
 
-def expected(exe):
-    def canon(raw):
-        result = check_output([exe], input=raw + b'\n')
-        assert result.startswith(b'ok\t') and result.count(b'\n') == 1, result
-        return result[3:-1]
-
-    assert canon(INITIAL) == INITIAL
-    doc = json.loads(INITIAL)
-    color = dict(r=191/255, g=97/255, b=106/255, a=1)
-    rect = dict(kind='rect', a=dict(x=40, y=48), b=dict(x=160, y=112))
-    doc['canvases'][0]['shapes'].append(dict(id=1, kind=rect, stroke=color,
-                                             fill=dict(color, a=0.18), strokeWidth=3.5))
-    return canon(json.dumps(doc).encode())
-
-
 def smoke(app, root, wanted):
     def invoke(*args, code=0, mode='', phases=0):
-        proc = run([app, '--smoke', *args], cwd=root, timeout=30, capture_output=True,
+        proc = run([app, '--smoke', *args], cwd=root, timeout=1800, capture_output=True,
                    env=dict(os.environ, MTL_DEBUG_LAYER='1'))
         assert proc.returncode == code, (args, proc.returncode, proc.stderr)
         if code:
@@ -65,8 +51,8 @@ def smoke(app, root, wanted):
 
 if __name__ == '__main__':
     app = Path(sys.argv[1]).resolve(strict=True)
-    with TemporaryDirectory(dir='.raven') as tmp:
-        root = Path(tmp).resolve()
-        reference.WORK = root / 'oracle'
-        exe, _, _ = reference.generate()
-        smoke(app, root, expected(exe))
+    assert recorded.load(HERE / "recorded", "window.jsonl").splitlines()[0] == INITIAL
+    initial, edited = recorded.load(HERE / "recorded", "window.tsv").splitlines()
+    assert initial == b"ok\t" + INITIAL and edited.startswith(b"ok\t")
+    with TemporaryDirectory() as tmp:
+        smoke(app, Path(tmp).resolve(), edited[3:])

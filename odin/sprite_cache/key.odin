@@ -25,7 +25,7 @@ key_valid :: proc(k: Key) -> bool {
 
 @(private)
 key_equal :: #force_inline proc(e: ^Entry, k: Key) -> bool {
-	return e.size == k.size && e.scale == k.scale && e.rgba == k.rgba && e.text == k.text
+	return e.size == k.size && e.scale == k.scale && e.rgba == k.rgba && e.flags == k.flags && e.text == k.text
 }
 
 FNV_OFFSET :: u64(14695981039346656037)
@@ -94,6 +94,10 @@ key_hash :: proc "contextless" (k: Key) -> u64 {
 	}
 	for v in k.scale {
 		h = fnv_u64(h, bits64(v))
+	}
+	// Only an emphasized key mixes its flags, so plain keys keep their hash.
+	if k.flags != {} {
+		h = fnv_byte(h, transmute(u8)k.flags)
 	}
 	return fmix64(h)
 }

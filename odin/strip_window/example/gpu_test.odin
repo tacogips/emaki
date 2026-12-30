@@ -22,7 +22,7 @@ import ctl "../../strip_controller"
 import gpu "../../../vendor/gekko/gpu"
 import gt "../../../vendor/gekko/gputest"
 import gtext "../../../vendor/gekko/text"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 
 SCALE :: 2
 

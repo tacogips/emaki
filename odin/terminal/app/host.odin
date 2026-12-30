@@ -16,7 +16,6 @@ import "base:runtime"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
-import NS "core:sys/darwin/Foundation"
 import "../../document"
 import gm "../../../vendor/gekko/gpu"
 import "../../../vendor/gekko/ime"
@@ -120,8 +119,7 @@ Host :: struct {
 	rejected:     term.Completion, // a failed start, retried without allocation
 	has_rejected: bool,
 	// Timer.
-	timer:        ^NS.Timer,
-	timer_block:  ^NS.Block,
+	timer:        window.Service_Timer, // the Host must not move until it is released
 	// Close.
 	closing:        bool,
 	closed:         bool,
@@ -200,8 +198,8 @@ host_use_real :: proc(h: ^Host) -> bool {
 // host_teardown releases in reverse acquisition order. Idempotent.
 host_teardown :: proc(h: ^Host) -> bool {
 	clean := true
-	if .Timer in h.up {
-		host_stop_timer(h)
+	if .Timer in h.up && !host_stop_timer(h) {
+		clean = false
 	}
 	if .Attached in h.up || .Proj in h.up {
 		host_detach_text(h)

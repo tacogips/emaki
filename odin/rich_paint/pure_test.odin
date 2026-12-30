@@ -8,6 +8,9 @@ package rich_paint
 
 import "core:math"
 import "core:testing"
+import text "../../vendor/gekko/text"
+import CT "core:sys/darwin/CoreText"
+import CG "core:sys/darwin/CoreGraphics"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
 
@@ -195,20 +198,36 @@ pen_quantization_rounds_into_the_next_pixel :: proc(tt: ^testing.T) {
 
 @(test)
 glyph_box_pads_ink_and_skips_inkless_glyphs :: proc(tt: ^testing.T) {
-	_, _, _, _, ok, err := glyph_box(Glyph_Rect{}, {2, 2}, {0, 0})
-	testing.expect(tt, !ok)
-	testing.expect_value(tt, err, Error.None)
-	ink := Glyph_Rect{{1, -2}, {5, 10}}
-	x0, y0, w, h, ok2, err2 := glyph_box(ink, {2, 2}, {0, 0})
-	testing.expect(tt, ok2)
-	testing.expect_value(tt, err2, Error.None)
-	testing.expect_value(tt, x0, 2 - RASTER_PAD - 0) // floor(1*2) - pad
-	testing.expect_value(tt, y0, -16 - RASTER_PAD) // floor(-(−2+10)*2) - pad
-	testing.expect_value(tt, w, 10 + 2 * RASTER_PAD) // ceil(6*2) - floor(1*2) + 2 pad
-	testing.expect_value(tt, h, 20 + 2 * RASTER_PAD)
-	_, _, _, _, bad, berr := glyph_box(Glyph_Rect{{math.nan_f64(), 0}, {1, 1}}, {1, 1}, {0, 0})
-	testing.expect(tt, !bad)
-	testing.expect_value(tt, berr, Error.Native)
+	p := Painter{allocator = context.allocator, limits = {max_fonts = 1}}
+	defer fonts_destroy(&p)
+	id, ferr := font_resolve(&p, "Helvetica", 13, "")
+	if !testing.expect_value(tt, ferr, Error.None) {return}
+	chars := [?]u16{' ', 'H'}
+	glyphs: [len(chars)]CG.Glyph
+	if !testing.expect(tt, bool(CT.FontGetGlyphsForCharacters(CT.FontRef(p.fonts[id].ref), &chars[0], &glyphs[0], len(chars)))) {return}
+	space, serr := raster_glyph(&p, id, u16(glyphs[0]), {0, 0}, {2, 2}, Color{0, 0, 0, 1})
+	defer text.bitmap_destroy(&space)
+	testing.expect_value(tt, serr, Error.None)
+	testing.expect(tt, text.bitmap_empty(&space))
+	clear, cerr := raster_glyph(&p, id, u16(glyphs[1]), {0, 0}, {2, 2}, Color{0, 0, 0, 0})
+	defer text.bitmap_destroy(&clear)
+	testing.expect_value(tt, cerr, Error.None)
+	testing.expect(tt, text.bitmap_empty(&clear))
+	// The box is the ink plus a small margin: at least one clear pixel, at most four, per side.
+	bm, err := raster_glyph(&p, id, u16(glyphs[1]), {0, 0}, {2, 2}, Color{0, 0, 0, 1})
+	defer text.bitmap_destroy(&bm)
+	if !testing.expect(tt, err == .None && !text.bitmap_empty(&bm)) {return}
+	x0, y0, x1, y1 := bm.width, bm.height, -1, -1
+	for y in 0 ..< bm.height {
+		for x in 0 ..< bm.width {
+			if bm.pixels[y * bm.stride + x * 4 + 3] != 0 {
+				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+			}
+		}
+	}
+	for margin in ([?]int{x0, y0, bm.width - 1 - x1, bm.height - 1 - y1}) {
+		testing.expectf(tt, margin >= 1 && margin <= 4, "margin %d", margin)
+	}
 }
 
 // ---------------------------------------------------------------------------

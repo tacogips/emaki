@@ -79,6 +79,9 @@ Drive :: struct {
 	mode: Mode, // applies to the next turn that appends a region
 	px:   []u8, // last committed frame, BGRA
 	cover: bool, // draw a later quad over the next visible movie
+	// Stamps of published regions, recorded as each region retires. Service may
+	// replace the placement in the same turn, so a poll afterwards can miss one.
+	appended, first, last: mp.Display_Stamp,
 }
 
 mount :: proc(d: ^Drive) -> ^wv.Mount {
@@ -104,12 +107,17 @@ turn :: proc(d: ^Drive) {
 	defer gt.release_color(&color)
 	k: gt.Command
 	check(gt.begin(d.f, &k, &color, target.pixels) == .Ok, "command")
+	published := mount(d).counts.published
 	committed := false
 	defer {
 		if committed {gt.close(&k)} else {gt.discard(&k)}
 	}
 	defer {
 		host.video_service(d.ws)
+		if mount(d).counts.published > published {
+			if d.first == {} {d.first = d.appended}
+			d.last = d.appended
+		}
 		check(!d.ws.failed && !h.failed, "workspace healthy")
 	}
 	pass, status := gt.pass(&k, .Clear)
@@ -144,6 +152,7 @@ turn :: proc(d: ^Drive) {
 		}
 	}
 	before := mount(d).counts.regions
+	token, _ := wv.placement(mount(d))
 	if host.video_append(d.ws, app.renderer, cmd, pass, idx) {
 		sw.host_reconcile(h, d.seq-1)
 		return
@@ -153,7 +162,10 @@ turn :: proc(d: ^Drive) {
 		d.cover = false
 	}
 	mode := Mode.Commit
-	if mount(d).counts.regions > before {mode, d.mode = d.mode, .Commit}
+	if mount(d).counts.regions > before {
+		mode, d.mode = d.mode, .Commit
+		d.appended = token.stamp
+	}
 	if mode == .Discard {
 		sw.host_reconcile(h, d.seq-1)
 		return
@@ -194,6 +206,9 @@ until :: proc(d: ^Drive, ready: proc(d: ^Drive, floor: u64) -> bool, floor: u64,
 		if time.tick_since(started) >= BOUND {
 			fmt.eprintfln("last state: current=%v working=%v demand=%v counts=%v",
 			              current(d), wv.working(mount(d)), wv.needs_service(mount(d)), mount(d).counts)
+			for &r in mount(d).host.residents {
+				if r.key.state == .Live {fmt.eprintfln("session: %v", mp.snapshot(&r.session))}
+			}
 			check(false, what, loc)
 		}
 		time.sleep(2*time.Millisecond)
@@ -207,6 +222,12 @@ settled :: proc(d: ^Drive, _: u64) -> bool {
 ready :: proc(d: ^Drive, _: u64) -> bool {
 	_, shown := wv.control_slot(mount(d))
 	return shown && !wv.working(mount(d)) && !wv.needs_service(mount(d))
+}
+first_published :: proc(d: ^Drive, _: u64) -> bool {
+	return d.first != {}
+}
+advanced :: proc(d: ^Drive, _: u64) -> bool {
+	return d.last != d.first
 }
 published_past :: proc(d: ^Drive, floor: u64) -> bool {
 	return current(d) && mount(d).counts.published > floor
@@ -323,14 +344,9 @@ playback_script :: proc(d: ^Drive) {
 	selection := re.selected_range(&b.panel)
 
 	press(d)
-	until(d, published_past, 0, "first decoded frame")
-	first, _ := wv.placement(mount(d))
-	started := time.tick_now()
-	for {
-		turn(d)
-		if token, ok := wv.placement(mount(d)); ok && token.stamp != first.stamp {break}
-		check(time.tick_since(started) < BOUND, "playback advances")
-	}
+	until(d, first_published, 0, "first decoded frame")
+	check(d.first.slot == 0, "playback starts on frame 0")
+	until(d, advanced, 0, "playback advances")
 	ended := picture(d)
 
 	// Restart, then pause before the decode finishes.
@@ -399,7 +415,7 @@ playback_script :: proc(d: ^Drive) {
 	// Discard before commit.
 	discarded, published := mount(d).counts.discarded, mount(d).counts.published
 	d.mode = .Discard
-	started = time.tick_now()
+	started := time.tick_now()
 	for d.mode == .Discard {
 		turn(d)
 		check(time.tick_since(started) < BOUND, "discarded turn")
@@ -444,6 +460,11 @@ failure_script :: proc(d: ^Drive) {
 	turn(d)
 	check(host.focus(d.ws, rich, d.now) == .None, "focus Rich")
 	until(d, broken, 0, "bad movie is reported")
+	// Posters are read below the movie's own folder and nowhere else.
+	movie := d.ws.cfg.video
+	folder := movie[:max(strings.last_index_byte(movie, '/'), 0)]
+	roots := &mount(d).host.roots
+	check(roots.count == 1 && roots.items[0].given == folder, "the movie folder is the only poster root")
 }
 
 // Foreground overlap uses half open device pixels rounded outward.

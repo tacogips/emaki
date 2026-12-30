@@ -43,37 +43,20 @@ parse_args :: proc(args: []string) -> Args {
 	return .Invalid
 }
 
-// The directory the session starts in and the home used by a bare `cd`. Data only.
-start_dirs :: proc() -> (cwd, home: string) {
-	buf: [1024]u8
+// The directory the session starts in and the home used by a bare `cd`. Data only: an
+// unusable or missing value falls back to "/" and to no home.
+// lifetime: the results view `cwd_raw` and `home_raw`; host_init copies what it keeps.
+start_dirs :: proc(cwd_raw, home_raw: cstring) -> (cwd, home: string) {
 	cwd = "/"
-	if p := c_getcwd(raw_data(buf[:]), len(buf)); p != nil {
-		n := 0
-		for n < len(buf) && buf[n] != 0 {
-			n += 1
-		}
-		cand := string(buf[:n])
-		if n > 0 && buf[0] == '/' && utf8.valid_string(cand) {
-			if c, err := clone(cand); err == nil {
-				cwd = c
-			}
-		}
-	}
-	if h := c_getenv("HOME"); h != nil {
-		hs := string(h)
-		if len(hs) > 0 && hs[0] == '/' && utf8.valid_string(hs) {
-			if c, err := clone(hs); err == nil {
-				home = c
-			}
-		}
-	}
+	if d, ok := usable_dir(cwd_raw); ok {cwd = d}
+	if d, ok := usable_dir(home_raw); ok {home = d}
 	return
 }
 
-clone :: proc(s: string) -> (string, os.Error) {
-	b := make([]u8, len(s))
-	copy(b, transmute([]u8)s)
-	return string(b), nil
+usable_dir :: proc(raw: cstring) -> (string, bool) {
+	if raw == nil {return "", false}
+	s := string(raw)
+	return s, len(s) > 0 && s[0] == '/' && utf8.valid_string(s)
 }
 
 // Demo-style watchdog: joined and cancellable, it never touches AppKit. A stalled loop
@@ -89,6 +72,53 @@ watchdog :: proc() {
 	}
 }
 
+// The smoke's deadline worker: started before the window, then cancelled and joined.
+Watchdog :: struct {
+	start: proc() -> ^thread.Thread,
+	stop:  proc(wd: ^thread.Thread),
+}
+
+Run_Window :: proc(cfg: window.Config, hooks: window.Hooks, user: rawptr) -> window.Result
+
+start_watchdog :: proc() -> ^thread.Thread {
+	sync.atomic_store(&watchdog_cancel, 0)
+	return thread.create_and_start(watchdog)
+}
+
+stop_watchdog :: proc(wd: ^thread.Thread) {
+	sync.atomic_store(&watchdog_cancel, 1)
+	thread.join(wd)
+	thread.destroy(wd)
+}
+
+// Runs the window of an initialized host. A smoke does so only under a started deadline
+// worker: a refused one tears the host down and reports that nothing ran.
+run_window :: proc(h: ^Host, smoke: bool, dog: Watchdog, run: Run_Window) -> (res: window.Result, ran: bool) {
+	wd: ^thread.Thread
+	if smoke {
+		wd = dog.start()
+		if wd == nil {
+			host_teardown(h)
+			return
+		}
+	}
+	g_host = h
+	cfg := window.Config {
+		title     = "emaki terminal",
+		width     = WINDOW_WIDTH,
+		height    = WINDOW_HEIGHT,
+		activate  = !smoke, // smoke suppresses activation
+		key_mode  = .Text_Client,
+		installer = install_class,
+	}
+	res = run(cfg, host_hooks(), h)
+	g_host = nil
+	if wd != nil {
+		dog.stop(wd)
+	}
+	return res, true
+}
+
 main :: proc() {
 	mode := parse_args(os.args[1:])
 	if mode == .Invalid {
@@ -98,9 +128,10 @@ main :: proc() {
 	smoke := mode == .Smoke
 	h := &the_host
 
+	buf: [1024]u8
 	cwd, home: string = SMOKE_CWD, SMOKE_HOME
 	if !smoke {
-		cwd, home = start_dirs()
+		cwd, home = start_dirs(cstring(c_getcwd(raw_data(buf[:]), len(buf))), c_getenv("HOME"))
 	}
 	if !host_init(h, .Smoke if smoke else .Interactive, cwd, home, 1) {
 		fmt.eprintln("terminal: could not create the session")
@@ -114,25 +145,10 @@ main :: proc() {
 		os.exit(1)
 	}
 
-	wd: ^thread.Thread
-	if smoke {
-		wd = thread.create_and_start(watchdog)
-	}
-	g_host = h
-	cfg := window.Config {
-		title     = "emaki terminal",
-		width     = WINDOW_WIDTH,
-		height    = WINDOW_HEIGHT,
-		activate  = !smoke, // smoke suppresses activation
-		key_mode  = .Text_Client,
-		installer = install_class,
-	}
-	res := window.run(cfg, host_hooks(), h)
-	g_host = nil
-	if wd != nil {
-		sync.atomic_store(&watchdog_cancel, 1)
-		thread.join(wd)
-		thread.destroy(wd)
+	res, ran := run_window(h, smoke, {start_watchdog, stop_watchdog}, window.run)
+	if !ran {
+		fmt.eprintln("terminal: could not start the smoke watchdog")
+		os.exit(1)
 	}
 
 	clean := host_teardown(h)

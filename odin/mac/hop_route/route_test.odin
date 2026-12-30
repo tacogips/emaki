@@ -16,7 +16,7 @@ import "../../hop"
 import mv "../../metalview"
 import "../../vim"
 import gt "../../../vendor/gekko/gputest"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 import ui "../../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
 

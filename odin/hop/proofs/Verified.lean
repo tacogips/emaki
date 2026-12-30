@@ -1,6 +1,6 @@
 /-
   Verified.lean: mathematical contract of the Hop label generator and reducer
-  (odin/hop/labels.odin, odin/hop/session.odin).
+  (odin/hop/session/labels.odin, odin/hop/session/session.odin).
 
   Scope. Theorems here are about functions on `Nat` and `List Nat`. They do NOT
   cover native `uint` arithmetic, UTF-8 validation of the key string, target

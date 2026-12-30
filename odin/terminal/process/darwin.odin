@@ -4,7 +4,7 @@ package terminal_process
 // Darwin implementation of Ops, directory resolution and descriptor accounting.
 //
 // Fixed-width Darwin ABI: pid_t, int and fds are i32; posix_spawn_file_actions_t and
-// posix_spawnattr_t are opaque pointers; sigset_t is u32; siginfo_t is 128 bytes with
+// the spawn attributes belong to spawn_attrs; sigset_t is u32; siginfo_t is 128 bytes with
 // si_pid at byte 12. The parent working directory is never changed, not even
 // temporarily: the child cwd is a spawn file action.
 
@@ -13,6 +13,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "core:unicode/utf8"
+import spawn_attrs "../../../vendor/gekko/spawn_attrs"
 
 foreign import libc "system:System"
 
@@ -55,14 +56,6 @@ EACCES :: i32(13)
 @(private = "file")
 ENOTDIR :: i32(20)
 
-@(private = "file")
-SPAWN_SETPGROUP :: i16(0x0002)
-@(private = "file")
-SPAWN_SETSIGDEF :: i16(0x0004)
-@(private = "file")
-SPAWN_SETSIGMASK :: i16(0x0008)
-@(private = "file")
-SPAWN_CLOEXEC_DEFAULT :: i16(0x4000)
 
 @(private = "file")
 SIGKILL :: i32(9)
@@ -138,18 +131,6 @@ foreign libc {
 	c_fa_adddup2 :: proc(fa: ^rawptr, fd: i32, newfd: i32) -> i32 ---
 	@(link_name = "posix_spawn_file_actions_addchdir_np")
 	c_fa_addchdir :: proc(fa: ^rawptr, path: cstring) -> i32 ---
-	@(link_name = "posix_spawnattr_init")
-	c_attr_init :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_destroy")
-	c_attr_destroy :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_setflags")
-	c_attr_setflags :: proc(attr: ^rawptr, flags: i16) -> i32 ---
-	@(link_name = "posix_spawnattr_setpgroup")
-	c_attr_setpgroup :: proc(attr: ^rawptr, pgroup: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigmask")
-	c_attr_setsigmask :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigdefault")
-	c_attr_setsigdefault :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
 }
 
 // Descriptor and child accounting: acquired = released + live for each resource.
@@ -263,13 +244,25 @@ SANITIZED_ENV := [?]cstring{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "H
 @(private)
 Launch_Proc :: proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32
 
+// The attribute owner calls, replaced by test doubles. vendor/gekko/spawn_attrs owns
+// the Darwin attribute ABI; file actions, argv, environment, launch and reap stay here.
+@(private)
+Attr_Ops :: struct {
+	init:    proc(attrs: ^spawn_attrs.Attrs, config: spawn_attrs.Config) -> spawn_attrs.Error,
+	borrow:  proc(attrs: ^spawn_attrs.Attrs) -> (^rawptr, spawn_attrs.Error),
+	destroy: proc(attrs: ^spawn_attrs.Attrs) -> spawn_attrs.Error,
+}
+
+@(private)
+ATTR_OPS :: Attr_Ops{spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy}
+
 @(private = "file")
 darwin_spawn :: proc(ctx: rawptr, spec: ^Spec) -> (c: Child, e: Op_Error) {
 	return darwin_spawn_with(ctx, spec, runtime.heap_allocator(), c_spawn)
 }
 
 @(private)
-darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, launch: Launch_Proc) -> (c: Child, e: Op_Error) {
+darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, launch: Launch_Proc, attr_ops := ATTR_OPS) -> (c: Child, e: Op_Error) {
 	st := (^Darwin_State)(ctx)
 	if len(spec.path) == 0 || len(spec.argv) == 0 || len(spec.cwd) == 0 || spec.cwd[0] != '/' {
 		return {}, .Setup
@@ -294,7 +287,7 @@ darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, lau
 	}
 	child_ends_closed := false
 	fa: rawptr
-	attr: rawptr
+	attrs: spawn_attrs.Attrs // stays at this address until the launch returns
 	fa_up, attr_up := false, false
 	argv: []cstring // one owned clone per argument, then the nil terminator
 	path_c, cwd_c: cstring
@@ -303,7 +296,8 @@ darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, lau
 			c_fa_destroy(&fa)
 		}
 		if attr_up {
-			c_attr_destroy(&attr)
+			// A destroy failure says nothing about a spawned child: it stays owned for reap.
+			_ = attr_ops.destroy(&attrs)
 		}
 		for a in argv {
 			delete(a, heap) // nil for the terminator and the slots not yet cloned
@@ -361,7 +355,7 @@ darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, lau
 		return {}, .Setup
 	}
 	fa_up = true
-	if c_attr_init(&attr) != 0 {
+	if attr_ops.init(&attrs, spawn_attrs.DEFAULT_CONFIG) != {} {
 		return {}, .Setup
 	}
 	attr_up = true
@@ -373,12 +367,8 @@ darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, lau
 	if c_fa_addchdir(&fa, cwd_c) != 0 {
 		return {}, .Cwd
 	}
-	sigdef := u32(0xFFFFFFFF)
-	sigmask := u32(0)
-	if c_attr_setflags(&attr, SPAWN_SETPGROUP | SPAWN_CLOEXEC_DEFAULT | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK) != 0 ||
-	   c_attr_setpgroup(&attr, 0) != 0 ||
-	   c_attr_setsigdefault(&attr, &sigdef) != 0 ||
-	   c_attr_setsigmask(&attr, &sigmask) != 0 {
+	attr, berr := attr_ops.borrow(&attrs)
+	if berr != {} {
 		return {}, .Setup
 	}
 
@@ -390,7 +380,7 @@ darwin_spawn_with :: proc(ctx: rawptr, spec: ^Spec, heap: runtime.Allocator, lau
 		envp = raw_data(SANITIZED_ENV[:])
 	}
 	pid: i32
-	if rc := launch(&pid, path_c, &fa, &attr, raw_data(argv[:]), envp); rc != 0 {
+	if rc := launch(&pid, path_c, &fa, attr, raw_data(argv[:]), envp); rc != 0 {
 		return {}, .Spawn
 	}
 	stat_add(&st.stats.children)

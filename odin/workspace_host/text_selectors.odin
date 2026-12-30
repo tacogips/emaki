@@ -176,6 +176,8 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 			chars = true
 		} else if b.kind == .Code {
 			chars = code_wants_chars(b)
+		} else if b.kind == .Stream {
+			chars = stream_wants_chars(b)
 		}
 		if chars {k.text = sw.event_chars(auto_cast event)}
 		if sw.host_key(&app.host,k,sw.now_ms(app)) {return}

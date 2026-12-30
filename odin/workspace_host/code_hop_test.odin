@@ -341,7 +341,7 @@ non_code_cmd_j_preserves_focus_pane_down :: proc(t: ^testing.T) {
 	ws: Workspace
 	app: sw.App
 	defer drop_pointer_fixture(t,&ws,&app)
-	if !pointer_fixture(t,&ws,&app,.Document,second=true,second_kind=.Code) {return}
+	if !pointer_fixture(t,&ws,&app,.Draw,second=true,second_kind=.Code) {return}
 	b := ws.boxes[1]
 	h := &app.host
 	document_id,code_id := h.recs[0].id,h.recs[1].id

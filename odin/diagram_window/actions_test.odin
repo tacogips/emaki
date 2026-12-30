@@ -295,7 +295,8 @@ strict_open_reports_the_first_library_diagnostic_and_recovers_after_repair :: pr
 	testing.expect(t, write_file(doc, LIB_FILE_DOC))
 
 	// Missing library: the open fails with the first diagnostic and nothing remains.
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	testing.expect(t, !host_open_path(h, doc, {lib}))
 	msg := strings.clone(diag_text(h), context.temp_allocator)
 	testing.expect(t, strings.has_prefix(msg, "read: source 1 ("), msg)
@@ -305,7 +306,8 @@ strict_open_reports_the_first_library_diagnostic_and_recovers_after_repair :: pr
 
 	// Malformed library.
 	testing.expect(t, write_file(lib, "not json\n"))
-	h = host_make(false)
+	h, h_err = host_make(false)
+	assert(h_err == nil)
 	testing.expect(t, !host_open_path(h, doc, {lib}))
 	msg = strings.clone(diag_text(h), context.temp_allocator)
 	testing.expect(t, strings.has_prefix(msg, "parse: source 1 ("), msg)
@@ -314,7 +316,8 @@ strict_open_reports_the_first_library_diagnostic_and_recovers_after_repair :: pr
 
 	// Incompatible library: the document needs custom/rect.
 	testing.expect(t, write_file(lib, lib_line("custom/other")))
-	h = host_make(false)
+	h, h_err = host_make(false)
+	assert(h_err == nil)
 	testing.expect(t, !host_open_path(h, doc, {lib}))
 	msg = strings.clone(diag_text(h), context.temp_allocator)
 	testing.expect(t, strings.contains(msg, "libraries: missing shape"), msg)
@@ -322,7 +325,8 @@ strict_open_reports_the_first_library_diagnostic_and_recovers_after_repair :: pr
 
 	// Repaired file: a clean reopen with no diagnostic.
 	testing.expect(t, write_file(lib, lib_line("custom/rect")))
-	h = host_make(false)
+	h, h_err = host_make(false)
+	assert(h_err == nil)
 	if !testing.expect(t, host_open_path(h, doc, {lib}), diag_text(h)) {
 		host_free(h)
 		return
@@ -342,7 +346,8 @@ default_reader_reload_notifies_with_the_added_shape_count :: proc(t: ^testing.T)
 	lib := fixture_path(fx, "lib.jsonl")
 	testing.expect(t, write_file(doc, LIB_FILE_DOC))
 	testing.expect(t, write_file(lib, lib_line("custom/rect")))
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	h.fake_clock = true
 	if !testing.expect(t, host_open_path(h, doc, {lib}), diag_text(h)) {
 		host_free(h)

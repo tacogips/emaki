@@ -1,0 +1,2 @@
+/ Term: meaning
+/ Other: text

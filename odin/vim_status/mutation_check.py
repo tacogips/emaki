@@ -17,11 +17,15 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'scripts'))
+import check_jobs  # noqa: E402
 COPY_DIRS = ('odin/vim_status', 'odin/vim', 'odin/document',
              'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/atlas',
              'vendor/gekko/metal', 'vendor/gekko/paths', 'vendor/raven/quint-odin')
+# Modules of scripts/ that the copied drivers import.
+COPY_FILES = ('scripts/check_jobs.py', 'scripts/check_modes.py')
 EXPECTED_TESTS = 23
-TIMEOUT = 120
+TIMEOUT = check_jobs.TIMEOUT
 
 # name, production file, exact current line fragment, replacement,
 # test that must report the failure, expected output fragment.
@@ -73,10 +77,9 @@ MUTANTS = (
 # (killed by the visible-quads assertion, not by emission). The
 # equal-revision damage drop is killed by a unit oracle instead (below),
 # because smoke_acted requests damage itself after every step.
-# The test-only imports (vendor/raven/quint-odin, tests/render_frame) are
-# required for `odin test odin/mac` to compile in the isolated copy; the
-# smoke build alone does not need them.
-MAC_COPY_DIRS = ('odin', 'vendor/gekko', 'vendor/raven/quint-odin', 'tests/render_frame')
+# The isolated `odin test odin/mac` build needs the test imports under
+# vendor/gekko/gputest and vendor/raven/quint-odin.
+MAC_COPY_DIRS = ('odin', 'vendor/gekko', 'vendor/raven/quint-odin')
 MAC_MUTANTS = (
     ('editor-status-stats-drop', 'odin/mac/frames.odin',
      'status = stats if has_status else {},', 'status = {},',
@@ -111,17 +114,33 @@ PIXEL_MUTANTS = (
 )
 PIXEL_TEST = 'test_vim_status_bar_pixels'
 MAC_SMOKE_OK = 'smoke-vim status bar rendered: uploads='
-MAC_BUILD_TIMEOUT = 300
-MAC_RUN_TIMEOUT = 60
+MAC_BUILD_TIMEOUT = check_jobs.TIMEOUT
+MAC_RUN_TIMEOUT = check_jobs.TIMEOUT
 
 
-def copy_closure(work):
-    for rel in COPY_DIRS:
+def copy_trees(work, dirs):
+    for rel in dirs:
         src = ROOT / rel
         if not src.is_dir():
             raise ValueError('missing production directory: ' + rel)
         shutil.copytree(src, work / rel,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+
+
+def copy_files(work):
+    for rel in COPY_FILES:
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, work / rel)
+
+
+def copy_closure(work):
+    copy_trees(work, COPY_DIRS)
+    copy_files(work)
+
+
+def copy_mac_closure(work):
+    copy_trees(work, MAC_COPY_DIRS)
+    copy_files(work)
 
 
 def run_suite(work, label, odin):
@@ -259,6 +278,9 @@ def main(argv=None):
     for rel in COPY_DIRS:
         if hash_tree(work, rel) != hash_tree(ROOT, rel):
             failures.append('isolated copy differs from production after restore: ' + rel)
+    for rel in COPY_FILES:
+        if (work / rel).read_bytes() != (ROOT / rel).read_bytes():
+            failures.append('isolated copy differs from production after restore: ' + rel)
     # Editor-level phase on an isolated copy of the mac closure.
     mac_texts = {}
     for mac_name, mac_rel, mac_old, mac_new, mac_fragment in MAC_MUTANTS:
@@ -269,12 +291,7 @@ def main(argv=None):
         mac_texts[mac_rel] = mac_text
     mac_work = work / 'mac-copy'
     try:
-        for rel in MAC_COPY_DIRS:
-            src = ROOT / rel
-            if not src.is_dir():
-                raise ValueError('missing production directory: ' + rel)
-            shutil.copytree(src, mac_work / rel,
-                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        copy_mac_closure(mac_work)
     except (OSError, ValueError) as exc:
         print('FAIL: ' + str(exc), flush=True)
         return 1

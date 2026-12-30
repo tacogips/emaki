@@ -4,7 +4,8 @@ package emaki_workspace_host
 // The Lasso button in Code, Rich and Document pane chrome. A release inside the
 // same button arms or disarms the pane overlay. On Code and Rich the button
 // attaches the pane's own sink on first use and keeps any attachment a consumer
-// already made. On Document it only toggles the document_host route.
+// already made. On Document it only toggles the document_host route, and on
+// Stream the lasso of the history.
 //
 // A stroke armed by the button yields to text composition: it is cancelled and
 // the overlay disarmed, while the mark is left alone. Explicit attach_lasso
@@ -13,6 +14,7 @@ package emaki_workspace_host
 import "core:fmt"
 import "core:strings"
 import composer "../composer"
+import cn "../composer/native"
 import el "../editable_lasso"
 import "../lasso"
 import sw "../strip_window"
@@ -45,12 +47,14 @@ pane_composing :: proc(b: ^Pane_Box) -> bool {
 }
 
 lasso_offered :: proc(b: ^Pane_Box) -> bool {
-	return (b.kind == .Code && b.code_ready) || (b.kind == .Rich && b.panel_ready) || (b.kind == .Document && b.doc_ready)
+	return (b.kind == .Code && b.code_ready) || (b.kind == .Rich && b.panel_ready) || (b.kind == .Document && b.doc_ready) ||
+	       (b.kind == .Stream && b.stream != nil && b.stream.open)
 }
 
-// Activation is refused during preedit and Code Hop.
+// Activation is refused during preedit and Hop.
 lasso_control_enabled :: proc(b: ^Pane_Box) -> bool {
 	if !lasso_offered(b) || b.dead || b.retiring || b.destroyed || pane_composing(b) {return false}
+	if b.kind == .Stream {return !cn.history_hop_active(&b.stream.adapter)}
 	return b.kind != .Code || !code_hop_active(b)
 }
 
@@ -103,6 +107,13 @@ lasso_toggle :: proc(b: ^Pane_Box) {
 			document_lasso_cancel(b)
 			document_pick_release(b)
 		}
+		if ws.app != nil {sw.host_damage(&ws.app.host)}
+		return
+	}
+	if b.kind == .Stream {
+		context.allocator = b.allocator
+		b.lasso.on = !b.lasso.on
+		cn.history_lasso_set(&b.stream.adapter, b.lasso.on)
 		if ws.app != nil {sw.host_damage(&ws.app.host)}
 		return
 	}
@@ -162,6 +173,12 @@ lasso_feedback :: proc(b: ^Pane_Box, buffer: []u8) -> string {
 		pick := &b.doc_surface.picked
 		return lasso_feedback_line(buffer, pick.text, len(pick.media))
 	}
+	if b.kind == .Stream {
+		if b.stream == nil || !b.stream.open {return ""}
+		pick, done := cn.history_pick(&b.stream.adapter)
+		if !done {return ""}
+		return lasso_feedback_line(buffer, pick.text, len(pick.media))
+	}
 	r := b.lasso.result
 	if !r.present {return ""}
 	return lasso_feedback_line(buffer, r.text, r.media)
@@ -181,7 +198,7 @@ lasso_feedback_line :: proc(buffer: []u8, text: string, media: int) -> string {
 paint_lasso_button :: proc(b: ^Pane_Box, c: ^sw.Canvas, r: dec.Rect) -> bool {
 	if dec.rect_empty(r) {return true}
 	bg := TOOL_BG
-	if b.lasso.on && (b.lasso.up || b.kind == .Document) {bg = TOOL_SELECTED}
+	if b.lasso.on && (b.lasso.up || b.kind == .Document || b.kind == .Stream) {bg = TOOL_SELECTED}
 	if b.lasso.pressed {bg = TOOL_PRESSED}
 	if !sw.canvas_fill(c, to_sw_rect(r), bg) {return false}
 	ink := CHROME_TEXT if lasso_control_enabled(b) else HINT_TEXT

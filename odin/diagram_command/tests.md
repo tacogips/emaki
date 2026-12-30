@@ -24,12 +24,9 @@ is followed by redo on the same session.
 
 ## Rust differential check
 
-Run `mise run parity:diagram-command` with the offline Cargo dependencies
-for the baseline revision available. The two drivers start with the same
-catalog and replay 211 requests in one session per build. Compare parsed
-JSON values for success and error replies. JSON object member order varies
-between serializers. The JSONL and SVG exports inside replies are strings
-and must match exactly. Both Odin optimization modes passed.
+Run `mise run parity:diagram-command` to replay the stored catalogue and
+211 requests in one session per build. Success and error replies are compared
+as JSON values. JSONL and SVG strings inside replies must match byte for byte.
 
 ## Lean oracle row mapping
 

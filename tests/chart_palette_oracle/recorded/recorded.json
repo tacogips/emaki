@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Hash, family and colours per key. The Rust driver was text inside check.py.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-gpui/src/kit/charts/palette.rs": "9a4e8d390bfb45e9d2274d277bab9c177417fa8d"
+ },
+ "helper": {
+  "tests/chart_palette_oracle/check.py": "4eaad6af240907bf9fdabc6a02f9cd29ceb787771156662e51a1d2542a280084"
+ },
+ "files": {
+  "cases.tsv": {
+   "stored": "cases.tsv.xz",
+   "bytes": 1029362,
+   "sha256": "80a90c1b4b8fcd524d890198452ebf0fe16a7ea3447e31cf3fc00585f53b5eb3"
+  }
+ }
+}

@@ -18,7 +18,7 @@ import ty "../../typography"
 import gt "../../../vendor/gekko/gputest"
 import text "../../../vendor/gekko/text"
 import pb "../../../vendor/gekko/pixel_buffer"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 
 @(test)
 editor_generation_and_damage :: proc(t: ^testing.T) {

@@ -1,0 +1,21 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "1024 paragraphs set by the total-fit solver.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/justify.rs": "d09cc61405ee83c946155c3742077fd416d98eae",
+  "crates/emaki-core/src/justify/pretty.rs": "6c18e6d0a597cd13dec3e2eb7397bea1cdf58560",
+  "crates/emaki-core/src/justify/solve.rs": "8c669c56d9abcdef18d1e785665ea1be60d2bc07"
+ },
+ "helper": {
+  "tests/justify_oracle/reference.rs": "d6bb0fc1977776a7d811e0709b0ac493dae332569b1f4d5653b6ae2fb6fdf307"
+ },
+ "files": {
+  "cases.txt": {
+   "stored": "cases.txt.xz",
+   "bytes": 659531,
+   "sha256": "83b6335f3871405f60c7e326aedd7a5159e0d4e771e3c48daed9e9920c2bab29"
+  }
+ }
+}

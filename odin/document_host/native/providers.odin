@@ -102,14 +102,14 @@ emit_placeholder :: proc(request: ^Block_Request) -> bool {
 
 // emit_selected_outline draws a one-point border inside the clip after the
 // provider (or placeholder) has painted.
-emit_selected_outline :: proc(request: ^Block_Request) -> bool {
+emit_selected_outline :: proc(request: ^Block_Request, color := OUTLINE_COLOR) -> bool {
 	if !request.selected {
 		return true
 	}
 	inner, _ := ui.area_inset(request.media.clip, OUTLINE_WIDTH)
 	strips, n := ui.area_outside(request.media.clip, inner)
 	for e in strips[:n] {
-		if !emit_block_quad(request, e, OUTLINE_COLOR) {
+		if !emit_block_quad(request, e, color) {
 			return false
 		}
 	}
@@ -207,10 +207,10 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Dra
 	}
 	switch result {
 	case .Drawn:
-		return emit_selected_outline(&request)
+		return emit_selected_outline(&request, rp.Color(surface_ink(s).text))
 	case .Unsupported:
 		s.provider_fallbacks += 1
-		return emit_placeholder(&request) && emit_selected_outline(&request)
+		return emit_placeholder(&request) && emit_selected_outline(&request, rp.Color(surface_ink(s).text))
 	case .Failed:
 		return false
 	}

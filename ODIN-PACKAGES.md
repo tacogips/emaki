@@ -27,6 +27,12 @@ transport commands and rich layout have no decoder dependency. The Darwin
 video bridge owns the CoreVideo conversion and lease. Gekko owns texture
 import, command submission and all Metal resources.
 
+Darwin hosts may inject `ffmpeg_source/fallback.source` at the existing
+`media_playback.Source` boundary. The fallback composes `media_access`,
+AVFoundation via `media_playback/platform`, and `ffmpeg_source`. Keep it at a
+stable address until all sessions close. The playback contract imports neither
+decoder, and the direct platform source has no FFmpeg dependency.
+
 When adding Windows or Linux, implement the same source contract in a
 target-specific file, starting with RGBA frames. A native image requires
 a compatible target-specific bridge and Gekko importer. Never reinterpret
@@ -70,11 +76,35 @@ the adapter. Keep platform windows and Metal out of this conversion.
 Run `mise run verify:editor-boundary` to check these imports and the
 adapter tests. The integration suite also exercises the host.
 
+The portable Vim routing, decoding, dispatch and status policy lives in
+`odin/vim_policy`, which imports neither Mac packages nor Gekko; editor
+packages use it directly. `odin/mac/vim_route` aliases its names and keeps
+text-client settling and event delivery. `test:vim-route` checks both
+closures.
+
 The headless syntax formatter uses the highlighter's language enum.
 It borrows input, owns successful output and reports JSON diagnostics at
 UTF-8 byte offsets. The external comparison CLI may depend on the
 formatter but must stay independent of Gekko. Use `mise run test:format-native`
 to check the library, external consumer and Rust reference.
+
+`odin/document_file` owns the one Darwin file transaction for an opened
+document: guard, staged sibling, publication, verification and rollback.
+The text editor, diagram window and drawing window keep their own baseline
+bytes and name their rules (size limit, no-follow parent walk, staged and
+directory-group checks, sync order, message) in a `Policy`. It imports no
+host, Gekko or UI package. `mise run test:mac` checks its tests and imports.
+
+`odin/frame_slots` owns the two completion slots of the diagram, drawing and
+strip windows: reconciliation against the committed sequence and completion by
+incarnation. It returns release counts and the acknowledged serial and imports
+nothing. Each host keeps its damage, failure, wake, close and release rules.
+
+`odin/drawing_tools` owns the drawing tool list, colours, widths and key plan,
+and `odin/diagram_tools` owns the diagram key plan, tool actions and default
+shape. The standalone windows and the workspace Draw and Diagram panes use
+both, so a control is added in one place. Neither imports a window host.
+`mise run verify:workspace-panes` checks their tests and imports.
 
 Keep ordered columns, focus repair and integer viewport geometry together
 in `odin/strip`. The host translates pointer outcomes to commands. A drag
@@ -89,7 +119,13 @@ package handles uploads and ordered sprite draws. Require frame completion
 before reusing an atlas slot. The chart painter owns span order and clipping
 and uses Gekko's quad_store for persistent rectangle instances.
 
-Use gputest in test harnesses, benchmarks and replay tools. Run
+`rich_editor` composes reading behavior and application controls through
+Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
+for the active renderer. Layered callers manage encoding and retirement.
+`verify:source-editor` checks its production import closure and behavior.
+
+Use gputest in test harnesses, benchmarks and replay tools. Import
+`vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced
 atlas backends with identical Emaki sources. The baseline is reconstructed
 in `.raven/co-paint-base/atlas`. Run
@@ -134,7 +170,8 @@ release the Surface, then the Host, then the view. Run
 
 For rendered text, share admission, exact key matching, byte accounting and
 GPU pin lifetimes in `odin/sprite_cache`. The strip host submits several
-frames concurrently. The library window defers a frame while another is in
+frames concurrently. The chart and Bento painters keep one slot for their one
+in-flight frame. The library window defers a frame while another is in
 flight. The host chooses budgets and signals completion. Keep shaping and
 line breaking in `odin/text_cache` separate from final raster storage.
 Before switching Bukko, exercise both frame patterns and publish Emaki first.
@@ -226,7 +263,8 @@ the checks.
 ## Typesetting provider
 
 `odin/typeset` is the real provider for markup requests. It imports only
-`base`, `core`, `markup` and `markup_cache` and the dependency direction is
+`base`, `core`, `markup`, `markup_cache` and, in its Darwin adapter, the
+headless `vendor/gekko/spawn_attrs` package. The dependency direction is
 `typeset` to `markup_cache` to `markup`, so neither lower package learns about
 the compiler. Its public surface is `Config`, `render`, `render_cached`,
 `Image`, `decode_image`, `image_destroy`, `Stats` and the publication machine
@@ -238,7 +276,23 @@ a private scratch tree. There is no operating system sandbox. Read
 `mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the
 pinned `typst@0.15.1`.
 
+The Darwin launch adapters of `typeset`, `ffmpeg_source` and `terminal/process`
+take their spawn attributes from `vendor/gekko/spawn_attrs`, which imports no
+framework and starts no process. That is the only Gekko package `typeset` and
+`ffmpeg_source` may reach. File actions, argv, environment, the launch, its
+PID, signals and reaping stay in each adapter.
+
 ## Mounted PDF panel
+
+`pdf_source` owns the retained PDF and copied page text. Applications provide
+OCR through `page.Text_Layer`. `pdf_reader` uses the page contract and accepts
+normalized destinations.
+
+`page_source_text_boxes` accepts a whole copy of a page's extracted text or of
+one text-layer block, with a half-open UTF-8 byte range in that copy. The
+characters must match in order after ignoring Unicode whitespace. A source
+that leaves the optional slot nil returns `Unsupported`. Sources with supplied
+word boxes can use the allocation-free `layer_text_boxes` helper.
 
 `odin/document_pdf` mounts `pdf_embed` on the native document path. One Darwin `Panel` owns a
 `document_host` surface, the embed host and the draw state. It loads the Markdown "pdf-page" and
@@ -249,3 +303,20 @@ the provider the live color target and `pdf_embed.Host_Target` lets a book use t
 Edit, undo, revision, scale and pan advance a monotone generation. A frame displays only after
 a current successful completion, and hide, close and invalid resources retire handles and fall
 back. Run `mise run verify:document-pdf` for the checks.
+
+## Document blocks
+
+`odin/document_blocks` is the one owner of what a read-only document shows besides text, for a
+caller without drawing callbacks: images and posters, video players, canvas copies, custom
+element rasters and drawing frames. `document_host/native` knows only `Block_Hooks`, which a
+Surface borrows and detaches exactly once; it never imports the owner.
+`odin/document_blocks/players` decides which visible videos own one of two decoders and imports
+nothing from the host, playback or Gekko. `odin/media_access` decides which local file a
+document string may open, and `odin/media_label` draws one line of text in a media slot for this
+owner and for `editor_video`. Read `docs/migration/emaki-document-blocks.md` for the contract and
+the Gekko gaps. Run `mise run verify:document-blocks` for the checks.
+
+`document_host/native.run_viewer_with` owns document geometry, input routing
+and the handover of the Gekko text view. Callers draw the pane and strip
+through Gekko. `document_blocks.run_viewer_with` installs the Blocks hooks.
+The portable document host keeps its existing import boundary.

@@ -21,7 +21,6 @@ import dec "./decision"
 // reported on stderr.
 INERT_FD_ENV :: "EMAKI_WORKSPACE_INERT_FD"
 INERT_EXIT :: 72
-ACCESSORY_POLICY :: 1 // NSApplicationActivationPolicyAccessory
 OCCLUSION_VISIBLE :: 2 // NSWindowOcclusionStateVisible
 
 INERT_REASON :: 384 // the missing inputs and one line of process facts
@@ -68,7 +67,7 @@ inert_observation :: proc(facts: win.Unattended_Process_Facts, has_window, has_n
 	s := &o.sample
 	s.forbidden = forbidden
 	if !facts.exists || !has_window || !has_native {return o}
-	s.accessory = facts.policy == ACCESSORY_POLICY
+	s.accessory = win.unattended_policy_inert(facts.policy)
 	s.active = facts.active
 	s.running = facts.running
 	s.app_key = facts.key_window || window.main_app

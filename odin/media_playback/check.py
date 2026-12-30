@@ -36,7 +36,9 @@ import time
 from collections import Counter
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/media_playback"
@@ -52,7 +54,7 @@ RANDOM_TRACES = 100
 MAX_STEPS = "40"
 MAX_SAMPLES = "2000"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-BUILD_PATHS = "cli/build_paths.py"
+BUILD_PATHS = "vendor/raven/cli/build_paths.py"
 ODIN_PATHS = "scripts/odin_paths.py"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 
@@ -129,7 +131,7 @@ def _lookup(repo, env, flag):
     # Use the driver's own interpreter; PATH may resolve python3 to an older build.
     argv = [sys.executable, "-I", "-B", str(repo / BUILD_PATHS), "--project", str(repo), flag]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=120)
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=check_jobs.TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise PlacementError(f"{flag} lookup could not run: {err}")
     return _one_path(flag, proc)
@@ -220,7 +222,7 @@ def allocate_scratch(repo, build_root, env):
     probe["ODIN_BUILD_ROOT"] = str(build_root)
     argv = [sys.executable, "-I", "-B", str(repo / ODIN_PATHS)]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=probe, cwd=repo, check=False, timeout=120)
+        proc = subprocess.run(argv, capture_output=True, text=True, env=probe, cwd=repo, check=False, timeout=check_jobs.TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise PlacementError(f"cannot resolve the Odin build directory: {err}")
     if proc.returncode != 0:
@@ -353,7 +355,7 @@ class Gate:
     def capture(self, argv, env=None):
         try:
             return subprocess.run(
-                argv, capture_output=True, text=True, env=env or self.env, cwd=REPO, check=False, timeout=180
+                argv, capture_output=True, text=True, env=env or self.env, cwd=REPO, check=False, timeout=check_jobs.TIMEOUT
             ).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             return ""
@@ -388,21 +390,21 @@ class Gate:
         home = self.scratch / "home"
         (home / ".cache").mkdir(parents=True)
         (home / ".config").mkdir()
-        # Quint 0.35.0 looks up this exact Rust evaluator in HOME. Reject a
-        # missing or stale cache before invoking it. Keep the real cache isolated.
-        rel = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
-        evaluator = Path.home() / rel
-        if not evaluator.is_file() or not os.access(evaluator, os.X_OK):
-            return self.fail(name, f"missing executable Rust evaluator: {evaluator}")
-        (home / rel).parent.mkdir(parents=True)
-        shutil.copy2(evaluator, home / rel)
-        self.facts["quint_evaluators"] = [str(evaluator)]
+        # Stage the one evaluator the pinned Quint runs from the configured cache, before
+        # HOME changes. A missing or unusable one fails before Quint is invoked.
+        try:
+            source = quint_evaluator.find(quint, self.env)
+            quint_home = quint_evaluator.stage_found(source, home / ".quint")
+            self.facts["quint_evaluators"] = [str(source)]
+        except quint_evaluator.EvaluatorError as err:
+            return self.fail(name, str(err))
         # The placement was admitted before this gate wrote anything; carry it into the
         # sterile HOME (root pin, or a private config for a custom leaf) and recheck it.
         try:
             self.env = sterile_env(REPO, self.home, self.env, home, self.scratch)
         except PlacementError as err:
             return self.fail(name, str(err))
+        self.env["QUINT_HOME"] = str(quint_home)
         self.env["RAVEN_TOOL_LEAN"] = lean
         self.env["PATH"] = os.pathsep.join(
             [str(Path(odin).parent), str(Path(quint).parent), str(Path(lean).parent), self.env.get("PATH", "")]

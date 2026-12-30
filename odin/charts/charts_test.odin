@@ -1,3 +1,4 @@
+#+test
 package charts
 
 import "base:runtime"

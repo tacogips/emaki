@@ -9,7 +9,7 @@ import page "../page"
 import rich "../rich"
 import rp "../rich_paint"
 import re "../rich_editor"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gpu "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
@@ -482,7 +482,7 @@ Observer_Log :: struct {
 
 obs_invalidated :: proc(user: rawptr, items: []rich.Rich_Element, replaced: bool) {}
 obs_layout :: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, vp: re.Viewport, generation: u64) {}
-obs_video :: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool {
+obs_video :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw, layout: u64) -> bool {
 	log := (^Observer_Log)(user)
 	log.video_calls += 1
 	log.video_id = req.id

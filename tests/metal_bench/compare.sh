@@ -4,7 +4,7 @@ set -eu
 candidate=$(cd "${1:-vendor/gekko}" && pwd -P)
 raven_home=$(sh scripts/raven_home.sh)
 work=$(mktemp -d "$raven_home/sprite-compare.XXXXXX")
-mkdir -p "$work/odin" "$work/vendor/gekko/original" "$work/tests"
+mkdir -p "$work/odin" "$work/vendor/gekko/original"
 # Stage only the package receiving the extra test. Keep sibling imports
 # pointed at the candidate checkout, including transitive dependencies.
 cp -R odin/metalview "$work/odin/"
@@ -19,7 +19,6 @@ for dir in "$PWD"/odin/* "$candidate"/*; do
     ln -s "$dir" "$parent/${dir##*/}"
 done
 ln -s ../vendor/gekko "$work/odin/gekko"
-ln -s "$PWD/tests/render_frame" "$work/tests/render_frame"
 base=1aec62e6dd0bd95700ab3f0faa18fe5d4097d5c9
 for src in index.odin line.odin raster.odin painter.odin composite.odin sprite.metal
 do

@@ -1,0 +1,1 @@
+$ lr(\{ mat(delim: #none, row-gap: #0.65em, display(x &= y + 1); display(z w &= a / b))) $

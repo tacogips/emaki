@@ -13,14 +13,20 @@ from unittest.mock import patch
 os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
 from check import Gate, under_raven  # noqa: E402
 from deps import audit_editor_imports
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 CHECK = Path(__file__).with_name("check.py")
 
 
 def copy_helper(checkout):
-    target = checkout / "scripts/check_modes.py"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes((CHECK.parents[2] / "scripts/check_modes.py").read_bytes())
+    helper = checkout / "odin/video_source/verify_lifecycle.py"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_bytes(CHECK.with_name("verify_lifecycle.py").read_bytes())
+    for name in ("check_jobs.py", "check_modes.py", "quint_evaluator.py"):
+        target = checkout / "scripts" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((CHECK.parents[2] / "scripts" / name).read_bytes())
 
 
 class PreflightNegativeControls(unittest.TestCase):
@@ -77,7 +83,7 @@ class PreflightNegativeControls(unittest.TestCase):
             env["RIELA_VIDEO_EVIDENCE"] = str(value)
         return subprocess.run([sys.executable, "-B", str(check)], env=env,
                               cwd=self.root, capture_output=True, text=True,
-                              timeout=15, check=False)
+                              timeout=check_jobs.TIMEOUT, check=False)
 
     def assert_rejected(self, value, diagnostic):
         result = self.run_check(value)

@@ -36,6 +36,7 @@ ROOT = Path.cwd()
 PKG = Path("odin/typeset")
 MARKUP = Path("odin/markup")
 CACHE = Path("odin/markup_cache")
+SPAWN_ATTRS = Path("vendor/gekko/spawn_attrs")  # the only Gekko package the provider imports
 RAVEN = ROOT / ".raven/raven"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
@@ -60,16 +61,23 @@ TESTS_PER_FILE = {
     "cleanup_test.odin": 3,
     "document_test.odin": 9,
     "document_raster_test.odin": 3,
+    "spawn_test.odin": 1,
+    "confine_test.odin": 11,
+    "reason_test.odin": 8,
+    "latex_test.odin": 8,
+    "latex_rare_test.odin": 6,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
 REQUIRED_FILES = [
-    "budget.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
+    "budget.odin", "confine.odin", "coverage.odin", "coverage_table.odin", "diagnostic.odin", "latex_symbols.odin",
+    "source.odin", "tests/stall/main.odin", "confine_test.odin", "reason_test.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
     "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
+    "inline.odin", "latex_math.odin", "latex_address.odin", "latex_delims.odin", "latex_rare.odin", "latex_rare_test.odin", "latex_float.odin", "latex_refs.odin", "latex_test.odin",
     "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
     "cache_flight_test.odin", "png_format_test.odin", "multiline_test.odin",
     "migration_test.odin", "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
     "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
-    "cleanup_test.odin", "document.odin", "document_test.odin", "document_raster_test.odin", "document-grammar.md",
+    "cleanup_test.odin", "spawn_test.odin", "document.odin", "document_test.odin", "document_raster_test.odin", "document-grammar.md",
     "grammar.qnt", "tests/grammar/grammar_replay_test.odin",
 ]
 MODEL = PKG / "typeset.qnt"
@@ -271,7 +279,7 @@ def copy_ignore():
     return shutil.ignore_patterns("*.pyc", "__pycache__")
 
 
-def copy_trees(dest, dirs=(MARKUP, CACHE, PKG)):
+def copy_trees(dest, dirs=(MARKUP, CACHE, PKG, SPAWN_ATTRS)):
     """A byte-checked copy of the production package directories."""
     for d in dirs:
         shutil.copytree(ROOT / d, dest / d, ignore=copy_ignore())
@@ -314,8 +322,11 @@ def stage_preflight():
         fail(f"typst {COMPILER_VERSION} is required, found {version.strip()}")
     scratch = RUN_DIR / "scratch"
     scratch.mkdir()
+    # The program that the tests run in place of the compiler when they need a child.
+    stall = RUN_DIR / "stall"
+    run("odin", "build", PKG / "tests/stall", "-vet", "-o:none", f"-out:{stall}", label="build stall program")
     cfg = RUN_DIR / "typeset.cfg"
-    cfg.write_text(f"{typst}\n{scratch}\n")
+    cfg.write_text(f"{typst}\n{scratch}\n{stall}\n")
     CONFIG["path"], CONFIG["compiler"] = str(cfg), typst
     log(f"output {OUT}")
 
@@ -328,8 +339,8 @@ def stage_structure():
     log(f"{len(names)} tests: {names}")
     for f in pkg_files(tests=False):
         for imp in re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', f.read_text(), re.M):
-            if not (imp.startswith(("base:", "core:")) or imp in ("../markup", "../markup_cache")):
-                fail(f"{f.name}: production import {imp} is not base, core, ../markup or ../markup_cache")
+            if not (imp.startswith(("base:", "core:")) or imp in ("../markup", "../markup_cache", "../../vendor/gekko/spawn_attrs")):
+                fail(f"{f.name}: production import {imp} is not base, core, ../markup, ../markup_cache or spawn_attrs")
         text = f.read_text()
         for banned in ("TODO", "unimplemented", "popen", "/bin/sh", "execve", "core:os/os2", "core:c/libc"):
             if banned in text:
@@ -344,21 +355,23 @@ def stage_structure():
 
 def stage_deps():
     base = (sys.executable, "-B", DEPS)
-    forbid = ("--forbid", "vendor/gekko", "--forbid", "vendor/raven")
+    forbid = ("--forbid", "vendor/raven")
     lib = run(*base, PKG, "--forbid-tests-under", "odin", *forbid, "--forbid", PKG / "consumer", "--forbid",
               PKG / "replay", label="deps library")
     con = run(*base, PKG / "consumer", "--forbid-tests-under", "odin", *forbid, "--require", PKG, "--require",
               CACHE, "--require", MARKUP, label="deps consumer")
     want = {
-        "library": (lib, {str(PKG), str(CACHE), str(MARKUP)}),
-        "consumer": (con, {str(PKG), str(CACHE), str(MARKUP), str(PKG / "consumer")}),
+        "library": (lib, {str(PKG), str(CACHE), str(MARKUP), str(SPAWN_ATTRS)}),
+        "consumer": (con, {str(PKG), str(CACHE), str(MARKUP), str(SPAWN_ATTRS), str(PKG / "consumer")}),
     }
     for what, (proc, expected) in want.items():
         dirs = {l.strip() for l in proc.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
         if dirs != expected:
             fail(f"deps {what}: local directories {sorted(dirs)} != exactly {sorted(expected)}")
-    rep = run(*base, PKG / "replay", "--forbid", "vendor/gekko", "--require", PKG, label="deps replay")
+    rep = run(*base, PKG / "replay", "--require", PKG, label="deps replay")
     dirs = {l.strip() for l in rep.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
+    if {d for d in dirs if d.startswith("vendor/gekko")} != {str(SPAWN_ATTRS)}:
+        fail(f"deps replay: Gekko closure {sorted(dirs)} is not exactly {SPAWN_ATTRS}")
     if not {str(PKG), str(CACHE), str(MARKUP), str(PKG / "replay")} <= dirs:
         fail(f"deps replay: closure {sorted(dirs)} lacks the typeset, markup_cache, markup or replay directory")
 
@@ -503,7 +516,7 @@ def stage_oracle():
         stage = OUT / f"stage/oracle-{mode}"
         shutil.rmtree(stage, ignore_errors=True)
         stage.mkdir(parents=True)
-        for d in (MARKUP, CACHE):
+        for d in (MARKUP, CACHE, SPAWN_ATTRS):
             shutil.copytree(ROOT / d, stage / d, ignore=copy_ignore())
         pkg = stage / PKG
         pkg.mkdir(parents=True)
@@ -534,7 +547,7 @@ def replay_tree(name, mutant=None):
     """A staged tree with byte-checked production copies, the replay package and quint-odin."""
     tree = OUT / "stage" / name
     shutil.rmtree(tree, ignore_errors=True)
-    for d in (MARKUP, CACHE):
+    for d in (MARKUP, CACHE, SPAWN_ATTRS):
         shutil.copytree(ROOT / d, tree / d, ignore=copy_ignore())
     pkg = tree / PKG
     shutil.copytree(ROOT / PKG, pkg, ignore=shutil.ignore_patterns("*.pyc", "__pycache__", "*_test.odin", "proofs", "tests", "consumer"))
@@ -778,7 +791,7 @@ def grammar_replay(tag, flags, traces, full, expect=0, mutant=None):
     stage = OUT / "stage" / tag
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
-    for d in (MARKUP, CACHE):
+    for d in (MARKUP, CACHE, SPAWN_ATTRS):
         shutil.copytree(ROOT / d, stage / d, ignore=copy_ignore())
     pkg = stage / PKG
     pkg.mkdir(parents=True)

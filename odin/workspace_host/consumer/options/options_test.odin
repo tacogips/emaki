@@ -8,7 +8,7 @@ import "core:os"
 @(test)
 parse_workspace :: proc(t: ^testing.T) {
 	defaults, valid := parse(nil)
-	testing.expect(t, valid && defaults.mode == .Interactive && defaults.vim && defaults.path == "")
+	testing.expect(t, valid && defaults.mode == .Interactive && !defaults.vim && defaults.path == "")
 	args, ok := parse([]string{"--focus", "Canvas", "--vim", "--offscreen", "--", "-日本.md"})
 	testing.expect(t, ok && args.focus == "Draw" && args.mode == .Offscreen && args.path == "-日本.md")
 	for bad in ([][]string{
@@ -67,6 +67,7 @@ video_option :: proc(t: ^testing.T) {
 		{"--video", "/a/clip.mov", "--", "-notes.md"},
 		{"--video", "/a.mov", "--offscreen", "--focus", "Reader"},
 		{"--focus", "Catalog", "--offscreen", "--video", "/a.mov"},
+		{"--video", "/a.avi"}, {"--video", "/mov"},
 	}) {
 		opts, ok := parse(args)
 		testing.expect(t, ok && movie_path(opts.video))
@@ -83,9 +84,9 @@ video_option :: proc(t: ^testing.T) {
 	testing.expect(t, fits && len(at_limit.video) == 4096)
 	for bad in ([][]string{
 		{"--video"}, {"--video", ""}, {"--video", "--vim"}, {"--video", "-x.mov"},
-		{"--video", "/a.mov", "--video", "/b.mov"}, {"--video", "a.mov"}, {"--video", "//h/a.mov"},
-		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.avi"},
-		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"}, {"--video", "/mov"},
+		{"--video", "/a.mov", "--video", "/b.mov"}, {"--video", "//h/a.mov"},
+		{"--video", "file:///a.mov"}, {"--video", "/a.m3u8"}, {"--video", "/a.m3u"},
+		{"--video", "/a\x00.mov"}, {"--video", "/a\xff.mov"},
 		{"--video", "/a.mov", "--smoke"}, {"--smoke", "--video", "/a.mov"},
 		{"--video", "/a.mov", "--offscreen", "--focus", "Reader", "--smoke"},
 		{"--smoke", "--video", "/a.mov", "--focus", "Catalog", "--offscreen"},
@@ -97,12 +98,10 @@ video_option :: proc(t: ^testing.T) {
 	testing.expect(t, ok && literal.path == "--video" && literal.video == "")
 }
 
-// A relative movie name stays a usage error. --images is covered by
-// images_switch below.
 @(test)
 unported_switches_are_usage_errors :: proc(t: ^testing.T) {
 	for bad in ([][]string{
-		{"--video", "clip.mov"}, {"--version"}, {"-h"},
+		{"--version"}, {"-h"},
 		{"--focus=Draw"}, {"--smoke", "--focus"}, {"--offscreen", "--offscreen"},
 	}) {
 		_, accepted := parse(bad)
@@ -146,13 +145,84 @@ images_switch :: proc(t: ^testing.T) {
 @(test)
 mode_and_focus_choices :: proc(t: ^testing.T) {
 	smoke, smoke_ok := parse([]string{"--smoke", "main.rs"})
-	testing.expect(t, smoke_ok && smoke.mode == .Smoke && smoke.path == "main.rs" && smoke.vim && smoke.focus == "")
+	testing.expect(t, smoke_ok && smoke.mode == .Smoke && smoke.path == "main.rs" && !smoke.vim && smoke.focus == "")
 	off, off_ok := parse([]string{"--offscreen"})
-	testing.expect(t, off_ok && off.mode == .Offscreen && off.path == "" && off.vim)
+	testing.expect(t, off_ok && off.mode == .Offscreen && off.path == "" && !off.vim)
 	// Titles pass through byte for byte. Only the exact historical Canvas is
 	// renamed, so the caller's case-sensitive lookup decides the rest.
 	lower, lower_ok := parse([]string{"--focus", "diagram"})
 	testing.expect(t, lower_ok && lower.focus == "diagram")
 	canvas, canvas_ok := parse([]string{"--focus", "canvas"})
-	testing.expect(t, canvas_ok && canvas.focus == "canvas")
+	testing.expect(t, canvas_ok && canvas.focus == "Draw")
+}
+
+// Vim starts off, as in the Rust app, and only --vim turns it on.
+@(test)
+vim_is_off_by_default :: proc(t: ^testing.T) {
+	for args in ([][]string{{}, {"main.rs"}, {"--offscreen"}, {"--smoke", "--focus", "Code"}}) {
+		opts, ok := parse(args)
+		testing.expect(t, ok && !opts.vim)
+	}
+	on, ok := parse([]string{"--vim", "main.rs"})
+	testing.expect(t, ok && on.vim && on.path == "main.rs")
+	_, twice := parse([]string{"--vim", "--vim"})
+	testing.expect(t, !twice)
+}
+
+// Soft wrap is off unless --wrap is given, once.
+@(test)
+wrap_switch :: proc(t: ^testing.T) {
+	plain, plain_ok := parse([]string{"main.rs"})
+	testing.expect(t, plain_ok && !plain.wrap)
+	on, ok := parse([]string{"--wrap", "main.rs"})
+	testing.expect(t, ok && on.wrap && on.path == "main.rs")
+	_, twice := parse([]string{"--wrap", "--wrap"})
+	testing.expect(t, !twice)
+	literal, literal_ok := parse([]string{"--", "--wrap"})
+	testing.expect(t, literal_ok && !literal.wrap && literal.path == "--wrap")
+}
+
+// A relative movie path is taken as written; schemes, playlists and hosts stay refused.
+@(test)
+relative_video :: proc(t: ^testing.T) {
+	for path in ([]string{"a.mov", "clips/b.MP4", "./c.mov", "../d.mp4", "a.avi"}) {
+		opts, ok := parse([]string{"--video", path})
+		testing.expectf(t, ok && opts.video == path, "%q", path)
+	}
+	for path in ([]string{"", "-a.mov", "http://h/a.mov", "file:a.mov://x.mov", "a.m3u", "a.m3u8"}) {
+		_, ok := parse([]string{"--video", path})
+		testing.expectf(t, !ok, "%q", path)
+	}
+}
+
+// --focus ignores ASCII case only: full width letters are different titles.
+@(test)
+focus_ignores_ascii_case :: proc(t: ^testing.T) {
+	testing.expect(t, equal_ascii_fold("rEaDeR", "Reader"))
+	testing.expect(t, !equal_ascii_fold("ＲＥＡＤＥＲ", "Reader"))
+	testing.expect(t, !equal_ascii_fold("Reader ", "Reader"))
+	for spelled in ([]string{"CANVAS", "Canvas", "cAnVaS"}) {
+		opts, ok := parse([]string{"--focus", spelled})
+		testing.expect(t, ok && opts.focus == "Draw")
+	}
+	wide, wide_ok := parse([]string{"--focus", "ＲＥＡＤＥＲ"})
+	testing.expect(t, wide_ok && wide.focus == "ＲＥＡＤＥＲ")
+}
+
+@(test)
+library_switch :: proc(t: ^testing.T) {
+	opts, ok := parse({"--library", "one.jsonl", "--library", "two.jsonl", "file.md"})
+	testing.expect(t, ok && opts.library_count == 2 && opts.path == "file.md")
+	testing.expect_value(t, string(opts.libraries[0]), "one.jsonl")
+	testing.expect_value(t, string(opts.libraries[1]), "two.jsonl")
+	for bad in ([][]string{{"--library"}, {"--library", ""}, {"--library", "--vim"}, {"--library", "bad\x00file"}}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	args: [2 * len(opts.libraries) + 2]string
+	for i in 0 ..< len(args) / 2 {
+		args[2*i], args[2*i + 1] = "--library", "shapes.jsonl"
+	}
+	_, accepted := parse(args[:])
+	testing.expect(t, !accepted)
 }

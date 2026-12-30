@@ -47,6 +47,7 @@ stage_open :: proc(t: ^testing.T, specs: []host.Pane_Spec, scale: int, cfg: host
 stage_close :: proc(t: ^testing.T, s: ^Stage) {
 	h := &s.app.host
 	sw.host_close(h)
+	testing.expect(t, host.video_shutdown(&s.ws), "the movie is released")
 	testing.expect(t, sw.host_destroy(h) && s.ws.destroys == s.ws.nboxes)
 	testing.expect(t, host.book_close(&s.ws.book))
 	testing.expect(t, host.book_close(&s.ws.scans))

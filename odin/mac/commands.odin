@@ -398,7 +398,7 @@ do_save :: proc(h: ^Host) -> bool {
 	out := file_save(&h.fs, cur, base)
 	h.io_calls += 1
 	if out.err != .None {
-		set_status(h, file_error_text(out.err))
+		set_status(h, out.detail if out.residue else file_error_text(out.err))
 		return true
 	}
 	if merr := editor.engine_mark_clean(&h.eng); merr != .None {

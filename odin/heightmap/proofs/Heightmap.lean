@@ -256,8 +256,9 @@ theorem Heightmap.visibleRange_wf (hm : Heightmap) (scrollTop viewportHeight : N
 
 /-! ### Port obligations stated against the Nat model
 
-These small lemmas pin down the facts the Odin port relies on; the prefix identity,
-binary-search partition and float behavior remain Odin-side tests (see implementation.md). -/
+These small lemmas pin down the facts the Odin port relies on. The prefix identity and the
+search partition are proved below; float behavior remains Odin-side tests (see
+implementation.md). -/
 
 /-- Slot recurrence: `S(i+1) − S(i) = A(i) + T(i) + D(i)` including unlisted lines. -/
 theorem Heightmap.lineStart_succ (hm : Heightmap) (l : Nat) :
@@ -283,6 +284,209 @@ theorem Heightmap.lineAtHeight_ge_total (hm : Heightmap) (y : Nat) (hc : hm.line
 theorem clampScroll_le_scroll (totalHeight viewportHeight scrollTop : Nat) :
     clampScroll totalHeight viewportHeight scrollTop ≤ scrollTop :=
   Nat.min_le_left _ _
+
+/-! ### The sparse prefix and its search
+
+`fill_prefix` accumulates one signed delta per sparse entry, and `line_at_height` finds the
+entry by an upper-bound search over `line * lineHeight + prefix[j]`. These are exact statements
+about integers. The binary32 implementation matches them only where every quantity is
+representable (integers below `2 ^ 24`); rounding elsewhere is not modeled. -/
+
+/-- What one entry adds to the plain `lineHeight` slot; negative for a shorter text height. -/
+def delta (lh : Nat) (b : BlockEntry) : Int :=
+  (b.above : Int) + b.below + (b.textHeight.getD lh : Int) - lh
+
+def deltaSum (lh : Nat) : List BlockEntry → Int
+  | [] => 0
+  | b :: bs => delta lh b + deltaSum lh bs
+
+/-- `fill_prefix`: each element is the previous one plus the next delta. -/
+def fillPrefix (lh : Nat) (acc : Int) : List BlockEntry → List Int
+  | [] => [acc]
+  | b :: bs => acc :: fillPrefix lh (acc + delta lh b) bs
+
+theorem fillPrefix_get (lh : Nat) (blocks : List BlockEntry) (acc : Int) (j : Nat)
+    (hj : j ≤ blocks.length) :
+    (fillPrefix lh acc blocks)[j]? = some (acc + deltaSum lh (blocks.take j)) := by
+  induction blocks generalizing acc j with
+  | nil =>
+    have : j = 0 := by simpa using hj
+    subst this; simp [fillPrefix, deltaSum]
+  | cons b bs ih =>
+    cases j with
+    | zero => simp [fillPrefix, deltaSum]
+    | succ k =>
+      simp only [fillPrefix, List.getElem?_cons_succ, List.take_succ_cons, deltaSum]
+      rw [ih (acc + delta lh b) k (by simpa using hj)]
+      congr 1; omega
+
+theorem filter_below_empty {l : Nat} {blocks : List BlockEntry}
+    (h : ∀ b ∈ blocks, l ≤ b.line) : blocks.filter (fun b => b.line < l) = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro b hb
+  have := h b hb
+  simp; omega
+
+/-- Passing line `l` adds the delta of the entry on it, if there is one. -/
+theorem deltaSum_step (lh n l : Nat) (blocks : List BlockEntry) (wf : BlocksWf n blocks) :
+    deltaSum lh (blocks.filter (fun b => b.line < l + 1)) =
+      deltaSum lh (blocks.filter (fun b => b.line < l)) +
+        (match findBlock blocks l with | some b => delta lh b | none => 0) := by
+  induction blocks with
+  | nil => simp [findBlock, deltaSum]
+  | cons x xs ih =>
+    obtain ⟨_, _, later, rest⟩ := wf
+    by_cases under : x.line < l
+    · have miss : findBlock (x :: xs) l = findBlock xs l := by
+        have : (x.line == l) = false := by simp; omega
+        simp [findBlock, this]
+      have under' : x.line < l + 1 := by omega
+      simp only [List.filter_cons, under, under', decide_true, ↓reduceIte, deltaSum, miss]
+      rw [ih rest]; omega
+    · have none_below : xs.filter (fun b => b.line < l) = [] :=
+        filter_below_empty (fun b hb => by have := later b hb; omega)
+      have none_next : xs.filter (fun b => b.line < l + 1) = [] :=
+        filter_below_empty (fun b hb => by have := later b hb; omega)
+      by_cases here : x.line = l
+      · have hit : findBlock (x :: xs) l = some x := by simp [findBlock, here]
+        simp [here, none_below, none_next, hit, deltaSum]
+      · have miss : findBlock (x :: xs) l = none := by
+          have all : ∀ b ∈ x :: xs, ¬ (b.line == l) = true := by
+            intro b hb
+            rcases List.mem_cons.mp hb with rfl | hb
+            · simpa using here
+            · have := later b hb; simp; omega
+          exact List.find?_eq_none.mpr all
+        have past : ¬ x.line < l + 1 := by omega
+        simp [under, past, none_below, none_next, miss, deltaSum]
+
+theorem Heightmap.slotHeight_delta (hm : Heightmap) (l : Nat) :
+    (hm.slotHeight l : Int) = hm.lineHeight +
+      (match findBlock hm.blocks l with | some b => delta hm.lineHeight b | none => 0) := by
+  unfold Heightmap.slotHeight Heightmap.blockAbove Heightmap.textHeight Heightmap.blockBelow delta
+  cases findBlock hm.blocks l <;> simp <;> omega
+
+/-- The slot sum is the plain height plus the deltas of the entries before the line. -/
+theorem Heightmap.lineStart_eq_deltas (hm : Heightmap) (hwf : hm.Wf) (l : Nat) :
+    (hm.lineStart l : Int) = (l : Int) * hm.lineHeight +
+      deltaSum hm.lineHeight (hm.blocks.filter (fun b => b.line < l)) := by
+  induction l with
+  | zero =>
+    have none : hm.blocks.filter (fun b => b.line < 0) = [] :=
+      filter_below_empty (fun _ _ => Nat.zero_le _)
+    rw [none]; simp [Heightmap.lineStart, deltaSum]
+  | succ k ih =>
+    rw [Heightmap.lineStart, Int.natCast_add, ih, hm.slotHeight_delta,
+      deltaSum_step hm.lineHeight hm.lineCount k hm.blocks hwf.2, Int.natCast_add,
+      Int.add_mul]
+    omega
+
+/-- In a sorted list the entries before the line of entry `j` are the first `j`. -/
+theorem filter_before_entry (n : Nat) (blocks : List BlockEntry) (wf : BlocksWf n blocks)
+    (j : Nat) (hj : j < blocks.length) :
+    blocks.filter (fun b => b.line < blocks[j].line) = blocks.take j := by
+  induction blocks generalizing j with
+  | nil => simp at hj
+  | cons x xs ih =>
+    obtain ⟨_, _, later, rest⟩ := wf
+    cases j with
+    | zero =>
+      exact filter_below_empty (fun b hb => by
+        rcases List.mem_cons.mp hb with rfl | hb
+        · exact Nat.le_refl _
+        · exact Nat.le_of_lt (later b hb))
+    | succ k =>
+      have hk : k < xs.length := by simpa using hj
+      have first : x.line < xs[k].line := later _ (List.getElem_mem hk)
+      simp only [List.getElem_cons_succ, List.filter_cons, first, decide_true, ↓reduceIte,
+        List.take_succ_cons]
+      rw [ih rest k hk]
+
+/-- `line * lineHeight + prefix[j]`, the start `line_at_height` compares. -/
+def Heightmap.sparseStart (hm : Heightmap) (j : Nat) : Int :=
+  match hm.blocks[j]? with
+  | some b => (b.line : Int) * hm.lineHeight + ((fillPrefix hm.lineHeight 0 hm.blocks)[j]?.getD 0)
+  | none => 0
+
+/-- The signed prefix accumulation gives the slot sum at every sparse entry. -/
+theorem Heightmap.sparse_start_eq_sum (hm : Heightmap) (hwf : hm.Wf) (j : Nat)
+    (hj : j < hm.blocks.length) :
+    hm.sparseStart j = (hm.lineStart hm.blocks[j].line : Int) := by
+  unfold Heightmap.sparseStart
+  rw [List.getElem?_eq_getElem hj, hm.lineStart_eq_deltas hwf,
+    filter_before_entry hm.lineCount hm.blocks hwf.2 j hj]
+  simp only [fillPrefix_get hm.lineHeight hm.blocks 0 j (Nat.le_of_lt hj), Option.getD_some]
+  omega
+
+theorem blocksWf_lines_increase (n : Nat) (blocks : List BlockEntry) (wf : BlocksWf n blocks)
+    (i j : Nat) (hij : i < j) (hj : j < blocks.length) :
+    (blocks[i]'(Nat.lt_trans hij hj)).line < blocks[j].line := by
+  induction blocks generalizing i j with
+  | nil => simp at hj
+  | cons x xs ih =>
+    obtain ⟨_, _, later, rest⟩ := wf
+    cases j with
+    | zero => omega
+    | succ k =>
+      have hk : k < xs.length := by simpa using hj
+      cases i with
+      | zero => exact later _ (List.getElem_mem hk)
+      | succ m => exact ih rest m k (by omega) hk
+
+theorem Heightmap.sparse_start_mono (hm : Heightmap) (hwf : hm.Wf) (i j : Nat) (hij : i < j)
+    (hj : j < hm.blocks.length) : hm.sparseStart i < hm.sparseStart j := by
+  rw [hm.sparse_start_eq_sum hwf i (Nat.lt_trans hij hj), hm.sparse_start_eq_sum hwf j hj]
+  exact Int.ofNat_lt.mpr (hm.lineStart_strict_mono hwf
+    (blocksWf_lines_increase hm.lineCount hm.blocks hwf.2 i j hij hj))
+
+/-- The search loop of `line_at_height`: the first entry whose start exceeds `y`. -/
+def upperBound (start : Nat → Int) (y : Int) (low high : Nat) : Nat :=
+  if h : low < high then
+    let mid := low + (high - low) / 2
+    if start mid ≤ y then upperBound start y (mid + 1) high
+    else upperBound start y low mid
+  else low
+termination_by high - low
+
+theorem upperBound_partition (start : Nat → Int) (y : Int) (n : Nat)
+    (mono : ∀ i j, i < j → j < n → start i < start j) (low high : Nat)
+    (order : low ≤ high) (inside : high ≤ n)
+    (below : ∀ i, i < low → start i ≤ y) (above : ∀ i, high ≤ i → i < n → y < start i) :
+    upperBound start y low high ≤ n ∧ (∀ i, i < upperBound start y low high → start i ≤ y) ∧
+      (∀ i, upperBound start y low high ≤ i → i < n → y < start i) := by
+  rw [upperBound]
+  split
+  · rename_i open_range
+    have mid_low : low ≤ low + (high - low) / 2 := by omega
+    have mid_high : low + (high - low) / 2 < high := by omega
+    dsimp only
+    split
+    · rename_i fits
+      refine upperBound_partition start y n mono _ high (by omega) inside ?_ above
+      intro i hi
+      by_cases at_mid : i = low + (high - low) / 2
+      · rw [at_mid]; exact fits
+      · have := mono i (low + (high - low) / 2) (by omega) (by omega)
+        omega
+    · rename_i over
+      refine upperBound_partition start y n mono low _ mid_low (by omega) below ?_
+      intro i hi hn
+      by_cases at_mid : i = low + (high - low) / 2
+      · rw [at_mid]; omega
+      · have := mono (low + (high - low) / 2) i (by omega) hn
+        omega
+  · have closed : low = high := by omega
+    exact ⟨by omega, below, fun i hi hn => above i (by omega) hn⟩
+termination_by high - low
+
+/-- The upper-bound search splits the sparse starts at `y`. -/
+theorem Heightmap.upper_bound_partitions_starts (hm : Heightmap) (hwf : hm.Wf) (y : Int) :
+    let r := upperBound hm.sparseStart y 0 hm.blocks.length
+    r ≤ hm.blocks.length ∧ (∀ i, i < r → hm.sparseStart i ≤ y) ∧
+      (∀ i, r ≤ i → i < hm.blocks.length → y < hm.sparseStart i) :=
+  upperBound_partition hm.sparseStart y hm.blocks.length
+    (fun i j hij hj => hm.sparse_start_mono hwf i j hij hj) 0 _ (Nat.zero_le _) (Nat.le_refl _)
+    (fun _ h => absurd h (Nat.not_lt_zero _)) (fun _ h hn => absurd hn (Nat.not_lt.mpr h))
 
 /-- The line key is the first component. The payload and its validity predicate
     are opaque, so this argument also covers rejected floating-point updates. -/

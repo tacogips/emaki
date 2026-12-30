@@ -9,6 +9,7 @@ package typeset
 // working directory is never changed.
 
 import "base:runtime"
+import spawn_attrs "../../vendor/gekko/spawn_attrs"
 
 foreign import libc "system:System"
 
@@ -43,6 +44,10 @@ foreign libc {
 	// Link creation is used only by the fault tests that plant links in output.
 	@(link_name = "symlink")
 	c_symlink :: proc(target: cstring, path: cstring) -> i32 ---
+	@(link_name = "realpath")
+	c_realpath :: proc(path: cstring, resolved: [^]u8) -> cstring ---
+	@(link_name = "proc_pid_rusage")
+	c_pid_rusage :: proc(pid: i32, flavor: i32, buffer: rawptr) -> i32 ---
 	@(link_name = "link")
 	c_link :: proc(existing: cstring, path: cstring) -> i32 ---
 	@(link_name = "open")
@@ -81,18 +86,6 @@ foreign libc {
 	c_fa_addopen :: proc(fa: ^rawptr, fd: i32, path: cstring, oflag: i32, mode: u16) -> i32 ---
 	@(link_name = "posix_spawn_file_actions_addchdir_np")
 	c_fa_addchdir :: proc(fa: ^rawptr, path: cstring) -> i32 ---
-	@(link_name = "posix_spawnattr_init")
-	c_attr_init :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_destroy")
-	c_attr_destroy :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_setflags")
-	c_attr_setflags :: proc(attr: ^rawptr, flags: i16) -> i32 ---
-	@(link_name = "posix_spawnattr_setpgroup")
-	c_attr_setpgroup :: proc(attr: ^rawptr, pgroup: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigmask")
-	c_attr_setsigmask :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigdefault")
-	c_attr_setsigdefault :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
 }
 
 @(private = "file")
@@ -131,14 +124,6 @@ EOPNOTSUPP :: i32(102)
 SIGKILL :: i32(9)
 @(private = "file")
 WNOHANG :: i32(1)
-@(private = "file")
-SPAWN_SETPGROUP :: i16(0x0002)
-@(private = "file")
-SPAWN_SETSIGDEF :: i16(0x0004)
-@(private = "file")
-SPAWN_SETSIGMASK :: i16(0x0008)
-@(private = "file")
-SPAWN_CLOEXEC_DEFAULT :: i16(0x4000)
 
 PATH_CAP :: 1024
 
@@ -529,11 +514,34 @@ Poll :: enum {
 	Failed,
 }
 
+// The attribute owner calls and the launch, replaced by test doubles. vendor/gekko/spawn_attrs owns
+// the Darwin attribute ABI; file actions, argv, environment, launch and reap stay here.
+@(private)
+Spawn_Seam :: struct {
+	init:    proc(attrs: ^spawn_attrs.Attrs, config: spawn_attrs.Config) -> spawn_attrs.Error,
+	borrow:  proc(attrs: ^spawn_attrs.Attrs) -> (^rawptr, spawn_attrs.Error),
+	destroy: proc(attrs: ^spawn_attrs.Attrs) -> spawn_attrs.Error,
+	launch:  proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32,
+}
+
 // Direct launch. argv[0] is the executable path itself. env holds KEY=VALUE.
-proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator) -> (child: Child, ok: bool) {
-	exe_b, cwd_b: [PATH_CAP]u8
+// Standard error goes to the new private file err_path, or nowhere.
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+	seam := Spawn_Seam{spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}
+	return proc_spawn_with(seam, exe, argv, env, cwd, a, err_path)
+}
+
+@(private)
+proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+	exe_b, cwd_b, err_b: [PATH_CAP]u8
 	exe_c := cpath(&exe_b, exe) or_return
 	cwd_c := cpath(&cwd_b, cwd) or_return
+	err_c := cstring("/dev/null")
+	err_flags := O_WRONLY
+	if err_path != "" {
+		err_c = cpath(&err_b, err_path) or_return
+		err_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+	}
 
 	// Argument and environment strings with their NUL terminators.
 	total := 0
@@ -587,31 +595,28 @@ proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.All
 	ptrs[envc] = nil
 
 	fa: rawptr
-	attr: rawptr
 	if c_fa_init(&fa) != 0 {
 		return {}, false
 	}
 	defer c_fa_destroy(&fa)
-	if c_attr_init(&attr) != 0 {
+	attrs: spawn_attrs.Attrs // stays at this address until the launch returns
+	if seam.init(&attrs, spawn_attrs.DEFAULT_CONFIG) != {} {
 		return {}, false
 	}
-	defer c_attr_destroy(&attr)
+	// A destroy failure says nothing about a spawned child: its PID is still returned.
+	defer _ = seam.destroy(&attrs)
 	if c_fa_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) != 0 ||
 	   c_fa_addopen(&fa, 1, "/dev/null", O_WRONLY, 0) != 0 ||
-	   c_fa_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) != 0 ||
+	   c_fa_addopen(&fa, 2, err_c, err_flags, 0o600) != 0 ||
 	   c_fa_addchdir(&fa, cwd_c) != 0 {
 		return {}, false
 	}
-	sigdef := u32(0xFFFFFFFF)
-	sigmask := u32(0)
-	if c_attr_setflags(&attr, SPAWN_SETPGROUP | SPAWN_CLOEXEC_DEFAULT | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK) != 0 ||
-	   c_attr_setpgroup(&attr, 0) != 0 ||
-	   c_attr_setsigdefault(&attr, &sigdef) != 0 ||
-	   c_attr_setsigmask(&attr, &sigmask) != 0 {
+	attr, berr := seam.borrow(&attrs)
+	if berr != {} {
 		return {}, false
 	}
 	pid: i32
-	if c_spawn(&pid, exe_c, &fa, &attr, raw_data(ptrs[:argc + 1]), raw_data(ptrs[argc + 1:envc + 1])) != 0 {
+	if seam.launch(&pid, exe_c, &fa, attr, raw_data(ptrs[:argc + 1]), raw_data(ptrs[argc + 1:envc + 1])) != 0 {
 		return {}, false
 	}
 	bump(&g_stats.launches)
@@ -683,4 +688,49 @@ proc_kill_reap :: proc(c: ^Child) -> bool {
 		c.owned = false
 		return false
 	}
+}
+
+// The path of an existing file with every link resolved, in buf.
+fs_real :: proc(path: string, buf: ^[PATH_CAP]u8) -> (real: string, ok: bool) {
+	in_buf: [PATH_CAP]u8
+	c := cpath(&in_buf, path) or_return
+	if c_realpath(c, raw_data(buf[:])) == nil {
+		return "", false
+	}
+	for i in 0 ..< PATH_CAP {
+		if buf[i] == 0 {
+			return string(buf[:i]), true
+		}
+	}
+	return "", false
+}
+
+// A new symbolic link at path that points at target.
+fs_link :: proc(target, path: string) -> bool {
+	target_buf, path_buf: [PATH_CAP]u8
+	t := cpath(&target_buf, target) or_return
+	p := cpath(&path_buf, path) or_return
+	return c_symlink(t, p) == 0
+}
+
+// struct rusage_info_v2 of <sys/resource.h>: the UUID and eighteen counters.
+@(private = "file")
+RUsage_V2 :: struct {
+	uuid:     [16]u8,
+	counters: [18]u64,
+}
+#assert(size_of(RUsage_V2) == 160)
+
+@(private = "file")
+RUSAGE_INFO_V2 :: i32(2)
+@(private = "file")
+PHYS_FOOTPRINT :: 7
+
+// Physical memory footprint of a process that is owned and not yet reaped.
+child_footprint :: proc(pid: i32) -> (bytes: u64, ok: bool) {
+	info: RUsage_V2
+	if pid <= 1 || c_pid_rusage(pid, RUSAGE_INFO_V2, &info) != 0 {
+		return 0, false
+	}
+	return info.counters[PHYS_FOOTPRINT], true
 }

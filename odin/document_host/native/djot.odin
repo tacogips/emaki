@@ -66,7 +66,7 @@ line_options :: proc(s: ^Surface, palette: ^dec.Palette, font: t_.Font_Slot, mar
 		palette = palette,
 		inputs = {viewport = {0, 0, s.width, 1 << 20}, wrap_width = s.width, wrap = true},
 		font = {size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = font},
-		foreground = {0, 0, 0, 1},
+		foreground = surface_ink(s).text,
 		marks = marks,
 	}
 }

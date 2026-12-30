@@ -14,12 +14,14 @@ from inputs import digest, inventory, transcript_hashes
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 from build_paths import active_home
+sys.path.append(str(ROOT / "scripts"))
+import check_jobs  # noqa: E402
 
 ARMS = ("Legacy", "Full", "Clip")
 METRICS = ("encode", "commit_wait", "cycle")
-TIMEOUT = 300
+TIMEOUT = check_jobs.TIMEOUT
 
 
 def recorded_command(argv, out, name, env, timeout=TIMEOUT):
@@ -135,7 +137,7 @@ def summarize(samples):
 
 def run(out, env):
     def info(*args):
-        return subprocess.check_output(args, text=True, env=env, cwd=ROOT).strip()
+        return subprocess.check_output(args, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT).strip()
 
     compiler_root = Path(info("odin", "root")).resolve(strict=True)
     report = dict(os=info("sw_vers"), sdk=info("xcrun", "--show-sdk-version"),
@@ -182,7 +184,7 @@ if __name__ == "__main__":
         print(output, flush=True)
         run(output, dict(os.environ, MTL_DEBUG_LAYER="1"))
         raise SystemExit(0)
-    root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
+    root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
     home = active_home(ROOT)
     home.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="region-cost.", dir=home))

@@ -17,6 +17,7 @@ import codec "../rich_codec"
 import rc "../rich_commands"
 import rich "../rich"
 import rl "../rich_layout"
+import "../page"
 import rp "../rich_paint"
 import ri "../rich_images"
 import d "../drawing"
@@ -49,6 +50,10 @@ Block_Config :: struct {
 	tokens:     Token_Painter,
 	label_user: rawptr,
 	labeled:    proc(user: rawptr, id: u64, label: string),
+	pictures:       ri.Picture_Source, // replaces images.resolve when poll is set
+	caller_customs: bool, // customs go to the caller's media provider
+	label_videos:   bool, // without a media observer, label videos here
+	video_hint:     string, // second line of that label, borrowed until close_blocks
 }
 
 @(private)
@@ -63,9 +68,11 @@ Canvas_Block :: struct {
 
 @(private)
 Image_Entry :: struct {
-	src:    string, // owned
-	key:    u64,
-	failed: bool, // retried after the next successful load
+	src:     string, // owned
+	key:     u64,
+	failed:  bool, // retried after the next successful load
+	pending: bool, // the picture source is still loading it
+	reason:  ri.Reason,
 }
 
 @(private)
@@ -237,7 +244,10 @@ destroy_canvases :: proc(b: ^Blocks) {
 
 @(private)
 destroy_images :: proc(b: ^Blocks) {
-	for entry in b.sources {delete(entry.src, b.allocator)}
+	for entry in b.sources {
+		if entry.pending {drop_picture(b, entry.src)}
+		delete(entry.src, b.allocator)
+	}
 	clear(&b.sources)
 	clear(&b.slots)
 	ri.clear(&b.images)
@@ -325,9 +335,34 @@ add_canvas :: proc(p: ^Panel, anchor: rich.Canvas) -> Error {
 }
 
 @(private)
+drop_picture :: proc(b: ^Blocks, src: string) {
+	source := b.config.pictures
+	if source.drop != nil {source.drop(source.user, src)}
+}
+
+// Asks the source about one entry and adopts a finished bitmap.
+@(private)
+poll_picture :: proc(b: ^Blocks, entry: ^Image_Entry) -> (index: u64) {
+	source := b.config.pictures
+	picture := source.poll(source.user, entry.src)
+	entry.pending = picture.state == .Loading
+	switch picture.state {
+	case .Loading:
+	case .Ready:
+		id, ok := ri.adopt(&b.images, &picture.bitmap, entry.key)
+		if ok {return id}
+		page.bitmap_destroy(&picture.bitmap)
+		entry.failed, entry.reason = true, .Limit
+	case .Failed:
+		entry.failed, entry.reason = true, picture.reason
+	}
+	return
+}
+
+@(private)
 sync_images :: proc(p: ^Panel) -> Error {
 	b := p.blocks
-	if b.config.images.resolve == nil {return .None}
+	if b.config.images.resolve == nil && b.config.pictures.poll == nil {return .None}
 	ri.begin_view(&b.images)
 	clear(&b.slots)
 	for el in rc.elements(owner(p)) {
@@ -350,10 +385,15 @@ sync_images :: proc(p: ^Panel) -> Error {
 		entry := &b.sources[at]
 		index, _, _ := ri.cached(&b.images, entry.key)
 		if index == 0 && !entry.failed {
-			if bytes, found := b.config.images.resolve(b.config.images.user, entry.src); found {
-				index, _, _ = ri.add(&b.images, bytes, entry.key)
+			if b.config.pictures.poll != nil {
+				// A full view cannot show another picture: the source is not asked.
+				if b.images.count < ri.MAX_IMAGES {index = poll_picture(b, entry)}
+			} else {
+				if bytes, found := b.config.images.resolve(b.config.images.user, entry.src); found {
+					index, _, _ = ri.add(&b.images, bytes, entry.key)
+				}
+				entry.failed = index == 0
 			}
-			entry.failed = index == 0
 		}
 		if index != 0 {
 			if _, aerr := append(&b.slots, Image_Slot{el.id, index}); aerr != nil {return .Allocation}
@@ -671,6 +711,39 @@ draw_custom :: proc(b: ^Blocks, id: u64, custom: rich.Custom, enc: ^gpu.Encoder,
 	return true
 }
 
+// The last component of a path, as Rust takes a file name.
+file_name :: proc(path: string) -> string {
+	trimmed := strings.trim_right(path, "/")
+	return trimmed[strings.last_index_byte(trimmed, '/') + 1:]
+}
+
+// One line of placeholder text, then the reason on its own line.
+@(private)
+draw_picture_state :: proc(b: ^Blocks, media: rich.Image, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
+	reason := ri.Reason.None
+	for entry in b.sources {
+		if entry.src != media.src {continue}
+		if entry.pending {return draw_label(b, "Loading image…", enc, req)}
+		reason = entry.reason if entry.failed else .None
+		// An entry that neither failed nor waits has no room in this view.
+		if !entry.failed && b.config.pictures.poll != nil {reason = .Limit}
+	}
+	text := ri.reason_text(reason)
+	label, err := strings.concatenate({"Image unavailable: ", media.alt, "\n" if len(text) > 0 else "", text}, b.allocator)
+	if err != nil {return false}
+	defer delete(label, b.allocator)
+	return draw_label(b, label, enc, req)
+}
+
+@(private)
+draw_video_label :: proc(b: ^Blocks, media: rich.Video, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
+	hint := b.config.video_hint
+	label, err := strings.concatenate({"Video: ", file_name(media.src), "\n" if len(hint) > 0 else "", hint}, b.allocator)
+	if err != nil {return false}
+	defer delete(label, b.allocator)
+	return draw_label(b, label, enc, req)
+}
+
 // Returns claimed = false for media this attachment leaves to the caller.
 @(private)
 blocks_draw :: proc(p: ^Panel, el: rich.Rich_Element, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> (claimed, ok: bool) {
@@ -680,9 +753,10 @@ blocks_draw :: proc(p: ^Panel, el: rich.Rich_Element, enc: ^gpu.Encoder, req: ^r
 	case rich.Canvas:
 		return true, draw_canvas(b, media, enc, req)
 	case rich.Custom:
+		if b.config.caller_customs {return}
 		return true, draw_custom(b, el.id, media, enc, req)
 	case rich.Image:
-		if b.config.images.resolve == nil {return}
+		if b.config.images.resolve == nil && b.config.pictures.poll == nil {return}
 		for slot in b.slots {
 			if slot.id != el.id {continue}
 			draw := req^
@@ -690,8 +764,11 @@ blocks_draw :: proc(p: ^Panel, el: rich.Rich_Element, enc: ^gpu.Encoder, req: ^r
 			provider := ri.provider(&b.images)
 			return true, provider.draw(provider.user, enc, &draw)
 		}
-		return true, draw_prefixed(b, "Image unavailable: ", media.alt, enc, req)
+		return true, draw_picture_state(b, media, enc, req)
 	case rich.Video:
+		if b.config.label_videos && !(p.media_attached && p.media_observer.draw_video != nil) {
+			return true, draw_video_label(b, media, enc, req)
+		}
 	}
 	return
 }

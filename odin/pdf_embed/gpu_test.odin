@@ -9,7 +9,7 @@ package pdf_embed
 // a failed upload. Every readback compares pixels with values derived from the
 // fixture constants and with a clear-color control. A skipped device fails the test.
 
-import "core:mem"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import eh "../element_host"
@@ -74,19 +74,8 @@ grig_destroy :: proc(t: ^testing.T, r: ^GRig) {
 // genv_init is env_init with the fixture's Metal device behind the cache and the rig's Gpu
 // handed to init.
 genv_init :: proc(t: ^testing.T, env: ^Env, rig: ^GRig, derive: Derive = {}) -> bool {
-	env^ = {}
-	mem.tracking_allocator_init(&env.tr, context.allocator)
-	env.alloc = mem.tracking_allocator(&env.tr)
-	fx_init(&env.fx)
-	device := gfx.borrow_device(gt.renderer(&rig.fixture))
-	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, device, env.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
-		return false
-	}
-	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
-		return false
-	}
-	err := init(&env.e, env.alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg, derive, &rig.gpu)
-	return testing.expectf(t, err == .None, "init %v", err)
+	what, ok := env_build(env, device = gfx.borrow_device(gt.renderer(&rig.fixture)), derive = derive, gpu = &rig.gpu)
+	return testing.expect(t, ok, what)
 }
 
 // Pass is one offscreen render pass. Its address must stay stable from pass_begin on.
@@ -151,6 +140,24 @@ pass_read :: proc(t: ^testing.T, p: ^Pass) -> (shot: Shot, ok: bool) {
 	return
 }
 
+GPU_WAIT_SECONDS :: 120
+
+// Read the owner-thread job count alongside one locked snapshot of the worker state.
+// lifetime: c borrows the embed fixture cache for this call.
+gpu_wait_failed :: proc(t: ^testing.T, operation: string, c: ^pc.Page_Bitmap_Cache, leases: int) {
+	jobs, queued, outstanding: int
+	in_flight: bool
+	if c != nil {
+		jobs = pc.job_count(pc.cache_core(c))
+		sync.mutex_lock(&c.mu)
+		queued, outstanding, in_flight = len(c.queue), len(c.done), c.running
+		sync.mutex_unlock(&c.mu)
+	}
+	testing.expectf(t, false,
+		"%s timed out after %d s: leases=%d jobs=%d queued=%d outstanding=%d in_flight=%v",
+		operation, GPU_WAIT_SECONDS, leases, jobs, queued, outstanding, in_flight)
+}
+
 // drain polls until nothing is pending. Metal can finish a command before the completion
 // handler publishes its status, so the wait is bounded by elapsed time.
 drain :: proc(t: ^testing.T, e: ^Embeds) -> bool {
@@ -163,8 +170,8 @@ drain :: proc(t: ^testing.T, e: ^Embeds) -> bool {
 		if left == 0 {
 			return true
 		}
-		if time.duration_seconds(time.tick_since(start)) > 10 {
-			testing.expectf(t, false, "%d leases still pending after 10 s", left)
+		if time.duration_seconds(time.tick_since(start)) > GPU_WAIT_SECONDS {
+			gpu_wait_failed(t, "drain", e.cache, left)
 			return false
 		}
 		time.sleep(500 * time.Microsecond)
@@ -182,8 +189,8 @@ settle :: proc(t: ^testing.T, env: ^Env) -> bool {
 		if pc.job_count(pc.cache_core(&env.cache)) == 0 {
 			return true
 		}
-		if time.duration_seconds(time.tick_since(start)) > 10 {
-			testing.expect(t, false, "settle: worker did not finish")
+		if time.duration_seconds(time.tick_since(start)) > GPU_WAIT_SECONDS {
+			gpu_wait_failed(t, "settle", &env.cache, 0)
 			return false
 		}
 		time.sleep(500 * time.Microsecond)

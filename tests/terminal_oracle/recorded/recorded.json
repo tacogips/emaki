@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "1331 SGR streams with clean text and one style word per byte. The Rust driver was text inside check.py.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/term.rs": "f00c90b68eab77f315e32a0b0dcbdac864f2dd6b"
+ },
+ "helper": {
+  "tests/terminal_oracle/check.py": "94918957bd2a84858d5af584847a5bf2098fe930b7b6bef9ab628dc943bab7ee"
+ },
+ "files": {
+  "vectors": {
+   "stored": "vectors.xz",
+   "bytes": 229053,
+   "sha256": "937d0127bc9aee24fb05aad2cd26ae332c87bfe9368fd3476ba5673d07faf691"
+  }
+ }
+}

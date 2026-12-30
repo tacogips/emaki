@@ -4,7 +4,7 @@ package emaki_window_commands
 // Production JSON command dispatch on the main thread for a live ^win.Host.
 //
 // One call: admit the host, freeze the request, decode it once for policy, authorize the
-// decoded kind, run the real borrowed bridge (cmd.execute_json_borrowed) on the window's own
+// decoded kind, run the real borrowed bridge (cmd.execute_decoded_borrowed) on the window's own
 // stable session, catalog and a staged camera, then reconcile the controller, the host
 // bookkeeping and the display request exactly once. See design.md for the invariants and
 // implementation.md for the mapping to this file.
@@ -17,7 +17,6 @@ import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import cmd "../diagram_command"
 import dg "../diagram"
-import edit "../diagram_edit"
 import input "../diagram_input"
 import win "../diagram_window"
 
@@ -294,7 +293,7 @@ run_admitted :: proc(
 	}
 	defer if len(frozen) > 0 {delete(frozen, scratch_allocator)}
 
-	// One decode for policy. The bridge decodes the identical bytes with the same decoder.
+	// The one decode: policy inspects this tree and the bridge executes the same one.
 	cmd.decode_command(frozen, &out.decoded, result_allocator)
 	switch out.decoded.status {
 	case .Ok:
@@ -308,8 +307,9 @@ run_admitted :: proc(
 		out.native = out.decoded.status
 		return
 	}
+	// Released when the call ends, on every path: only a failed decode stays in the reply.
+	defer cmd.decoded_destroy(&out.decoded)
 	out.kind = kind_of(out.decoded.command)
-	cmd.decoded_destroy(&out.decoded)
 	if out.kind == .None {
 		reject(out, .Unclassified)
 		return
@@ -325,7 +325,7 @@ run_admitted :: proc(
 
 	before := win.probe_of(h)
 	staged := before.cam
-	cmd.execute_json_borrowed(&h.sess, &staged, h.active_cat, frozen, &out.result, result_allocator, scratch_allocator)
+	cmd.execute_decoded_borrowed(&h.sess, &staged, h.active_cat, &out.decoded, &out.result, result_allocator, scratch_allocator)
 	if out.result.status != .Ok {
 		out.disposition = .Failed
 		if out.result.status == .Command_Error {
@@ -344,50 +344,25 @@ run_admitted :: proc(
 	reconcile(h, before, staged, out)
 }
 
-// Brings the controller, host bookkeeping and display request in line with a publication.
+// Brings the host in line with a publication and records what happened on the reply.
 @(private = "file")
 reconcile :: proc(h: ^win.Host, before: win.Probe, staged: dg.Diagram_Camera, out: ^Reply) {
-	gen_now := edit.snapshot(&h.sess).generation
-	gen_changed := gen_now != before.gen
-	cam_changed := staged != before.cam
-	out.gen_after = gen_now
-	out.published = gen_changed
-	out.camera_changed = cam_changed
-
+	published := win.host_publish(h, before, staged)
+	out.gen_after = published.gen
+	out.published = published.gen_changed
+	out.camera_changed = published.camera_changed
 	fault := Fault.None
-	if gen_changed {
-		// Discards stale drags and drafts and intersects the selection in order.
-		if st := input.controller_sync(&h.ctrl); st != .Ok {
-			fault = .Sync_Failed
-		}
-		clear_pointer_state(h)
+	switch published.fault {
+	case .None:
+	case .Sync_Failed:
+		fault = .Sync_Failed
+	case .Cancel_Failed:
+		fault = .Cancel_Failed
 	}
-	if cam_changed {
-		if h.ctrl.drag.kind != .None || h.ctrl.draft.active {
-			o: input.Outcome
-			st := input.handle_event(&h.ctrl, input.Key_Event{cmd = .Escape}, &o, h.allocator)
-			input.outcome_destroy(&o)
-			if st != .Ok && fault == .None {
-				fault = .Cancel_Failed
-			}
-		}
-		clear_pointer_state(h)
-		// Installed even after an unexpected cancellation fault.
-		input.controller_set_camera(&h.ctrl, staged)
-	}
-	win.host_after(h, before)
 	if fault != .None {
 		win.fail(h, "window_commands: host fault after publication")
 	} else if h.failed || h.lc.failed {
 		fault = .Lifecycle_Failed
 	}
 	out.fault = fault
-}
-
-// The old native drag and release must not commit after a publication or camera change.
-@(private = "file")
-clear_pointer_state :: proc(h: ^win.Host) {
-	h.capture = false
-	h.token = 0
-	h.swallow = false
 }

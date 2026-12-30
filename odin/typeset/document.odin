@@ -1,7 +1,8 @@
 #+private
 package typeset
 
-// Standalone document markup (document-grammar.md). The lexical step and the
+// Unused by render since docs/migration/emaki-typeset-full.md; kept with its
+// tests. Standalone document markup (document-grammar.md). The lexical step and the
 // list group step are pure: production, grammar.qnt and its replay share them.
 // Every step consumes at least one byte or rejects. Discarded comment bytes are
 // validated like any other byte and no source token is copied into the output

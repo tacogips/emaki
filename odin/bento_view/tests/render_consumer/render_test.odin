@@ -14,7 +14,7 @@ import bv "../.."
 import bi "../../interaction"
 import gm "../../../../vendor/gekko/gpu"
 import gt "../../../../vendor/gekko/gputest"
-import rf "../../../../tests/render_frame"
+import rf "../../../../vendor/gekko/gputest/frame"
 import NS "core:sys/darwin/Foundation"
 
 W :: 240

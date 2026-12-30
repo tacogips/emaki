@@ -39,10 +39,18 @@ run_layer_window :: proc(p: ^Panel, config: window.Config, client: Client, layer
 
 @(private)
 host_encode :: proc(h: ^Host, f: window.Frame, logical: [2]f64) -> Layer_Result {
+	if h.reading != nil {return reading_encode(h, f, logical)}
 	if .Layer in h.up {
 		return h.layer.encode(h.layer.user,h.panel,&h.painter,f.command_buffer,f.pass,logical,h.client.media)
 	}
 	frame,gen,err := encode_frame(h.panel,&h.painter,f.command_buffer,f.pass,logical,h.client.media)
+	if err == .None && h.chrome.encode != nil {
+		pixels := [2]int{f.metrics.pixel_w,f.metrics.pixel_h}
+		if !h.chrome.encode(h.chrome.user,f.command_buffer,f.pass,pixels,logical) {
+			abort_slot(h,frame)
+			return {err=.Paint}
+		}
+	}
 	return {frame=frame,generation=gen,err=err}
 }
 

@@ -503,9 +503,10 @@ test_mutations_history_and_scroll_shrink :: proc(t: ^testing.T) {
 	testing.expect(t, !geometry_fresh(v, p), "an edit makes committed geometry stale")
 	testing.expect(t, needs_redraw(v, p))
 	rev := eng.revision
-	// the callbacks refuse a row from the previous generation
-	old_src := "one"
-	_, stale := shaper_measure(&v.ctx, 0, old_src, 0)
+	// the callbacks refuse a row whose bytes the engine has changed
+	live_src := document.document_line_text(editor.engine_doc(eng), 0)
+	testing.expect_value(t, live_src, "onX")
+	_, stale := shaper_measure(&v.ctx, 0, live_src, 0)
 	testing.expect(t, !stale)
 	v.ctx.err = .None
 	check_rows(t, &h, p)
@@ -533,7 +534,7 @@ test_mutations_history_and_scroll_shrink :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.clone(document.document_text(editor.engine_doc(eng)), context.temp_allocator), after_delete)
 	_ = rev
 
-	// load: equal-length, different bytes still bumps the revision and misses the cache
+	// load: a row whose bytes changed misses the cache, an identical row is reused
 	before := v.stats
 	same_len := strings.clone(document.document_text(editor.engine_doc(eng)), context.temp_allocator)
 	swapped := make([]byte, len(same_len), context.temp_allocator)
@@ -546,8 +547,19 @@ test_mutations_history_and_scroll_shrink :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect(t, res.revision_changed && eng.revision != r0)
 	check_rows(t, &h, p)
-	testing.expect(t, v.stats.shaped > before.shaped)
-	testing.expect(t, v.stats.reused == before.reused)
+	old_lines := strings.split(same_len, "\n", context.temp_allocator)
+	new_lines := strings.split(string(swapped), "\n", context.temp_allocator)
+	same_rows, changed_rows := 0, 0
+	for r in resident_rows(v).first ..< resident_rows(v).to {
+		if old_lines[r] == new_lines[r] {
+			same_rows += 1
+		} else {
+			changed_rows += 1
+		}
+	}
+	testing.expect(t, changed_rows > 0 && same_rows > 0, "the load changes some rows and keeps others")
+	testing.expect_value(t, v.stats.shaped - before.shaped, changed_rows)
+	testing.expect_value(t, v.stats.reused - before.reused, same_rows)
 
 	// a read-only edit is rejected: no revision change, nothing handled
 	editor.engine_set_read_only(eng, true)

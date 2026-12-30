@@ -31,14 +31,18 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	switch input.kind {
 	case .Ignored: return
 	case .Unsupported_Button:
+		if mask & 4 == 0 || mask & ~u64(4) != 0 {middle_stop(ws)}
 		if mask & 1 == 0 && app.host.child_cap.active {queue_terminal(ws,{},-1,true)}
 		return
 	case .Invalid_Point:
+		middle_stop(ws)
 		queue_terminal(ws,{},-1,true)
 		return
 	case .Magnify:
 		if ws.st.stopped || !ws.st.active || dec.blocked(&ws.st) || ws.pointer.driving || ws.pointer.draining || app.host.busy {return}
-		if finite64(input.magnification) {_ = sw.host_pinch(&app.host,input.began,input.magnification,now)}
+		x, y, valid := win.event_point(app.native.view, auto_cast event)
+		if !valid {x = f64(1e300); y = f64(1e300)}
+		pinch_route(ws, {x, y}, input.began, input.magnification, now)
 		return
 	case .Pointer:
 	}
@@ -52,9 +56,11 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	case .Enter,.Leave: return
 	}
 	if !finite64(e.x) || !finite64(e.y) {
+		middle_stop(ws)
 		queue_terminal(ws,{},-1,true)
 		return
 	}
+	if middle_route(ws, raw, phase, {e.x,e.y}, mask) {return}
 	p := sw.Pointer_In{phase=phase,pos={e.x,e.y},any_button=mask!=0,mods=sw.mods_of_window(e.modifiers)}
 	if raw == 1 {p.button = .Right} else if raw == 2 {p.button = .Middle} else if raw > 2 {p.button = .Other}
 	p.click_count = u32(clamp(e.click_count,0,int(max(u32))))

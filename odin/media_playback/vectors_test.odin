@@ -166,7 +166,7 @@ eval_row :: proc(op: string, in_: []string, out: []string) -> (actual: string, o
 			return "metadata", true
 		case .Overflow:
 			return "overflow", true
-		case .Path, .Unsupported, .Probe, .Open, .Decode, .Truncated, .Discontinuity, .Allocation, .Protocol, .Cancelled, .No_Frames, .Invalid_Element:
+		case .Path, .Unsupported, .Probe, .Open, .Decode, .Truncated, .Discontinuity, .Allocation, .Protocol, .Cancelled, .No_Frames, .Invalid_Element, .Missing_FFmpeg, .Missing_FFprobe:
 			return "other", true
 		}
 	case "nlayout":
@@ -182,7 +182,7 @@ eval_row :: proc(op: string, in_: []string, out: []string) -> (actual: string, o
 			return "metadata", true
 		case .Truncated:
 			return "truncated", true
-		case .Path, .Unsupported, .Probe, .Open, .Decode, .Discontinuity, .Overflow, .Allocation, .Protocol, .Cancelled, .No_Frames, .Invalid_Element:
+		case .Path, .Unsupported, .Probe, .Open, .Decode, .Discontinuity, .Overflow, .Allocation, .Protocol, .Cancelled, .No_Frames, .Invalid_Element, .Missing_FFmpeg, .Missing_FFprobe:
 			return "other", true
 		}
 	case "dec":

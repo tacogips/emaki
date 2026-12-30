@@ -7,12 +7,11 @@ package emaki_diagram_window
 // host_draw runs inside Gekko's frame cycle. It reserves a slot, synchronizes metrics,
 // builds one input.Frame, assembles through the presenter, prepares the view, clears the
 // supplied attachment, encodes into a render encoder created from the borrowed command
-// buffer, registers one completion block and returns. Gekko alone presents, commits and
+// buffer, lends Gekko one completion latch block and returns. Gekko alone presents, commits and
 // releases native frame objects. Every decision about slots, damage and obligations is made
 // by the lifecycle procedures in lifecycle.odin.
 
 import "base:intrinsics"
-import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import edit "../diagram_edit"
 import input "../diagram_input"
@@ -137,35 +136,48 @@ compose_encode :: proc(
 
 // ---- completion slots -----------------------------------------------------------------------
 
-slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
-	context = runtime.default_context()
-	s := (^Host_Slot)(user)
-	ok := gm.completed(cmd)
-	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
+// The observation of one host slot. Completion itself is published by the Gekko latch.
+host_slot_state :: proc(h: ^Host, i: int) -> u32 {
+	if !h.slots[i].used {
+		return SLOT_FREE
+	}
+	switch gm.latch_state(&h.slots[i].latch) {
+	case .Pending:
+		return SLOT_PENDING
+	case .Completed:
+		return SLOT_OK
+	case .Failed:
+		return SLOT_ERR
+	}
+	return SLOT_PENDING
+}
+
+// Drops a latch whose callback can no longer run: never lent out, abandoned or terminal.
+slot_latch_retire :: proc(hs: ^Host_Slot) {
+	gm.latch_destroy(&hs.latch)
+	hs.latch = {}
 }
 
 // Releases one host slot after its obligation was settled: view_submission_done exactly
 // once per nonnil submission, then the block, then the atomic state last.
+@(private)
 retire_host_slot :: proc(h: ^Host, i: int) {
 	hs := &h.slots[i]
 	if hs.sub.frame != nil {
 		dview.view_submission_done(&h.view, hs.sub)
 		hs.sub = {}
 	}
-	if hs.block != nil {
-		hs.block->release()
-		hs.block = nil
-	}
+	slot_latch_retire(hs)
 	hs.inc = 0
 	hs.meta = {}
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
+	hs.used = false
 }
 
 // Moves every finished slot to its terminal accounting.
 drain_slots :: proc(h: ^Host) {
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
-		st := intrinsics.atomic_load_explicit(&hs.state, .Acquire)
+		st := host_slot_state(h, i)
 		if st != SLOT_OK && st != SLOT_ERR {
 			continue
 		}
@@ -195,7 +207,7 @@ drain_slots :: proc(h: ^Host) {
 reconcile :: proc(h: ^Host, submitted: u32) {
 	_ = lc_reconcile(&h.lc, submitted)
 	for i in 0 ..< SLOT_COUNT {
-		if h.lc.slots[i].state == .Free && intrinsics.atomic_load_explicit(&h.slots[i].state, .Acquire) == SLOT_PENDING {
+		if h.lc.slots[i].state == .Free && host_slot_state(h, i) == SLOT_PENDING {
 			retire_host_slot(h, i)
 			if h.mode == .Smoke {
 				h.smoke.abandoned += 1
@@ -247,13 +259,9 @@ timer_needed :: proc(h: ^Host) -> bool {
 	return timer_busy(h) || host_watch_live(h)
 }
 
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := (^Host)(user_data)
-	if h == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	NS.scoped_autoreleasepool()
 	host_tick(h)
 }
 
@@ -281,9 +289,8 @@ host_service :: proc(h: ^Host) {
 	} else if h.mode == .Journey {
 		journey_tick(h)
 	}
-	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
+	if !timer_needed(h) {
+		window.timer_invalidate(&h.timer) // released later, outside the tick
 	}
 	// The repeating timer would fire again after TICK_INTERVAL; park it until it is needed.
 	h.timer_parked = false
@@ -315,34 +322,25 @@ timer_schedule :: proc(h: ^Host) {
 		return
 	}
 	h.timer_parked = parked
-	if h.timer != nil && !h.timer_dead {
-		h.timer->setFireDate(NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(f64(delay) / 1e9)))
+	if window.timer_active(&h.timer) {
+		_ = window.timer_set_next(&h.timer, f64(delay) / 1e9) // a refusal keeps the schedule
 	}
+}
+
+// Releases the service timer. Gekko refuses a caller off the main thread even for an empty
+// owner, so a Host that never started one (headless, or a failed open) is not asked.
+timer_retire :: proc(h: ^Host) -> bool {
+	return h.timer == {} || window.timer_release(&h.timer) == .None
 }
 
 timer_start :: proc(h: ^Host) -> bool {
 	if h.headless {
 		return !h.timer_fault
 	}
-	if h.timer != nil && h.timer_dead {
-		timer_release(h)
-	}
-	if h.timer != nil {
-		return true
-	}
-	blk := NS.Block_createLocalWithParam(h, service_tick)
-	if blk == nil {
-		return false
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		return false
-	}
-	t->retain()
-	h.timer = t
-	h.timer_block = blk
-	h.timer_dead = false
+	if window.timer_active(&h.timer) {return true}
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&h.timer) != .None {return false}
+	if window.timer_start(&h.timer, TICK_INTERVAL, service_tick, h) != .None {return false}
 	h.timer_parked = false
 	return true
 }
@@ -358,31 +356,9 @@ timer_ensure :: proc(h: ^Host) {
 	timer_schedule(h) // new work must not wait for a parked poll
 }
 
-timer_invalidate :: proc(h: ^Host) {
-	if h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
-	}
-}
-
-// Releases the timer and its block. Never call from inside the timer's own callback.
-timer_release :: proc(h: ^Host) {
-	if h.timer != nil {
-		if !h.timer_dead {
-			h.timer->invalidate()
-		}
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
-	}
-	h.timer_dead = false
-}
-
 // ---- Gekko hooks ----------------------------------------------------------------------------------
 
+@(private)
 host_destroy_render :: proc(h: ^Host) {
 	if .View in h.up {
 		dview.view_destroy(&h.view)
@@ -479,7 +455,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
         _ = window.release_frame_capture(w, h.journey.info.id)
     }
 	lc_close(&h.lc)
-	timer_invalidate(h)
+	window.timer_invalidate(&h.timer)
 	drain_for_close(h)
 	if lc_drain(&h.lc) {
 		host_destroy_render(h)
@@ -489,7 +465,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.failed = true
 		diag(h, "GPU completion did not arrive before close")
 	}
-	timer_release(h)
+	_ = timer_retire(h) // refused from the tick: host_destroy releases it
 	h.win = nil
 	h.native = {}
 	h.renderer = nil
@@ -593,15 +569,14 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	// Completion storage exists before encoding, so nothing after the encode can fail
 	// without an obligation being tracked.
 	hs := &h.slots[idx]
-	blk := NS.Block_createLocalWithParam(hs, slot_complete)
-	if blk == nil {
+	if !gm.latch_init(&hs.latch) {
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "cannot create the GPU completion block")
 		return false
 	}
 	sub, eerr := compose_encode(h, f.command_buffer, f.pass, target)
 	if eerr != .None {
-		blk->release()
+		slot_latch_retire(hs)
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "encoding failed: %s", diag_text(h))
 		return false
@@ -610,18 +585,19 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		if sub.frame != nil {
 			dview.view_submission_done(&h.view, sub)
 		}
-		blk->release()
+		slot_latch_retire(hs)
 		lc_cancel_draw(&h.lc, idx, false)
 		fail(h, "the encoded descriptor is not the prepared one")
 		return false
 	}
 	meta.drawn = sub.frame != nil
 	hs.sub = sub
-	hs.block = blk
 	hs.inc = h.lc.slots[idx].inc
 	hs.meta = meta
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	if !gm.on_complete(f.command_buffer, blk) {
+	hs.used = true
+	// Gekko copies the block only when it commits this frame. A refusal, or any later failure
+	// of this draw, leaves an unattached attempt that reconciliation abandons.
+	if !window.on_frame_completion(w, gm.latch_block(&hs.latch)) {
 		fail(h, "cannot attach the frame completion handler")
 		return false
 	}

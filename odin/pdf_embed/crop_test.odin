@@ -7,11 +7,9 @@ package pdf_embed
 // w x h is fx_pixel(p, w, h, x, y), so the content of a cropped raster is checked against
 // constants computed from the crop and the full raster, never from the adapter.
 
-import "core:mem"
 import "core:testing"
 import eh "../element_host"
 import page "../page"
-import pc "../pdf_cache"
 import rd "../pdf_reader"
 
 CROP :: page.Norm_Rect{2500, 2500, 7500, 7500}
@@ -44,18 +42,8 @@ crop_derive_constant :: proc(user: rawptr, source_id: u64, crop: page.Norm_Rect)
 }
 
 crop_env_init :: proc(t: ^testing.T, env: ^Env, derive: Derive_Id = crop_derive) -> bool {
-	env^ = {}
-	mem.tracking_allocator_init(&env.tr, context.allocator)
-	env.alloc = mem.tracking_allocator(&env.tr)
-	fx_init(&env.fx)
-	if res := pc.cache_init(&env.cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, nil, env.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
-		return false
-	}
-	if err := rd.registry_init(&env.reg, &env.cache, rd.Drop_Sink{state = env, drop = env_sink}, env.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
-		return false
-	}
-	err := init(&env.e, env.alloc, eh.Provider{user = env, acquire = env_acquire, drop = env_drop}, &env.cache, &env.reg, Derive{id = derive})
-	return testing.expectf(t, err == .None, "init %v", err)
+	what, ok := env_build(env, derive = Derive{id = derive})
+	return testing.expect(t, ok, what)
 }
 
 // crop_expect_render checks the content of the crop of an absolute page that a child source
@@ -266,7 +254,7 @@ cropped_reader_gesture_extracts_from_the_original_in_full_page_space :: proc(t: 
 	// by 12%..18% lies inside the word and inside the view. Without the map back to full
 	// page space it would hit no word at all.
 	s := slot_of(&env.e, r.token)
-	if !testing.expect(t, s != nil && s.has_reader, "the cropped book mounts a child reader") {
+	if !testing.expect(t, s != nil && s.state == .Reader, "the cropped book mounts a child reader") {
 		return
 	}
 	pr := rd.page_rect(&s.reader.hmap, s.reader.zoom, s.reader.scroll_y, 2, s.reader.bounds)

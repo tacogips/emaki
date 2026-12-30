@@ -1,0 +1,1 @@
+#table(columns: 2, align: (left, left), stroke: none, table.vline(x: 0, stroke: .5pt), table.vline(x: 1, stroke: .5pt), table.vline(x: 2, stroke: .5pt), table.hline(stroke: .5pt), [a], [], [b], [c], table.hline(stroke: .5pt))

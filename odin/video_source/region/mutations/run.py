@@ -12,6 +12,7 @@ import tempfile
 import time
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -64,7 +65,7 @@ def verdict(result, binary, trace, case):
 def execute(cwd, log, cmd):
     start = time.monotonic_ns()
     try:
-        result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=120)
+        result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=check_jobs.TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(cmd, repr(exc), file=log, flush=True)
         raise
@@ -168,8 +169,8 @@ def run(out):
 
 
 if __name__ == "__main__":
-    root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
-    sys.path.insert(0, str(ROOT / "cli"))
+    root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
+    sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
     from build_paths import active_home
     base = active_home(ROOT)
     base.mkdir(parents=True, exist_ok=True)

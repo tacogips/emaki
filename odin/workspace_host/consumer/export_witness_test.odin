@@ -22,6 +22,7 @@ import eh "emaki:element_host"
 import fc "emaki:font_catalog"
 import las "emaki:lasso"
 import ln "emaki:list_nav"
+import ff "emaki:ffmpeg_source"
 import mp "emaki:media_playback"
 import re "emaki:rich_editor"
 import rl "emaki:rich_layout"
@@ -59,6 +60,7 @@ ALIASES := [?][2]string {
 	{"fc", "font_catalog"},
 	{"las", "lasso"},
 	{"ln", "list_nav"},
+	{"ff", "ffmpeg_source"},
 	{"mp", "media_playback"},
 	{"re", "rich_editor"},
 	{"rl", "rich_layout"},
@@ -240,6 +242,7 @@ input_and_media_access :: proc(l: ^Ledger) {
 	value(l, "list_nav::input_list_key", ln.list_key)
 	value(l, "list_nav::list_key", ln.list_key)
 	value(l, "list_nav::step_index", ln.step_index)
+	value(l, "media::FfmpegFrameSource", ff.source)
 	named(l, "media::VideoFrameSource", typeid_of(mp.Source))
 	value(l, "pdf_embed::markdown::markdown_document", eh.markdown_init)
 	named(l, "pdf_embed::renderer::PdfEmbedRenderer", typeid_of(eh.Pdf_Renderer))

@@ -37,13 +37,14 @@ Read_Facts :: struct {
 	cancelled:  bool,
 	excess:     bool, // the stream limit is reached and any further byte is surplus
 	read_error: bool,
+	over_memory: bool,
 	eof:        bool,
 	timed_out:  bool,
 	got, want:  int,
 	exit:       Exit,
 }
 
-// Precedence: cancellation, complete frame or surplus, read error, short frame,
+// Precedence: cancellation, complete frame or surplus, memory limit, read error, short frame,
 // exit status at a frame boundary, deadline.
 @(private)
 read_decision :: proc(f: Read_Facts) -> Verdict {
@@ -56,6 +57,9 @@ read_decision :: proc(f: Read_Facts) -> Verdict {
 		}
 	} else if f.got == f.want {
 		return .Frame
+	}
+	if f.over_memory {
+		return .Overflow
 	}
 	if f.read_error {
 		return .Decode

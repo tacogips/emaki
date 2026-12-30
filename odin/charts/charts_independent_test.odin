@@ -1,3 +1,4 @@
+#+test
 package charts
 
 // Independent differential, boundary and integration tests.

@@ -5,8 +5,8 @@ import "core:testing"
 import d "../../odin/document"
 import h "../../odin/highlight"
 
-// Run independently of rustc and the external baseline. Every successful edit
-// must converge even when several revisions have been skipped by the renderer.
+// Run independently of the stored answers. Successful edits must converge
+// even when several revisions have been skipped by the renderer.
 @(test)
 skipped_revisions :: proc(t: ^testing.T) {
 	for lang in h.Language_Id {

@@ -13,7 +13,7 @@ import document "../../document"
 import editor "../../editor"
 import editor_scene "../../editor_scene"
 import heightmap "../../heightmap"
-import stream "../../stream"
+import sh "../../stream_history"
 import gm "../../../vendor/gekko/gpu"
 import ime "../../../vendor/gekko/ime"
 import text "../../../vendor/gekko/text"
@@ -51,8 +51,8 @@ embedded_open :: proc(a: ^Adapter, c: ^composer.Controller, on_submitted: proc(u
  a.embedded, a.follow, a.dirty_all = true, true, true
  a.editor_font_size = DEFAULT_FONT_SIZE
  a.dirty_ids = make([dynamic]u64, allocator)
+ a.history_cuts = make([dynamic]sh.Cut, allocator)
  history_layout_init(&a.history_layout, allocator)
- a.history_layout.shape_limit = LINE_BYTE_LIMIT
  ui.window_init(&a.render.scene_ui, allocator)
  a.render.ui_ready = true
  editor_scene.adapter_init(&a.render.code, 1, editor_scene.style_default())
@@ -65,7 +65,9 @@ embedded_close :: proc(a: ^Adapter) -> bool {
  if a.busy || a.session.pins != 0 || a.session.busy != 0 || a.session.bound {return false}
  ime.session_destroy(&a.session)
  render_close(a)
+ history_overlay_free(a)
  history_layout_destroy(&a.history_layout)
+ delete(a.history_cuts)
  delete(a.dirty_ids)
  a^ = {}
  return true
@@ -94,7 +96,10 @@ embedded_layout :: proc(a: ^Adapter, x, y, w, h: f64) -> bool {
 // Losing focus discards an unfinished mark and nothing else.
 embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if !embedded_ready(a) {return false}
- if !focused {composer.controller_cancel_preedit(a.controller)}
+ if !focused {
+  history_vim_blur(a)
+  composer.controller_cancel_preedit(a.controller)
+ }
  composer.controller_set_focus(a.controller, focused)
  repaint(a)
  return true
@@ -108,25 +113,15 @@ history_follow_offset :: proc(offset, limit: f64, follow: bool) -> f64 {
 }
 
 @(private)
-history_limit :: proc(a: ^Adapter) -> f64 {
- return max(0, history_content_height(&a.history_layout) - a.history_layout.history_height)
-}
-
-@(private)
 apply_follow :: proc(a: ^Adapter) {
- layout := &a.history_layout
- offset := history_follow_offset(layout.scroll_y, history_limit(a), a.follow)
- if offset == layout.scroll_y {return}
- layout.scroll_y = offset
- history_capture_anchor(layout)
+ ix := &a.history_layout.index
+ sh.index_seek(ix, history_follow_offset(ix.scroll_y, sh.index_limit(ix), sh.following(a.history)))
 }
 
 // Refresh the history rows. A failure keeps the dirty entries for a retry.
 embedded_prepare :: proc(a: ^Adapter) -> bool {
  if !embedded_ready(a) {return false}
- if history_refresh(a, a.editor_font_size) != .None {return false}
- apply_follow(a)
- return true
+ return history_refresh(a, a.editor_font_size) == .None
 }
 
 @(private)
@@ -211,16 +206,22 @@ Embedded_Paint :: struct {
 }
 
 @(private)
-embedded_history_row :: proc(user: rawptr, v: History_Visible_Row) -> bool {
+embedded_history_row :: proc(user: rawptr, v: Row_View) -> bool {
  p := (^Embedded_Paint)(user)
- entry, found := stream.stream_entry_by_id(&p.a.controller.history, v.row.entry_id)
- if !found || v.row.end > len(entry.content) {p.ok = false; return false}
+ shape, err := history_row_shape(&p.a.history_layout, v.line, v.row)
+ if err != .None {p.ok = false; return false}
+ if v.row.to == v.row.from {return true}
  clip := gm.Rect{p.pane.x, p.pane.y + v.clip_top, p.pane.w, v.clip_bottom - v.clip_top}
- if !sink_line(p.a, p.sink, entry.content[v.row.start:v.row.end], p.pane.x + PANE_PAD, p.pane.y + v.y, v.row.height, clip, HISTORY_FOREGROUND) {
-  p.ok = false
-  return false
+ x, top := p.pane.x + PANE_PAD, p.pane.y + v.y
+ value := v.line.dmap.display[v.row.from:v.row.to]
+ painted := false
+ if text.line_metrics(shape).advance * p.sink.scale <= LINE_PIXEL_LIMIT {
+  painted = p.sink.text(p.sink.user, value, x, top, v.height, p.a.editor_font_size, clip, HISTORY_FOREGROUND)
+ } else {
+  painted = sink_line(p.a, p.sink, value, x, top, v.height, clip, HISTORY_FOREGROUND)
  }
- return true
+ if !painted {p.ok = false}
+ return painted
 }
 
 // Backgrounds, history rows, selection, input text, mark underline, caret.
@@ -236,7 +237,9 @@ embedded_paint :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
  if !sink.fill(sink.user, top_back, top_back, HISTORY_BACKGROUND_RGBA) ||
     !sink.fill(sink.user, input_back, input_back, EDITOR_BACKGROUND) {return false}
  p := Embedded_Paint{a = a, sink = sink, pane = history, ok = true}
- if !history_visit_visible(&a.history_layout, &p, embedded_history_row) || !p.ok {return false}
+ if !history_paint_under(a, sink) {return false}
+ if !history_visit(a, &p, embedded_history_row) || !p.ok {return false}
+ if !history_paint_over(a, sink) {return false}
 
  inner := Pane{a.editor_x, a.editor_y, input.w - 2 * PANE_PAD, input.h - 2 * PANE_PAD}
  if !(inner.w > 0) || !(inner.h > 0) {return true}
@@ -302,8 +305,7 @@ embedded_scroll :: proc(a: ^Adapter, x, y, dy: f64) -> (changed, hit: bool) {
  target := route_pick(a, x, y)
  if target == ui.NO_ID {return false, false}
  if target == a.history_target {
-  changed = history_scroll(&a.history_layout, dy, true, a.editor_font_size)
-  a.follow = a.history_layout.scroll_y >= history_limit(a)
+  changed = history_wheel(a, -dy)
  } else {
   a.editor_content_height = embedded_content_height(a)
   old := a.editor_scroll_y
@@ -412,6 +414,7 @@ embedded_mark :: proc(a: ^Adapter, value: string, selected, r: ime.Range) -> Edi
   from, to, valid = preview_range(composer.controller_preview(a.controller), r)
   if !valid {return .Refused}
  }
+ history_vim_boundary(a)
  e := composer.controller_set_marked(a.controller, value, document.Selection{anchor = lo, head = hi}, explicit, from, to)
  return edit_outcome(a, e == .None, e)
 }

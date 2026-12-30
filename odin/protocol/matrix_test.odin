@@ -1,3 +1,4 @@
+#+test
 package emaki_protocol
 
 import "core:testing"

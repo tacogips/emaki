@@ -1,0 +1,27 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "32 seeded sequences of stream actions and the Rust state after each action.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/doc.rs": "04825a8739bc8d91426e6d67656fc324b5c7d2f4",
+  "crates/emaki-core/src/stream.rs": "fddf03aba1ee8c6cf36a01f3d055eb2a8cd42205",
+  "crates/emaki-core/src/vim.rs": "59f50d16756ba332ef1934f30c5bb8d5b616dd1a",
+  "crates/emaki-core/src/vim/motions.rs": "14e334b6bd15690f648529193fd749fe1a8fc7b3"
+ },
+ "helper": {
+  "tests/stream_oracle/reference.rs": "80b5aca42d9c65031fa80df107587774fc00941c4efa6210c9b3fe28a43fa275"
+ },
+ "files": {
+  "actions.csv": {
+   "stored": "actions.csv.xz",
+   "bytes": 259801,
+   "sha256": "b3edc75c3d8eb608a702bc7501643afaa4676364a15edc6b1aeada38145c0e76"
+  },
+  "rust.txt": {
+   "stored": "rust.txt.xz",
+   "bytes": 1810120,
+   "sha256": "45cd7614d08ebea22f0a2e4ac3f92e00428174bb76c3ae696435002c87f95fe7"
+  }
+ }
+}

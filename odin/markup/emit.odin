@@ -316,7 +316,7 @@ seg_line :: proc(p: ^Parser, j: int) -> int {
 // ---------------------------------------------------------------------------
 
 @(private, rodata)
-SIGN_FLAGS := [4]Style_Flag{.Superscript, .Subscript, .Insert, .Highlight}
+SIGN_FLAGS := [7]Style_Flag{.Superscript, .Subscript, .Insert, .Highlight, .Bold, .Italic, .Strike}
 
 @(private)
 cur_style :: proc(p: ^Parser) -> Style {
@@ -326,9 +326,6 @@ cur_style :: proc(p: ^Parser) -> Style {
 	}
 	if p.ital > 0 {
 		s += {.Italic}
-	}
-	if p.del > 0 {
-		s += {.Strike}
 	}
 	for flag, i in SIGN_FLAGS {
 		if p.signs[i] > 0 {
@@ -488,8 +485,8 @@ code_body :: proc(p: ^Parser, t: Tok) -> (a, b: int) {
 	return
 }
 
-// Whether the first top-level row structure is valid: pipes bound the line and
-// every cell has at least one byte. Returns the cell count.
+// Whether the first top-level row structure is valid: pipes bound the line.
+// Returns the cell count.
 @(private)
 row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
 	m := len(p.jb)
@@ -509,10 +506,6 @@ row_check :: proc(p: ^Parser) -> (cells: int, ok: bool) {
 				}
 				first = false
 			} else {
-				// A blank cell is valid. Adjacent pipes stay literal prose.
-				if t.lo == prev_hi {
-					return 0, false
-				}
 				cells += 1
 			}
 			prev_hi = t.hi
@@ -544,9 +537,9 @@ delimiter_cell :: proc "contextless" (s: string) -> bool {
 	return hi > lo
 }
 
-// A delimiter row follows: equal cell count, each cell dashes with optional colons.
+// A delimiter row follows: each cell dashes with optional colons, in any number.
 @(private)
-delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
+delimiter_follows :: proc(p: ^Parser, g: Group) -> bool {
 	src := p.src
 	if p.next_pos >= len(src) {
 		return false
@@ -557,24 +550,7 @@ delimiter_follows :: proc(p: ^Parser, g: Group, cells: int) -> bool {
 		return false
 	}
 	sp := trim_ws(src, ncp, nl.hi)
-	if sp.hi - sp.lo < 3 || src[sp.lo] != '|' || src[sp.hi - 1] != '|' {
-		return false
-	}
-	count := 0
-	i := sp.lo + 1
-	for i <= sp.hi - 1 {
-		j := i
-		for j < sp.hi - 1 && src[j] != '|' {
-			j += 1
-		}
-		cs := trim_ws(src, i, j)
-		if !delimiter_cell(src[cs.lo:cs.hi]) {
-			return false
-		}
-		count += 1
-		i = j + 1
-	}
-	if count != cells {
+	if !delimiter_line(src, sp.lo, sp.hi) {
 		return false
 	}
 	p.skip_set = true
@@ -593,7 +569,10 @@ emit_group :: proc(p: ^Parser, g: Group) {
 	if !tokenize(p, g.row) {
 		return
 	}
-	p.bold, p.ital, p.del = 0, 0, 0
+	if g.kind == .Heading && !record_heading(p, g) {
+		return
+	}
+	p.bold, p.ital = 0, 0
 	p.signs = {}
 	p.force_bold = false
 	p.footnote = g.footnote
@@ -605,10 +584,9 @@ emit_group :: proc(p: ^Parser, g: Group) {
 	p.seg_cur = 0
 	row_ok := false
 	if g.row {
-		cells, ok := row_check(p)
-		if ok {
+		if _, ok := row_check(p); ok {
 			row_ok = true
-			p.force_bold = delimiter_follows(p, g, cells)
+			p.force_bold = delimiter_follows(p, g)
 		}
 	}
 	p.cg = g
@@ -659,7 +637,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			}
 		case .Code:
 			a, b := code_body(p, t)
-			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}) {
+			if !piece_jb_range(p, t.lo, t.hi, a, b, {.Code}, false) {
 				return
 			}
 		case .Code_Rest:
@@ -779,15 +757,15 @@ emit_group :: proc(p: ^Parser, g: Group) {
 				touch_close(p, t.hi)
 				p.ital -= 1
 			}
-		case .Del_Open, .Del_Close:
-			if t.partner < 0 {
-				advanced = false
-			} else if t.kind == .Del_Open {
+		case .Raw:
+			if !emit_raw(p, t) {
+				return
+			}
+		case .Span, .Attr:
+			if t.partner > ti {
 				touch_open(p, t.lo)
-				p.del += 1
 			} else {
 				touch_close(p, t.hi)
-				p.del -= 1
 			}
 		case .Auto:
 			if !emit_auto(p, t) {
@@ -829,7 +807,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 			if t.aux == 0 {
 				advanced = false
 			} else {
-				double := p.jb[t.lo] == '"'
+				double := p.jb[t.lo] == '"' || p.jb[t.lo] == '{' && p.jb[t.lo + 1] == '"'
 				open := t.aux == 1
 				s: string
 				switch {
@@ -899,7 +877,7 @@ emit_group :: proc(p: ^Parser, g: Group) {
 
 // Cooked text from [ta,tb) with the anchor of the whole token [lo,hi).
 @(private)
-piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style) -> bool {
+piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style, fix_lf := true) -> bool {
 	if tb <= ta {
 		return true
 	}
@@ -914,7 +892,7 @@ piece_jb_range :: proc(p: ^Parser, lo, hi, ta, tb: int, extra: Style) -> bool {
 		src_start(p, lo),
 		src_end(p, hi),
 		seg_line(p, lo),
-		true,
+		fix_lf,
 	)
 }
 

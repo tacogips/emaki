@@ -1,0 +1,1 @@
+$bb(R) bold(x) cal(L) upright(d)$

@@ -1,0 +1,1 @@
+$class("normal", |) x class("normal", |) + class("normal", ||) y class("normal", ||) + f class("normal", |)_(x = 0)$

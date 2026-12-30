@@ -4,7 +4,7 @@ import "core:fmt"
 import ci "../code_input"
 import ed "../editor"
 import "../format"
-import vr "../mac/vim_route"
+import vr "../vim_policy"
 
 Key_Outcome :: struct {
 	owned:              bool, // the editor consumed the delivery

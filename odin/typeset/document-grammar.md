@@ -1,5 +1,8 @@
 # Standalone Typst document grammar
 
+> Unused by `render` since [the full slice](../../docs/migration/emaki-typeset-full.md): Typst reaches the confined compiler unchanged.
+> The grammar, its tests and its replay are kept until a later slice deletes them.
+
 Proposed for Neon review. Source inspection only. Approval precedes implementation and tests. Keep both parity rows open.
 
 ## Scope and evidence

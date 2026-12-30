@@ -38,7 +38,7 @@ viewer_facts :: proc(a: ^Viewer, w: ^win.Window, snap: win.Gpu_Snapshot) -> sp.F
 	if !f.right {return f}
 	d := win.unattended_dispatch_state(w)
 	st := win.unattended_window_state(w)
-	f.live = a.attached && !a.closed && w.phase == .Live && w.callbacks && !w.stopped && w.init_ok && a.client.view != nil
+	f.live = a.attached && !a.closed && w.phase == .Live && w.callbacks && !w.stopped && w.init_ok && (a.client.view != nil || a.lent)
 	f.service = d.service_active
 	f.depth_zero = d.depth == 0 && d.draw_depth == 0 && !d.in_draw
 	f.idle = !a.life.in_driver
@@ -72,6 +72,8 @@ viewer_service :: proc(w: ^win.Window, user: rawptr) {
 		case .None, .Run_Driver:
 		}
 	}
+	// The unattended host has no timer: each service turn advances the block owner.
+	if !sp.terminal(a.life) {viewer_blocks_turn(a)}
 	if sp.terminal(a.life) || a.driver.deliver == nil {return}
 	// Recheck after the ordinary service, then deliver at most once.
 	f = viewer_facts(a, w, win.gpu_snapshot(w))

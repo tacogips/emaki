@@ -9,6 +9,9 @@ import subprocess
 
 from inputs import digest, inventory, transcript_hashes
 from run import HERE, ROOT, TIMEOUT, read, summarize
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 def require(ok, reason):
@@ -51,7 +54,7 @@ def audit(out, start):
     data = json.loads(artifact(report, start, end).read_text(), object_pairs_hook=unique)
 
     def info(*argv):
-        return subprocess.check_output(argv, cwd=ROOT, text=True, timeout=30).strip()
+        return subprocess.check_output(argv, cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
 
     compiler = Path(info("odin", "root")).resolve(strict=True)
     expected = dict(os=info("sw_vers"), sdk=info("xcrun", "--show-sdk-version"),

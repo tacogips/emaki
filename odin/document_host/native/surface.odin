@@ -19,14 +19,23 @@ import rp "../../rich_paint"
 import mv "../../markup_view"
 
 Surface :: struct {
+	ink: Ink,
+	has_ink: bool,
+	overlay_frame: Panel_Frame,
+	action_label: string, // lifetime: application owns label through safe close
+	action_rect: gpu.Rect,
+	action_stamp: dh.Stamp,
+	action_draw: text.Draw, // lifetime: the overlay cache pins the sprite until frame retirement
 	preview: rp.Media_Provider,
 	lasso_sink: Lasso_Sink,
-	// Only run_viewer installs this on a single, immutable text source.
+	// Legacy viewers retain picks through their copy sink. An action can retain them independently.
 	lasso_copy: dh.Copy_Sink,
+	retain_pick: bool,
 	picked: lasso.Selection,
 	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,
 	providers:      Providers,
+	blocks:         Block_Hooks, // borrowed until detach; see surface_set_blocks
 	// Immutable styling policy for a logical line, evaluated on cold layout only.
 	line_foreground: proc(display: string) -> rl.Color,
 	// Borrowed presentation of a bound Djot projection. See surface_set_markup.
@@ -167,6 +176,7 @@ surface_resize :: proc(s: ^Surface, width, height: i32, scale: f32) -> Error {
 	if width < 0 || height < 0 || math.is_nan(scale) || math.is_inf(scale) || scale <= 0 {
 		return .Bad_Input
 	}
+	if width != s.width || height != s.height || scale != s.scale {_ = surface_pan(s, .Cancel, 0, 0)}
 	// A backing-scale or width change alone retires the Host publication
 	// and advances its geometry epoch (design.md): configure updates the
 	// metrics, bumps row_revision and invalidates the DV pair, so
@@ -240,6 +250,7 @@ surface_encode :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candida
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	surface_begin_blocks(s)
 	s.media_ctx.renderer = dst.renderer
 	seq, err := encode_draw_media(&s.draw, &s.painter, dst, rl.view(&s.layout.plan), clear, candidate, media_provider(&s.media_ctx))
 	if err != .None {
@@ -260,6 +271,7 @@ surface_encode_view :: proc(s: ^Surface, dst: Target, view: rl.View, clear: gpu.
 	if dst.renderer != s.renderer {
 		return 0, .Bad_Input
 	}
+	surface_begin_blocks(s)
 	s.media_ctx.renderer = dst.renderer
 	seq, err := encode_draw_media(&s.draw, &s.painter, dst, view, clear, candidate, media_provider(&s.media_ctx))
 	if err != .None {
@@ -323,6 +335,7 @@ surface_detach :: proc(s: ^Surface) -> Error {
 	if s.draw.sequence != 0 {
 		return .Busy
 	}
+	surface_detach_blocks(s)
 	if s.attached {
 		if err := rp.painter_destroy(&s.painter); err != .None {
 			return .Paint
@@ -404,6 +417,11 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 			s.has_anchor = false
 			return {consumed=true}
 		}
+	}
+	if phase == .Down {_ = surface_pan(s, .Cancel, 0, 0)}
+	if phase == .Down && !shift && s.blocks.press != nil && s.blocks.press(s.blocks.user, s, x, y) {
+		s.has_anchor = false
+		return {consumed = true, redraw = true}
 	}
 	// Media slots are tested before text: a down on a slot selects its
 	// whole marker range.

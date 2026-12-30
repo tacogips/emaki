@@ -7,6 +7,7 @@ package terminal_process
 
 import "base:runtime"
 import "core:testing"
+import spawn_attrs "../../../vendor/gekko/spawn_attrs"
 
 @(private = "file")
 Spawn_Allocs :: struct {
@@ -106,4 +107,71 @@ spawn_rejects_every_argument_allocation_failure_before_launch :: proc(t: ^testin
 	testing.expect_value(t, stats.fds_opened - stats.fds_closed, u64(2))
 	c_close(child.out_fd)
 	c_close(child.err_fd)
+}
+
+@(private = "file")
+Attr_Fault :: enum {None, Init, Borrow, Launch, Destroy}
+
+@(private = "file", thread_local)
+attr_fault: Attr_Fault
+@(private = "file", thread_local)
+attr_borrows, attr_destroys, attr_launches: int
+
+@(private = "file")
+init_double :: proc(attrs: ^spawn_attrs.Attrs, config: spawn_attrs.Config) -> spawn_attrs.Error {
+	if attr_fault == .Init {return {status = .Native, operation = .Init, code = 12}}
+	return spawn_attrs.attrs_init(attrs, config)
+}
+
+@(private = "file")
+borrow_double :: proc(attrs: ^spawn_attrs.Attrs) -> (^rawptr, spawn_attrs.Error) {
+	attr_borrows += 1
+	if attr_fault == .Borrow {return nil, {status = .Not_Initialized}}
+	return spawn_attrs.attrs_borrow(attrs)
+}
+
+@(private = "file")
+destroy_double :: proc(attrs: ^spawn_attrs.Attrs) -> spawn_attrs.Error {
+	attr_destroys += 1
+	err := spawn_attrs.attrs_destroy(attrs)
+	if attr_fault == .Destroy {return {status = .Native, operation = .Destroy, code = 22}}
+	return err
+}
+
+@(private = "file")
+// Starts nothing. Its own counter: the other test of this binary owns `launched`.
+attr_launch :: proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32 {
+	attr_launches += 1
+	if attr_fault == .Launch || attr == nil || attr^ == nil {return 2}
+	pid^ = 4244
+	return 0
+}
+
+@(test)
+spawn_attribute_failures_never_launch_and_keep_a_live_pid :: proc(t: ^testing.T) {
+	Want :: struct {fault: Attr_Fault, borrows, destroys: int, err: Op_Error}
+	ops := Attr_Ops{init_double, borrow_double, destroy_double}
+	spec := Spec{path = "/bin/echo", argv = {"echo"}, cwd = "/", env = .Sanitized}
+	for w in ([?]Want{
+		{.None, 1, 1, .None},
+		{.Init, 0, 0, .Setup},
+		{.Borrow, 1, 1, .Setup},
+		{.Launch, 1, 1, .Spawn},
+		{.Destroy, 1, 1, .None}, // the spawned child stays owned for reap
+	}) {
+		stats: Stats
+		state := Darwin_State{wake_r = -1, wake_w = -1, stats = &stats}
+		attr_fault, attr_borrows, attr_destroys, attr_launches = w.fault, 0, 0, 0
+		child, err := darwin_spawn_with(&state, &spec, context.allocator, attr_launch, ops)
+		testing.expectf(t, err == w.err, "%v: %v", w.fault, err)
+		testing.expectf(t, attr_borrows == w.borrows && attr_destroys == w.destroys, "%v: borrow %d destroy %d", w.fault, attr_borrows, attr_destroys)
+		testing.expectf(t, attr_launches == (1 if w.err == .None || w.fault == .Launch else 0), "%v: %d launches", w.fault, attr_launches)
+		if w.err == .None {
+			testing.expectf(t, child.pid == 4244 && stats.children == 1, "%v: pid %d", w.fault, child.pid)
+			c_close(child.out_fd)
+			c_close(child.err_fd)
+		} else {
+			testing.expectf(t, stats.children == 0 && stats.fds_opened == stats.fds_closed, "%v: leftovers", w.fault)
+		}
+	}
 }

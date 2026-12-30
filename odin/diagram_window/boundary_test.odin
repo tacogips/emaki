@@ -645,7 +645,8 @@ lost_release_closes_the_old_gesture_before_the_next :: proc(t: ^testing.T) {
 
 @(test)
 hooks_before_the_first_resize_are_inert :: proc(t: ^testing.T) {
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	testing.expect(t, host_open_document(h, SMOKE_FIXTURE, "x"))
 	gen0 := gen_of(h)

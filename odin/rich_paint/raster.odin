@@ -1,23 +1,16 @@
 #+build darwin
 package rich_paint
 
-// CoreText glyph rasterization. Glyph IDs and pens come from the layout View; nothing
+// Face admission and glyph rasters. Glyph IDs and pens come from the layout View; nothing
 // here maps text to glyphs, so no system font reshaping can change a positioned glyph.
 // Use the same Darwin framework types throughout layout and paint.
 
-import "core:math"
 import "core:strings"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 import rl "../rich_layout"
 import text "../../vendor/gekko/text"
-
-Glyph_Rect :: CG.Rect
-
-// Padding around the CoreText bounding rectangle, in device pixels, so antialiasing
-// and color glyph bitmaps are never cut.
-RASTER_PAD :: 2
 
 // A resolved, verified CTFont. Owned by the painter.
 Font_Rec :: struct {
@@ -276,57 +269,27 @@ fonts_destroy :: proc(p: ^Painter) {
 	p.fonts = nil
 }
 
+// raster_error keeps the painter's meaning of each way Gekko can refuse a glyph.
 @(private = "file")
-bitmap_info :: proc() -> CG.BitmapInfo {
-	return CG.BitmapInfo(u32(CG.ImageAlphaInfo.PremultipliedFirst) | u32(CG.BitmapInfo.ByteOrder32Little))
+raster_error :: proc(e: text.Error) -> Error {
+	#partial switch e {
+	case .None:
+		return .None
+	case .Bad_Input:
+		return .Bad_Input
+	case .Allocation:
+		return .Out_Of_Memory
+	case .Too_Large:
+		return .Limit
+	}
+	return .Native
 }
 
-// glyph_box computes the device-pixel box of a glyph's ink relative to the whole pixel
-// the pen is placed on, for a pen phase of phase/PHASES pixels. ok is false for a
-// glyph without ink (spaces), which becomes an empty sprite.
-glyph_box :: proc(
-	ink: Glyph_Rect,
-	scale: [2]f64,
-	phase: [2]int,
-) -> (
-	x0, y0, width, height: int,
-	ok: bool,
-	err: Error,
-) {
-	ix, iy := ink.origin.x, ink.origin.y
-	iw, ih := ink.size.width, ink.size.height
-	if !finite64(ix) || !finite64(iy) || !finite64(iw) || !finite64(ih) || iw < 0 || ih < 0 {
-		return 0, 0, 0, 0, false, .Native
-	}
-	if iw == 0 && ih == 0 {
-		return 0, 0, 0, 0, false, .None
-	}
-	phx := f64(phase.x) / PHASES
-	phy := f64(phase.y) / PHASES
-	// User space is y up; device rows grow downward.
-	fx0 := math.floor(ix * scale.x + phx) - RASTER_PAD
-	fx1 := math.ceil((ix + iw) * scale.x + phx) + RASTER_PAD
-	fy0 := math.floor(-(iy + ih) * scale.y + phy) - RASTER_PAD
-	fy1 := math.ceil(-iy * scale.y + phy) + RASTER_PAD
-	LIMIT :: 1.0e7
-	if !(abs(fx0) < LIMIT) || !(abs(fx1) < LIMIT) || !(abs(fy0) < LIMIT) || !(abs(fy1) < LIMIT) {
-		return 0, 0, 0, 0, false, .Limit
-	}
-	x0, y0 = int(fx0), int(fy0)
-	width, height = int(fx1) - x0, int(fy1) - y0
-	if width <= 0 || height <= 0 || width > text.MAX_BITMAP_DIM || height > text.MAX_BITMAP_DIM {
-		return 0, 0, 0, 0, false, .Limit
-	}
-	if height > text.MAX_BITMAP_BYTES / (width * 4) {
-		return 0, 0, 0, 0, false, .Limit
-	}
-	return x0, y0, width, height, true, .None
-}
-
-// raster_glyph draws exactly the supplied glyph ID with CTFontDrawGlyphs into a
-// premultiplied BGRA8 bitmap. The caller owns the bitmap (text.bitmap_destroy).
-// `color` is straight RGBA; alpha is applied once to all four channels, which
-// keeps color glyphs (emoji) and plain coverage consistent with Gekko lines.
+// raster_glyph draws exactly the supplied glyph ID of a resident face through Gekko into a
+// premultiplied BGRA8 bitmap. The caller owns the bitmap (text.bitmap_destroy), which uses
+// the painter allocator. `color` is straight RGBA; alpha is applied once to all four
+// channels. Gekko's `context_defaults` gives the pixels of a fresh bitmap context, which the
+// cached phases were drawn with.
 raster_glyph :: proc(
 	p: ^Painter,
 	font_id: u32,
@@ -338,67 +301,15 @@ raster_glyph :: proc(
 	bm: text.Bitmap,
 	err: Error,
 ) {
-	if int(font_id) >= len(p.fonts) || !finite64(scale.x) || !finite64(scale.y) || !(scale.x > 0) || !(scale.y > 0) || scale.x > 64 || scale.y > 64 {
+	if int(font_id) >= len(p.fonts) {
 		return {}, .Bad_Input
 	}
-	font := p.fonts[font_id]
-	g := CG.Glyph(glyph)
-	rect: Glyph_Rect
-	union_rect := CT.FontGetBoundingRectsForGlyphs(CT.FontRef(font.ref), .Default, &g, &rect, 1)
-	_ = union_rect
-	bm.allocator = p.allocator
-	bm.scale = scale
-	// CoreText answers CGRectNull (infinite origin) for glyphs without ink, as Gekko's
-	// own rasterizer expects: an inkless glyph, not a native failure.
-	if CG.RectIsNull(rect) {
-		return bm, .None
+	// lifetime: the painter owns the CTFont in p.fonts; Gekko borrows it for this call only.
+	face := CT.FontRef(p.fonts[font_id].ref)
+	phase_px := [2]f64{f64(phase.x) / PHASES, f64(phase.y) / PHASES}
+	got, gerr := text.raster_glyph(face, glyph, phase_px, scale, color, p.allocator, true)
+	if gerr != .None {
+		return {}, raster_error(gerr)
 	}
-	x0, y0, width, height, has_ink, berr := glyph_box(rect, scale, phase)
-	if berr != .None {
-		return {}, berr
-	}
-	if !has_ink || color[3] == 0 {
-		return bm, .None
-	}
-	stride := width * 4
-	pixels, merr := make([]byte, stride * height, p.allocator)
-	if merr != nil {
-		return {}, .Out_Of_Memory
-	}
-	bm.pixels = pixels
-	bm.stride = stride
-	bm.width = width
-	bm.height = height
-	bm.left = x0
-	bm.top = y0
-	space := CG.ColorSpaceCreateDeviceRGB()
-	if space == nil {
-		text.bitmap_destroy(&bm)
-		return {}, .Native
-	}
-	defer CG.ColorSpaceRelease(space)
-	ctx := CG.BitmapContextCreate(raw_data(pixels), uint(width), uint(height), 8, uint(stride), space, bitmap_info())
-	if ctx == nil {
-		text.bitmap_destroy(&bm)
-		return {}, .Native
-	}
-	CG.ContextSetAllowsAntialiasing(ctx, true)
-	CG.ContextSetShouldAntialias(ctx, true)
-	CG.ContextSetAllowsFontSmoothing(ctx, false)
-	CG.ContextSetShouldSmoothFonts(ctx, false)
-	CG.ContextSetRGBFillColor(ctx, CG.Float(color[0]), CG.Float(color[1]), CG.Float(color[2]), 1)
-	// The pen sits at device (-x0, height + y0) from the bottom-left origin, plus the phase.
-	CG.ContextTranslateCTM(ctx, CG.Float(-x0), CG.Float(height + y0))
-	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
-	pen := CG.Point{f64(phase.x) / PHASES / scale.x, -f64(phase.y) / PHASES / scale.y}
-	CT.FontDrawGlyphs(CT.FontRef(font.ref), &g, &pen, 1, ctx)
-	CG.ContextFlush(ctx)
-	CG.ContextRelease(ctx)
-	alpha := color[3]
-	if alpha < 1 {
-		for i in 0 ..< len(pixels) {
-			pixels[i] = u8(f32(pixels[i]) * alpha + 0.5)
-		}
-	}
-	return bm, .None
+	return got, .None
 }

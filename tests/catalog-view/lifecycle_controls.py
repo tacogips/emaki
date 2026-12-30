@@ -62,9 +62,7 @@ def check_result(text, name, diagnostics):
     return errors
 
 
-def exercise(g, root):
-    _, compiler, _ = g.run("lifecycle-compiler", ["odin", "root"])
-    compiler = Path(compiler.strip()).resolve(strict=True)
+def exercise(g, root, binaries):
     staged = g.evidence / "lifecycle-control"
     staged.mkdir()
     original = mirror.sources(root)
@@ -75,17 +73,13 @@ def exercise(g, root):
         path.chmod(0o444)
 
     def run(label, name, rel, expected, diagnostics=(), cwd=staged):
-        report = g.evidence / (label + "-sources.json")
-        _, out, err = g.run("lifecycle-" + label, [
-            "odin", "test", "odin/catalog_view", "-vet", "-debug", "-o:none",
-            "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-            "-define:ODIN_TEST_NAMES=catalog_view." + name,
-            "-export-dependencies:json", f"-export-dependencies-file:{report}",
-            f"-out:{g.evidence / 'lifecycle-tests'}"], cwd=cwd,
-            extra_env={"MTL_DEBUG_LAYER": "1"}, ok=(1,) if diagnostics else (0,))
+        build = (binaries.compile("lifecycle-" + label, cwd, expected) if diagnostics
+                 else binaries.reuse(cwd, expected))
+        _, out, err = binaries.run("lifecycle-" + label, build, ["catalog_view." + name],
+                                   extra_env={"MTL_DEBUG_LAYER": "1"}, ok=(1,) if diagnostics else (0,))
         if mirror.sources(staged) != expected or mirror.sources(root) != original:
             raise ValueError("lifecycle control source drift")
-        digests = mirror.inventory(cwd, report, compiler, expected)
+        digests = build.sources
         text = out + err
         if (text.count("Memory tracking is enabled") != 1 or
                 len(re.findall(r"^Finished ", text, re.M)) != 1 or

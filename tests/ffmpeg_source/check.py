@@ -32,10 +32,12 @@ import tempfile
 import time
 import tomllib
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
+SPAWN_ATTRS = "vendor/gekko/spawn_attrs"  # the only Gekko package the provider imports
 PARENT = "odin/media_playback"
 HERE = "tests/ffmpeg_source"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -52,10 +54,12 @@ test_child_frames test_child_short_and_failed test_child_fragmented_and_flood te
 test_cancel_before_and_between test_cancel_blocked_read test_cancel_blocked_probe
 test_close_blocked_producer test_frame_limit test_allocation_failures test_missing_tools
 test_session_retirement test_cfr_seek test_vfr_gap_suffix test_vfr_off_grid test_resume_rate_three
-test_audio_tail test_real_rejections test_path_metadata""".split()
+test_audio_tail test_real_rejections test_path_metadata test_spawn_attributes
+test_find_tools test_seek_plan test_rotation_probe test_common_argv test_memory_limit""".split()
 PLACEMENT_TESTS = """test_admits_alias_and_pinned_tools test_looks_through_mise_shims test_refuses_forged_placement
 test_refuses_drift_under_private_home test_refuses_wrong_versions test_refuses_unresolved_tools
-test_refuses_bad_evaluator test_failed_stage_removes_scratch test_cleanup_failure_fails_gate""".split()
+test_refuses_bad_evaluator test_failed_stage_removes_scratch test_cleanup_failure_fails_gate
+test_child_limits_share_the_floor""".split()
 # The release constant inside the installed Quint names its evaluator cache.
 EVALUATOR_RELEASE = re.compile(rb"""QUINT_EVALUATOR_VERSION\s*=\s*["'](v\d+\.\d+\.\d+)["']""")
 CONSUMER_PASSES = ("source", "buffer", "video element", "session_init", "bind", "probe", "play",
@@ -97,7 +101,7 @@ def flags(mode):
 
 def capture(argv, env):
     proc = subprocess.run([str(a) for a in argv], capture_output=True, text=True, env=env, cwd=REPO,
-                          check=False, timeout=120)
+                          check=False, timeout=check_jobs.TIMEOUT)
     need(proc.returncode == 0, f"{argv} exited {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
@@ -127,7 +131,7 @@ def real_program(name, mise, env):
         if not os.path.samefile(found, mise):
             return str(found)
         proc = subprocess.run([mise, "which", name], cwd=REPO, env=env, capture_output=True, text=True,
-                              check=False, timeout=120)
+                              check=False, timeout=check_jobs.TIMEOUT)
         path = proc.stdout.strip()
         if proc.returncode == 0 and os.path.isabs(path) and executable(Path(path)):
             return path
@@ -209,7 +213,7 @@ class Gate:
         self.raven = REPO / ".raven" / "raven"
         self.tools = tools
 
-    def step(self, name, argv, expect=0, cwd=REPO, env=None, timeout=900):
+    def step(self, name, argv, expect=0, cwd=REPO, env=None, timeout=check_jobs.TIMEOUT):
         """Run one foreground child to exit and keep its complete log."""
         self.count += 1
         log = self.run / "logs" / f"{self.count:03d}-{name}.log"
@@ -218,7 +222,7 @@ class Gate:
             proc = subprocess.Popen(argv, cwd=cwd, env={**self.env, **(env or {})}, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                code = proc.wait(timeout=timeout)
+                code = proc.wait(timeout=max(timeout, check_jobs.TIMEOUT))
             except BaseException:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
@@ -249,7 +253,7 @@ class Gate:
             need(re.search(rf"^{name} \(.*\.\.\. ok$", text, re.M), f"placement test did not pass: {name}")
 
     def static_audit(self):
-        allowed = re.compile(r"^(core:|base:|\.\./media_playback$|system:System$)")
+        allowed = re.compile(r"^(core:|base:|\.\./media_playback$|\.\./\.\./vendor/gekko/spawn_attrs$|system:System$)")
         sources = [p for p in (REPO / PKG).glob("*.odin") if not p.name.endswith("_test.odin")]
         need(sources, "no production sources")
         for path in sources:
@@ -371,11 +375,12 @@ class Gate:
 
     def dependencies(self):
         base = {PARENT, "odin/rich", "odin/document"}
+        own = base | {PKG, SPAWN_ATTRS}
         forbidden_provider = [f"{PARENT}/avfoundation", f"{PARENT}/platform", f"{PARENT}/fixture_gen",
                               f"{HERE}/child"]
         cases = {
-            "provider": (PKG, base | {PKG}, forbidden_provider),
-            "consumer": (f"{HERE}/consumer", base | {PKG, f"{HERE}/consumer"}, forbidden_provider),
+            "provider": (PKG, own, forbidden_provider),
+            "consumer": (f"{HERE}/consumer", own | {f"{HERE}/consumer"}, forbidden_provider),
             "parent": (PARENT, base, [PKG]),
             "platform": (f"{PARENT}/platform", None, [PKG]),
         }
@@ -396,7 +401,7 @@ class Gate:
                                         "tests", "proofs", "platform", "reader_guard", "audio_tail", "*.o")
         shutil.copytree(REPO / PKG, iso / PKG)
         shutil.copytree(REPO / PARENT, iso / PARENT, ignore=nested)
-        for rel in ("odin/rich", "odin/document", "quint-odin", f"{HERE}/replay"):
+        for rel in ("odin/rich", "odin/document", SPAWN_ATTRS, "quint-odin", f"{HERE}/replay"):
             shutil.copytree(REPO / rel, iso / rel, ignore=shutil.ignore_patterns("*.o"))
         (iso / ".raven").mkdir()
         return iso

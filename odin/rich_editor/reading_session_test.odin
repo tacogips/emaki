@@ -10,7 +10,6 @@ package rich_editor
 // oracle; production outputs are derived only from the session_* procs.
 
 import "core:strings"
-import NS "core:sys/darwin/Foundation"
 import "core:testing"
 import "core:time"
 import rp "../rich_paint"
@@ -1067,8 +1066,7 @@ session_drain_pin_damage :: proc(t: ^testing.T) {
 		hs.gen = gen
 		hs.inc = h.frames.slots[idx].inc
 		hs.seq = 1
-		hs.has_frame = true
-		hs.frame = {}
+		hs.owed = rp.Frame_Handle{}
 		hs.state = SLOT_OK
 		drain_slots(&h)
 		testing.expect(t, p.dirty)
@@ -1094,8 +1092,7 @@ session_drain_pin_damage :: proc(t: ^testing.T) {
 		hs.gen = gen
 		hs.inc = h.frames.slots[idx].inc
 		hs.seq = 2
-		hs.has_token = true
-		hs.token = {owner = 999999, slot = 77, gen = 13}
+		hs.owed = rp.Token{owner = 999999, slot = 77, gen = 13}
 		hs.state = SLOT_OK
 		drain_slots(&h)
 		testing.expect(t, p.dirty)
@@ -1192,13 +1189,13 @@ session_service_waiting_wakeup :: proc(t: ^testing.T) {
 	_, okc := frames_reserve(&h.frames)
 	testing.expect(t, oka && okb && !okc && h.frames.deferred)
 	// Saturated: the tick must not consume `deferred` or wake Gekko.
-	service_tick(rawptr(&h), nil)
+	service_tick(&h.timer, &h)
 	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.Waiting)
 	testing.expect_value(t, ctx.displays, 0)
 	testing.expect(t, h.frames.deferred)
 	// A slot retires: the next tick wakes the parked window exactly once.
 	frames_cancel(&h.frames, a)
-	service_tick(rawptr(&h), nil)
+	service_tick(&h.timer, &h)
 	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.None)
 	testing.expect_value(t, ctx.displays, 1)
 	testing.expect(t, !h.frames.deferred)
@@ -1224,8 +1221,10 @@ session_host_draw_busy_deferred :: proc(t: ^testing.T) {
 	testing.expect(t, session_init_state(&sess.state, 1))
 	sess.budget_ns = 60000 * 1_000_000
 	sess.start = time.tick_now()
-	timer_anchor: NS.Timer
-	h := Host{ctx = context, panel = &f.p, session = &sess, win = &win, busy = true, timer = &timer_anchor}
+	h := Host{ctx = context, panel = &f.p, session = &sess, win = &win, busy = true}
+	// An armed owner, so the draw arms nothing. The run loop never turns here.
+	testing.expect_value(t, window.timer_start(&h.timer, 60, service_tick, &h), window.Timer_Error.None)
+	defer testing.expect_value(t, window.timer_release(&h.timer), window.Timer_Error.None)
 	testing.expect(t, host_draw(&win, &h, {}))
 	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.Requested)
 	testing.expect(t, h.frames.deferred && h.nested == 1)

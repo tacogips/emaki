@@ -26,7 +26,7 @@ Text_Store :: tc.Cache(Shape_Entry, Layout_Entry)
 // tests can compare uncached, cold and warm builds without timing.
 @(private)
 Native_Probe :: struct {
-	line_init:         u64, // gt.line_init (legal caret lattice)
+	caret_boundaries:  u64, // gt.caret_boundaries (legal caret lattice)
 	typesetter_create: u64,
 	line_full:         u64, // CTTypesetterCreateLine over the whole segment
 	line_range:        u64, // ... over a proper subrange

@@ -22,6 +22,7 @@ import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 import ci "interaction"
+import sc "../sprite_cache"
 
 Status :: enum u8 {
 	Ok,
@@ -163,7 +164,8 @@ Painter :: struct {
 	life:      Life,
 	frame:     Frame,
 	measure:   Measure_Cache,
-	sprites:   Sprite_Cache,
+	sprites:   sc.Cache,
+	native:    sc.Native, // the sprite backend, bound by address
 	arena:     mem.Arena,
 	arena_mem: []byte,
 	cfg:       Painter_Config,
@@ -221,7 +223,10 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 		painter_release(p)
 		return st
 	}
-	sprites_init(&p.sprites, p.alloc, &p.stats, cfg.sprite_entries, cfg.sprite_bytes)
+	if st := sprites_init(p, cfg.sprite_entries, cfg.sprite_bytes); st != .Ok {
+		painter_release(p)
+		return st
+	}
 	frame_init(&p.frame, p.alloc)
 	if qs.init(&p.frame.store, renderer) != .None {
 		painter_release(p)
@@ -236,7 +241,7 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 @(private)
 painter_release :: proc(p: ^Painter) {
 	frame_destroy(p)
-	sprites_destroy(&p.sprites)
+	sprites_destroy(p)
 	measure_destroy(&p.measure)
 	if p.arena_mem != nil {
 		delete(p.arena_mem, p.alloc)

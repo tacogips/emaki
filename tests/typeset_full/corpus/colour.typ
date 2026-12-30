@@ -1,0 +1,1 @@
+#text(fill: rgb("#ff0000"))[r] #text(fill: luma(50%))[g]

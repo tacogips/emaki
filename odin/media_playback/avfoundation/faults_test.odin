@@ -10,9 +10,6 @@ import "core:testing"
 import mp ".."
 import fg "../fixture_gen"
 
-@(private)
-decoder_faults: [Decoder_Fault]int
-
 @(private = "file")
 check_drain :: proc(t: ^testing.T) {
 	testing.expect_value(t, native_balance(), 0)

@@ -21,6 +21,7 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 		spec := ws.specs[i]
 		id, st := sw.host_add_pane(&app.host, {
 			kind=Pane_Kind(spec.kind), title=spec.title, width=spec.width, user=box, ops=pane_ops(),
+			claims_cmd_j=box.kind == .Stream,
 		}, now)
 		if st != .Ok {return .Component}
 		box.host_id, box.registered = id, true
@@ -81,6 +82,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	ws := (^Workspace)(app.cfg.user)
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
+	if changed {middle_stop(ws)}
 	valid := workspace_metrics(ws,m)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
@@ -176,6 +178,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	ws := (^Workspace)(app.cfg.user)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
+	if !active {middle_stop(ws); ws.pinch_owner = .None}
 	if ws.st.stopped || ws.closed || ws.failed {return}
 	defer service_ensure(ws)
 	sw.host_focus(&app.host,active,sw.now_ms(app))
@@ -260,7 +263,7 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) || ws.closed || ws.failed {return false}
 	defer service_ensure(ws)
-	if key.kind == .Up && key.key_code == 49 {return diagram_space_up(ws)}
+	if key.kind == .Up && key.key_code == 49 {return space_up(ws)}
 	if dec.blocked(&ws.st) {return false}
 	service_space(ws)
 	defer service_space(ws)
@@ -382,7 +385,7 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 	if !stock_idle(app) || ws.schedule != (Schedule{}) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
-	   app.timer != nil || app.timer_block != nil || app.wake != nil || app.wake_block != nil ||
+	   app.timer != {} || app.wake != nil || app.wake_block != nil ||
 	   app.old_wake != nil || app.old_block != nil || ws.ime_registered || ws.text_client.owner != nil {return false}
 	for slot in app.host.slots {
 		if slot.block != nil || slot.live {return false}
@@ -448,6 +451,10 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 			if !sw.host_destroy(&app.host) {app.leaked = true}
 		}
 	}
+	// Outside every tick now: a close issued by a tick left its timer owned.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	collect_timer(&ws.schedule)
+	if app.timer != {} && win.timer_release(&app.timer) != .None {app.leaked = true}
 	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
 	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
 	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}

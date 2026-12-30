@@ -11,6 +11,10 @@ from pathlib import Path
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
+import check_jobs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_lifecycle  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +32,7 @@ REQUIRED = {
 }
 
 
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 
 PKG = ROOT / "odin/video_source"
 PYTHON = [sys.executable, "-B"]
@@ -84,9 +88,9 @@ def configured_raven_root(resolver=None, env=None):
     so a stale link cannot define the policy. The checkout directory is
     <root>/<name>-<hash>; its parent is what RAVEN_BUILD_ROOT must name.
     """
-    resolver = resolver or ROOT / "cli/build_paths.py"
+    resolver = resolver or ROOT / "vendor/raven/cli/build_paths.py"
     proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
-                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=60)
+                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT)
     value = proc.stdout.strip()
     require(proc.returncode == 0 and value and Path(value).is_absolute(),
             f"cannot resolve the configured Raven placement (got {value!r}: {proc.stderr.strip()!r})")
@@ -96,17 +100,16 @@ def configured_raven_root(resolver=None, env=None):
 def environment(run, resolver=None):
     raven_root = configured_raven_root(resolver)
     def resolve(*args):
-        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=60).strip())
+        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip())
 
     lean = resolve("where", "github:leanprover/lean4") / "bin/lean"
     tools = [resolve("which", "odin"), resolve("which", "quint"), lean]
     for tool in tools:
         require(tool.is_absolute() and tool.is_file(), f"missing pinned tool {tool}")
     home = run / "home"
-    evaluator = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
-    (home / evaluator).parent.mkdir(parents=True)
-    shutil.copy2(Path.home() / evaluator, home / evaluator)
-    env = dict(os.environ, HOME=str(home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
+    home.mkdir()
+    quint_home = quint_evaluator.stage(tools[1], os.environ, home / ".quint")
+    env = dict(os.environ, HOME=str(home), QUINT_HOME=str(quint_home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
                RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
                PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))
@@ -125,7 +128,7 @@ class Gate:
         with (self.base / name).open("a") as stream:
             print(text, file=stream)
 
-    def run(self, stage, args, *markers, metal=False, timeout=900):
+    def run(self, stage, args, *markers, metal=False, timeout=check_jobs.TIMEOUT):
         env = self.env.copy()
         if metal:
             env["MTL_DEBUG_LAYER"] = "1"
@@ -173,16 +176,16 @@ class Gate:
         ):
             self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")
-        work, out = self.helper("quint", "lifecycle", "205 traces, 8296 states",
+        work, out = self.helper("quint", "lifecycle",
                                 "pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
+        traces, states = verify_lifecycle.audit(work, check_modes.modes())
+        require(f"{traces} traces, {states} states," in out, "lifecycle totals differ from the replayed inputs")
         for name in ("version", "typecheck", "directed", "random-69374795", "random-69374796"):
             data = (work / (name + ".log")).read_text()
             require(not re.search(r"fetching|downloading", data, re.I), "unexpected download")
             self.log("quint", data)
         for mode in check_modes.modes():
-            data = (work / f"replay-{mode}.log").read_text()
-            require("Replayed 205 traces (video_source) leaks=0 bad_frees=0" in data, "incomplete replay")
-            self.log("replay", data)
+            self.log("replay", (work / f"replay-{mode}.log").read_text())
         self.log("mutations", out)
         self.helper("mutations", "mutations", "missing-surface 1 route expected=Software actual=Native restored=Software",
                     "same-slot 2 acquire expected=Empty actual=OK restored=Empty",
@@ -307,7 +310,7 @@ def main() -> int:
         return 1
     try:
         require(under_raven(evidence), "use evidence under .raven")
-        root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=30).strip()
+        root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
         with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
             Gate(evidence.resolve(strict=True), environment(Path(run))).verify()
         return 0

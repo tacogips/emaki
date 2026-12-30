@@ -182,14 +182,14 @@ test_failed_hit_releases_capture_and_recovers :: proc(t: ^testing.T) {
 	e := row_entry(v, 0)
 	if !testing.expect(t, e != nil) {return}
 
-	e.generation += 1 // the entry no longer matches the engine: the hit callback must refuse
+	e.row += 1 // the entry no longer matches its row: the hit callback must refuse
 	res, err := pointer_down(v, ui.Point{60, 10}, false)
 	testing.expect_value(t, err, Error.Callback)
 	testing.expect(t, !res.handled)
 	testing.expect_value(t, ui.window_capture(&h.scene), ui.NO_ID)
 	testing.expect(t, !v.adapter.dragging)
 	testing.expect_value(t, v.ctx.err, Error.None)
-	e.generation -= 1
+	e.row -= 1
 
 	// the next press works: nothing is stuck
 	res, err = pointer_down(v, ui.Point{60, 10}, false)
@@ -197,14 +197,14 @@ test_failed_hit_releases_capture_and_recovers :: proc(t: ^testing.T) {
 	testing.expect(t, res.handled && v.adapter.dragging)
 
 	// a failing move reports the callback and the drag can still end cleanly
-	e.generation += 1
+	e.row += 1
 	_, err = pointer_move(v, ui.Point{70, 12})
 	testing.expect_value(t, err, Error.Callback)
 	_, err = pointer_up(v, ui.Point{70, 12})
 	testing.expect_value(t, err, Error.Callback)
 	testing.expect_value(t, ui.window_capture(&h.scene), ui.NO_ID)
 	testing.expect(t, !v.adapter.dragging)
-	e.generation -= 1
+	e.row -= 1
 }
 
 // Finding 4: a label budget that fits the digits but not the shaped line is refused

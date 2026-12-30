@@ -24,7 +24,7 @@ The scripted run does not exercise a human response to a modal alert.
 | `test_gpu_held_frame_cannot_be_destroyed_and_completes_once` | 1 | `Busy` while held, duplicate `frame_done` is `Stale` |
 | `test_gpu_saved_file_reopens_to_the_same_canvas_pixels` | 1 | unedited document differs from the reopened one |
 | `test_cmd_s_on_a_clean_file_writes_nothing` (`round2_test`) | 2 | same shortcut on a dirty file writes |
-| `test_quit_never_terminates_a_session_directly`, `test_guard_forgets_the_previous_delegates` | 3 | `terminate_reply(nil)` is the only `NSTerminateNow`; another host's uninstall keeps the seed |
+| `test_quit_never_terminates_a_session_directly`, `test_window_close_is_allowed_only_without_a_choice` | 3 | a quit is always refused; a dirty session refuses the window close, a clean one allows it |
 | `test_close_decision_applies_work_queued_during_the_alert` | 3 | no queued work, viewport unchanged; Discard path |
 | `test_deferred_draw_unwind_keeps_its_wake_for_the_timer`, `test_service_tick_is_the_only_consumer_of_the_owed_redraw` | 4 | ordinary unwind does consume the wake |
 | `test_deferring_on_a_cleanly_stopped_window_is_not_a_rejection` | 4 | Gekko's own `defer_frame` refuses |
@@ -92,6 +92,6 @@ the Quint `safe` run and `_run` witnesses, the ITF replay, both GUI smoke runs a
 
 - Round 2: offscreen Metal readback exists (`gpu_test.odin`); no real AppKit event, window
   or Gekko-driven GPU completion is exercised outside the coordinator's `--smoke` runs.
-- Headless hosts have no window: the native alert, delegate installation and Gekko's
-  classification of a stopped draw are covered through seams (`terminate_reply`,
-  `guard_seed`, `host_defer_frame`) and by the smoke, not end to end.
+- Headless hosts have no window: the native alert, delivery to the close hook and Gekko's
+  classification of a stopped draw are covered through seams (`host_close_request`,
+  `host_defer_frame`), not end to end.

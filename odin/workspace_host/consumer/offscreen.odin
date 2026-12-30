@@ -273,7 +273,8 @@ case_journey :: proc(ws: ^host.Workspace, f: ^gt.Fixture, width, scale: int, sta
 
 verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: win.Metrics, seq: ^u32, now: ^u64, before: Region_Frame) -> bool {
 	h := &ws.app.host
-	at := [2]f64{f64(before.left+30),64}
+	above := band(b.kind,before.span)
+	at := [2]f64{f64(before.left+30),f64(64+above)}
 	// exercise has already undone the Rich insertion and fit the diagram.
 	// Repeat those changes so the edited frames are observable before undo.
 	if b.kind == .Rich {
@@ -314,9 +315,9 @@ verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: w
 		       sw.host_key(h,{code=6,text="z",mods={.Command}},now^) &&
 		       re.state(&b.panel).content.text == ws.specs[b.spec_index].rich_text
 	case .Draw:
-		return changed_region(before,px,30,62,92,56,28)
+		return changed_region(before,px,30,62+above,92,56,28)
 	case .Diagram:
-		return changed_region(before,px,12,240,before.span-24,210,100) &&
+		return changed_region(before,px,12,240+above/2,before.span-24,210,100) &&
 		       sw.host_key(h,{code=3,text="f"},now^)
 	}
 	return false

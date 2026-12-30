@@ -63,8 +63,9 @@ then use `v := pdf.page_source(s)`, `page.page_source_page_meta(v, 0)`
 and `boxes, status := pdf.locate_text(s, 0, "自然数", a)`. No registration,
 path, global initializer or application event loop is required.
 
-The borrowed view uses exactly Emaki's `page.Page_Source_Table`. Its six
-required slots have these existing types, shown for review only.
+The borrowed view uses Emaki's seven-slot `page.Page_Source_Table`.
+The last slot is optional. [Text range outlines](../../docs/migration/emaki-pdf-outline.md)
+describes how to map the caller's copy of page or block text to display boxes.
 
 ```odin
 source_id:     proc(state: rawptr) -> u64
@@ -73,7 +74,16 @@ page_meta:     proc(state: rawptr, index: u32) -> (page.Page_Meta, bool)
 text_layer:    proc(state: rawptr, index: u32, allocator: runtime.Allocator) -> (page.Text_Layer_Lease, bool, page.Resource_Error)
 image_regions: proc(state: rawptr, index: u32, allocator: runtime.Allocator) -> (page.Image_Region_Lease, page.Resource_Error)
 render:        proc(state: rawptr, index, width_px, height_px: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error)
+text_boxes:    proc(state: rawptr, index: u32, place: page.Text_Place, out: []page.Norm_Rect, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (int, page.Boxes_Status, page.Resource_Error)
 ```
+
+## PDF text range outlines and caller-copy validation
+
+Native outlines use PDFKit line selections in display space. Page ranges
+refer to the extracted text, and block ranges follow the layer's paragraph
+runs back to the page. A supplied layer uses the shared word-box helper.
+Both paths compare the entire copy after ignoring Unicode whitespace, so
+callers can reject a stale or different copy before drawing.
 
 ## Reviewed invariants
 

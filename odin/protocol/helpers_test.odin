@@ -1,3 +1,4 @@
+#+test
 package emaki_protocol
 
 // Test helpers. Nothing here calls production dispatch logic to derive an

@@ -7,6 +7,7 @@ package emaki_drawing_window
 // result independently; negative controls cover conflicts, links, special files, failed
 // reads, injected faults and the absence of writes on load and close.
 
+import "core:os"
 import "core:strings"
 import "core:testing"
 import d "../drawing"
@@ -27,6 +28,13 @@ fixture_sandbox :: proc(t: ^testing.T) -> (dir, path: string, ok: bool) {
 	ok = write_new(path, SMOKE_FIXTURE)
 	testing.expect(t, ok, "the fixture is written")
 	return
+}
+
+// The fixture bytes with `old` replaced in temporary storage. A missing token or refused
+// storage is a setup failure: nothing may be written from the result.
+substitute :: proc(t: ^testing.T, src, old, new: string) -> (string, bool) {
+	out, changed := strings.replace(src, old, new, 1, context.temp_allocator)
+	return out, testing.expect(t, changed, "setup: fixture substitution")
 }
 
 draw_one_rect :: proc(h: ^Host) {
@@ -83,6 +91,30 @@ test_file_edit_save_and_reopen :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.io_calls, 3)
 }
 
+// The smoke run's independent reopen, exercised over a private fixture without a window.
+@(test)
+test_file_smoke_reopen_helper :: proc(t: ^testing.T) {
+	dir, path, ok := fixture_sandbox(t)
+	if !ok {return}
+	defer sandbox_remove(dir, "fixture.json")
+	h, hok := host_make_file(path, false)
+	testing.expect(t, hok)
+	if !hok {return}
+	defer host_free(h)
+	draw_one_rect(h)
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	h.smoke.added_a, h.smoke.added_b = {40, 48}, {160, 112}
+	testing.expect(t, smoke_reopen_ok(h))
+	h.smoke.added_b = {161, 112}
+	testing.expect(t, !smoke_reopen_ok(h), "a different rectangle is refused")
+	h.smoke.added_b = {160, 112}
+	got, _ := read_back(path)
+	changed, made := substitute(t, got, "Keep", "Kept")
+	if !made {return}
+	testing.expect(t, overwrite(path, changed))
+	testing.expect(t, !smoke_reopen_ok(h), "a file that is not the saved identity is refused")
+}
+
 @(test)
 test_file_save_conflict_keeps_edits_and_disk :: proc(t: ^testing.T) {
 	dir, path, ok := fixture_sandbox(t)
@@ -96,7 +128,8 @@ test_file_save_conflict_keeps_edits_and_disk :: proc(t: ^testing.T) {
 	defer host_free(h)
 	draw_one_rect(h)
 	// A concurrent writer changes the file in place with identical size: same-size bytes.
-	changed, _ := strings.replace(SMOKE_FIXTURE, "Edit", "Edix", 1, context.temp_allocator)
+	changed, made := substitute(t, SMOKE_FIXTURE, "Edit", "Edix")
+	if !made {return}
 	testing.expect(t, overwrite(path, changed))
 	testing.expect(t, key(h, window.KEY_S, {.Command}))
 	got, _ := read_back(path)
@@ -148,7 +181,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	if dir == "" {return}
 	defer sandbox_remove(dir)
 	missing := sandbox_path(dir, "absent.json")
-	h := host_make(.File, false)
+	h, h_err := host_make(.File, false)
+	assert(h_err == nil)
 	defer host_free(h)
 	testing.expect(t, !host_open_path(h, missing))
 	testing.expect(t, .Doc not_in h.up && h.lc.phase == .Destroyed, "no document and no save authority")
@@ -159,7 +193,8 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, write_new(bad, "not a document"))
 	defer sandbox_remove(dir, "bad.json")
 	for ro in ([?]bool{false, true}) {
-		hb := host_make(.File, ro)
+		hb, hb_err := host_make(.File, ro)
+		assert(hb_err == nil)
 		testing.expect(t, !host_open_path(hb, bad))
 		testing.expect_value(t, hb.io_calls, 1)
 		host_free(hb)
@@ -168,10 +203,12 @@ test_file_failed_read_creates_and_writes_nothing :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "not a document")
 	// A lossy writable open is refused with the read-only hint; read-only opens it.
 	lossy := sandbox_path(dir, "lossy.json")
-	body, _ := strings.replace(SMOKE_FIXTURE, `"zoom":1}`, `"zoom":1.0}`, 1, context.temp_allocator)
+	body, made := substitute(t, SMOKE_FIXTURE, `"zoom":1}`, `"zoom":1.0}`)
+	if !made {return}
 	testing.expect(t, write_new(lossy, body))
 	defer sandbox_remove(dir, "lossy.json")
-	hw := host_make(.File, false)
+	hw, hw_err := host_make(.File, false)
+	assert(hw_err == nil)
 	testing.expect(t, !host_open_path(hw, lossy))
 	testing.expect(t, strings.contains(diag_text(hw), "--read-only"))
 	host_free(hw)
@@ -219,7 +256,8 @@ test_file_open_rejects_links_and_special_files :: proc(t: ^testing.T) {
 	data, err = file_open(&fs, path, context.allocator, true)
 	testing.expect_value(t, err, File_Error.Unsupported_Metadata)
 	file_state_destroy(&fs)
-	hh := host_make(.File, false)
+	hh, hh_err := host_make(.File, false)
+	assert(hh_err == nil)
 	testing.expect(t, !host_open_path(hh, path))
 	host_free(hh)
 	data, err = file_open(&fs, path, context.allocator, false)
@@ -288,4 +326,66 @@ test_file_save_through_a_replaced_parent_is_refused :: proc(t: ^testing.T) {
 	got, _ := read_back(path)
 	testing.expect_value(t, got, SMOKE_FIXTURE)
 	testing.expect(t, !h.lc.clean && h.lc.baseline == 1)
+}
+
+@(test)
+test_file_save_warns_about_a_stranded_temporary :: proc(t: ^testing.T) {
+	dir, path, ok := fixture_sandbox(t)
+	if !ok {return}
+	// The leftovers carry random names: remove them before the directory.
+	defer sandbox_remove(dir, "fixture.json")
+	defer remove_temporaries(dir)
+	h, hok := host_make_file(path, false)
+	if !hok {
+		testing.expect(t, false)
+		return
+	}
+	defer host_free(h)
+	draw_one_rect(h)
+	h.fs.hooks.fail_unlink = true
+	h.fs.hooks.fail_fsync = true
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	testing.expectf(t, strings.contains(status_text(h), ".tmp"), "I/O fault: %q", status_text(h))
+	h.fs.hooks.fail_fsync = false
+	changed, replaced := strings.replace(SMOKE_FIXTURE, "Edit", "Edix", 1, context.temp_allocator)
+	if !testing.expect(t, replaced && changed != SMOKE_FIXTURE, "the outside edit differs from the fixture") {
+		return
+	}
+	hook := Residue_Hook{path = path, body = changed}
+	h.fs.hooks.user = &hook
+	h.fs.hooks.before_rename = overwrite_hook
+	testing.expect(t, key(h, window.KEY_S, {.Command}))
+	if !testing.expect(t, hook.written, "the hook overwrites the destination") {
+		return
+	}
+	testing.expectf(t, strings.contains(status_text(h), ".tmp"), "second guard: %q", status_text(h))
+	got, _ := read_back(path)
+	testing.expect_value(t, got, changed)
+	testing.expect_value(t, string(h.doc.raw), SMOKE_FIXTURE)
+	testing.expect(t, !h.lc.clean && h.lc.baseline == 1 && !h.lc.save_off)
+	testing.expect_value(t, remove_temporaries(dir), 2)
+}
+
+Residue_Hook :: struct {
+	path, body: string,
+	written:    bool,
+}
+
+overwrite_hook :: proc(user: rawptr) {
+	hook := (^Residue_Hook)(user)
+	hook.written = overwrite(hook.path, hook.body)
+}
+
+// Removes every file but the fixture and returns how many there were.
+remove_temporaries :: proc(dir: string) -> (n: int) {
+	infos, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil {
+		return -1
+	}
+	for info in infos {
+		if info.name != "fixture.json" && os.remove(info.fullpath) == nil {
+			n += 1
+		}
+	}
+	return
 }

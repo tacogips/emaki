@@ -83,7 +83,7 @@ the same outer tracker and prints `replay: tracker leaks=<n> bad_frees=<n>`.
   `raven lean prove`, builds the olean with `-DwarningAsError=true`, prints `#print axioms`
   for every theorem and allows only `propext`, `Classical.choice`, `Quot.sound`.
 * `proofs/Oracle.lean` prints `step` (6^4 grid plus signed-maximum cases), `budget`, `merge`,
-  `lf`, `split` and `doc` vectors from the audited definitions; `oracle/main.odin` compares
+  `lf`, `split`, `doc`, `roman`, `cont` and `attr` vectors from the audited definitions; `oracle/main.odin` compares
   each family with `step_width`, `admit`, `piece_merges`, `lf_count` and with the anchor of
   the last paragraph of a parsed document (ASCII, CRLF, Japanese and astral prefixes). Missing
   families, mismatches, malformed lines, leaks and bad frees exit nonzero.
@@ -315,7 +315,7 @@ and the new tracker lines the consumer and replay must print. Reproduce with
 ## Added Djot constructs (awaiting independent review)
 
 [Design](../../docs/migration/emaki-djot-constructs.md). `mise run verify:djot-constructs`
-runs the frozen differential (198 strict, 20 divergence cases) and
+runs the current frozen differential and
 [ten consumer tests](../../tests/djot_constructs/constructs_test.odin) in both
 modes, then six mutation controls (renumber, last_definition,
 definition_interrupts, heading_level, right_colon, autolink_scheme). The oracle
@@ -324,9 +324,22 @@ because the Rust record contradicts them: defined references resolve, roman
 letters and `(a)` open lists, `- x` then `b. y` is two items, and `|:-:|` is a
 delimiter row. `^` joined the units of `huge_delimiter_runs_are_linear`.
 
-Open: references to heading text, complex tables, raw inline, braced strong and
-emphasis, arbitrary attributes, block starters on a footnote marker line, column
-alignment display, and no layout draws the new flags yet.
+Open: block starters on a footnote marker line, column alignment display, and no
+layout draws the new flags yet.
+
+## Raw inline, braced emphasis, attributes, divs and heading references (awaiting independent review)
+
+[Design](../../docs/migration/emaki-djot-rest.md). `mise run verify:djot-rest`
+runs the current frozen differential,
+[nine consumer tests](../../tests/djot_rest/rest_test.odin) in the modes of
+`scripts/check_modes.py`, the model [blocks.qnt](blocks.qnt) (seven directed
+tests, six witnesses, 300 random traces) replayed by `blocks_replay`, and eight
+mutation controls (raw_keeps_code, braced_plain_closer, invalid_set_accepted,
+first_heading_wins, number_reused, delimiter_needs_dash, closer_ignores_length,
+id_survives_blank). `verify:markup` gained the `attr` oracle family (the full
+table of 12 states by 256 bytes) with its tamper control. Ten existing
+assertions changed because the Rust record contradicts them; section 9 of the
+design lists each.
 
 ## Rust test map with production paths
 
@@ -351,3 +364,22 @@ The migration tests hand the pinned compiler a document written in the test with
 ## Integrated typeset mapping
 
 The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. The [review](review.md) records an independent approval of the process and cache tests. No review covers `migration_test.odin` yet.
+
+
+## Sign runs and less common lines
+
+[The consumer cases](../../tests/markup_rest/rest_test.odin) pin cooked text
+and source anchors for individual delimiters in a run, quote continuation,
+block starts on list marker lines, div classes, and raw reference labels.
+They also check work, depth, allocation failure and scanner termination on
+4,096 seeded short inputs with and without a trailing LF. The debug run
+passed nine markup tests, six typeset tests and all four mutation controls.
+The expanded Rust differential passed 393 strict cases and 21 declared
+divergences. The block model replay passed seven directed traces and 300
+seeded random traces, and its two replay mutation controls diverged as expected.
+
+`mise run verify:last-markup` runs [its consumer tests](../../tests/last_markup/last_test.odin):
+deletions, quotes, dash and dot source positions, labels with brackets, captions, repeated delimiter lines, work,
+depth, allocation failure and 6,000 seeded inputs with and without a final LF. It
+compares 656 strict cases and 31 declared divergences with Rust, renders the figure
+and table documents and requires nine mutation controls to fail.

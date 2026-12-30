@@ -38,7 +38,9 @@ space_release_follows_original_arm :: proc(t: ^testing.T) {
 	testing.expect(t,b.space.pending == first && b.graph.ctrl.space_held)
 	unwind_callback(b,1,a)
 	testing.expect(t,b.space.pending == 0 && !b.graph.ctrl.space_held && !workspace_key(nil,&app,up))
-	testing.expect(t,diagram_pointer(b,{phase=.Down},{12,12}).capture != .Acquire)
+	_ = diagram_pointer(b,{phase=.Down,window={b.body.x+12,b.body.y+12}})
+	testing.expect(t,b.graph.ctrl.drag.kind != .Pan)
+	canvas_cancel(b)
 	testing.expect(t,pane_event(7,b,down).handled)
 	app.host.busy = true
 	testing.expect(t,workspace_key(nil,&app,up) && b.graph.ctrl.space_held)

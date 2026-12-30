@@ -29,11 +29,14 @@ import ui "../../vendor/gekko/ui"
 
 Hit_Proc :: #type proc(user: rawptr, row: uint, text: string, x: f32) -> (offset: uint, ok: bool)
 Measure_Proc :: #type proc(user: rawptr, row: uint, text: string, offset: uint) -> (x: f32, ok: bool)
+// A hit for a host that wraps lines: y is measured from the top of the line.
+Hit_Row_Proc :: #type proc(user: rawptr, row: uint, text: string, x, y: f32) -> (offset: uint, ok: bool)
 
 Shaper :: struct {
 	user:    rawptr,
 	hit:     Hit_Proc,
 	measure: Measure_Proc,
+	hit_row: Hit_Row_Proc, // used instead of hit when set
 }
 
 Style :: struct {
@@ -402,7 +405,7 @@ adapter_effect :: proc(a: ^Adapter, eng: ^editor.Engine, shaper: Shaper, fx: ui.
 // content rectangle, clamped to the visible content edges. Callback failure,
 // nonfinite geometry or missing geometry gives ok = false.
 adapter_hit :: proc(a: ^Adapter, eng: ^editor.Engine, shaper: Shaper, p: ui.Point) -> (offset: uint, ok: bool) {
-	if !a.has_geometry || shaper.hit == nil || !ui.point_finite(p) {
+	if !a.has_geometry || (shaper.hit == nil && shaper.hit_row == nil) || !ui.point_finite(p) {
 		return 0, false
 	}
 	c := a.content
@@ -423,7 +426,13 @@ adapter_hit :: proc(a: ^Adapter, eng: ^editor.Engine, shaper: Shaper, p: ui.Poin
 	line, _ := heightmap.line_at_height(editor.engine_heightmap(eng), y) // above/below blocks map to the owning row
 	r := document.document_line_range(doc, line)
 	text := document.document_line_text(doc, line)
-	local, hok := shaper.hit(shaper.user, line, text, lx)
+	local: uint
+	hok: bool
+	if shaper.hit_row != nil {
+		local, hok = shaper.hit_row(shaper.user, line, text, lx, y - heightmap.line_top(editor.engine_heightmap(eng), line))
+	} else {
+		local, hok = shaper.hit(shaper.user, line, text, lx)
+	}
 	if !hok {
 		return 0, false
 	}

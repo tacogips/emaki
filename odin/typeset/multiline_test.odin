@@ -150,6 +150,6 @@ multiline_shape_document_keeps_following_blocks_once :: proc(t: ^testing.T) {
 	defer m.result_destroy(&r.res)
 	testing.expect_value(t, m.view(&r.res).status, m.Status.Rejected)
 	testing.expect_value(t, m.view(&r.res).text, tail)
-	testing.expect_value(t, r.info.launched, false)
+	testing.expect_value(t, r.detail.reason, Reason.File_Access)
 	expect_clean(t, &cfg, before)
 }

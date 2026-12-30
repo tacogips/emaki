@@ -9,10 +9,14 @@ import re "../rich_editor"
 import r "../rich"
 import rl "../rich_layout"
 import rp "../rich_paint"
+import ma "../media_access"
 import mp "../media_playback"
+import rm "../rich_media"
 import vs "../video_source"
 import pb "../../vendor/gekko/pixel_buffer"
 import "../media_playback/platform"
+
+MAX_MOVIES :: d.MAX_RESIDENTS
 
 Binding :: struct {
 	lifetime,incarnation,id,layout: u64,
@@ -35,6 +39,7 @@ Resident :: struct {
 	session: mp.Session,
 	initialized,disposed,projected: bool,
 	failure: mp.Error,
+	poster_picture: Poster,
 }
 
 Host :: struct {
@@ -47,8 +52,13 @@ Host :: struct {
 	output: mp.Output,
 	posters: []Preloaded_Poster,
 	allocator: runtime.Allocator,
-	residents: [2]Resident,
+	residents: [MAX_MOVIES]Resident,
 	capture: Capture,
+	// Poster files are opened only below these folders, on one loader worker, and
+	// painted with one painter of each kind.
+	roots: ma.Roots,
+	loader: rm.Loader,
+	paint: Painters,
 	busy,closing,blocked,invalid,retry_damage,reconcile_pending: bool,
 }
 
@@ -66,7 +76,7 @@ new_lifetime :: proc() -> u64 {
 
 // The allocator and source context must support worker threads and outlive
 // close. Keep the address of the zero-initialized host stable until it drains.
-attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.Source{},output := mp.Output{}, posters: []Preloaded_Poster = nil) -> re.Error {
+attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.Source{},output := mp.Output{}, posters: []Preloaded_Poster = nil, poster_roots: []string = nil) -> re.Error {
 	if h == nil || p == nil || allocator.procedure == nil {return .Invalid}
 	if h.self != nil {return .Busy}
 	src := source
@@ -74,10 +84,16 @@ attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.S
 	if !mp.source_valid(src) || mp.output_valid(output) != .None || !valid_posters(posters) {return .Invalid}
 	lifetime := new_lifetime()
 	if lifetime == 0 {return .Overflow}
+	roots: ma.Roots
+	if len(poster_roots) > 0 && ma.roots_init(&roots, poster_roots, allocator) != .None {return .Invalid}
 	h^ = {self=h,panel=p,thread=int(sync.current_thread_id()),lifetime=lifetime,
-	      source=src,output=output,posters=posters,allocator=allocator}
+	      source=src,output=output,posters=posters,allocator=allocator,roots=roots}
 	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn,press=press,draw_video=draw_video,closing=begin_close})
-	if e != .None {h^ = {}; return e}
+	if e != .None {
+		ma.roots_destroy(&h.roots)
+		h^ = {}
+		return e
+	}
 	// An already current panel delivered its layout synchronously. Schedule
 	// reconciliation and damage so an existing frame displays the new host.
 	if re.state(p).current {h.reconcile_pending = true}
@@ -113,7 +129,8 @@ stop :: proc(s: ^Resident) {
 }
 
 @(private)
-revoke :: proc(s: ^Resident) {
+revoke :: proc(h: ^Host, s: ^Resident) {
+	poster_drop(h, s)
 	s.token = {}
 	s.layout = 0
 	if s.key.state == .Live || s.key.state == .Failed {
@@ -123,7 +140,7 @@ revoke :: proc(s: ^Resident) {
 }
 
 @(private)
-drain :: proc(s: ^Resident) {
+drain :: proc(h: ^Host, s: ^Resident) {
 	if s.region.phase != .Vacant {return}
 	if s.bridge.self != nil && vs.destroy(&s.bridge) != .Ok {return}
 	if s.initialized {
@@ -132,7 +149,11 @@ drain :: proc(s: ^Resident) {
 		s.initialized = false
 	}
 	if s.projected {r.store_destroy(&s.store);s.projected = false}
-	if s.key.state == .Draining {move(s,.Drained);s^ = {}}
+	if s.key.state == .Draining {
+		poster_release(h, s)
+		move(s,.Drained)
+		s^ = {}
+	}
 }
 
 @(private)
@@ -163,7 +184,7 @@ invalidate :: proc(user: rawptr,items: []r.Rich_Element,replaced: bool) {
 				if matches(s.key,el) {keep = true;break}
 			}
 		}
-		if !keep {revoke(&s)}
+		if !keep {revoke(h, &s)}
 	}
 }
 
@@ -177,6 +198,7 @@ start :: proc(h: ^Host,s: ^Resident,el: r.Rich_Element) {
 		for poster in h.posters {
 			if poster.path == v.poster.value {s.thumbnail = poster.image; break}
 		}
+		if s.thumbnail == nil {poster_open(h, s, v.poster.value)}
 	}
 	s.key.id = el.id
 	copy(s.src[:],transmute([]u8)v.src)
@@ -226,16 +248,16 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 	defer if h.invalid {
 		h.blocked = false
 		h.reconcile_pending = false
-		for &s in h.residents {revoke(&s)}
+		for &s in h.residents {revoke(h, &s)}
 	}
 	// Exhaustion is permanent for this host, including snapshots with no
 	// demand. Never restore authority after an identity could not be issued.
 	if h.serials.exhausted {return}
-	keys: [2]d.Resident_Key
+	keys: [MAX_MOVIES]d.Resident_Key
 	for &s,i in h.residents {s.layout = 0;keys[i] = s.key}
-	selected: [2]d.Demand_Key
-	requests: [2]rp.Media_Request
-	elements: [2]r.Rich_Element
+	selected: [MAX_MOVIES]d.Demand_Key
+	requests: [MAX_MOVIES]rp.Media_Request
+	elements: [MAX_MOVIES]r.Rich_Element
 	count,matched := 0,0
 	for raw,i in view.raw_media {
 		for prior in view.raw_media[:i] {if prior.id == raw.id {return}}
@@ -256,7 +278,7 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 		if index < 0 {return}
 		el := items[index]
 		v,video := el.media.(r.Video)
-		if !video || count == 2 || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
+		if !video || count == MAX_MOVIES || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
 		req,valid,visible := request_for_slot(view,vp,raw,view.media[published])
 		if !valid {return}
 		if !visible {continue}
@@ -268,7 +290,7 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 	plan,ok := d.plan_reconcile(keys,selected[:count])
 	if !ok {return}
 	h.invalid,h.blocked,h.reconcile_pending = false,plan.blocked,false
-	for &s,i in h.residents {if plan.revoke[i] {revoke(&s)}}
+	for &s,i in h.residents {if plan.revoke[i] {revoke(h, &s)}}
 	for &s,i in h.residents {
 		if j := plan.admit[i]; j >= 0 {
 			start(h,&s,elements[j])
@@ -289,6 +311,24 @@ binding :: proc(h: ^Host,id: u64) -> (Binding,bool) {
 		}
 	}
 	return {},false
+}
+
+// Live bindings in the current layout. The result borrows the caller's out.
+visible :: proc(h: ^Host, out: ^[MAX_MOVIES]Binding) -> []Binding {
+	if !available(h) || h.closing || h.invalid || out == nil {return nil}
+	count := 0
+	for &s, i in h.residents {
+		if s.key.state != .Live || s.layout == 0 {continue}
+		out[count] = {h.lifetime, s.incarnation, s.key.id, s.layout, i}
+		count += 1
+	}
+	return out[:count]
+}
+
+failure_of :: proc(h: ^Host, id: u64) -> (mp.Error, bool) {
+	b, found := binding(h, id)
+	if !found || h.residents[b.slot].key.state != .Failed {return .None, false}
+	return h.residents[b.slot].failure, true
 }
 
 current :: proc(h: ^Host,b: Binding) -> bool {
@@ -332,7 +372,7 @@ begin_close :: proc(user: rawptr) {
 	h.closing = true
 	h.busy = true
 	clear_tokens(h)
-	for &s in h.residents {revoke(&s)}
+	for &s in h.residents {revoke(h, &s)}
 	h.busy = false
 }
 
@@ -344,12 +384,16 @@ close :: proc(h: ^Host) -> re.Error {
 	h.busy = true
 	done := true
 	for &s in h.residents {
-		revoke(&s)
-		if s.key.state == .Draining {drain(&s)}
+		revoke(h, &s)
+		if s.key.state == .Draining {drain(h, &s)}
 		if s.key.state != .Free {done = false}
 	}
 	h.busy = false
 	if !done || h.capture.pending {return .Busy}
+	// Every resident is Free: join the loader and release the painters and roots.
+	rm.close(&h.loader)
+	release_painters(h)
+	ma.roots_destroy(&h.roots)
 	if e := re.detach_media_observer(h.panel,h); e != .None {return e}
 	h^ = {}
 	return .None

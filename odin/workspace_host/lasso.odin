@@ -19,6 +19,8 @@ import sw "../strip_window"
 import editor "../editor"
 import "../heightmap"
 import "../typography"
+import "../document"
+import mv "../metalview"
 import window "../../vendor/gekko/window"
 
 LASSO_HIT :: [4]f32{0.25, 0.55, 1.0, 0.25}
@@ -197,6 +199,7 @@ lasso_inputs :: proc(b: ^Pane_Box) -> el.Inputs {
 		extent = {pl.logical[0], pl.logical[1]},
 		pixels = {u32(max(pl.pixels[0], 0)), u32(max(pl.pixels[1], 0))},
 		scale = pl.scale[0],
+		wrap = b.wrap.on,
 	}
 }
 
@@ -322,6 +325,8 @@ code_layout_inputs :: proc(b: ^Pane_Box) -> rl.Inputs {
 		content_key = b.ime.projection,
 		viewport = {gutter, 0, max(i32(math.floor(b.body.w)) - gutter, 0), max(i32(math.floor(b.body.h)), 0)},
 		scroll_y = editor.engine_scroll_top(eng),
+		wrap = b.wrap.on,
+		wrap_width = i32(code_wrap_width(b)),
 		marked = rl.Opt_Range{present = marked, value = {mark.from, mark.to}},
 		selection = editor.engine_selection(eng),
 	}
@@ -370,7 +375,72 @@ lasso_project_code :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
 		p.failed = true
 		return
 	}
-	lasso_project_frame(p, b, frame, {x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}, lasso_code_line)
+	clip := rl.IRect{x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
+	if !b.wrap.on {
+		lasso_project_frame(p, b, frame, clip, lasso_code_line)
+		return
+	}
+	// The plan stays the publication stamp. The targets follow the drawn rows.
+	targets, ok := lasso_wrapped_targets(b)
+	if !ok {
+		p.failed = true
+		return
+	}
+	defer delete(targets, b.allocator)
+	lasso_project_frame(p, b, rl.Frame{revision = frame.revision, targets = targets}, clip, lasso_code_line)
+}
+
+// One run per word of every visual row of the visible lines, from the pane's
+// own layout. Block ids are line indices, as the published plan numbers them.
+lasso_wrapped_targets :: proc(b: ^Pane_Box) -> (out: []rl.Target, ok: bool) {
+	a := b.allocator
+	eng := code_engine(b)
+	doc := editor.engine_doc(eng)
+	lh := f64(heightmap.line_height(editor.engine_heightmap(eng)))
+	rows := make([dynamic]rl.Visual_Row, a)
+	blocks := make([dynamic]rl.Block_Ref, a)
+	defer {
+		for r in rows {delete(r.runs, a)}
+		delete(rows)
+		delete(blocks)
+	}
+	count := document.document_line_count(doc)
+	for row, i in b.rows {
+		l, built := code_layout(b, row.text, row.index + 1 < count, i)
+		if !built {return nil, false}
+		if _, err := append(&blocks, rl.Block_Ref{u64(row.index), row.range.from}); err != nil {return nil, false}
+		for v in 0 ..< code_layout_rows(l) {
+			from, to := 0, len(row.text)
+			if len(l.cells) > 0 {
+				from = mv.source_of_display(&l.m, l.line.stops[l.breaks[v]].byte_offset)
+				if v + 1 < code_layout_rows(l) {to = mv.source_of_display(&l.m, l.line.stops[l.breaks[v + 1]].byte_offset)}
+			}
+			if to <= from {continue}
+			runs, err := rl.split_runs(row.text[from:to], row.range.from + uint(from), nil, a)
+			if err != .None {return nil, false}
+			geom, gerr := make([]rl.Geom_Run, len(runs), a)
+			if gerr != nil {
+				delete(runs, a)
+				return nil, false
+			}
+			y := f64(row.top) + f64(v) * lh
+			for run, k in runs {
+				left, width, spanned := code_layout_span(l, v, int(run.from - row.range.from), int(run.to - row.range.from))
+				if !spanned {width = 0}
+				x0 := i32(math.floor(CODE_GUTTER + left))
+				x1 := i32(math.ceil(CODE_GUTTER + left + width))
+				geom[k] = {bytes = run, rect = {x0, i32(math.floor(y)), max(x1 - x0, 0), i32(math.ceil(lh))}}
+			}
+			delete(runs, a)
+			if _, aerr := append(&rows, rl.Visual_Row{line = uint(i), runs = geom}); aerr != nil {
+				delete(geom, a)
+				return nil, false
+			}
+		}
+	}
+	targets, terr := rl.snapshot_to_targets(rows[:], nil, blocks[:], a)
+	if terr != .None {return nil, false}
+	return targets, true
 }
 
 // Lasso_Line reads one logical line of the publication `revision`.

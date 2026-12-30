@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import watch "../diagram_watch"
 import eh "../element_host"
 
 // Central workspace assembly: five core panes in one live Gekko strip window.
@@ -11,6 +12,7 @@ import "base:runtime"
 import "core:strings"
 import strip "../strip"
 import re "../rich_editor"
+import rt "../rich_tools"
 import carousel "../strip_controller"
 import sw "../strip_window"
 import hl "../highlight"
@@ -82,10 +84,12 @@ Pane_Spec :: struct {
 	width:       strip.Width_Spec,
 	code_text:   string, // Code
 	language:    hl.Language_Id,
-	vim:         bool, // Code
+	vim:         bool, // Code: the start value
+	wrap:        bool, // Code: soft wrap at start
 	doc_text:    string, // Document
 	doc_format:  Doc_Format, // Document
 	rich_text:   string, // Rich
+	diagram_libraries: []string, // Diagram: copied by init
 	diagram_ops: string, // Diagram: literal apply_ops batch JSON
 }
 
@@ -132,6 +136,10 @@ Config :: struct {
 	// Optional local movie shown in the Rich pane as an inline video element.
 	// init copies it. It needs a Rich pane. The caller validates the path.
 	video:           string,
+	// The Rich pane gets a toolbar, pictures, drawings and quotes from the Reader.
+	rich_editing:    bool,
+	// Borrow user until destroy. Unset selects the native file sheet in a window run.
+	rich_chooser:    rt.Chooser,
 }
 
 Window_Options :: struct {
@@ -215,6 +223,9 @@ Workspace :: struct {
 	allocator: runtime.Allocator,
 	cfg:       Config,
 	specs:     []Pane_Spec,
+	middle: Middle_Pan,
+	pinch_owner: Pinch_Owner,
+	pinch_key: u64,
 	boxes:     [MAX_PANES]^Pane_Box,
 	nboxes:    int,
 	dec_storage: [MAX_PANES]dec.Pane,
@@ -240,7 +251,9 @@ Workspace :: struct {
 
 	text_client: Text_Client,
 	destroys:    int,
-	pending_focus_title: string,
+
+	// A Reader selection not yet inserted into the Rich pane, owned.
+	quote: string,
 
 	// Rich IME state.
 	ime_pending_detach: bool,
@@ -297,6 +310,15 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if s.kind == .Diagram && len(s.diagram_ops) == 0 {
 			return .Invalid
 		}
+		if len(s.diagram_libraries) > 0 {
+			if s.kind != .Diagram || len(s.diagram_libraries) > watch.MAX_PATHS {return .Invalid}
+			for path, i in s.diagram_libraries {
+				if watch.validate_path(path) != .None {return .Invalid}
+				for previous in s.diagram_libraries[:i] {
+					if path == previous {return .Invalid}
+				}
+			}
+		}
 		if err := width_ok(s.width); err != .None {
 			return err
 		}
@@ -331,6 +353,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		dst.width = src.width
 		dst.language = src.language
 		dst.vim = src.vim
+		dst.wrap = src.wrap
 		dst.doc_format = src.doc_format
 		ok: bool
 		dst.title, ok = clone_str(src.title, allocator)
@@ -348,6 +371,15 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		dst.rich_text, ok = clone_str(src.rich_text, allocator)
 		if !ok {
 			return .Allocation
+		}
+		if len(src.diagram_libraries) != 0 {
+			paths, err := make([]string, len(src.diagram_libraries), allocator)
+			if err != nil {return .Allocation}
+			dst.diagram_libraries = paths
+			for path, j in src.diagram_libraries {
+				paths[j], ok = clone_str(path, allocator)
+				if !ok {return .Allocation}
+			}
 		}
 		dst.diagram_ops, ok = clone_str(src.diagram_ops, allocator)
 		if !ok {
@@ -399,9 +431,12 @@ init_unwind :: proc(ws: ^Workspace) {
 		delete(s.doc_text, ws.allocator)
 		delete(s.rich_text, ws.allocator)
 		delete(s.diagram_ops, ws.allocator)
+		for path in s.diagram_libraries {delete(path, ws.allocator)}
+		delete(s.diagram_libraries, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
+	quote_release(ws)
 	ws^ = Workspace{}
 }
 
@@ -461,9 +496,12 @@ destroy :: proc(ws: ^Workspace) -> Error {
 		delete(s.doc_text, ws.allocator)
 		delete(s.rich_text, ws.allocator)
 		delete(s.diagram_ops, ws.allocator)
+		for path in s.diagram_libraries {delete(path, ws.allocator)}
+		delete(s.diagram_libraries, ws.allocator)
 	}
 	delete(ws.specs, ws.allocator)
 	delete(ws.cfg.video, ws.allocator)
+	quote_release(ws)
 	ws^ = Workspace{}
 	return .None
 }
@@ -473,6 +511,7 @@ close :: proc(ws: ^Workspace) {
 	if ws == nil || !ws.modal_ok || ws.closed {
 		return
 	}
+	middle_stop(ws)
 	ws.closed = true
 	ws.ime_pending_detach = true
 	if !validate_held_capture(ws) {fail(ws,.Component)}
@@ -572,7 +611,6 @@ focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
 	if ws.app == nil && !b.registered {
 		// Pre-attach: remember the choice for attach.
 		ws.st.selected = key
-		ws.pending_focus_title = ""
 		return .None
 	}
 	if ws.app == nil || !b.registered {
@@ -631,19 +669,6 @@ focus_title :: proc(ws: ^Workspace, title: string, now: u64) -> Error {
 		return .No_Pane
 	}
 	return focus(ws, key, now)
-}
-
-queue_focus_title :: proc(ws: ^Workspace, title: string) {
-	ws.pending_focus_title = title
-}
-
-apply_pending_focus :: proc(ws: ^Workspace, now: u64) {
-	if len(ws.pending_focus_title) == 0 {
-		return
-	}
-	title := ws.pending_focus_title
-	ws.pending_focus_title = ""
-	_ = focus_title(ws, title, now)
 }
 
 // with_frame is handled by native wrappers; this validates and installs

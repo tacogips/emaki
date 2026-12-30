@@ -6,7 +6,9 @@ package emaki_diagram_window
 // session is stepped by hand exactly as Gekko's own tests do.
 
 import "base:intrinsics"
+import "core:mem"
 import "core:testing"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 production_hooks :: proc() -> window.Hooks {
@@ -104,7 +106,7 @@ fake_encode :: proc(t: ^testing.T, h: ^Host, seq: u32, commit: bool) -> int {
 	testing.expect(t, lc_encoded(&h.lc, idx, true))
 	hs := &h.slots[idx]
 	hs.inc = h.lc.slots[idx].inc
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	hs.used = true // occupied, with a latch still pending
 	if commit {
 		_ = lc_reconcile(&h.lc, seq)
 	}
@@ -147,7 +149,7 @@ close_while_busy_waits_then_pins_and_a_late_completion_unpins :: proc(t: ^testin
 	testing.expect(t, !lc_drain(&h.lc))
 	testing.expect(t, !lc_teardown(&h.lc))
 	// The completion finally arrives: it retires the last obligation exactly once.
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK, .Release)
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(gm.Latch_State.Completed), .Release)
 	drain_slots(h)
 	testing.expect_value(t, lc_occupied(&h.lc), 0)
 	testing.expect_value(t, h.lc.created, h.lc.released)
@@ -171,4 +173,35 @@ repeated_close_and_input_after_close_are_inert :: proc(t: ^testing.T) {
 	testing.expect_value(t, gen_of(h), gen)
 	testing.expect(t, rig_down(&rig))
 	rig_free(&rig)
+}
+
+// A close that timed out pins the Host: host_free releases nothing until the owner has seen
+// every obligation settle, and then releases it exactly once.
+@(test)
+host_free_keeps_a_pinned_host_until_it_retires :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	// The failing path abandons its allocations to the tracker, which is dropped with it.
+	defer mem.tracking_allocator_destroy(&track)
+	context.allocator = mem.tracking_allocator(&track)
+	h, ok := host_make_open(SMOKE_FIXTURE, false)
+	if !testing.expect(t, ok, "open") {return}
+	h.close_wait_ns = 2_000_000
+	idx := fake_encode(t, h, 1, true)
+	if idx < 0 {return}
+	host_close(nil, h, {}, {})
+	if !testing.expect(t, h.leaked && h.failed && h.lc.pinned, "the close timed out") {return}
+	host_free(h)
+	if !testing.expect(t, rawptr(h) in track.allocation_map, "a pinned Host is kept") {return}
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(gm.Latch_State.Completed), .Release)
+	drain_slots(h)
+	drain_slots(h) // a duplicate report finds a free slot
+	testing.expect_value(t, lc_occupied(&h.lc), 0)
+	testing.expect_value(t, h.lc.released, u64(1))
+	testing.expect(t, rawptr(h) in track.allocation_map)
+	h.leaked = false // every obligation settled: the owner releases it
+	address := rawptr(h)
+	host_free(h)
+	testing.expect(t, address not_in track.allocation_map, "released once")
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

@@ -11,6 +11,7 @@ import "base:intrinsics"
 import "core:mem"
 import "core:strings"
 import "core:testing"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 TEXT_RECT :: `"textRect":{"l":0,"t":0,"r":"w","b":"h"}`
@@ -28,7 +29,8 @@ labelled_doc :: proc(key: string) -> string {
 open_with_library :: proc(shape_line, doc: string) -> (opened: bool, text: string) {
 	f: Lib_Fake
 	fake_one(&f, shape_line)
-	h := host_make(false)
+	h, h_err := host_make(false)
+	assert(h_err == nil)
 	defer host_free(h)
 	h.reader = watch_reader(&f)
 	h.fake_clock = true
@@ -195,7 +197,7 @@ an_older_gpu_completion_acknowledges_only_its_own_serial_after_a_reload :: proc(
 	testing.expect(t, h.lc.slots[idx].state != .Free, "the old frame is still outstanding")
 
 	reads = f.reads
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK, .Release)
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(gm.Latch_State.Completed), .Release)
 	drain_slots(h)
 	testing.expect_value(t, f.reads, reads) // completion handling never polls
 	testing.expect_value(t, h.lc.ack, old_serial)
@@ -301,7 +303,7 @@ close_with_a_pending_frame_pins_storage_and_never_polls_again :: proc(t: ^testin
 	testing.expect_value(t, tick(h, 100 * INTERVAL), Reload_Outcome.Skipped)
 	testing.expect_value(t, f.reads, reads)
 	testing.expect_value(t, h.reload.commits, 0)
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK, .Release)
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(gm.Latch_State.Completed), .Release)
 	drain_slots(h)
 	testing.expect_value(t, lc_occupied(&h.lc), 0)
 	testing.expect_value(t, f.reads, reads)

@@ -111,7 +111,7 @@ scene_init :: proc(t: ^testing.T, s: ^Scene, text := SCENE_TEXT, read_only := fa
 	cfg := editor.config_default()
 	cfg.read_only = read_only
 	testing.expect_value(t, editor.engine_init(&s.e, text, cfg), editor.Error.None)
-	s.shaper = Shaper{&s.fx, fixture_hit, fixture_measure}
+	s.shaper = Shaper{user = &s.fx, hit = fixture_hit, measure = fixture_measure}
 }
 
 scene_destroy :: proc(s: ^Scene) {

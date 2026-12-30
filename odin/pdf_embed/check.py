@@ -9,7 +9,9 @@ RAVEN_RUN_DIR/pdf-embed. A missing tool, an unexpected status, a timeout, a miss
 native test or an incomplete result fails the gate. All steps run, then the gate reports every
 failed step and exits 1.
 
-Negative controls never write a checkout file. Each control builds a private mirror below
+Negative controls never write a checkout file. The unmutated mirror "clean" is compiled once and its
+binary, checked against its source before every use, gives each baseline and restored run by selecting
+the named test. Each mutation is compiled from its own mirror. Each control uses a private mirror below
 RAVEN_RUN_DIR/pdf-embed/mirror/<control>: the package directory is copied, every other entry of
 the checkout root and of odin/ is a symlink to the real one. The mutation is applied to the copy
 only, so an interrupted run leaves the checkout untouched. A control requires
@@ -18,7 +20,7 @@ only, so an interrupted run leaves the checkout untouched. A control requires
   3. the named test, alone, failing with exit 1 and exactly the intended diagnostics and no other
      error line (no compile error, crash, timeout or unrelated failure),
   4. byte-exact restoration of the mirror file, compared with the checkout file, and
-  5. the same named test passing again after the restoration.
+  5. the same named test passing again from the clean binary.
 Replay tampering controls (exact step and field) are run by tests/pdf_embed/replay/check.py,
 which this gate runs and whose results it checks.
 
@@ -114,6 +116,11 @@ EXPECTED_TESTS = {
         "lasso_up_polygon_copy_out_of_memory_cancels_the_capture",
         "reentrant_source_callback_gets_busy_and_the_selection_is_unchanged",
         "reentrant_provider_acquire_gets_busy_and_the_mount_completes",
+        "a_mount_parses_its_spec_once_and_holds_one_lease_per_owner",
+        "a_refused_mount_allocation_releases_every_lease_and_the_retry_mounts",
+        "a_slot_names_its_child_with_one_state",
+        "a_cropped_child_closes_before_its_crop_lease_is_dropped",
+        "env_build_failure_releases_every_stage",
     ),
     "fixture_test.odin": (),
     "gpu_test.odin": (
@@ -521,6 +528,12 @@ CONTROLS = (
     Control("cpu-overlay", "embed.odin", "for hl in s.highlights {", "for hl in s.highlights[:0] {",
             "page_frames_show_the_crop_and_matching_highlights_only", "embed_test.odin",
             (r"expected .+ to be 1, got 0",), (r"expected .+ to be 1, got 0",)),
+    Control("child-after-crop-lease", "embed.odin", "\tchild_close(s)\n\t// Closing", "\tcrop_release(s)\n\tchild_close(s)\n\t// Closing",
+            "a_cropped_child_closes_before_its_crop_lease_is_dropped", "failure_test.odin",
+            (r".*leases dropped while the child was live",), (r".*leases dropped while the child was live",)),
+    Control("wrong-child-closed", "embed.odin", "\tcase .Reader:\n\t\trd.reader_release(&s.reader)\n", "\tcase .Reader:\n\t\tcatalog_release(s)\n",
+            "a_cropped_child_closes_before_its_crop_lease_is_dropped", "failure_test.odin",
+            (r".*the child is still open",), (r".*the child is still open", r".*leases dropped while the child was live", r"\d+ leaked allocations", r"$"), True),
     # A frame of the old revision counts as fresh after the same element id got a newer revision,
     # so submit accepts it and the old pixels reach the offscreen target. The measured pixel is the
     # only accepted diagnostic: the status assertions run after it and are skipped on a mismatch.
@@ -547,12 +560,51 @@ def make_mirror(name):
     return root
 
 
-def native(root, test, label):
+def relative_digest(directory):
+    """Content and names below `directory`, comparable between a mirror and the checkout."""
+    h = hashlib.sha256()
+    for path in sorted(Path(directory).rglob("*")):
+        if path.is_file():
+            h.update(str(path.relative_to(directory)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def build_tests(root, binary, label):
+    """Compile the whole native suite of one private mirror. Tests are selected when it runs."""
     pkg = root / "odin" / PKG.name
     if pkg.is_symlink() or pkg.resolve() == PKG.resolve():
         fail(f"{label}: the mirror package is not a private copy")
-    status, out = odin_test(pkg, root / "odin", CONTROL_MODE, WORK / f"bin-{label}", names=test, label=label)
-    return status, out
+    binary.unlink(missing_ok=True)
+    run("odin", "build", pkg, "-build-mode:test", f"-collection:{COLL_NAME}={root / 'odin'}", *CHECKS, *CONTROL_MODE,
+        f"-out:{binary}", label=f"{label} build")
+    if not binary.is_file():
+        fail(f"{label}: the build produced no test binary")
+
+
+def native(binary, test, label):
+    return run(binary, f"-tests:{PACKAGE_NAME}.{test}", expect=None, label=label)
+
+
+class CleanControl:
+    """The one binary of the unmutated mirror, shared by every baseline and restoration."""
+
+    def __init__(self):
+        self.binary = WORK / "bin-clean"
+        self.root = None
+
+    def build(self):
+        if self.root is None:
+            root = make_mirror("clean")
+            build_tests(root, self.binary, "clean control")
+            self.root, self.digest = root, sha(self.binary)
+            self.source = relative_digest(root / "odin" / PKG.name)
+
+    def run(self, test, label):
+        if (not self.binary.is_file() or sha(self.binary) != self.digest
+                or relative_digest(self.root / "odin" / PKG.name) != self.source
+                or relative_digest(PKG) != self.source):
+            fail(f"{label}: the clean control binary or its source drifted")
+        return native(self.binary, test, label)
 
 
 def expect_pass(status, out, label):
@@ -587,7 +639,7 @@ def judge(c, status, out):
             fail(f"{label}: unrelated failure: {line.strip()}")
 
 
-def run_control(c, baselines):
+def run_control(c, clean, baselines):
     label = f"control {c.name}"
     if c.test not in sum(declared_tests().values(), ()):
         fail(f"{label}: the native test {c.test} does not exist; add it as described in check.py")
@@ -604,21 +656,24 @@ def run_control(c, baselines):
         fail(f"{label}: the mutation target is not a private copy")
     if target.read_bytes() != original:
         fail(f"{label}: the mirror differs from the checkout before the mutation")
+    clean.build()
     if c.test not in baselines:
-        status, out = native(root, c.test, f"{c.name}-baseline")
+        status, out = clean.run(c.test, f"{c.name}-baseline")
         expect_pass(status, out, f"{label} baseline")
         baselines.add(c.test)
     try:
         target.write_bytes(text.replace(c.old, c.new).encode())
         if target.read_bytes() == original:
             fail(f"{label}: the mutation was not applied")
-        status, out = native(root, c.test, f"{c.name}-mutated")
+        binary = WORK / f"bin-{c.name}-mutated"
+        build_tests(root, binary, f"{c.name}-mutated")
+        status, out = native(binary, c.test, f"{c.name}-mutated")
     finally:
         target.write_bytes(original)
     if target.read_bytes() != source.read_bytes() or sha(target) != sha(source):
         fail(f"{label}: the mirror was not restored byte for byte")
     judge(c, status, out)
-    status, out = native(root, c.test, f"{c.name}-restored")
+    status, out = clean.run(c.test, f"{c.name}-restored")
     expect_pass(status, out, f"{label} after restoration")
     print(f"+ {label} detected by {c.test}", flush=True)
 
@@ -627,10 +682,11 @@ def mutations():
     before = tree_digest(PKG)
     problems = []
     baselines = set()
+    clean = CleanControl()
     try:
         for c in CONTROLS:
             try:
-                run_control(c, baselines)
+                run_control(c, clean, baselines)
             except Failure as exc:
                 problems.append(f"{c.name}: {exc}")
     finally:
@@ -674,4 +730,5 @@ def main():
     print(f"pdf_embed gate complete; log {LOG}", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -39,11 +39,11 @@ ALLOWED = {
     ("hit", "odin/drawing_window/layout.odin", "box_contains"): "tests/drawing-layout/check.py forbids gekko/ui",
     ("overlap", "odin/pdf_embed/gpu.odin", "gfx_intersect"): "odin/pdf_embed/check.py lists the allowed imports",
     ("key", "odin/mac/hop_route/route.odin", "KEY_ESCAPE"): "gekko/window links AppKit",
-    ("key", "odin/mac/vim_route/route.odin", "KEY_BACKSPACE"): "gekko/window links AppKit",
-    ("key", "odin/mac/vim_route/route.odin", "KEY_ESCAPE"): "gekko/window links AppKit",
-    ("key", "odin/mac/vim_route/route.odin", "KEY_KEYPAD_ENTER"): "gekko/window links AppKit",
-    ("key", "odin/mac/vim_route/route.odin", "KEY_RETURN"): "gekko/window links AppKit",
-    ("key", "odin/mac/vim_route/route.odin", "KEY_TAB"): "gekko/window links AppKit",
+    ("key", "odin/vim_policy/policy.odin", "KEY_BACKSPACE"): "gekko/window links AppKit",
+    ("key", "odin/vim_policy/policy.odin", "KEY_ESCAPE"): "gekko/window links AppKit",
+    ("key", "odin/vim_policy/policy.odin", "KEY_KEYPAD_ENTER"): "gekko/window links AppKit",
+    ("key", "odin/vim_policy/policy.odin", "KEY_RETURN"): "gekko/window links AppKit",
+    ("key", "odin/vim_policy/policy.odin", "KEY_TAB"): "gekko/window links AppKit",
     # Integer or overflow-checked boxes, or closed document rectangles: ui.area_* is for floats, half open.
     ("overlap", "odin/document_host/geometry.odin", "visible_intersection"): "integer cells",
     ("overlap", "odin/document_pdf/geometry.odin", "irect_intersect"): "integer pixels",
@@ -193,7 +193,6 @@ def mutant(out, label):
     root = out / "copy" / label
     shutil.copytree(ROOT / "odin", root / "odin", symlinks=True, ignore=shutil.ignore_patterns("*.md", "proofs", "*.json"))
     (root / "tests").mkdir()
-    shutil.copytree(ROOT / "tests/render_frame", root / "tests/render_frame")
     (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     source = (root / rel).read_text()
     if source.count(old) != 1:

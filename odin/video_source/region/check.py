@@ -17,10 +17,12 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 from build_paths import active_home
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
 
 RAVEN = active_home(ROOT)
 REQUIRED = (
@@ -186,14 +188,14 @@ def run_stage(evidence, stage, commands, env=None, cwd=ROOT, results=None):
     with log.open("x", encoding="utf-8") as stream:
         for command in commands:
             started = time.monotonic()
-            stream.write(json.dumps({"argv": command, "cwd": str(cwd), "timeout": 900,
+            stream.write(json.dumps({"argv": command, "cwd": str(cwd), "timeout": check_jobs.TIMEOUT,
                                      "environment": {k: env.get(k) for k in
                                                      ("PATH", "HOME", "TMPDIR", "TMP", "TEMP", "MISE_OFFLINE",
-                                                      "MTL_DEBUG_LAYER", "RIELA_VIDEO_EVIDENCE", "RAVEN_TOOL_LEAN", "LEAN_PATH")}}) + "\n")
+                                                      "MTL_DEBUG_LAYER", "QUINT_HOME", "RIELA_VIDEO_EVIDENCE", "RAVEN_TOOL_LEAN", "LEAN_PATH")}}) + "\n")
             stream.flush()
             try:
                 process = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
-                                         timeout=900)
+                                         timeout=check_jobs.TIMEOUT)
             except subprocess.TimeoutExpired as exc:
                 stream.write(f"stdout={exc.stdout!r}\nstderr={exc.stderr!r}\nexit=timeout duration={time.monotonic()-started:.3f}\n")
                 raise ValueError(f"{stage} timed out; log={log}") from exc
@@ -227,7 +229,7 @@ def require_region_tests():
 def lean_environment():
     """Select the pinned Lean binary, bypassing an unconfigured elan shim."""
     prefix = subprocess.check_output(["mise", "where", "github:leanprover/lean4"],
-                                     cwd=ROOT, text=True, timeout=60).strip()
+                                     cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
     lean = Path(prefix) / "bin/lean"
     if not lean.is_absolute() or not lean.is_file():
         raise ValueError("missing pinned Lean binary")
@@ -398,7 +400,7 @@ def region_vector_control(evidence):
     return name
 
 
-def region_model_control(evidence):
+def region_model_control(evidence, env=None):
     """Typecheck and execute the initial region ownership scenarios.
 
     This is supplemental until trace inventory, replay and the full model
@@ -415,7 +417,7 @@ def region_model_control(evidence):
         ["quint", "typecheck", model],
         *[["quint", "test", model, "--backend=rust", "--match=^" + test + "$",
            "--seed=69374795", "--max-samples=1"] for test in names],
-    ], cwd=RAVEN, results=results)
+    ], env=env, cwd=RAVEN, results=results)
     if len(results) != 2 + len(names) or results[0][0].strip() != "0.35.0":
         raise ValueError("incomplete region model transcript or wrong Quint version")
     for test, (stdout, stderr, status) in zip(names, results[2:]):
@@ -461,7 +463,7 @@ def audit_directed_inputs(trace, name):
             raise ValueError(f"wrong directed trace inputs: {name}")
 
 
-def region_trace_control(evidence):
+def region_trace_control(evidence, env=None):
     """Generate bounded directed and seeded traces for the ownership model.
 
     These are replay inputs, not proof that the production adapter agrees with
@@ -482,7 +484,7 @@ def region_trace_control(evidence):
                          "--n-traces=100", "--max-steps=40",
                          "--out-itf=random-" + str(seed) + ".{seq}.itf.json"])
     results = []
-    name = run_stage(evidence, "region-trace-control", commands, cwd=work, results=results)
+    name = run_stage(evidence, "region-trace-control", commands, env=env, cwd=work, results=results)
     if len(results) != len(commands):
         raise ValueError("incomplete trace generation transcript")
     for index, test in enumerate(directed):
@@ -688,10 +690,10 @@ def consumer_control(evidence):
     return name
 
 
-def decision_checks(evidence):
+def decision_checks(evidence, env=None):
     stages = {"lean": lean_stage(evidence), "vectors": region_vector_control(evidence)}
-    region_model_control(evidence)
-    region_trace_control(evidence)
+    region_model_control(evidence, env)
+    region_trace_control(evidence, env)
     run_stage(evidence, "region-replay-control", [
         [sys.executable, "-B", "odin/video_source/region/replay/control.py",
          str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
@@ -842,13 +844,18 @@ def main():
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
         started_ns = time.time_ns()
         digest = source_digest()
+        # Quint downloads a missing evaluator, so this entry resolves the pinned one offline
+        # before anything is evaluated; its Quint children see only the private copy.
+        quint_home = quint_evaluator.stage(quint_evaluator.pinned_quint(ROOT), os.environ,
+                                           evidence / "quint-home")
+        quint_env = dict(os.environ, QUINT_HOME=str(quint_home))
         stages = package_stages(evidence)
-        stages.update(decision_checks(evidence))
+        stages.update(decision_checks(evidence, quint_env))
         shared_results = []
         run_stage(evidence, "shared-commands", [[
             sys.executable, "-B", "odin/video_source/region/commands/audit.py",
             str(evidence / "commands"),
-        ]], results=shared_results)
+        ]], env=quint_env, results=shared_results)
         if len(shared_results) != 1:
             raise ValueError("incomplete shared-command audit transcript")
         audit_shared_commands(*shared_results[0])
@@ -858,7 +865,7 @@ def main():
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
              "--output", str(evidence / "skip-controls")],
-        ], results=mutation_results)
+        ], env=quint_env, results=mutation_results)
         audit_mutation_runs(mutation_results, evidence / "skip-controls")
         stages["native"] = native_stage(evidence, started_ns, digest)
         if check_modes.release():

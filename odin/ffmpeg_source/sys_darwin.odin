@@ -12,6 +12,7 @@ import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 import mp "../media_playback"
+import spawn_attrs "../../vendor/gekko/spawn_attrs"
 
 foreign import libc "system:System"
 
@@ -23,6 +24,8 @@ Pollfd :: struct {
 
 @(default_calling_convention = "c")
 foreign libc {
+	@(link_name = "proc_pid_rusage")
+	c_pid_rusage :: proc(pid: i32, flavor: i32, buffer: rawptr) -> i32 ---
 	@(link_name = "pipe")
 	c_pipe :: proc(fds: ^[2]i32) -> i32 ---
 	@(link_name = "fcntl")
@@ -51,18 +54,6 @@ foreign libc {
 	c_fa_addopen :: proc(fa: ^rawptr, fd: i32, path: cstring, oflag: i32, mode: u16) -> i32 ---
 	@(link_name = "posix_spawn_file_actions_adddup2")
 	c_fa_adddup2 :: proc(fa: ^rawptr, fd: i32, newfd: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_init")
-	c_attr_init :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_destroy")
-	c_attr_destroy :: proc(attr: ^rawptr) -> i32 ---
-	@(link_name = "posix_spawnattr_setflags")
-	c_attr_setflags :: proc(attr: ^rawptr, flags: i16) -> i32 ---
-	@(link_name = "posix_spawnattr_setpgroup")
-	c_attr_setpgroup :: proc(attr: ^rawptr, pgroup: i32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigmask")
-	c_attr_setsigmask :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
-	@(link_name = "posix_spawnattr_setsigdefault")
-	c_attr_setsigdefault :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
 }
 
 F_SETFD :: i32(2)
@@ -78,10 +69,6 @@ EAGAIN :: i32(35)
 SIGKILL :: i32(9)
 WNOHANG :: i32(1)
 X_OK :: i32(1)
-SPAWN_SETPGROUP :: i16(0x0002)
-SPAWN_SETSIGDEF :: i16(0x0004)
-SPAWN_SETSIGMASK :: i16(0x0008)
-SPAWN_CLOEXEC_DEFAULT :: i16(0x4000)
 
 POLL_SLICE_MS :: i32(10)
 VIDEO_LIMIT :: i64(1) << 30
@@ -125,14 +112,14 @@ regular_size :: proc(path: cstring) -> (i64, bool) {
 	return i64(info.st_size), true
 }
 
-video_path_ok :: proc(path: string) -> bool {
+video_path_ok :: proc(path: string, limit := VIDEO_LIMIT) -> bool {
 	buf: [PATH_BUF]u8
 	c, ok := cpath(&buf, path)
 	if !ok {
 		return false
 	}
 	size, regular := regular_size(c)
-	return regular && size >= 1 && size <= VIDEO_LIMIT
+	return regular && size >= 1 && size <= limit
 }
 
 tool_path_ok :: proc(path: string) -> bool {
@@ -149,7 +136,7 @@ tool_path_ok :: proc(path: string) -> bool {
 // Arguments
 
 ARG_BYTES :: 2 * PATH_BUF + 1024
-ARG_COUNT :: 32
+ARG_COUNT :: 40
 
 // Pointers refer into text, so an Args value must not be copied after a push.
 Args :: struct {
@@ -181,10 +168,13 @@ args_push :: proc(a: ^Args, values: ..string) {
 // Children
 
 Child :: struct {
-	pid:   i32,
-	fd:    i32, // read end of stdout, -1 once closed
-	owned: bool, // true from spawn until the single successful reap
-	exit:  Exit,
+	pid:             i32,
+	fd:              i32, // read end of stdout, -1 once closed
+	owned:           bool, // true from spawn until the single successful reap
+	exit:            Exit,
+	group_signalled: bool,
+	memory_sample:   time.Tick,
+	over_memory:     bool,
 }
 
 @(private = "file")
@@ -206,31 +196,44 @@ configure_pipe :: proc(fds: [2]i32) -> bool {
 	return flags >= 0 && c_fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) == 0
 }
 
+// The attribute owner calls and the launch, replaced by test doubles. vendor/gekko/spawn_attrs owns
+// the Darwin attribute ABI; file actions, argv, environment, launch and reap stay here.
+@(private)
+Spawn_Seam :: struct {
+	init:    proc(attrs: ^spawn_attrs.Attrs, config: spawn_attrs.Config) -> spawn_attrs.Error,
+	borrow:  proc(attrs: ^spawn_attrs.Attrs) -> (^rawptr, spawn_attrs.Error),
+	destroy: proc(attrs: ^spawn_attrs.Attrs) -> spawn_attrs.Error,
+	launch:  proc "c" (pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32,
+}
+
 @(private = "file")
 launch :: proc(args: ^Args, out: i32) -> (pid: i32, ok: bool) {
-	fa, attr: rawptr
+	return launch_with({spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}, args, out)
+}
+
+@(private)
+launch_with :: proc(seam: Spawn_Seam, args: ^Args, out: i32) -> (pid: i32, ok: bool) {
+	fa: rawptr
 	if c_fa_init(&fa) != 0 {
 		return 0, false
 	}
 	defer c_fa_destroy(&fa)
-	if c_attr_init(&attr) != 0 {
+	attrs: spawn_attrs.Attrs // stays at this address until the launch returns
+	if seam.init(&attrs, spawn_attrs.DEFAULT_CONFIG) != {} {
 		return 0, false
 	}
-	defer c_attr_destroy(&attr)
+	// A destroy failure says nothing about a spawned child: its PID is still returned.
+	defer _ = seam.destroy(&attrs)
 	if c_fa_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) != 0 ||
 	   c_fa_adddup2(&fa, out, 1) != 0 ||
 	   c_fa_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) != 0 {
 		return 0, false
 	}
-	sigdef := u32(0xFFFFFFFF)
-	sigmask := u32(0)
-	if c_attr_setflags(&attr, SPAWN_SETPGROUP | SPAWN_CLOEXEC_DEFAULT | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK) != 0 ||
-	   c_attr_setpgroup(&attr, 0) != 0 ||
-	   c_attr_setsigdefault(&attr, &sigdef) != 0 ||
-	   c_attr_setsigmask(&attr, &sigmask) != 0 {
+	attr, berr := seam.borrow(&attrs)
+	if berr != {} {
 		return 0, false
 	}
-	if c_spawn(&pid, args.ptrs[0], &fa, &attr, raw_data(args.ptrs[:]), raw_data(spawn_env[:])) != 0 {
+	if seam.launch(&pid, args.ptrs[0], &fa, attr, raw_data(args.ptrs[:]), raw_data(spawn_env[:])) != 0 {
 		return 0, false
 	}
 	return pid, true
@@ -238,6 +241,10 @@ launch :: proc(args: ^Args, out: i32) -> (pid: i32, ok: bool) {
 
 child_spawn :: proc(p: ^Provider, args: ^Args) -> (Child, bool) {
 	if args.overflow || args.count == 0 {
+		return {}, false
+	}
+	// Recheck before launch because an installation may have been replaced.
+	if p.input == .Common && !mach_executable(string(args.ptrs[0])) {
 		return {}, false
 	}
 	fds: [2]i32
@@ -279,6 +286,24 @@ record_unresolved :: proc(p: ^Provider, pid: i32) {
 @(private = "file")
 poll_exit :: proc(p: ^Provider, c: ^Child) {
 	for c.owned {
+		// Common mode observes a natural exit before reaping. The PID
+		// still identifies this group when we send its last signal.
+		if p.input == .Common && !c.group_signalled {
+			info: posix.siginfo_t
+			if posix.waitid(.P_PID, posix.id_t(c.pid), &info, {.EXITED, .NOHANG, .NOWAIT}) != 0 {
+				err := posix.errno()
+				if err == .EINTR {continue}
+				if err == .ECHILD {
+					c.owned = false
+					c.exit = .Failure
+					record_unresolved(p, c.pid)
+				}
+				// Otherwise keep ownership so timeout or close can kill and reap.
+				return
+			}
+			if info.si_pid == 0 {return}
+			stop_group(c)
+		}
 		status: i32
 		rc := c_waitpid(c.pid, &status, WNOHANG)
 		if rc == 0 {
@@ -300,6 +325,14 @@ poll_exit :: proc(p: ^Provider, c: ^Child) {
 	}
 }
 
+@(private = "file")
+stop_group :: proc(c: ^Child) {
+	if !c.group_signalled {
+		c_killpg(c.pid, SIGKILL)
+		c.group_signalled = true
+	}
+}
+
 // child_terminate closes the pipe, kills a still owned child and reaps it
 // within the reap deadline. A missed deadline is recorded and never counted as
 // a reap.
@@ -308,7 +341,7 @@ child_terminate :: proc(p: ^Provider, c: ^Child) {
 	if !c.owned || c.pid <= 1 {
 		return
 	}
-	c_killpg(c.pid, SIGKILL)
+	stop_group(c)
 	start := time.tick_now()
 	for {
 		poll_exit(p, c)
@@ -353,4 +386,30 @@ child_step :: proc(p: ^Provider, c: ^Child, dst: []u8, got: ^int) -> bool {
 	}
 	e := c_errno()^
 	return e != EINTR && e != EAGAIN
+}
+
+
+// Darwin rusage_info_v2 is a UUID followed by eighteen 64-bit counters.
+RUsage_V2 :: struct {
+	uuid:     [16]u8,
+	counters: [18]u64,
+}
+#assert(size_of(RUsage_V2) == 160)
+
+child_over_memory :: proc(p: ^Provider, c: ^Child) -> bool {
+	if p.memory_limit == 0 || !c.owned || c.pid <= 1 || c.over_memory {
+		return c.over_memory
+	}
+	now := time.tick_now()
+	if c.memory_sample != {} && time.tick_diff(c.memory_sample, now) < 20 * time.Millisecond {
+		return false
+	}
+	c.memory_sample = now
+	info: RUsage_V2
+	RUSAGE_INFO_V2 :: i32(2)
+	PHYS_FOOTPRINT :: 7
+	if c_pid_rusage(c.pid, RUSAGE_INFO_V2, &info) == 0 {
+		c.over_memory = info.counters[PHYS_FOOTPRINT] > p.memory_limit
+	}
+	return c.over_memory
 }

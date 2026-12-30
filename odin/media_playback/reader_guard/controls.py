@@ -9,9 +9,12 @@ Stages, all inside the supplied evidence directory:
      definitions, and feed the tagged rows to replay/ --vectors (exact
      unique coverage, nonzero failure on a tampered row; no checked-in table).
   2. Isolated mutations on a mirror copy: foreign admission, in-read
-     cancellation ignored, and missed release. Each mutant must compile, run,
-     and fail its named guard test with the intended diagnostic (never a
-     crash, compile error or timeout); baseline and restored copies pass.
+     cancellation ignored, missed release and a bypassed drain wait. Each mutant
+     must compile, run, and fail its named guard test with the intended
+     diagnostic (never a crash, compile error or timeout). Baseline and restored
+     selections run one clean binary per package, built once and reused only
+     while the mirror holds exactly the sources it was built from, those still
+     match production and the binary still has its first bytes.
 
 Prints READER_GUARD_CONTROLS_OK only after every stage passes.
 """
@@ -24,7 +27,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "scripts"))
+import check_jobs  # noqa: E402
+import clean_sources  # noqa: E402
 PKG = "odin/media_playback/reader_guard"
+# The mirrored source trees.
+TREES = ("odin/media_playback", "odin/rich", "odin/document")
 EVIDENCE: Path
 
 
@@ -48,7 +56,7 @@ def run(name, cmd, cwd=None, env=None):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=900,
+            timeout=check_jobs.TIMEOUT,
             env=full_env,
         )
         out = proc.stdout or ""
@@ -206,22 +214,56 @@ MUTATIONS = [
     ),
 ]
 
+ADAPTER = "odin/media_playback/avfoundation"
+# Defines of every guard test binary; the adapter suite also runs on one thread.
+TEST_FLAGS = ["-vet", "-o:none", "-define:ODIN_TEST_RANDOM_SEED=12345", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+CLEAN_FLAGS = {PKG: [], ADAPTER: ["-define:ODIN_TEST_THREADS=1", "-define:VIDEO_SOURCE_COUNTERS=false"]}
+
+
 def odin_test(binary, qualified, package):
+    """Build and run one selected test: the form of a mutant, which needs its own binary."""
     return [
-        "mise", "exec", "--", "odin", "test", package,
-        "-vet", "-o:none",
-        "-define:ODIN_TEST_RANDOM_SEED=12345",
-        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+        "mise", "exec", "--", "odin", "test", package, *TEST_FLAGS,
         f"-define:ODIN_TEST_NAMES={qualified}",
         f"-out:{binary}",
     ]
 
 
+def build_clean(mirror, env):
+    """Compile each package's unmutated test binary once.
+
+    Returns path, digest and the snapshot of the sources per package."""
+    try:
+        sources = clean_sources.capture(mirror, ROOT, TREES)
+    except clean_sources.SourcesDiffer as error:
+        raise ControlError(f"first copy: {error}") from error
+    clean = {}
+    for package, flags in CLEAN_FLAGS.items():
+        name = package.rsplit("/", 1)[1]
+        binary = EVIDENCE / f"clean-{name}-test"
+        code, out = run(f"clean-{name}-build", ["mise", "exec", "--", "odin", "build", package, "-build-mode:test",
+                                                *TEST_FLAGS, *flags, f"-out:{binary}"], cwd=mirror, env=env)
+        expect(code == 0, f"clean {name} build failed: {out[-2000:]}")
+        clean[package] = binary, sha256(binary), sources
+    return clean
+
+
+def check_clean(mirror, clean, package, label):
+    """The clean binary may run again only for the sources and bytes it was built from."""
+    binary, digest, sources = clean[package]
+    try:
+        clean_sources.verify(mirror, ROOT, TREES, sources)
+    except clean_sources.SourcesDiffer as error:
+        raise ControlError(f"{label}: {error}") from error
+    expect(sha256(binary) == digest, f"{label}: the clean binary changed")
+    return binary
+
+
 def stage_mutations():
     mirror = EVIDENCE / "mirror"
     (mirror / "odin").mkdir(parents=True)
-    for tree in ("media_playback", "rich", "document"):
-        shutil.copytree(ROOT / "odin" / tree, mirror / "odin" / tree)
+    for tree in TREES:
+        shutil.copytree(ROOT / tree, mirror / tree)
     (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     shutil.copyfile(ROOT / "mise.toml", mirror / "mise.toml")
     env = {"MISE_TRUSTED_CONFIG_PATHS": str(mirror)}
@@ -230,20 +272,23 @@ def stage_mutations():
     fixtures.mkdir()
     code, out = run("consumer-counters", ["mise", "exec", "--", "odin", "run", PKG + "/consumer", "-vet", "-define:VIDEO_SOURCE_COUNTERS=true", f"-out:{EVIDENCE / 'consumer-counters'}", "--", str(fixtures)])
     expect(code == 0 and out.count("READER_GUARD_CONSUMER_OK") == 1, "enabled-counter consumer failed")
-    for enabled in ("false", "true"):
-        code, out = run("adapter-tests-" + enabled, ["mise", "exec", "--", "odin", "test", "odin/media_playback/avfoundation", "-vet", "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:VIDEO_SOURCE_COUNTERS=" + enabled, f"-out:{EVIDENCE / ('adapter-' + enabled)}"])
-        expect(code == 0 and "All tests were successful." in out, "adapter tests failed: " + enabled)
+    clean = build_clean(mirror, env)
+    # The whole adapter suite: without counters on the clean binary, with them on its own build.
+    code, out = run("adapter-tests-false", [check_clean(mirror, clean, ADAPTER, "adapter suite")], cwd=mirror, env=env)
+    expect(code == 0 and "All tests were successful." in out, "adapter tests failed: false")
+    code, out = run("adapter-tests-true", ["mise", "exec", "--", "odin", "test", ADAPTER, "-vet", "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:VIDEO_SOURCE_COUNTERS=true", f"-out:{EVIDENCE / 'adapter-true'}"])
+    expect(code == 0 and "All tests were successful." in out, "adapter tests failed: true")
     for label, rel, anchor, replacement, test, diagnostic in MUTATIONS:
         prod = ROOT / rel
         copied = mirror / rel
         original = prod.read_bytes()
-        expect(sha256(copied) == sha256(prod), f"{label}: mirror copy differs before mutation")
         text = original.decode("utf-8")
         expect(text.count(anchor) == 1, f"{label}: mutation anchor is not unique in {rel}")
         qualified = test
-        package = PKG if test.startswith("reader_guard.") else "odin/media_playback/avfoundation"
+        package = PKG if test.startswith("reader_guard.") else ADAPTER
         binary = EVIDENCE / f"mut-{label}-test"
-        code, out = run(f"{label}-baseline", odin_test(binary, qualified, package), cwd=mirror, env=env)
+        selection = f"-tests:{qualified}"
+        code, out = run(f"{label}-baseline", [check_clean(mirror, clean, package, f"{label} baseline"), selection], cwd=mirror, env=env)
         check_test_run(code, out, True, f"{label} baseline")
         try:
             copied.write_text(text.replace(anchor, replacement), encoding="utf-8")
@@ -253,9 +298,8 @@ def stage_mutations():
         check_test_run(code, out, False, f"{label} mutation")
         expect(qualified in out, f"{label}: mutated run did not name {qualified}")
         expect(diagnostic in out, f"{label}: intended diagnostic missing ({diagnostic!r}): {out[-2000:]}")
-        code, out = run(f"{label}-restored", odin_test(binary, qualified, package), cwd=mirror, env=env)
+        code, out = run(f"{label}-restored", [check_clean(mirror, clean, package, f"{label} restored"), selection], cwd=mirror, env=env)
         check_test_run(code, out, True, f"{label} restored")
-        expect(sha256(copied) == sha256(prod), f"{label}: restored copy differs from production")
 
 
 def main():

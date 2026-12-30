@@ -116,6 +116,7 @@ class GateTests(unittest.TestCase):
             "test_deferred_cleanup_wakes_blocked_peer",
             "test_catalog_rotation_under_fixed_host_order",
             "test_catalog_turn_withdrawal_wakes_next",
+            "test_publication_that_drops_a_resident_keeps_a_peer_deferral",
         )
         declarations = [f"@(test)\n{name} :: proc(t: ^testing.T) {{ testing.expect(t, actual) }}\n" for name in names]
         baseline = "".join(declarations)
@@ -407,7 +408,7 @@ class GateTests(unittest.TestCase):
             pkg.mkdir(parents=True)
             (here / "consumer").mkdir(parents=True)
             (here / "consumer" / "main.odin").write_text("package main\n")
-            for name in ("nav.odin", "view.odin"):
+            for name in ("nav.odin", "publish.odin", "view.odin"):
                 (pkg / name).write_text("package catalog_view\n")
             source = pkg / "nav_test.odin"
             source.write_text("#+test\npackage catalog_view\n")
@@ -463,6 +464,8 @@ class GateTests(unittest.TestCase):
             nav.write_text('package catalog_view\n  import "core:math"\n'
                            '/*\nimport "unapproved"\n*/\n')
             view.write_text("package catalog_view\n")
+            publish = pkg / "publish.odin"
+            publish.write_text("package catalog_view\n")
             source = pkg / "nav_test.odin"
             source.write_text("#+test\npackage catalog_view\n")
             gate = type("AuditGate", (), {"facts": {}})()
@@ -474,6 +477,12 @@ class GateTests(unittest.TestCase):
                     nav.write_text("package catalog_view\n" + declaration + "\n")
                     with self.assertRaisesRegex(check.Fail, "outside the allowlist"):
                         check.stage_audit(gate)
+                nav.write_text("package catalog_view\n")
+                publish.write_text("package catalog_view\n// pc.set_demand(core, id, keys)\n")
+                check.stage_audit(gate)
+                publish.write_text("package catalog_view\nf :: proc() {_ = pc.set_demand(core, id, keys)}\n")
+                with self.assertRaisesRegex(check.Fail, "without the deferral guard"):
+                    check.stage_audit(gate)
 
     def test_source_export_requires_exact_local_closure_and_no_test_sources(self):
         import json

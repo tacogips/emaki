@@ -3,7 +3,7 @@
 package emaki_drawing_window
 
 // Round 2 regressions (review findings 2 to 9): the clean Cmd-S rule, the close and quit
-// guard, the work a modal alert queues, the deferred-draw unwind, the draw-layer completion
+// answers, the work a modal alert queues, the deferred-draw unwind, the draw-layer completion
 // protocol (drain, reconcile, bounded close wait, service tick), the file-safety rules and
 // the rich-row comparison of the independent verification. Every file lives in a disposable
 // sandbox below .raven; nothing outside it is created, read or modified. Each positive case
@@ -12,11 +12,12 @@ package emaki_drawing_window
 import "base:intrinsics"
 import ctypes "core:c"
 import "core:strings"
+import "core:mem"
 import "core:testing"
-import NS "core:sys/darwin/Foundation"
 import d "../drawing"
 import c "../rich_codec"
 import rich "../rich"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 foreign import libc_flags "system:System"
@@ -134,19 +135,38 @@ test_baseline_ceiling_fails_instead_of_saturating :: proc(t: ^testing.T) {
 	testing.expectf(t, ok, "%s", why)
 }
 
-// ---- quit and the guard bookkeeping ------------------------------------------------------------
+// ---- close and quit answers ------------------------------------------------------------------
+
+close_answer :: proc(h: ^Host, source: window.Close_Source) -> window.Close_Answer {
+	return host_close_request(nil, h, {1, source})
+}
+
+@(test)
+test_window_close_is_allowed_only_without_a_choice :: proc(t: ^testing.T) {
+	h := demo_host(t, false)
+	if h == nil {return}
+	defer host_free(h)
+	testing.expect_value(t, close_answer(h, .Window), window.Close_Answer.Allow)
+	testing.expect(t, h.close_approved && h.close_requests == 1)
+	hd := demo_host(t, false)
+	if hd == nil {return}
+	defer host_free(hd)
+	draw_one_rect(hd)
+	testing.expect_value(t, close_answer(hd, .Window), window.Close_Answer.Refuse)
+	testing.expect(t, hd.lc.phase == .Live && hd.decision_pending && !hd.close_approved)
+}
 
 @(test)
 test_quit_never_terminates_a_session_directly :: proc(t: ^testing.T) {
-	testing.expect_value(t, terminate_reply(nil), NS_TERMINATE_NOW)
+	testing.expect_value(t, close_answer(nil, .Quit), window.Close_Answer.Refuse)
 	// A live clean session closes through the window.
 	h := demo_host(t, false)
 	if h == nil {return}
 	defer host_free(h)
-	testing.expect_value(t, terminate_reply(h), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(h, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, h.close_approved && h.close_requests == 1 && h.lc.phase == .Stopping)
-	// A second quit while stopping still cancels and requests the same stop again.
-	testing.expect_value(t, terminate_reply(h), NS_TERMINATE_CANCEL)
+	// A second quit while stopping still refuses and requests the same stop again.
+	testing.expect_value(t, close_answer(h, .Quit), window.Close_Answer.Refuse)
 	testing.expect_value(t, h.close_requests, 2)
 	// A failed session unwinds with its failure instead of exiting with status zero.
 	hf := demo_host(t, false)
@@ -154,38 +174,15 @@ test_quit_never_terminates_a_session_directly :: proc(t: ^testing.T) {
 	defer host_free(hf)
 	fail(hf, "injected failure")
 	requests := hf.close_requests
-	testing.expect_value(t, terminate_reply(hf), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(hf, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, hf.failed && hf.close_requests == requests + 1)
 	// An unsaved session asks first: nothing is closed, still no direct termination.
 	hd := demo_host(t, false)
 	if hd == nil {return}
 	defer host_free(hd)
 	draw_one_rect(hd)
-	testing.expect_value(t, terminate_reply(hd), NS_TERMINATE_CANCEL)
+	testing.expect_value(t, close_answer(hd, .Quit), window.Close_Answer.Refuse)
 	testing.expect(t, hd.lc.phase == .Live && hd.decision_pending && !hd.close_approved)
-}
-
-@(test)
-test_guard_forgets_the_previous_delegates :: proc(t: ^testing.T) {
-	h := demo_host(t, false)
-	if h == nil {return}
-	defer host_free(h)
-	other := demo_host(t, false)
-	if other == nil {return}
-	defer host_free(other)
-	fake_win := (^NS.Object)(uintptr(0x1000))
-	fake_app := (^NS.Object)(uintptr(0x2000))
-	testing.expect(t, guard_idle())
-	guard_seed(h, fake_win, fake_app)
-	testing.expect(t, !guard_idle())
-	// Negative control: another host's uninstall never clears this session's bookkeeping.
-	guard_uninstall(other)
-	testing.expect(t, !guard_idle())
-	guard_uninstall(h)
-	testing.expect(t, guard_idle(), "no pointer to a released delegate is retained")
-	guard_seed(h, fake_win, fake_app)
-	guard_release(h)
-	testing.expect(t, guard_idle())
 }
 
 // ---- the decision alert ------------------------------------------------------------------------
@@ -341,17 +338,14 @@ stage_slot :: proc(t: ^testing.T, h: ^Host, seq: u32, has_sub: bool) -> int {
 	hs.meta = Frame_Meta {
 		seq = seq,
 	}
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	hs.used = true // occupied, with a latch still pending
 	return idx
 }
 
 // What the Metal completion block does as its last access.
 complete_slot :: proc(h: ^Host, idx: int, ok: bool) {
-	intrinsics.atomic_store_explicit(&h.slots[idx].state, SLOT_OK if ok else SLOT_ERR, .Release)
-}
-
-host_slot_state :: proc(h: ^Host, idx: int) -> u32 {
-	return intrinsics.atomic_load_explicit(&h.slots[idx].state, .Acquire)
+	state := gm.Latch_State.Completed if ok else gm.Latch_State.Failed
+	intrinsics.atomic_store_explicit(&h.slots[idx].latch.state, u32(state), .Release)
 }
 
 @(test)
@@ -583,7 +577,8 @@ test_writable_open_refuses_bsd_file_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, File_Error.Unsupported_Metadata)
 	testing.expect(t, data == nil)
 	file_state_destroy(&fs)
-	hw := host_make(.File, false)
+	hw, hw_err := host_make(.File, false)
+	assert(hw_err == nil)
 	testing.expect(t, !host_open_path(hw, path))
 	host_free(hw)
 	// Read-only opening is unaffected, and so is a file without flags.
@@ -723,4 +718,35 @@ test_two_saves_preserve_every_unrelated_row :: proc(t: ^testing.T) {
 		testing.expect(t, false, "both canvases are preserved")
 	}
 	testing.expect(t, sandbox_clean(dir, "rich.json"), "nothing else was created")
+}
+
+// A close that timed out pins the Host: host_free releases nothing until the owner has seen
+// every obligation settle, and then releases it exactly once.
+@(test)
+host_free_keeps_a_pinned_host_until_it_retires :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	// The failing path abandons its allocations to the tracker, which is dropped with it.
+	defer mem.tracking_allocator_destroy(&track)
+	context.allocator = mem.tracking_allocator(&track)
+	h := demo_host(t, false)
+	if h == nil {return}
+	h.close_wait_ns = 2_000_000
+	idx := stage_slot(t, h, 1, true)
+	if idx < 0 {return}
+	host_close(nil, h, {}, {})
+	if !testing.expect(t, h.leaked && h.failed && h.lc.pinned, "the close timed out") {return}
+	host_free(h)
+	if !testing.expect(t, rawptr(h) in track.allocation_map, "a pinned Host is kept") {return}
+	complete_slot(h, idx, true)
+	drain_slots(h)
+	drain_slots(h) // a duplicate report finds a free slot
+	testing.expect_value(t, lc_occupied(&h.lc), 0)
+	testing.expect_value(t, h.lc.released, u64(1))
+	testing.expect(t, rawptr(h) in track.allocation_map)
+	h.leaked = false // every obligation settled: the owner releases it
+	address := rawptr(h)
+	host_free(h)
+	testing.expect(t, address not_in track.allocation_map, "released once")
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

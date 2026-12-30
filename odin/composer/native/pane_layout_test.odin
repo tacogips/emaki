@@ -12,7 +12,6 @@ import editor_scene "../../editor_scene"
 import gm "../../../vendor/gekko/gpu"
 import ui "../../../vendor/gekko/ui"
 import win "../../../vendor/gekko/window"
-import text "../../../vendor/gekko/text"
 
 @(private="file")
 sized :: proc(width, height: f64, revision: u64) -> win.Metrics {
@@ -57,12 +56,8 @@ fill_input :: proc(t: ^testing.T, f: ^Fixture) {
 
 // Returns the total height of the shaped rows.
 @(private="file")
-fill_history :: proc(t: ^testing.T, f: ^Fixture) -> (total: f64) {
- for i in 0 ..< 30 {
-  testing.expect_value(t, history_layout_shape_row(&f.a.history_layout, "row", 0, 3, 14, u64(i)), text.Error.None)
-  total += f.a.history_layout.rows[i].height
- }
- return
+fill_history :: proc(t: ^testing.T, f: ^Fixture) -> f64 {
+ return history_fill(t, &f.a, 30, 14)
 }
 
 @(private="file")

@@ -13,6 +13,17 @@ mkdir -p .raven/editor-documents
 Type or paste text, select a range and use ⌘B, ⌘I, ⌘U or ⇧⌘X to toggle
 bold, italic, underline or strike. Use ⌘Z and ⇧⌘Z to undo and redo.
 
+The toolbar above the text toggles styles, aligns the line and inserts an image,
+a video or an empty drawing. ⌥⌘T moves the keyboard to it: the arrows and Tab
+choose a button, Return or Space presses it and Escape returns to the text.
+Images are decoded beside the main loop, one file at a time, up to 16 MiB each.
+Use the controls in a video block to play, pause or seek. Up to four visible
+movies can play together. AVFoundation is tried first. Containers such as MKV,
+WebM and AVI can use FFmpeg and ffprobe when both are installed in
+`/opt/homebrew/bin`, `/usr/local/bin` or `/opt/local/bin`. Restart the editor
+after installing the tools. A movie that cannot open shows the reason in its
+slot.
+
 Press ⌘Return to save a new copy. The terminal prints its path. Finish any
 active IME composition first. **Closing the window discards unsaved edits.**
 To reopen, pass the printed file path as the second argument.
@@ -24,8 +35,8 @@ To reopen, pass the printed file path as the second argument.
 Replace the example filename with the saved name. Each save writes a private
 staging file in the output directory, flushes it and links it to a fresh name
 on the same filesystem. This requires hard link support. The command never
-overwrites the input. It uses synchronous I/O and does not provide autosave,
-a media provider or crash recovery. Use a trusted, stable local directory.
+overwrites the input. It uses synchronous I/O and does not provide autosave
+or crash recovery. Use a trusted, stable local directory.
 
 ## Verification
 

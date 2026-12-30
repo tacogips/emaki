@@ -2,15 +2,15 @@
 
 import copy
 import hashlib
-import json
+import sys
 from pathlib import Path
 
 import cases as manifest
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE / "reference/src/djot.rs"
-REFERENCE = HERE / "reference.txt"
-PINS = HERE / "pins.json"
+sys.path.append(str(HERE.parent))
+import recorded  # noqa: E402
+
 CRATE_SHA256 = "206bf4773a58f2a051a24fb77cb6c5eeaa84403c0dc5d072ec460ed1648db594"
 
 
@@ -125,14 +125,13 @@ def compare(reference, odin, cases=None):
 
 def load_reference(data=None, pins=None):
     if data is None:
-        if not REFERENCE.is_file() or not PINS.is_file():
-            raise Failure(
-                "the frozen Rust observations have not been generated and reviewed (tests/markup_djot/reference.txt "
-                "and pins.json). No differential parity has been checked. Run "
-                "`python3 -B tests/markup_djot/regen.py`, review its candidate and commit both files")
-        data, pins = REFERENCE.read_bytes(), json.loads(PINS.read_text())
-        if digest(SOURCE.read_bytes()) != pins["djot.rs"]:
-            raise Failure("pinned djot.rs digest differs")
+        directory = HERE / "recorded"
+        try:
+            data = recorded.load(directory, "reference.txt")
+            crates = recorded.record(directory)["crates"]
+            pins = {"jotdown": crates["jotdown 0.10.0"], "reference.txt": digest(data)}
+        except (KeyError, ValueError) as error:
+            raise Failure(str(error)) from error
     if pins["jotdown"] != CRATE_SHA256:
         raise Failure("jotdown pin differs")
     if digest(data) != pins["reference.txt"]:

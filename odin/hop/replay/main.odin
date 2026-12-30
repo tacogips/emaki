@@ -25,7 +25,7 @@ import "core:mem"
 import "core:os"
 import "../../document"
 import q "../../../vendor/raven/quint-odin"
-import hop ".."
+import hop "../session"
 
 // Document 5 is 28 words "x x ... x " for the Rust policy and its 27 targets.
 DOCS := [6]string{

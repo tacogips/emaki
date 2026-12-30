@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Four SVG exports: the two unit scenes and the rich scene.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-diagram-core": "a0bc9ed4e12b81a84ed7c0275c86308d4c038def"
+ },
+ "helper": {
+  "odin/diagram_svg/testdata/rust_cases_driver.rs": "854c0084b01f5c841e0c3c4c9ef4809715a210f60e6f824796edef4e6010dcb1"
+ },
+ "files": {
+  "rust_cases.txt": {
+   "stored": "rust_cases.txt",
+   "bytes": 6800,
+   "sha256": "56184bff7dbb60940918bc95915df5a4c060a1797cae18400720af6920c12537"
+  }
+ }
+}

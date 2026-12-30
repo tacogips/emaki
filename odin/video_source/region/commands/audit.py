@@ -10,6 +10,8 @@ from lifecycle import audit_scenario, audit_transitions, check_controls
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
 import check_modes  # noqa: E402
+import quint_evaluator  # noqa: E402
+import check_jobs  # noqa: E402
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
             "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
@@ -25,12 +27,12 @@ def recorded_replay(argv, log):
     argv = [str(value) for value in argv]
     start = time.monotonic()
     with log.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "timeout": 90,
+        stream.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "timeout": check_jobs.TIMEOUT,
                                  "environment": {key: os.environ.get(key) for key in
                                                  ("PATH", "HOME", "TMPDIR", "TMP", "TEMP")}}) + "\n")
         stream.flush()
         try:
-            result = subprocess.run(argv, text=True, capture_output=True, timeout=90)
+            result = subprocess.run(argv, text=True, capture_output=True, timeout=check_jobs.TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             stream.write(f"stdout={exc.stdout!r}\nstderr={exc.stderr!r}\nexit=timeout duration={time.monotonic()-start:.3f}\n")
             raise ValueError(f"replay timed out; log={log}") from exc
@@ -292,9 +294,8 @@ def verify(evidence, run_stage, audit_quint_output):
     work.mkdir()
     model = "commands.qnt"
     shutil.copyfile(package / model, work / model)
-    evaluator = Path.home() / ".quint/rust-evaluator-v0.8.0/quint_evaluator"
-    if not evaluator.is_file() or not os.access(evaluator, os.X_OK):
-        raise ValueError("missing pinned Rust evaluator")
+    quint_home = quint_evaluator.stage(quint_evaluator.pinned_quint(root), os.environ, evidence / "quint-home")
+    quint_env = dict(os.environ, QUINT_HOME=str(quint_home))
     commands = [["quint","--version"], [str(root / ".raven/raven"),"quint","check",model],
                 ["quint","typecheck",model]]
     for name in DIRECTED:
@@ -305,7 +306,7 @@ def verify(evidence, run_stage, audit_quint_output):
                          "--max-samples=100","--n-traces=100","--max-steps=40",f"--seed={seed}",
                          f"--out-itf=random-{seed}.{{seq}}.itf.json"])
     results = []
-    run_stage(evidence,"commands-quint",commands,cwd=work,results=results)
+    run_stage(evidence,"commands-quint",commands,env=quint_env,cwd=work,results=results)
     if len(results) != len(commands) or results[0] != ("0.35.0\n","",0):
         raise ValueError("incomplete commands verdict or incorrect Quint version")
     if results[1:3] != [("", "", 0)] * 2:
@@ -354,7 +355,7 @@ if __name__ == "__main__":
     from check import audit_quint_output, run_stage
 
     checkout = Path(__file__).resolve().parents[4]
-    sys.path.insert(0, str(checkout / "cli"))
+    sys.path.insert(0, str(checkout / "vendor/raven/cli"))
     from build_paths import active_home
     destination = Path(sys.argv[1])
     if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to(active_home(checkout)):

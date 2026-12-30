@@ -77,7 +77,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 }
 
 document_config :: proc(b: ^Pane_Box) -> doc_host.Config {
-	return {allocator = b.allocator, vim_disabled = true, sink = {user = b, write = document_clip_write}}
+	return {allocator = b.allocator, sink = {user = b, write = document_clip_write}}
 }
 
 document_surface_setup :: proc(b: ^Pane_Box, s: ^native_doc.Surface) {
@@ -138,6 +138,7 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 	if result != .Ok {return result}
 	document_lasso_settle(b)
 	if !draw_ranges(b,c) {return .Failed}
+	if !document_hop_paint(b,c) {return .Failed}
 	document_lasso_paint(b, c)
 	return result
 }
@@ -259,15 +260,38 @@ document_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		ki.special = .Escape
 	case:
 		if ki.cmd {
-			// Cmd+A selects all through the host if it accepts the rune.
-			ki.rune = rune_for_code(ev.code)
-			if ki.rune == 0 {
-				return {}
+			// The layout shortcut names the chord; without one the key position does.
+			ki.rune = ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+			if ki.rune == 'j' {
+				if ev.is_repeat {return {handled=true}}
+				// Hop labels the rows that are on screen now.
+				_ = document_prepare(b)
 			}
-		} else {
+		} else if ki.ctrl {
+			ki.rune = ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+		}
+		// A printable key arrives as committed text, with the case and the
+		// punctuation the layout gives it.
+		if ki.rune == 0 {
 			return {}
 		}
 	}
+	return document_dispatch(b, ki)
+}
+
+// Vim motions of the read only viewer arrive as committed text.
+document_text :: proc(b: ^Pane_Box, text: string) -> (reply: sw.Reply) {
+	if !b.doc_ready {return}
+	for r in text {
+		one := document_dispatch(b, {rune = r})
+		reply.handled ||= one.handled
+		reply.damage ||= one.damage
+	}
+	return
+}
+
+// One key for the document host, and the settlement of a finished lasso pick.
+document_dispatch :: proc(b: ^Pane_Box, ki: doc_host.Key_Input) -> sw.Reply {
 	// Escape ends a live stroke first and keeps everything else.
 	if ki.special == .Escape && document_stroke_phase(b) != .Idle {
 		document_lasso_cancel(b)
@@ -276,10 +300,11 @@ document_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	context.allocator = b.allocator
 	picked := &b.doc_surface.picked
 	had := len(picked.text) > 0
+	labels := document_hop_count(b)
 	r := native_doc.surface_key(&b.doc_surface, ki)
 	released := b.doc_lasso_done && (ki.special == .Escape || had && len(picked.text) == 0)
 	if released {document_pick_release(b)}
-	return sw.Reply{handled = r.consumed || ki.special != .None, damage = r.selection_changed || r.redraw || r.copied || released}
+	return sw.Reply{handled = r.consumed || ki.special != .None, damage = r.selection_changed || r.redraw || r.copied || released || labels != document_hop_count(b)}
 }
 
 rune_for_code :: proc(code: u16) -> rune {

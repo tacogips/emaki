@@ -231,15 +231,13 @@ checks the Lean budget and offset proofs and replays the Quint controller.
 
 ## Editor and command checks
 
-- `mise run test:vim` rebuilds the reference from the pinned Rust tree,
-  checks classification over all Unicode scalar values and compares 16,306
+- `mise run test:vim` checks classification over all Unicode scalar values and compares 16,306
   controller replies in debug and speed builds. The trace supplies document
   and selection inputs and compares the requested effect before host edits.
   Quint simulates 1,000 traces. Raven replays 100 traces against the Odin
   controller and document, comparing the effect and resulting state at each step.
-  Regenerate the static Unicode ranges from `tests/vim_oracle/unicode/reference.rs`
-  if the reference compiler changes. `parity:vim-unicode` writes the candidate
-  under `.raven/vim-unicode`. The shipped code requires no Rust runtime.
+  `parity:vim-unicode` compares the ranges and scalar classifications with
+  stored answers. A new Unicode version requires another source.
 - `mise run test:editor-integration` covers ordinary editing and modal
   editing on one history. `mise run test:decor` checks mark ownership,
   precedence and edit mapping independently of the renderer.
@@ -333,6 +331,11 @@ Native tests cover nested ownership and allocation failure. Lean checks
 the mapping, clamp and timing algorithms. File interoperability and
 rendering are separate checks.
 
+Accepted difference: text without a colour of its own takes the base colour of the
+caller, where Rust took `palette.text`. A caller that wants the Rust result passes
+`palette.text` as the base colour. `tests/rich_layout_integration/tab_style_test.odin`
+pins both cases.
+
 ## Drawing, interchange and paragraph checks
 
 - `mise run test:drawing` checks 40,000 operations in four-step histories,
@@ -355,9 +358,8 @@ rendering are separate checks.
   With Metal validation enabled, it compares BGRA bytes at 1× and 2×
   after preview, undo, redo and reopening a Japanese canvas.
 - `mise run test:typography` compares 108 styles and 12,174 UTF-8 strings
-  in both build modes. It regenerates the Unicode 18 alphabetic, lowercase
-  and contextual sigma tables from the pinned Rust toolchain and compares
-  the result byte for byte. The application uses only the Odin tables.
+  in both build modes. It compares the Unicode 18 alphabetic, lowercase
+  and contextual sigma tables with the stored original tables byte for byte.
 - `mise run test:rich-commands` compares 4,608 edits, selections, IME
   marked ranges, history depths and serialized bytes with Rust in each
   build mode, then runs allocation failure and ownership tests.

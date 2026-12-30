@@ -1,0 +1,1 @@
+#table(columns: 3, stroke: 1pt, table.header([A],[B],[C]), [1],[2],[3])

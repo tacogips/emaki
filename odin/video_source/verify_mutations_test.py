@@ -6,6 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import verify_mutations
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 class MutationEvidenceTests(unittest.TestCase):
@@ -19,7 +22,7 @@ class MutationEvidenceTests(unittest.TestCase):
             for step in ("build", "observe"):
                 self.assertEqual((work / f"baseline-{step}.status").read_text(), "exit 0\n")
             self.assertEqual((work / "baseline-observe.out").read_bytes(), b"observed\n")
-            self.assertTrue(all(call.kwargs["timeout"] == 300 for call in run.call_args_list))
+            self.assertTrue(all(call.kwargs["timeout"] == check_jobs.TIMEOUT for call in run.call_args_list))
 
     def test_nonzero_cannot_be_a_successful_observation(self):
         result = subprocess.CompletedProcess([], 7, b"partial", b"error")
@@ -40,7 +43,7 @@ class MutationEvidenceTests(unittest.TestCase):
             work = Path(tmp)
             with self.assertRaises(subprocess.TimeoutExpired):
                 verify_mutations.observe(work, "refs", "changed")
-            self.assertEqual((work / "changed-build.status").read_text(), "timeout after 300 seconds\n")
+            self.assertEqual((work / "changed-build.status").read_text(), f"timeout after {check_jobs.TIMEOUT} seconds\n")
             self.assertEqual((work / "changed-build.out").read_bytes(), b"partial")
             self.assertEqual((work / "changed-build.err").read_bytes(), b"error")
 

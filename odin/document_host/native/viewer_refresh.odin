@@ -117,8 +117,7 @@ run_viewer_refreshable :: proc(control: ^Viewer_Source, initial: Viewer_Update, 
 		r.window.failure = .Bad_Config
 		return r
 	}
-	alloc := context.allocator
-	return viewer_run(control, initial, config, sink, strokes, retain_lasso, driver, alloc, map_allocator)
+	return viewer_run(control, initial, config, {sink = sink, strokes = strokes, retain_lasso = retain_lasso, driver = driver, map_allocator = map_allocator}, true)
 }
 
 @(private)
@@ -274,6 +273,7 @@ replace_fail :: proc(a: ^Viewer) -> Replace_Outcome {
 replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	old := a.act
 	if refusal, ok := update_admissible(u); !ok {return refusal}
+	if a.blocks.begin != nil && u.provider.draw != nil {return .Unsupported}
 	// Reconcile the previous sequence with the real GPU snapshot.
 	if old.s.draw.sequence != 0 {
 		snap := win.gpu_snapshot(a.w)
@@ -294,11 +294,18 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if outcome := stage_host(&cb.h, &old.h, u, &cb.m); outcome != .Committed {return outcome}
 	if surface_init(&cb.s, &cb.h) != .None {return .Staging_Failed}
 	if cb.m.ready && surface_set_markup(&cb.s, &cb.m) != .None {return .Staging_Failed}
+	if old.s.has_ink && surface_set_ink(&cb.s, old.s.ink) != .None {return .Staging_Failed}
+	cb.s.action_label = old.s.action_label
+	cb.s.retain_pick = old.s.retain_pick
 	cb.s.preview = u.provider
 	cb.s.fit = u.provider.draw != nil
 	cb.s.lasso_sink = a.strokes
 	cb.s.lasso_copy = a.lasso_copy
 	cb.s.display_window = a.w
+	if a.blocks.begin != nil {
+		if surface_set_blocks(&cb.s, a.blocks) != .None {return .Staging_Failed}
+		cb.s.fit = true
+	}
 	if surface_attach(&cb.s, a.r, &a.tp) != .None {return .Out_Of_Memory}
 	if surface_resize(&cb.s, old.s.width, old.s.height, old.s.scale) != .None {return .Staging_Failed}
 	anchor := a.src.anchor
@@ -310,9 +317,11 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	if outcome := stage_position(&cb.s, anchor); outcome != .Committed {return outcome}
 
 	// Preflight the client binding and the old owner before any effect.
-	if a.client.view == nil || a.client.pending || a.client.surface != &old.s {return .Failed}
+	if !a.lent && (a.client.view == nil || a.client.pending || a.client.surface != &old.s) {return .Failed}
+	if a.lent && a.client.view != nil {return .Failed}
 	// Deliver any outstanding stroke cancellation once, still under the guard.
 	cancel_lasso(&old.s)
+	_ = surface_pan(&old.s, .Cancel, 0, 0)
 	if a.src.phase != .Live || a.failed || a.closed || a.act != old || old.s.draw.sequence != 0 {return .Not_Live}
 	if old.s.width != cb.s.width || old.s.height != cb.s.height || old.s.scale != cb.s.scale {return .Staging_Failed}
 
@@ -322,6 +331,7 @@ replace_stage :: proc(a: ^Viewer, u: Viewer_Update) -> Replace_Outcome {
 	// Callback-free switch: one owner, one client slot, one version.
 	a.client.surface = &cb.s
 	a.act = cb
+	a.place, a.place_wish, a.place_due = nil, nil, false
 	committed = true
 	// Release old borrows, plans and Surface before their Host.
 	if surface_destroy(&old.s) != .None {

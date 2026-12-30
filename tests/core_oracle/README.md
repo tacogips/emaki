@@ -2,7 +2,7 @@
 
 This note maps seven Rust test files from the pinned baseline to the Odin tests that stand in for them. It records no review verdict. Reviews live next to each package. The large `crates/emaki-core/tests/lean_oracle.rs` parent is mapped in the section after the family map.
 
-The Rust files compared a Rust function with a Lean executable over seeded rows. Odin has no Rust build, so each family is checked by one of three routes. The first is a Lean executable fed with rows printed by the Odin package. The second is a compiled Rust reference built from the pinned source. The third is a native Odin test with expectations that do not call the code under test.
+The Rust files compared a Rust function with a Lean executable over seeded rows. Odin has no Rust build, so each family is checked by one of three routes. The first is a Lean executable fed with rows printed by the Odin package. The second is stored answers from the pinned Rust source. The third is a native Odin test with expectations that do not call the code under test.
 
 ## Family map
 
@@ -12,9 +12,9 @@ The Rust files compared a Rust function with a Lean executable over seeded rows.
 | `history_heightmap.rs` history | [document history](../../odin/document/) | [check.sh](../history_oracle/check.sh) through `mise run test:document` | Lean rows, 220 |
 | `hop_decor.rs` decor | [decor](../../odin/decor/decor.odin) | [lean_family_test.odin](../../odin/decor/lean_family_test.odin) through `mise run test:decor` | independent model, every case of the Rust space |
 | `hop_decor.rs` hop | [hop](../../odin/hop/session.odin) | [lean_family_test.odin](../../odin/hop/lean_family_test.odin) through `mise run verify:hop` | independent model of the 240 seeded cases for both policies, plus [hop_oracle](../hop_oracle/) rows of the pinned `HopSession` compared with Rust policy sessions |
-| `stream_lasso.rs` stream | [stream](../../odin/stream/stream.odin) | [check.py](../stream_oracle/check.py) through `mise run test:stream` | compiled Rust rows |
-| `stream_lasso.rs` lasso | [lasso](../../odin/lasso/extract.odin) | [reference.sh](../lasso_oracle/reference.sh) and [lean_family_test.odin](../../odin/lasso/lean_family_test.odin) through `mise run test:lasso` | compiled Rust rows and hand derived spans |
-| `strip.rs` | [strip](../../odin/strip/strip.odin) | [check.sh](../strip_oracle/check.sh) and [lean_family_test.odin](../../odin/strip/lean_family_test.odin) through `mise run test:strip` | compiled Rust rows and fixed cases |
+| `stream_lasso.rs` stream | [stream](../../odin/stream/stream.odin) | [check.py](../stream_oracle/check.py) through `mise run test:stream` | stored Rust rows |
+| `stream_lasso.rs` lasso | [lasso](../../odin/lasso/extract.odin) | [main.odin](../lasso_oracle/main.odin) and [lean_family_test.odin](../../odin/lasso/lean_family_test.odin) through `mise run test:lasso` | stored Rust rows and hand derived spans |
+| `strip.rs` | [strip](../../odin/strip/strip.odin) | [check.py](../strip_oracle/check.py) and [lean_family_test.odin](../../odin/strip/lean_family_test.odin) through `mise run test:strip` | stored Rust rows and fixed cases |
 | `command_api.rs` | [diagram_command](../../odin/diagram_command/execute.odin) | [command_test.odin](../../odin/diagram_command/command_test.odin) through `mise run test:diagram-command` | native tests ported one to one |
 | `lean_oracle.rs` diagram | [diagram_edit](../../odin/diagram_edit/reducer.odin) | [reducer_test.odin](../../odin/diagram_edit/reducer_test.odin) and [lean_oracle_test.odin](../../odin/diagram_edit/lean_oracle_test.odin) through `mise run test:diagram-edit` | native tests and Lean proofs |
 | `lean_oracle_math.rs` camera and port | [diagram](../../odin/diagram/camera.odin) | [oracle_test.odin](../../odin/diagram/oracle_test.odin) through `mise run test:diagram` | sign magnitude oracle, 300 rows each |
@@ -56,7 +56,7 @@ The parent file runs six more families against Lean. Doc has its own Lean execut
 | doc | [document](../../odin/document/) | [check.sh](../document_oracle/check.sh) diffs all 300 rows of the Rust doc fixture against [Oracle.lean](../document_oracle/Oracle.lean) through `mise run test:document` | 300 |
 | canvas | [drawing](../../odin/drawing/) hit test, bounds, camera and zoom | `BBox.fromCorners`, `hitTest` and the camera functions in [Canvas.lean](../../odin/drawing/proofs/Canvas.lean) | 240 |
 
-The script also pins the fixed first row of each generator so a changed seed order fails. The earlier compiled Rust comparisons in `tests/format_oracle`, `tests/vim_oracle`, `tests/diff_oracle`, `tests/rich_oracle` and `tests/drawing_oracle` stay.
+The script also pins the fixed first row of each generator so a changed seed order fails. The earlier stored Rust comparisons in `tests/format_oracle`, `tests/vim_oracle`, `tests/diff_oracle`, `tests/rich_oracle` and `tests/drawing_oracle` stay.
 
 The Rust vim case enters replace mode from normal, and the Lean case does the same. The driver therefore compares replace as the shape of the mode and a normal controller. The Rust format case trims the whole text, and its alphabet has no line feed, so the Lean trim of the whole sequence equals the per line trim of production.
 
@@ -70,6 +70,6 @@ The Rust vim case enters replace mode from normal, and the Lean case does the sa
 - The Rust decor case combines an edit, the mapped scalar offsets and the opacity in one row. The Odin package tests check marks and opacity separately. The seeded core oracle checks each combined row against Lean.
 - The history family compares the byte budget `History` of `crates/emaki-core/src/history.rs`. The gate lives in `test:document` and prints `All 220 history rows agree with Lean`.
 - The Rust files drive Lean with a text line protocol and treat an unknown opcode or a malformed line as an empty result. Odin commands are typed, so those inputs have no Odin counterpart.
-- The Rust lasso test injected a predicate into `filter_hits_with`. Odin has no such hook. Polygon overlap is compared with compiled Rust in `tests/lasso_oracle` and with a clipping reference in `odin/lasso/differential_test.odin`.
+- The Rust lasso test injected a predicate into `filter_hits_with`. Odin has no such hook. Polygon overlap is compared with stored Rust answers in `tests/lasso_oracle` and with a clipping reference in `odin/lasso/differential_test.odin`.
 - The Odin formula oracle shares the sine quarter table with the code under test. That table is compared with f64 sine in `odin/diagram/diagram_test.odin`.
 - The new tests in this pass were written without a local run. The verification commands decide whether they pass.

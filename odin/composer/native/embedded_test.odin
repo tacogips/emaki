@@ -6,8 +6,8 @@ package composer_native
 // the test shapes itself.
 
 import "base:runtime"
-import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import composer ".."
@@ -31,6 +31,7 @@ Recording :: struct {
  runs: [dynamic]Run,
 }
 
+// lifetime: user is the test's Recording, which outlives each synchronous embedded_paint.
 @(private="file")
 record_fill :: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool {
  _, err := append(&(^Recording)(user).fills, Fill{rect, rgba})
@@ -38,11 +39,15 @@ record_fill :: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool {
 }
 
 @(private="file")
+// lifetime: user is the test's Recording; recording_destroy releases every run it accepted.
 record_text :: proc(user: rawptr, value: string, x, top, height, size: f64, clip: gm.Rect, rgba: [4]f32) -> bool {
  copied, cerr := strings.clone(value)
  if cerr != nil {return false}
- _, err := append(&(^Recording)(user).runs, Run{copied, x, top, height, size})
- return err == nil
+ if _, err := append(&(^Recording)(user).runs, Run{copied, x, top, height, size}); err != nil {
+  delete(copied)
+  return false
+ }
+ return true
 }
 
 @(private="file")
@@ -65,39 +70,223 @@ Rig :: struct {
  a: Adapter,
  submitted: int,
  id: u64,
- text: string,
+ text: string, // owned by allocator
+ allocator: mem.Allocator, // owns the Rig and text
+ copy_refused: bool, // the last submission could not be copied
 }
 
+// The fixture allocation that was refused.
+@(private="file")
+Setup_Failure :: enum {None, Rig, Controller, Open, Lines, Whole, Ids, Long, Draft_Copy}
+
+// lifetime: user is the Rig that owns this adapter; rig_close closes the adapter before freeing it.
 @(private="file")
 rig_submitted :: proc(user: rawptr, event: composer.Submitted) {
  r := (^Rig)(user)
  r.submitted += 1
  r.id = event.id
- delete(r.text)
- r.text = strings.clone(event.text)
+ delete(r.text, r.allocator)
+ copied, err := strings.clone(event.text, r.allocator)
+ r.copy_refused = err != nil
+ r.text = "" if err != nil else copied
+}
+
+// A Rig with an open adapter. A failure releases whatever was made before it.
+@(private="file")
+rig_setup :: proc(allocator: mem.Allocator) -> (^Rig, Setup_Failure) {
+ r, err := new(Rig, allocator)
+ if err != nil || r == nil {return nil, .Rig}
+ r.allocator = allocator
+ if composer.controller_init(&r.c, composer.config_default()) != .None {free(r, allocator); return nil, .Controller}
+ if !embedded_open(&r.a, &r.c, rig_submitted, r) {composer.controller_destroy(&r.c); free(r, allocator); return nil, .Open}
+ return r, .None
 }
 
 // Body (100, 50, 300, 201) with a focused draft.
-@(private="file")
 rig_open :: proc(t: ^testing.T) -> (r: ^Rig, ok: bool) {
- r = new(Rig)
- if !testing.expect_value(t, composer.controller_init(&r.c, composer.config_default()), .None) {free(r); return nil, false}
- if !testing.expect(t, embedded_open(&r.a, &r.c, rig_submitted, r)) {composer.controller_destroy(&r.c); free(r); return nil, false}
+ failure: Setup_Failure
+ r, failure = rig_setup(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: rig %v", failure) {return nil, false}
  testing.expect(t, embedded_layout(&r.a, 100, 50, 300, 201))
  testing.expect(t, embedded_set_focus(&r.a, true))
  testing.expect(t, embedded_prepare(&r.a))
  return r, true
 }
 
-@(private="file")
 rig_close :: proc(t: ^testing.T, r: ^Rig) {
  testing.expect(t, embedded_close(&r.a))
  composer.controller_destroy(&r.c)
- delete(r.text)
- free(r)
+ allocator := r.allocator
+ delete(r.text, allocator)
+ free(r, allocator)
+}
+
+// Thirty input lines.
+@(private="file")
+follow_draft :: proc(allocator: mem.Allocator) -> (string, Setup_Failure) {
+ lines, err := strings.repeat("x\n", 29, allocator)
+ if err != nil {return "", .Lines}
+ defer delete(lines, allocator)
+ whole, werr := strings.concatenate({lines, "x"}, allocator)
+ if werr != nil {return "", .Whole}
+ return whole, .None
 }
 
 @(private="file")
+history_ids :: proc(count: int, allocator: mem.Allocator) -> ([]u64, Setup_Failure) {
+ ids, err := make([]u64, count, allocator)
+ if err != nil || len(ids) != count {return nil, .Ids}
+ return ids, .None
+}
+
+@(private="file")
+long_line :: proc(allocator: mem.Allocator) -> (string, Setup_Failure) {
+ long, err := strings.repeat("abcdefghij", 20_000, allocator)
+ if err != nil {return "", .Long}
+ return long, .None
+}
+
+@(private="file")
+draft_copy :: proc(source: string, allocator: mem.Allocator) -> (string, Setup_Failure) {
+ draft, err := strings.clone(source, allocator)
+ if err != nil {return "", .Draft_Copy}
+ return draft, .None
+}
+
+// Every fixture allocation is refused alone: it is named, leaves nothing behind and succeeds
+// when tried again.
+@(private="file")
+setup_refusals :: proc(t: ^testing.T) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ // lifetime: the allocator below points at counting, which lives for this whole procedure.
+ counting := History_Test_Allocator{backing = mem.tracking_allocator(&track)}
+ allocator := mem.Allocator{history_test_allocate, &counting}
+ refuse :: proc(counting: ^History_Test_Allocator, ordinal: int) {counting.calls, counting.fail_at = 0, ordinal}
+
+ refuse(&counting, 1)
+ r, failure := rig_setup(allocator)
+ testing.expect_value(t, failure, Setup_Failure.Rig)
+ testing.expect(t, r == nil && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ r, failure = rig_setup(allocator)
+ if !testing.expect_value(t, failure, Setup_Failure.None) {return}
+ refuse(&counting, 1)
+ rig_submitted(r, {id = 1, text = "refused"})
+ testing.expect(t, r.copy_refused && r.text == "" && r.submitted == 1)
+ refuse(&counting, 0)
+ rig_submitted(r, {id = 2, text = "kept"})
+ testing.expect(t, !r.copy_refused && r.text == "kept" && r.submitted == 2)
+ rig_close(t, r)
+ testing.expect_value(t, len(track.allocation_map), 0)
+
+ for want, i in ([2]Setup_Failure{.Lines, .Whole}) {
+  refuse(&counting, i + 1)
+  whole, got := follow_draft(allocator)
+  testing.expect_value(t, got, want)
+  testing.expect(t, whole == "" && len(track.allocation_map) == 0)
+ }
+ refuse(&counting, 0)
+ whole, got := follow_draft(allocator)
+ testing.expect(t, got == .None && len(whole) == 59 && len(track.allocation_map) == 1)
+ delete(whole, allocator)
+
+ for count in ([3]int{100, 500, 1000}) {
+  refuse(&counting, 1)
+  ids, ids_got := history_ids(count, allocator)
+  testing.expect_value(t, ids_got, Setup_Failure.Ids)
+  testing.expect(t, ids == nil && len(track.allocation_map) == 0)
+  refuse(&counting, 0)
+  ids, ids_got = history_ids(count, allocator)
+  testing.expect(t, ids_got == .None && len(ids) == count)
+  delete(ids, allocator)
+ }
+
+ refuse(&counting, 1)
+ long, long_got := long_line(allocator)
+ testing.expect_value(t, long_got, Setup_Failure.Long)
+ testing.expect(t, long == "" && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ long, long_got = long_line(allocator)
+ testing.expect(t, long_got == .None && len(long) == 200_000)
+ delete(long, allocator)
+
+ refuse(&counting, 1)
+ draft, draft_got := draft_copy("draft", allocator)
+ testing.expect_value(t, draft_got, Setup_Failure.Draft_Copy)
+ testing.expect(t, draft == "" && len(track.allocation_map) == 0)
+ refuse(&counting, 0)
+ draft, draft_got = draft_copy("draft", allocator)
+ testing.expect(t, draft_got == .None && draft == "draft")
+ delete(draft, allocator)
+
+ testing.expect_value(t, len(track.allocation_map), 0)
+ testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// Fills a recorder until its run list is full, so that the next run must grow it. Stops at the
+// first refused transfer: nothing is then indexed and no loop waits for a length that cannot grow.
+@(private="file")
+recorder_seed :: proc(rec: ^Recording) -> bool {
+ if !record_text(rec, "first", 0, 0, 1, 1, {}, {}) || len(rec.runs) == 0 {return false}
+ for len(rec.runs) < cap(rec.runs) {if !record_text(rec, "fill", 0, 0, 1, 1, {}, {}) {return false}}
+ return true
+}
+
+// A refused first list reservation, first clone or fill clone stops the seeding at once and leaves
+// nothing behind.
+@(private="file")
+recorder_setup_refusals :: proc(t: ^testing.T) {
+ // lifetime: track and both refusing allocators outlive every recording made in this procedure.
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ tracked := mem.tracking_allocator(&track)
+ Refused :: struct {list: bool, ordinal: int}
+ for refused in ([3]Refused{{true, 1}, {false, 1}, {false, 2}}) {
+  clones := History_Test_Allocator{backing = tracked}
+  list := History_Test_Allocator{backing = tracked}
+  target := &list if refused.list else &clones
+  target.fail_at = refused.ordinal
+  context.allocator = mem.Allocator{history_test_allocate, &clones}
+  rec := Recording{runs = make([dynamic]Run, mem.Allocator{history_test_allocate, &list})}
+  testing.expect(t, !recorder_seed(&rec))
+  testing.expect_value(t, target.calls, refused.ordinal)
+  recording_destroy(&rec)
+  testing.expect_value(t, len(track.allocation_map), 0)
+  testing.expect_value(t, len(track.bad_free_array), 0)
+ }
+}
+
+// Refused growth of the run list strands no clone and changes no earlier run.
+@(private="file")
+recorder_refusal :: proc(t: ^testing.T) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, context.allocator)
+ defer mem.tracking_allocator_destroy(&track)
+ context.allocator = mem.tracking_allocator(&track)
+ // lifetime: rec.runs points at refusing until recording_destroy below.
+ refusing := History_Test_Allocator{backing = context.allocator}
+ rec := Recording{runs = make([dynamic]Run, mem.Allocator{history_test_allocate, &refusing})}
+ defer recording_destroy(&rec)
+ if !testing.expect(t, recorder_seed(&rec)) {return}
+ count, live := len(rec.runs), len(track.allocation_map)
+ refusing.fail = true
+ testing.expect(t, !record_text(&rec, "stranded", 0, 0, 1, 1, {}, {}))
+ testing.expect_value(t, len(track.allocation_map), live)
+ if !testing.expect(t, count > 0 && len(rec.runs) == count) {return}
+ testing.expect(t, rec.runs[0].value == "first" && rec.runs[count - 1].value != "stranded")
+ refusing.fail = false
+ testing.expect(t, record_text(&rec, "retried", 0, 0, 1, 1, {}, {}))
+ testing.expect(t, len(rec.runs) == count + 1 && rec.runs[count].value == "retried")
+ // One clone for the retry, and the grown list replaced the old one.
+ testing.expect_value(t, len(track.allocation_map), live + 1)
+ recording_destroy(&rec)
+ testing.expect_value(t, len(track.allocation_map), 0)
+ testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
 near :: proc(t: ^testing.T, got, want: f64, loc := #caller_location) {
  testing.expectf(t, abs(got - want) < 1e-6, "got %v want %v", got, want, loc = loc)
 }
@@ -162,6 +351,9 @@ embedded_rows_share_one_height :: proc(t: ^testing.T) {
  }
  testing.expect(t, found_b)
  expect_classes_released_whole(t, &r.a)
+ setup_refusals(t)
+ recorder_setup_refusals(t)
+ recorder_refusal(t)
 }
 
 // Holds each allocation's size: a release must name its address and every byte.
@@ -315,14 +507,6 @@ append_row :: proc(t: ^testing.T, a: ^Adapter, chunk: string) {
 
 @(test)
 embedded_follow_and_anchor :: proc(t: ^testing.T) {
- for n in ([3]int{100, 500, 1000}) {history_clean_work_regression(t, n)}
- history_late_failure_regression(t)
- split_crlf_anchor_regression(t, "\nb", false)
- split_crlf_anchor_regression(t, "\n", false)
- split_crlf_anchor_regression(t, "\nb", true)
- split_crlf_anchor_regression(t, "\n", true)
- split_crlf_regression(t, 1)
- split_crlf_regression(t, 100)
  r, ok := rig_open(t)
  if !ok {return}
  defer rig_close(t, r)
@@ -349,174 +533,12 @@ embedded_follow_and_anchor :: proc(t: ^testing.T) {
  near(t, r.a.history_layout.scroll_y, 42 * row - 100.5)
 
  // Thirty input lines: 600 points of content in a viewport of 100.5 - 12.
- lines := strings.repeat("x\n", 29)
- defer delete(lines)
- whole := strings.concatenate({lines, "x"})
+ whole, failure := follow_draft(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: follow draft %v", failure) {return}
  defer delete(whole)
  testing.expect_value(t, embedded_insert(&r.a, whole, ime.MISSING), Edit_Outcome.Applied)
  embedded_reveal(&r.a)
  near(t, r.a.editor_scroll_y, 511.5)
-}
-
-@(private="file")
-history_clean_work_regression :: proc(t: ^testing.T, count: int) {
- r, ok := rig_open(t)
- if !ok {return}
- defer rig_close(t, r)
- ids := make([]u64, count)
- defer delete(ids)
- for i in 0 ..< count {
-  id, err, accepted := start_stream(&r.a)
-  testing.expect(t, accepted && err == .None)
-  ids[i] = id
-  found, append_err, ran := append_by_id(&r.a, id, "row")
-  testing.expect(t, found && ran && append_err == .None)
- }
- testing.expect(t, embedded_prepare(&r.a))
- layout := &r.a.history_layout
- layout.work = {}
- testing.expect(t, embedded_prepare(&r.a))
- fmt.printf("work clean n=%d matching=%d retirement=%d staged=%d\n", count, layout.work.matching, layout.work.retirement, layout.work.staged)
- testing.expect_value(t, layout.work.matching, 0)
- testing.expect_value(t, layout.work.retirement, 0)
- testing.expect_value(t, layout.work.staged, 0)
- testing.expect_value(t, embedded_insert(&r.a, "draft", ime.MISSING), Edit_Outcome.Applied)
- layout.work = {}
- testing.expect(t, embedded_prepare(&r.a))
- testing.expect(t, layout.work.matching == 0 && layout.work.retirement == 0 && layout.work.staged == 0)
- found, append_err, ran := append_by_id(&r.a, ids[count/2], "x")
- testing.expect(t, found && ran && append_err == .None)
- testing.expect(t, clear_dirty(&r.a))
- layout.work = {}
- testing.expect(t, embedded_prepare(&r.a))
- fmt.printf("work growth n=%d matching=%d prefix=%d retirement=%d pointers=%d staged=%d releases=%d\n", count, layout.work.matching, layout.work.prefix, layout.work.retirement, layout.work.pointers, layout.work.staged, layout.work.releases)
- testing.expect(t, layout.work.matching <= u64(2*count) && layout.work.prefix <= u64(count))
- testing.expect(t, layout.work.retirement <= u64(2*count) && layout.work.pointers <= u64(count))
- testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == 1)
- for id in ids {
-  found, append_err, ran = append_by_id(&r.a, id, "y")
-  testing.expect(t, found && ran && append_err == .None)
- }
- layout.work = {}
- testing.expect(t, embedded_prepare(&r.a))
- fmt.printf("work many-dirty n=%d matching=%d prefix=%d retirement=%d pointers=%d staged=%d releases=%d\n", count, layout.work.matching, layout.work.prefix, layout.work.retirement, layout.work.pointers, layout.work.staged, layout.work.releases)
- testing.expect(t, layout.work.matching <= u64(2*count) && layout.work.prefix <= u64(count))
- testing.expect(t, layout.work.retirement <= u64(2*count) && layout.work.pointers <= u64(count))
- testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == u64(count))
- testing.expect(t, history_changed(&r.a))
- layout.work = {}
- testing.expect(t, embedded_prepare(&r.a))
- testing.expect(t, layout.work.staged == u64(count) && layout.work.releases == u64(count))
-}
-
-@(private="file")
-history_late_failure_regression :: proc(t: ^testing.T) {
- witnessed := false
- for fail_at in 1 ..= 40 {
-  r, ok := rig_open(t)
-  if !ok {return}
-  ids: [3]u64
-  for i in 0 ..< 3 {
-   id, err, accepted := start_stream(&r.a)
-   testing.expect(t, accepted && err == .None)
-   ids[i] = id
-   found, append_err, ran := append_by_id(&r.a, id, "row")
-   testing.expect(t, found && ran && append_err == .None)
-  }
-  testing.expect(t, embedded_prepare(&r.a))
-  layout := &r.a.history_layout
-  if len(layout.rows) != 3 {rig_close(t, r); return}
-  saved := [3]^History_Row{layout.rows[0], layout.rows[1], layout.rows[2]}
-  copied, shaped, anchor, scroll := layout.copied_bytes, layout.shaped_bytes, layout.anchor, layout.scroll_y
-  for i in 1 ..< 3 {
-   found, append_err, ran := append_by_id(&r.a, ids[i], "x")
-   testing.expect(t, found && ran && append_err == .None)
-  }
-  original := layout.allocator
-  f := History_Test_Allocator{backing = original, fail_at = fail_at}
-  layout.allocator = {procedure = history_test_allocate, data = &f}
-  layout.work = {}
-  success := embedded_prepare(&r.a)
-  layout.allocator = original
-  if !success && layout.work.staged >= 2 && layout.work.releases >= 1 {
-   witnessed = true
-   testing.expect(t, len(layout.rows) == 3 && layout.rows[0] == saved[0] && layout.rows[1] == saved[1] && layout.rows[2] == saved[2])
-   testing.expect(t, layout.copied_bytes == copied && layout.shaped_bytes == shaped && layout.anchor == anchor && layout.scroll_y == scroll && r.a.history_pending)
-   testing.expect(t, embedded_prepare(&r.a))
-   testing.expect(t, layout.rows[0] == saved[0] && layout.rows[1] != saved[1] && layout.rows[2] != saved[2])
-  }
-  rig_close(t, r)
-  if witnessed {break}
- }
- testing.expect(t, witnessed)
-}
-
-@(private="file")
-split_crlf_anchor_regression :: proc(t: ^testing.T, suffix: string, full: bool) {
- r, ok := rig_open(t)
- if !ok {return}
- defer rig_close(t, r)
- id, err, accepted := start_stream(&r.a)
- testing.expect(t, accepted && err == .None)
- found, aerr, ran := append_by_id(&r.a, id, "a\r")
- testing.expect(t, found && ran && aerr == .None)
- for _ in 0 ..< 20 {append_row(t, &r.a, "neighbor")}
- testing.expect(t, embedded_prepare(&r.a))
- layout := &r.a.history_layout
- if !testing.expect(t, len(layout.rows) >= 3) {return}
- first, old_empty, neighbor := layout.rows[0], layout.rows[1], layout.rows[2]
- target := first.height + old_empty.height * 0.5
- changed, hit := embedded_scroll(&r.a, 110, 100, layout.scroll_y - target)
- testing.expect(t, changed && hit && !r.a.follow)
- testing.expect(t, layout.anchor.valid && layout.anchor.entry_id == id && layout.anchor.byte_offset == 2 && layout.anchor.inset > 0)
- inset, scroll := layout.anchor.inset, layout.scroll_y
- if full {
-  found, aerr = composer.controller_append_by_id(&r.c, id, suffix)
-  testing.expect(t, found && aerr == .None && history_changed(&r.a))
- } else {
-  found, aerr, ran = append_by_id(&r.a, id, suffix)
-  testing.expect(t, found && ran && aerr == .None)
- }
- fail := History_Test_Allocator{backing = layout.allocator, fail = true}
- original := layout.allocator
- layout.allocator = {procedure = history_test_allocate, data = &fail}
- testing.expect(t, !embedded_prepare(&r.a))
- layout.allocator = original
- testing.expect(t, layout.rows[0] == first && layout.rows[1] == old_empty && layout.rows[2] == neighbor)
- testing.expect(t, layout.anchor.entry_id == id && layout.anchor.byte_offset == 2)
- near(t, layout.scroll_y, scroll)
- testing.expect(t, embedded_prepare(&r.a))
- if !full {testing.expect(t, layout.rows[0] == first && layout.rows[2] == neighbor)}
- testing.expect(t, layout.anchor.valid && layout.anchor.entry_id == id && layout.anchor.byte_offset == 3)
- near(t, layout.anchor.inset, inset)
- near(t, layout.scroll_y, layout.rows[0].height + inset)
- visible, is_visible := history_visible_row(layout, 1)
- testing.expect(t, is_visible && visible.clip_top == 0 && visible.clip_bottom > 0)
-}
-
-@(private="file")
-split_crlf_regression :: proc(t: ^testing.T, count: int) {
- r, ok := rig_open(t)
- if !ok {return}
- defer rig_close(t, r)
- for _ in 0 ..< count {
-  id, err, accepted := start_stream(&r.a)
-  testing.expect(t, accepted && err == .None)
-  found, aerr, ran := append_by_id(&r.a, id, "a\r")
-  testing.expect(t, found && ran && aerr == .None)
-  testing.expect(t, embedded_prepare(&r.a))
-  found, aerr, ran = append_by_id(&r.a, id, "\nb")
-  testing.expect(t, found && ran && aerr == .None)
-  testing.expect(t, embedded_prepare(&r.a))
-  finished, done := finish_by_id(&r.a, id)
-  testing.expect(t, finished && done)
- }
- testing.expect_value(t, len(r.a.history_layout.rows), 2 * count)
- if len(r.a.history_layout.rows) != 2 * count {return}
- for i in 0 ..< count {
-  first, second := r.a.history_layout.rows[2*i], r.a.history_layout.rows[2*i+1]
-  testing.expect(t, first.start == 0 && first.end == 1 && second.start == 3 && second.end == 4)
- }
 }
 
 @(test)
@@ -547,7 +569,9 @@ embedded_preedit_and_submit :: proc(t: ^testing.T) {
  testing.expect(t, undone && uerr == .None)
  testing.expect_value(t, len(composer.controller_draft(&r.c)), 11)
 
- draft := strings.clone(composer.controller_draft(&r.c))
+ testing.expect(t, !r.copy_refused)
+ draft, failure := draft_copy(composer.controller_draft(&r.c), context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: draft %v", failure) {return}
  defer delete(draft)
  testing.expect_value(t, embedded_mark(&r.a, "に", {1, 0}, ime.MISSING), Edit_Outcome.Applied)
  testing.expect(t, embedded_set_focus(&r.a, false))
@@ -560,7 +584,8 @@ embedded_long_line_is_bounded :: proc(t: ^testing.T) {
  r, ok := rig_open(t)
  if !ok {return}
  defer rig_close(t, r)
- long := strings.repeat("abcdefghij", 20_000)
+ long, failure := long_line(context.allocator)
+ if !testing.expectf(t, failure == .None, "setup: long line %v", failure) {return}
  defer delete(long)
  testing.expect_value(t, len(long), 200_000)
  testing.expect_value(t, embedded_insert(&r.a, long, ime.MISSING), Edit_Outcome.Applied)

@@ -28,7 +28,7 @@ import "../vim"
 import vs "../vim_status"
 import gt "../../vendor/gekko/gputest"
 import gm "../../vendor/gekko/gpu"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import ui "../../vendor/gekko/ui"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -120,12 +120,18 @@ Fixture :: struct {
 }
 
 @(private = "file")
-fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = FIXTURE_HOP_NATIVE) -> (f: ^Fixture) {
-	f = new(Fixture)
+fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = FIXTURE_HOP_NATIVE) -> (f: ^Fixture, ok: bool) {
+	made, made_err := new(Fixture)
+	if !testing.expect(t, made_err == nil && made != nil, "setup: fixture allocation") {return nil, false}
+	h, h_err := new(Host)
+	if !testing.expect(t, h_err == nil && h != nil, "setup: host allocation") {
+		free(made)
+		return nil, false
+	}
+	f = made
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
 	f.view = rawptr(intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {360, 200}}))
 	f.window = test_window(t, f.view)
-	h := new(Host)
 	f.h = h
 	h.ctx = context
 	h.allocator = context.allocator
@@ -160,6 +166,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 	h.view.adapter.focused = true
 	h.metrics = window.Metrics{width = 360, height = 200, scale = 1, pixel_w = 360, pixel_h = 200, revision = 1}
 	h.have_metrics = true
+	ok = true
 	return
 }
 
@@ -213,7 +220,8 @@ test_native_hop_routing_in_both_editor_modes :: proc(t: ^testing.T) {
 	cls := hop_test_class(t)
 
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on)
+		f, f_ok := fixture_make(t, cls, vim_on)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		hop_mode_script(t, f, vim_on)
 	}
@@ -508,7 +516,8 @@ test_native_hop_conversion_failure_fails_closed :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on)
+		f, f_ok := fixture_make(t, cls, vim_on)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -570,7 +579,8 @@ test_native_hop_unavailable_delivery_keeps_the_consumed_key_guard :: proc(t: ^te
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on)
+		f, f_ok := fixture_make(t, cls, vim_on)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -616,7 +626,8 @@ test_native_hop_unavailable_delivery_keeps_the_consumed_key_guard :: proc(t: ^te
 test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, false)
+	f, f_ok := fixture_make(t, cls, false)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	m := h.metrics
@@ -729,7 +740,8 @@ test_native_hop_cancels_before_commands_and_projects_selection :: proc(t: ^testi
 		return intrinsics.objc_send(NS._NSRange, (^NS.Object)(view), "selectedRange")
 	}
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on)
+		f, f_ok := fixture_make(t, cls, vim_on)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -825,7 +837,8 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on)
+		f, f_ok := fixture_make(t, cls, vim_on)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -901,9 +914,11 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 test_native_hop_two_hosts_are_isolated :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	a := fixture_make(t, cls, false)
+	a, a_ok := fixture_make(t, cls, false)
+	if !a_ok {return}
 	defer fixture_destroy(a)
-	b := fixture_make(t, cls, false)
+	b, b_ok := fixture_make(t, cls, false)
+	if !b_ok {return}
 	defer fixture_destroy(b)
 	h_key(a.view, "j", 38, H_CMD)
 	h_key(b.view, "j", 38, H_CMD)
@@ -926,7 +941,8 @@ test_native_hop_two_hosts_are_isolated :: proc(t: ^testing.T) {
 test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+	f, f_ok := fixture_make(t, cls, true, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 
@@ -1021,7 +1037,8 @@ test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
 test_native_vim_status_lifecycle :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1121,7 +1138,8 @@ test_native_vim_status_lifecycle :: proc(t: ^testing.T) {
 test_native_vim_status_equal_revision_damage :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1168,7 +1186,8 @@ test_native_vim_status_caret_hit_and_overlay :: proc(t: ^testing.T) {
 
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1211,7 +1230,8 @@ test_native_vim_status_caret_hit_and_overlay :: proc(t: ^testing.T) {
 test_native_vim_status_reveal_and_failed_key :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1286,7 +1306,8 @@ test_native_vim_status_reveal_and_failed_key :: proc(t: ^testing.T) {
 test_native_vim_status_abandonment_retires :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1431,7 +1452,8 @@ combined_render :: proc(t: ^testing.T, f: ^Fixture, ticket: vs.Ticket, with_bar:
 test_native_vim_status_combined_pixels :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, true)
+	f, f_ok := fixture_make(t, cls, true)
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
@@ -1537,7 +1559,8 @@ test_native_rust_labels_28_words :: proc(t: ^testing.T) {
 	order := "asdghklqwertyuiopzxcvbnmf" // the independent literal, then the shared j
 	testing.expect_value(t, len(order), 25)
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on, text)
+		f, f_ok := fixture_make(t, cls, vim_on, text)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -1604,7 +1627,8 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 	short := "x x x x x x x x x x x x x x x x x x x x x x x x x x x\n"
 	long := "x x x x x x x x x x x x x x x x x x x x x x x x x x x x\n"
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on, short)
+		f, f_ok := fixture_make(t, cls, vim_on, short)
+		if !f_ok {return}
 		h, view := f.h, f.view
 		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
 		testing.expect(t, after_engine_change(h, true), "resync")
@@ -1617,7 +1641,8 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
 		fixture_destroy(f)
 
-		g := fixture_make(t, cls, vim_on, long)
+		g, g_ok := fixture_make(t, cls, vim_on, long)
+		if !g_ok {return}
 		defer fixture_destroy(g)
 		h2, view2 := g.h, g.view
 		text0 := editor.engine_text(&h2.eng)
@@ -1636,6 +1661,16 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 // labels, so a first j leaves the other 27 with mixed length suffixes and a second j leaves
 // the last two. A missing suffix, a mapped command and a responder action then cancel from
 // the narrowed state without moving or editing anything.
+// Both allocations of the shared fixture, on a first open and on a second open.
+@(test)
+test_native_hop_fixture_refusals_report_one_setup_failure :: proc(t: ^testing.T) {
+	for skip in ([?]int{0, 1}) {
+		for size in ([?]int{size_of(Fixture), size_of(Host)}) {
+			expect_setup_refusal(t, "fixture_make", size, test_native_rust_labels_26_and_escape, skip)
+		}
+	}
+}
+
 @(test)
 test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -1657,7 +1692,8 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		testing.expect_value(t, hop.session_count(&h.hop.s), uint(52))
 	}
 	for vim_on in ([]bool{false, true}) {
-		f := fixture_make(t, cls, vim_on, text)
+		f, f_ok := fixture_make(t, cls, vim_on, text)
+		if !f_ok {return}
 		defer fixture_destroy(f)
 		h, view := f.h, f.view
 		h_probe = {}
@@ -1789,7 +1825,8 @@ arm_input_context :: proc(cls: NS.Class, view: rawptr) {
 @(test)
 routed_late_text_after_blur :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	f := fixture_make(t, hop_test_class(t), false, "abc\n")
+	f, f_ok := fixture_make(t, hop_test_class(t), false, "abc\n")
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	send_mark(f.view, "かな", 2)
 	host_focus(nil, f.h, false)
@@ -1801,7 +1838,8 @@ routed_late_text_after_blur :: proc(t: ^testing.T) {
 routed_discard_reentry :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	f := fixture_make(t, cls, false, "abc\n")
+	f, f_ok := fixture_make(t, cls, false, "abc\n")
+	if !f_ok {return}
 	defer fixture_destroy(f)
 	h := f.h
 	h.native.view = auto_cast f.view

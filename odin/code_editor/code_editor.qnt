@@ -211,6 +211,14 @@ module code_editor {
     .then(press(6))
     .expect(st.doc == jsonPretty)
 
+  // Two undo entries with different heads, then a new edit that has to drop the redo entry.
+  run historyOrderAndRedoClearTest = init.then(commit).then(commit)
+    .expect(st.undoStack.length() == 2 and st.undoStack[0].beforeHead == 0 and st.undoStack[1].beforeHead == 1)
+    .then(press(5))
+    .expect(st.undoStack.length() == 1 and st.redoStack.length() == 1 and st.head == 1)
+    .then(commit)
+    .expect(st.undoStack.length() == 2 and st.redoStack.length() == 0)
+
   run hopLifecycleAndStaleClearTest = init.then(press(7))
     .expect(st.hop and st.badges == 2)
     .then(press(10))

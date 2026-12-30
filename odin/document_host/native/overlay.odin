@@ -17,6 +17,7 @@ import "core:unicode/utf8"
 
 import host ".."
 import "../../lasso"
+import rl "../../rich_layout"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
 import ui "../../../vendor/gekko/ui"
@@ -29,6 +30,7 @@ FONT_SIZE_F64 :: 14.0
 Sprite_Entry :: struct {
 	label:  string, // owned label bytes (scale is in sprite.scale)
 	sprite: text.Sprite,
+	color: rl.Color,
 	pinned: bool,
 	cost:   int,
 }
@@ -84,7 +86,7 @@ overlay_evict :: proc(c: ^Overlay_Cache, cost: int) -> bool {
 // overlay_sprite returns the cached sprite for `label` at the Surface
 // scale, pinning it for the outstanding draw. Nil means the working set
 // cannot fit within the cache limits.
-overlay_sprite :: proc(s: ^Surface, label: string) -> ^Sprite_Entry {
+overlay_sprite :: proc(s: ^Surface, label: string, color: rl.Color) -> ^Sprite_Entry {
 	if s.text_painter == nil || label == "" {
 		return nil
 	}
@@ -94,7 +96,7 @@ overlay_sprite :: proc(s: ^Surface, label: string) -> ^Sprite_Entry {
 	}
 	c := &s.overlay
 	for e in c.entries {
-		if e.sprite.scale == ([2]f64{scale, scale}) && e.label == label {
+		if e.sprite.scale == ([2]f64{scale, scale}) && e.label == label && e.color == color {
 			e.pinned = true
 			return e
 		}
@@ -115,6 +117,7 @@ overlay_sprite :: proc(s: ^Surface, label: string) -> ^Sprite_Entry {
 	if err != nil {
 		return nil
 	}
+	e.color = color
 	line: text.Line
 	if text.line_init(&line, label, "", FONT_SIZE_F64, a) != .None {
 		return nil
@@ -122,7 +125,7 @@ overlay_sprite :: proc(s: ^Surface, label: string) -> ^Sprite_Entry {
 	defer text.line_destroy(&line)
 	bm: text.Bitmap
 	defer text.bitmap_destroy(&bm)
-	if text.rasterize(&bm, &line, {0, 0, 0, 1}, {scale, scale}, a, OVERLAY_MAX_BYTES) != .None {
+	if text.rasterize(&bm, &line, color, {scale, scale}, a, OVERLAY_MAX_BYTES) != .None {
 		return nil
 	}
 	if text.upload(&e.sprite, s.text_painter, &bm) != .None {
@@ -176,7 +179,15 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 		return false
 	}
 	scratch := context.temp_allocator
-	pane := gpu.Rect{0, 0, f64(s.width), f64(s.height)}
+	origin := s.overlay_frame.origin
+	s.action_rect, s.action_draw = {}, {}
+	pane := gpu.Rect{origin.x, origin.y, f64(s.width), f64(s.height)}
+	if s.overlay_frame.has_clip {
+		clip, ok := ui.area_intersect(pane, s.overlay_frame.clip)
+		if !ok {s.overlay_quads, s.overlay_draws = nil, nil; return true}
+		pane = clip
+	}
+	ink := surface_ink(s)
 	// Lasso polyline: clipped segments rasterized as unit steps along the
 	// dominant axis, batched into one emit_quads call.
 	quads := make([dynamic]gpu.Quad, 0, 64, scratch)
@@ -192,7 +203,7 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 			} else if !lasso.selection_marks(&s.picked, target) {continue}
 			w, h := f64(b.x1)-f64(b.x0), f64(b.y1)-f64(b.y0)
 			if w <= 0 || h <= 0 {continue}
-			append(&quads, gpu.Quad{bounds = {f64(b.x0), f64(b.y0), w, h},
+			append(&quads, gpu.Quad{bounds = {origin.x + f64(b.x0), origin.y + f64(b.y0), w, h},
 			                         clip = pane, rgba = {0.1, 0.35, 0.95, 0.22}})
 		}
 	}
@@ -212,13 +223,12 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 				break
 			}
 			t := f64(k) / f64(steps)
-			append(&quads, gpu.Quad{bounds = {cx0 + (cx1-cx0)*t, cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 0.88}})
+			append(&quads, gpu.Quad{bounds = {origin.x + cx0 + (cx1-cx0)*t, origin.y + cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 0.88}})
 		}
 		if len(quads) >= OVERLAY_MAX_QUADS {
 			break
 		}
 	}
-	s.overlay_quads = quads[:]
 	// Text overlays: streaming dots over the visible window only, then
 	// Hop labels in reverse rank order so the nearest target (rank 0,
 	// emitted last) paints on top.
@@ -233,37 +243,30 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 			continue
 		}
 		panel_top := s.layout.tops[li] - f64(scroll)
-		e := overlay_sprite(s, "●")
+		e := overlay_sprite(s, "●", ink.text)
 		if e == nil {
 			return false
 		}
 		sw := f64(e.sprite.width) / f64(s.scale)
 		x := f64(s.width) - 4 - sw
-		append(&draws, text.Draw{sprite = &e.sprite, baseline = {x, panel_top + FONT_SIZE_F64}, clip = pane})
+		append(&draws, text.Draw{sprite = &e.sprite, baseline = {origin.x + x, origin.y + panel_top + FONT_SIZE_F64}, clip = pane})
 	}
 	if targets, tok := host.hop_targets(s.host); tok && len(targets) > 0 {
 		label_buf: [64]u8
 		for ti := len(targets) - 1; ti >= 0; ti -= 1 {
-			tgt := targets[ti]
-			if tgt.depth <= 0 {
+			label, x0, y0, _, lok := surface_hop_label(s, ti, label_buf[:])
+			if !lok {
 				continue
 			}
-			label := hop_label_text(tgt, label_buf[:])
-			if label == "" {
-				continue
-			}
-			units := byte_to_units16(s.host, tgt.byte)
-			x0, y0, _, _, _, bok := surface_bounds16(s, {location = units, length = 0})
-			if !bok {
-				continue
-			}
-			e := overlay_sprite(s, label)
+			e := overlay_sprite(s, label, ink.text)
 			if e == nil {
 				return false
 			}
-			append(&draws, text.Draw{sprite = &e.sprite, baseline = {x0, y0 + FONT_SIZE_F64}, clip = pane})
+			append(&draws, text.Draw{sprite = &e.sprite, baseline = {origin.x + x0, origin.y + y0 + FONT_SIZE_F64}, clip = pane})
 		}
 	}
+	if s.action_label != "" {surface_action_prepare(s, pane)}
+	s.overlay_quads = quads[:]
 	s.overlay_draws = draws[:]
 	return true
 }
@@ -284,7 +287,34 @@ surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Targe
 			return false
 		}
 	}
+	if s.action_rect.width > 0 {
+		r := s.action_rect
+		gpu.emit_quads(s.renderer, enc, logical, pixels, []gpu.Quad{{bounds = r, clip = r, rgba = surface_ink(s).action_fill}}, nil)
+		if text.emit_draws(s.text_painter, enc, target, logical, []text.Draw{s.action_draw}, nil) != .None {return false}
+	}
 	return true
+}
+
+// surface_hop_label places the label of the hop target at `index`: the text, written into
+// `buf`, and its position in surface points (x, and the top and bottom of its line).
+surface_hop_label :: proc(s: ^Surface, index: int, buf: []u8) -> (label: string, x, y0, y1: f64, ok: bool) {
+	if s == nil || s.host == nil {
+		return
+	}
+	targets, tok := host.hop_targets(s.host)
+	if !tok || index < 0 || index >= len(targets) || targets[index].depth <= 0 {
+		return
+	}
+	text_of_label := hop_label_text(targets[index], buf)
+	if text_of_label == "" {
+		return
+	}
+	units := byte_to_units16(s.host, targets[index].byte)
+	x0, top, _, bottom, _, bok := surface_bounds16(s, {location = units, length = 0})
+	if !bok {
+		return
+	}
+	return text_of_label, x0, top, bottom, true
 }
 
 // hop_label_text renders a target's visible suffix runes into caller

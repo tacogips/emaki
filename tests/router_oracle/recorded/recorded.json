@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "1024 routes: ports, two rectangles, point count, points, start, end and label positions, bounds. A private copy of the helper printed them before its own assertions, which all passed.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-diagram-core/src": "084415b30efd618a185739f7f0fbc4816dd0f3c9"
+ },
+ "helper": {
+  "tests/router_oracle/reference.rs": "95627b3e3f8279b540eca82f376c5c2d26649d4eb628b6a39fe2e781484d7e67"
+ },
+ "files": {
+  "routes.txt": {
+   "stored": "routes.txt.xz",
+   "bytes": 221955,
+   "sha256": "2e17a626d13f0db792e2fcaa170df2d9c6679bf02f68dfd0e594004cdff8a9f5"
+  }
+ }
+}

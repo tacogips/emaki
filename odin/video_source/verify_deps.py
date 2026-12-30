@@ -4,6 +4,9 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MEDIA = "odin/media_playback"
@@ -51,7 +54,7 @@ def closure(work, name, entry, required, exact):
     if VIDEO in required or MEDIA+"/avfoundation" in required:
         cmd.append("-define:VIDEO_SOURCE_COUNTERS=true")
     print("+", *cmd, flush=True)
-    subprocess.run(cmd, cwd=ROOT, check=True, timeout=600)
+    subprocess.run(cmd, cwd=ROOT, check=True, timeout=check_jobs.TIMEOUT)
     paths = {Path(p).resolve() for p in json.loads(out.read_text())["source_files"]}
     local = {p.relative_to(ROOT) for p in paths if p.is_relative_to(ROOT)}
     require(not any(p.name.endswith("_test.odin") for p in local), f"test source in {entry}")
@@ -67,8 +70,8 @@ def closure(work, name, entry, required, exact):
 def linkage(work):
     exe = work/"native"
     subprocess.run(["odin", "build", VIDEO+"/native", "-define:VIDEO_SOURCE_COUNTERS=true",
-                    "-out:"+str(exe)], cwd=ROOT, check=True, timeout=600)
-    output = subprocess.check_output(["otool", "-L", exe], text=True, timeout=30)
+                    "-out:"+str(exe)], cwd=ROOT, check=True, timeout=check_jobs.TIMEOUT)
+    output = subprocess.check_output(["otool", "-L", exe], text=True, timeout=check_jobs.TIMEOUT)
     print(output)
     libraries = [line.strip().split(" (", 1)[0] for line in output.splitlines()[1:]]
     require(all(p.startswith(("/usr/lib/", "/System/Library/Frameworks/")) for p in libraries), libraries)

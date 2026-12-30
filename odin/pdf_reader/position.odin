@@ -37,3 +37,13 @@ reader_restore_position :: proc(r: ^Reader, pos: Position) -> Error {
 	r.dirty = true
 	return .None
 }
+
+// Jump to a normalized vertical point on a zero-based page. Like restore,
+// this updates logical position without emitting an event or taking a cache lease.
+reader_go_to_point :: proc(r: ^Reader, p: u32, y: u16) -> Error {
+	if e := check_live(r); e != .None {return e}
+	if y > 10000 || !in_range(p, r.lo, r.hi) || r.drag.active {return .Bad_Input}
+	box := page_rect(&r.hmap, r.zoom, 0, p, r.bounds)
+	if !finite(box.height) || box.height <= 0 {return .Bad_Geometry}
+	return reader_restore_position(r, {p, r.zoom, f32(f64(box.height)*f64(y)/10000)})
+}

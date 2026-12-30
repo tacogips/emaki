@@ -21,7 +21,7 @@ Ref :: struct {
 	block:    int, // image block, or -1
 }
 
-// `[label]:` with a nonempty label without brackets and no leading `^`.
+// `[label]:` with a nonempty label ending at the first closing bracket and no leading `^`.
 @(private)
 link_def :: proc(src: string, lo, hi: int) -> (label: string, rest: int, ok: bool) {
 	if lo >= hi || src[lo] != '[' {
@@ -31,7 +31,7 @@ link_def :: proc(src: string, lo, hi: int) -> (label: string, rest: int, ok: boo
 	if i < hi && src[i] == '^' {
 		return
 	}
-	for i < hi && src[i] != ']' && src[i] != '[' {
+	for i < hi && src[i] != ']' {
 		i += 1
 	}
 	if i + 1 >= hi || src[i] != ']' || src[i + 1] != ':' || i == lo + 1 {
@@ -66,10 +66,13 @@ record_def :: proc(p: ^Parser, ln: Line, qd: int, label: string, rest: int) {
 			break
 		}
 		if len(p.frames) == 0 {
-			if src[ncp] != ' ' {
+			if src[ncp] != ' ' || ind <= div_indent(p) {
 				break
 			}
 		} else if ind < p.frames[len(p.frames) - 1].content_col {
+			break
+		}
+		if n := bare_colons(src, at, nl.hi); n > 0 && closing_div(p, n, qd) >= 0 {
 			break
 		}
 		part := trim_ws(src, at, nl.hi)
@@ -147,7 +150,7 @@ ref_label :: proc(p: ^Parser, cl: Tok) -> (label: string, ok: bool) {
 				text = js[t.lo + 1:t.hi]
 			case .Nbsp, .Hard:
 				text = " "
-			case .Code:
+			case .Code, .Raw:
 				a, b := code_body(p, t)
 				text = js[a:b]
 			case .Math, .Auto:
@@ -156,9 +159,9 @@ ref_label :: proc(p: ^Parser, cl: Tok) -> (label: string, ok: bool) {
 				if t.partner >= 0 {
 					text = ""
 				}
-			case .Close:
+			case .Close, .Span, .Attr:
 				text = ""
-			case .Star, .Under, .Del_Open, .Del_Close, .Sign:
+			case .Star, .Under, .Sign:
 				if t.partner >= 0 {
 					text = ""
 				}
@@ -199,9 +202,9 @@ find_def :: proc(p: ^Parser, label: string) -> (url: string, ok: bool) {
 
 // Gives every reference with a definition its address. Addresses are shared.
 @(private)
-resolve_refs :: proc(p: ^Parser) {
-	if len(p.refs) == 0 || len(p.defs) == 0 {
-		return
+resolve_refs :: proc(p: ^Parser) -> bool {
+	if len(p.refs) == 0 {
+		return true
 	}
 	slice.sort_by(p.defs[:], proc(a, b: Def) -> bool {
 		if a.label != b.label {
@@ -212,6 +215,12 @@ resolve_refs :: proc(p: ^Parser) {
 	st := p.st
 	for r in p.refs {
 		url, ok := find_def(p, r.label)
+		if !ok {
+			url, ok = heading_url(p, r.label)
+		}
+		if p.err != .None {
+			return false
+		}
 		if !ok {
 			continue
 		}
@@ -224,4 +233,5 @@ resolve_refs :: proc(p: ^Parser) {
 			st.blocks[r.block].target = url
 		}
 	}
+	return true
 }

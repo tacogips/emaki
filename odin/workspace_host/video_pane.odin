@@ -7,6 +7,8 @@ package emaki_workspace_host
 import "core:math"
 import "core:strings"
 import wv "./video"
+import ev "../editor_video"
+import video_keys "../editor_video/decisions"
 import rich "../rich"
 import rc "../rich_commands"
 import rich_editor "../rich_editor"
@@ -35,9 +37,17 @@ video_mounted :: proc(ws: ^Workspace) -> ^wv.Mount {
 @(private)
 video_attach :: proc(b: ^Pane_Box) -> Error {
 	if len(b.ws.cfg.video) == 0 {return .None}
+	return video_mount(b)
+}
+
+@(private)
+video_mount :: proc(b: ^Pane_Box) -> Error {
 	mount, err := new(wv.Mount, b.allocator)
 	if err != nil || mount == nil {return .Allocation}
-	if !wv.attach(mount, &b.panel, b.allocator) {
+	folder := video_keys.poster_folder(b.ws.cfg.video)
+	roots := []string{folder}
+	if folder == "" {roots = nil}
+	if !wv.attach(mount, &b.panel, b.allocator, roots) {
 		free(mount, b.allocator)
 		return .Component
 	}
@@ -56,9 +66,24 @@ video_release :: proc(b: ^Pane_Box, wait := false) -> bool {
 	return true
 }
 
+// The first movie in the visible part of the current layout, else the first one.
 @(private)
 video_element :: proc(b: ^Pane_Box) -> u64 {
-	for el in rich_editor.state(&b.panel).content.elements {
+	elements := rich_editor.state(&b.panel).content.elements
+	if view, ok := rich_editor.view(&b.panel); ok && b.panel.vp_valid {
+		bounds, clip := b.panel.vp.bounds, b.panel.vp.clip
+		visible := sw.rect_intersect(clip, bounds)
+		for placed in view.media {
+			slot := rp.irect_to_rect(placed.rect, {bounds.x, bounds.y})
+			if sw.rect_empty(sw.rect_intersect(slot, visible)) {continue}
+			for el in elements {
+				if el.id != placed.id {continue}
+				if _, movie := el.media.(rich.Video); movie {return el.id}
+				break
+			}
+		}
+	}
+	for el in elements {
 		if _, movie := el.media.(rich.Video); movie {return el.id}
 	}
 	return 0
@@ -122,7 +147,7 @@ video_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bool
 		if el.id != req.id {continue}
 		if _, movie := el.media.(rich.Video); movie && p.media_attached && p.media_observer.draw_video != nil {
 			o := p.media_observer
-			return o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen)
+			return o.draw_video(o.user, enc, req, p.layout_gen)
 		}
 		break
 	}
@@ -159,9 +184,15 @@ video_append :: proc(ws: ^Workspace, renderer: ^gm.Renderer, cmd: ^gm.Command, p
 	}
 	if at < 0 {return false}
 	b.video.element = video_element(b)
-	box, visible := wv.candidate(b.video)
-	covered := visible && video_covered(&slot.list, at + 1, box, ws.metrics.width, ws.metrics.height, ws.metrics.pixel_w, ws.metrics.pixel_h)
-	abandon := wv.append_region(b.video, renderer, cmd, gm.color_target(pass), covered, idx, slot.inc)
+	areas: [ev.MAX_MOVIES]wv.Area
+	show: [ev.MAX_MOVIES]u64
+	count := 0
+	for area in wv.areas(b.video, &areas) {
+		if video_covered(&slot.list, at + 1, area.box, ws.metrics.width, ws.metrics.height, ws.metrics.pixel_w, ws.metrics.pixel_h) {continue}
+		show[count] = area.id
+		count += 1
+	}
+	abandon := wv.append_regions(b.video, renderer, cmd, gm.color_target(pass), show[:count], idx, slot.inc)
 	if wv.wake(b.video) {ws.retry_display = true}
 	return abandon
 }

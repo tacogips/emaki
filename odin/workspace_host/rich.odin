@@ -35,6 +35,7 @@ rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 		return .Component
 	}
 	b.panel_ready = true
+	if b.ws.cfg.rich_editing {return kit_open(b)}
 	return .None
 }
 
@@ -115,7 +116,7 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 		return false
 	}
 	// One insertion for the pane lifetime. Undo removes it and redo restores it.
-	if b.video != nil && !b.video_inserted {
+	if b.video != nil && !b.video_inserted && len(b.ws.cfg.video) > 0 {
 		b.video_inserted = true
 		if !video_insert(b, vp) {
 			fail(b.ws, .Component)
@@ -281,6 +282,8 @@ rich_text_event :: proc(b: ^Pane_Box, text: string) -> sw.Reply {
 	if !b.panel_ready {
 		return {}
 	}
+	// Committed text belongs to the editor, which takes the keyboard back.
+	rich_tools_blur(b)
 	if !rich_configure(b, b.placement) {return {}}
 	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Insert, text = text}, workspace_clipboard(b))
 	rich_settle_result(b, r)
@@ -356,5 +359,5 @@ rich_retire :: proc(b: ^Pane_Box) -> bool {
 		if err != .None {return rich_cleanup_failure(b)}
 		b.bridge_up = false
 	}
-	return video_release(b)
+	return video_release(b) && kit_close(b)
 }

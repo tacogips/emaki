@@ -22,7 +22,7 @@ import fx "../fixture"
 VARS := []string{"op", "iv", "ich", "ifc", "itk", "s"}
 S_FIELDS := []string {
 	"live", "base", "disk", "dident", "bident", "bound", "pend", "psnap",
-	"gen", "closed", "dirty", "kind", "err", "close",
+	"gen", "closed", "dirty", "kind", "err", "close", "blocked",
 }
 
 // The text of each version number of the model.
@@ -37,7 +37,7 @@ Action :: struct {
 
 Obs :: struct {
 	live, base, disk, gen, kind, err: int,
-	bound, pend, closed, dirty, close: bool,
+	bound, pend, closed, dirty, close, blocked: bool,
 }
 
 Expected :: struct {
@@ -73,6 +73,7 @@ decode_state :: proc(v: q.Value) -> (r: Obs, err: q.Decode_Error) {
 	r.closed = q.expect_bool(q.field_value(rec, "closed")) or_return
 	r.dirty = q.expect_bool(q.field_value(rec, "dirty")) or_return
 	r.close = q.expect_bool(q.field_value(rec, "close")) or_return
+	r.blocked = q.expect_bool(q.field_value(rec, "blocked")) or_return
 	return r, nil
 }
 
@@ -148,7 +149,7 @@ inputs_ok :: proc(a: Action) -> bool {
 		return a.iv == 0 && a.itk == 0
 	case "finish":
 		return a.iv == 0 && a.ich == 0 && !a.ifc
-	case "save", "begin", "restart":
+	case "save", "begin", "restart", "uncertain":
 		return a.iv == 0 && a.ich == 0 && !a.ifc && a.itk == 0
 	}
 	return false
@@ -198,6 +199,15 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 		if a.itk == 0 && st.out.err != .Stale {
 			st.have = false // a presented valid ticket is consumed by any attempt that reaches the disk step
 		}
+	case "uncertain":
+		if !st.have {
+			return false
+		}
+		faults := fe.session_faults(&st.s)
+		faults.fail_verify = true
+		st.out = fe.finish_save(&st.s, st.ticket)
+		faults.fail_verify = false
+		st.have = false
 	case "close":
 		st.f.discard = fe.Choice(a.ich)
 		st.out = fe.dispatch(&st.s, fe.Cmd_Close{force = a.ifc})
@@ -240,6 +250,8 @@ err_code :: proc(e: fe.Error) -> int {
 		return 4
 	case .Stale:
 		return 5
+	case .Post_Publish:
+		return 6
 	}
 	return 99
 }
@@ -272,6 +284,7 @@ compare :: proc(st: ^State, want: Expected, diffs: ^[dynamic]q.Field_Diff) -> bo
 	ok = q.check_field(diffs, "s.kind", w.kind, kind_code(st.out.kind)) && ok
 	ok = q.check_field(diffs, "s.err", w.err, err_code(st.out.err)) && ok
 	ok = q.check_field(diffs, "s.close", w.close, st.out.close == .Approved) && ok
+	ok = q.check_field(diffs, "s.blocked", w.blocked, fe.session_save_blocked(&st.s)) && ok
 	return ok
 }
 

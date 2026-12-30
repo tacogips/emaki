@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Page digests of the frozen Rust version: name, page size and SHA-256 of the pixels.
+# File names such as frac_token.tex look like keys to generic-api-key.
+[[allowlists]]
+description = "Page digests of the typesetting tests"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^tests/typeset_full/recorded/rust-digests\.tsv$''']
+regexes = ['''^\s*[A-Za-z0-9_.-]+\.(tex|typ)\t\d+x\d+:[0-9a-f]{64}\s*$''']

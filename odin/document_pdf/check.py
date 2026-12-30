@@ -82,12 +82,12 @@ PROD_SIBLINGS = ("../document_host", "../document_host/native", "../element_host
 TEST_STD = ("core:fmt", "core:mem", "core:os", "core:strings", "core:testing", "core:time",
             "core:sys/darwin/Foundation", "base:runtime")
 TEST_SIBLINGS = PROD_SIBLINGS + ("../pdf_source", "../../vendor/gekko/gputest", "../../vendor/gekko/paths",
-                                 "../../tests/render_frame")
+                                 "../../vendor/gekko/gputest/frame")
 CONSUMER_IMPORTS = ("emaki:document_host", "emaki:document_pdf", "emaki:page", "../support")
 SUPPORT_IMPORTS = ("emaki:document_host/native", "emaki:document_pdf", "emaki:element_host", "emaki:pdf_cache",
                    "emaki:pdf_reader", "emaki:pdf_source", "../../../vendor/gekko/gpu",
                    "../../../vendor/gekko/gputest", "../../../vendor/gekko/paths", "../../../vendor/gekko/text",
-                   "../../render_frame")
+                   "../../../vendor/gekko/gputest/frame")
 CONSUMER_CALLS = ("replace", "pointer", "wheel", "set_visible", "close", "has_frame", "displayed_slot", "generation",
                   "set_tool")
 SUPPORT_CALLS = ("open", "configure", "draw", "submit", "committed", "settle", "discard", "poll", "close")

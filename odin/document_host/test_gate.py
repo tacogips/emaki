@@ -95,7 +95,8 @@ def exercise(summary):
     ns = dict(test_names=lambda: ["case"], run=lambda *a, **kw: SimpleNamespace(stdout=summary),
               finished=lambda *a: None, fail=fail, re=re, PKG=Path("odin/document_host"),
               COLL="", MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="",
-              OUT=Path(".raven"), PASSED=[], log=lambda s: None)
+              OUT=Path(".raven"), PASSED=[], log=lambda s: None,
+              ROOT=Path.cwd(), SUITES={}, binary_record=lambda *a: None)
     exec(compile(ast.Module(body=[function], type_ignores=[]), "check.py", "exec"), ns)
     ns["odin_tests"](Vectors())
 
@@ -246,43 +247,174 @@ assert not mutation_check(
     " - document_host.lean_vectors_match_production_helpers  unrelated assertion\n",
     "floor mismatch:", "lean_vectors_match_production_helpers")
 
-# Exercise the orchestration too: both trees must select the same sole test,
-# the clean run must pass, and the mutant must fail for that test and marker.
-mutation_runner = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "mutations_native")
-class FakePath:
-    def __init__(self, path):
-        self.path = path
-    def __truediv__(self, part):
-        return FakePath(self.path + "/" + str(part))
-    def __str__(self):
-        return self.path
-    def read_text(self):
-        return "before OLD after"
-    def write_text(self, text):
-        writes.append((self.path, text))
+# Exercise the control orchestration with recorded commands: one clean binary per package,
+# one build per changed tree, one selected test per execution and no build for the
+# allocation sweep. Nothing is compiled or executed.
+import hashlib
+import shutil
+import tempfile
 
-writes, calls, completions = [], [], []
-def fake_mutation_run(*args, **kwargs):
-    calls.append((args, kwargs))
-    if kwargs["expect"] == 0:
-        return SimpleNamespace(stdout="clean")
-    return SimpleNamespace(stdout="predicted mismatch:\nFinished 1 test in 1ms. 1 test failed.\n - document_host.target  failed\n")
+BINARY_HELPERS = {"source_digest", "build_test", "binary_record", "run_test"}
+orchestration = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+                 BINARY_HELPERS | {"mutations_native", "mutations_native_overlay", "check_overlay_mutant",
+                                   "allocation", "mutation_failure", "finished"}]
+tables = [n for n in tree.body if isinstance(n, ast.Assign)
+          and any(isinstance(t, ast.Name) and t.id == "MUTANTS" for t in n.targets)]
+OVERLAY_TEST = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
+OVERLAY_DIAGNOSTICS = {"native_selection_bg": "published highlight covers 0",
+                       "native_lasso_preview": "scale 1 preview changed=0"}
+SWEEP = "document_host.allocation_fault_sweep_every_ordinal"
+SWEEP_LINE = "document_host allocation: baseline=26 reached=26 surfaced=26 oom=26 leaks=0 bad_frees=0\n"
 
-mutation_env = dict(MUTANTS=[("probe", "file.odin", "OLD", "NEW", "predicted mismatch:", "target")],
-                    ROOT=FakePath("root"), PKG=FakePath("odin/document_host"), OUT=FakePath("out"),
-                    shutil=SimpleNamespace(copytree=lambda *a, **kw: None, ignore_patterns=lambda *a: None),
-                    run=fake_mutation_run, finished=lambda *a: completions.append(a),
-                    mutation_failure=mutation_check, fail=fail, log=lambda s: None,
-                    COLL="-collection:emaki=odin", ONE="threads", TRACK="track", FAIL_BAD="bad")
-exec(compile(ast.Module(body=[mutation_runner], type_ignores=[]), "check.py", "exec"), mutation_env)
-mutation_env["mutations_native"](FakePath("vectors"))
-assert len(calls) == 2 and len(completions) == 1 and completions[0][2] == 1
-for args, kwargs in calls:
-    assert "-define:ODIN_TEST_NAMES=document_host.target" in args, args
-    assert kwargs["env"] == {"DOCUMENT_HOST_VECTORS": "vectors"}, kwargs
-assert calls[0][1]["expect"] == 0 and calls[1][1]["expect"] is None
-assert writes == [("out/mutants/probe/mutant/odin/document_host/file.odin", "before NEW after")], writes
-print("mutation orchestration selects one test in clean and mutant trees")
+
+def passing(extra=""):
+    return extra + "Finished 1 test in 1ms. The test was successful.\n"
+
+
+PACKAGE_ENV = {"DOCUMENT_HOST_VECTORS": "vectors"}
+OVERLAY_ENV = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": "draw.txt"}
+# The one substitution the driver declares for each mutant tree.
+SOURCE_EDITS = {m[0]: m[1:4] for m in next(ast.literal_eval(n.value) for n in tables)}
+SOURCE_EDITS.update({call[0]: tuple(call[1:4]) for call in (
+    [ast.literal_eval(a) for a in n.args]
+    for function in orchestration if function.name == "mutations_native_overlay"
+    for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "check_overlay_mutant")})
+assert len(SOURCE_EDITS) == 18, sorted(SOURCE_EDITS)
+
+
+def check_tree(package, name, which):
+    """At build time the compiled tree is the private one, holding only the declared substitution."""
+    tree = Path(package).parents[1 if Path(package).name != "native" else 2]
+    assert tree.parent.name == name and tree.name == which and Path(package).is_relative_to(tree / "odin/document_host"), \
+        f"build {name} {which}: compiled {package}"
+    written = sorted(f.relative_to(tree).as_posix() for f in (tree / "odin").rglob("*") if f.is_file())
+    if which == "clean":
+        assert written == [], f"build {name} {which}: the clean copy has edits {written}"
+        return
+    rel, old, new = SOURCE_EDITS[name]
+    target = f"odin/document_host/{rel}"
+    assert written == [target], f"build {name} {which}: expected only {target} written, found {written}"
+    original = (Path.cwd() / target).read_text()
+    assert original.count(old) == 1 and (tree / target).read_bytes() == original.replace(old, new).encode(), \
+        f"build {name} {which}: {target} differs from the declared substitution"
+
+
+def orchestrate(tamper=None):
+    scratch = tempfile.TemporaryDirectory(prefix="document-host-gate-", dir=Path(".raven").resolve())
+    out = Path(scratch.name)
+    builds, runs, logs = [], [], []
+    ns = {}
+
+    def copytree(source, target, **kw):
+        (Path(target) / "document_host/native").mkdir(parents=True, exist_ok=True)
+
+    def result(exe, test, env):
+        if test == SWEEP:
+            return SimpleNamespace(returncode=0, stdout=passing(SWEEP_LINE))
+        name = Path(exe).parent.name if Path(exe).parent.name != "mutant" else Path(exe).parent.parent.name
+        if Path(exe).parent.name != "mutant":
+            return SimpleNamespace(returncode=0, stdout=passing())
+        if test == OVERLAY_TEST:
+            short = test.split(".")[1]
+            return SimpleNamespace(returncode=1, stdout=
+                f"[ERROR] --- [t] [render_test.odin:1:{short}()] {OVERLAY_DIAGNOSTICS[name]}\n"
+                f"Finished 1 test in 1ms. The test failed.\n - {test}  failed\n")
+        marker = next(m[4] for m in ns["MUTANTS"] if m[0] == name)
+        return SimpleNamespace(returncode=1, stdout=
+            f"{marker} seen\n[ERROR] {marker}\nFinished 1 test in 1ms. The test failed.\n - {test}  failed\n")
+
+    def fake_run(*args, expect=0, env=None, label=None, **kw):
+        argv = [str(a) for a in args]
+        if argv[0] == "odin":
+            exe = next(a for a in argv if a.startswith("-out:"))[5:]
+            defines = [a.split("=", 1)[1] for a in argv if a.startswith("-define:ODIN_TEST_NAMES=")]
+            builds.append((argv[1], argv[2], exe, defines))
+            tree = Path(exe).parent
+            check_tree(argv[2], tree.parent.name, tree.name)
+            tree.mkdir(parents=True, exist_ok=True)
+            Path(exe).write_text(f"binary {len(builds)}\n")
+            if argv[1] != "test":
+                return SimpleNamespace(returncode=0, stdout="")
+            test = defines[0] if defines else ""  # `odin test` also runs what it built
+        else:
+            exe = argv[0]
+            selected = [a[7:] for a in argv[1:] if a.startswith("-tests:")]
+            assert len(selected) == 1 and len(argv) == 2, argv
+            test = selected[0]
+        if test != SWEEP:
+            side = Path(exe).parent.name
+            want_expect = None if side == "mutant" else 0
+            assert expect == want_expect, f"{side} run {test}: expect={expect!r}, want {want_expect!r}"
+            if test == OVERLAY_TEST:
+                assert env == OVERLAY_ENV, f"overlay {side} run: env {env!r}"
+            else:
+                assert env == PACKAGE_ENV, f"{side} run {test}: env {env!r}"
+        runs.append((exe, test))
+        if tamper:
+            tamper(builds, runs)
+        return result(exe, test, env)
+
+    ns.update(run=fake_run, ROOT=Path.cwd(), PKG=Path("odin/document_host"), OUT=out, RUN_DIR=out,
+              shutil=SimpleNamespace(copytree=copytree, ignore_patterns=shutil.ignore_patterns), fail=fail,
+              log=logs.append, re=re, Path=Path, hashlib=hashlib, PASSED=[], SUITES={}, CLEAN={},
+              DRAW_TRACES_CACHE=("draw.txt", "marker"), COLL="-collection:emaki=odin", ONE="-define:one",
+              TRACK="-define:track", FAIL_BAD="-define:bad", MODES=(("none", ("-o:none",)),))
+    exec(compile(ast.Module(body=tables + orchestration, type_ignores=[]), "check.py", "exec"), ns)
+    with scratch:
+        ns["mutations_native"](Path("vectors"))
+        ns["mutations_native_overlay"]()
+        control_builds, control_runs = list(builds), list(runs)
+        if "binary_record" in ns:
+            suite = out / "tests-none"
+            suite.write_text("suite\n")
+            ns["SUITES"]["none"] = ns["binary_record"](suite, Path.cwd() / "odin/document_host")
+        ns["allocation"]()
+    return ns, control_builds, control_runs, builds[len(control_builds):], runs[len(control_runs):], logs
+
+
+ns, builds, runs, late_builds, late_runs, logs = orchestrate()
+mutants = ns["MUTANTS"]
+assert len(mutants) == 16
+assert len(builds) == 20, f"{len(builds)} control builds"
+assert {kind for kind, *_ in builds} == {"build"} and not any(defines for *_, defines in builds)
+assert len({exe for _, _, exe, _ in builds}) == 20, "a binary path was built twice"
+assert len(runs) == 36, f"{len(runs)} control runs"
+clean = [exe for _, _, exe, _ in builds if Path(exe).parent.name != "mutant"]
+assert len(clean) == 2, clean
+assert sorted(sum(run[0] == exe for run in runs) for exe in clean) == [2, 16]
+for exe in {exe for _, _, exe, _ in builds} - set(clean):
+    assert sum(run[0] == exe for run in runs) == 1, exe
+assert sorted(test for exe, test in runs if exe in clean) == sorted(test for exe, test in runs if exe not in clean)
+assert [test for exe, test in runs if exe in clean][:16] == [f"document_host.{m[5]}" for m in mutants]
+assert [test for _, test in runs] == ([f"document_host.{m[5]}" for m in mutants for _ in ("clean", "mutant")]
+                                      + [OVERLAY_TEST] * 4), runs
+assert sum(line.startswith("mutation ") for line in logs) == 18, logs
+assert late_builds == [] and [test for _, test in late_runs] == [SWEEP], (late_builds, late_runs)
+assert Path(late_runs[0][0]).name == "tests-none" and ns["PASSED"] == ["allocation"]
+
+
+def drifted(tamper):
+    try:
+        orchestrate(tamper)
+    except GateFailure as error:
+        assert "drifted" in str(error), error
+    else:
+        raise AssertionError("a changed binary or source was reused")
+
+
+def replace_clean_binary(builds, runs):
+    if len(runs) == 1:
+        Path(builds[0][2]).write_text("replaced\n")
+
+
+def change_clean_source(builds, runs):
+    if len(runs) == 1:
+        (Path(builds[0][1]) / "added.odin").write_text("package document_host\n")
+
+
+drifted(replace_clean_binary)
+drifted(change_clean_source)
+print("controls build 20 binaries for 36 single-test runs and reuse the suite for the sweep")
 
 finished = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "finished")
 ns = {"re": re, "fail": fail}
@@ -333,7 +465,8 @@ allocation = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.n
 def allocation_control(summary):
     ns = dict(run=lambda *a, **kw: SimpleNamespace(stdout=summary), finished=lambda *a: None,
               fail=fail, log=lambda s: None, re=re, PKG=Path("odin/document_host"), COLL="",
-              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=Path(".raven"), PASSED=[])
+              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=Path(".raven"), PASSED=[],
+              SUITES={"none": None}, run_test=lambda *a, **kw: SimpleNamespace(stdout=summary))
     exec(compile(ast.Module(body=[allocation], type_ignores=[]), "check.py", "exec"), ns)
     ns["allocation"]()
     assert ns["PASSED"] == ["allocation"]
@@ -377,7 +510,7 @@ import time
 run_function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run")
 logs, commands = [], []
 ns = {"subprocess": subprocess, "time": time, "Path": Path, "ROOT": Path.cwd(),
-      "BASE_ENV": {}, "log": logs.append, "COMMANDS": commands, "fail": fail}
+      "BASE_ENV": {}, "log": logs.append, "log_output": logs.append, "COMMANDS": commands, "fail": fail}
 exec(compile(ast.Module(body=[run_function], type_ignores=[]), "check.py", "exec"), ns)
 try:
     ns["run"](sys.executable, "-u", "-c", "import time; print('partial marker', flush=True); time.sleep(10)",
@@ -527,7 +660,7 @@ def fake_native_run(*args, **kwargs):
                                "synthetic pointer, scroll, copy and edit rejection verified\n")
     return SimpleNamespace(stdout="")
 native_ns = dict(DRAW_TRACES_CACHE=None, draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
-                 re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
+                 native_test_count=lambda: 38, re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
                  FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
 try:

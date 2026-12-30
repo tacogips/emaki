@@ -9,6 +9,7 @@ package bento_view
 // Shapes are culled against their effective clip before any record is written and text is
 // culled before it is shaped.
 
+import sc "../sprite_cache"
 import "base:runtime"
 import "core:unicode/utf8"
 import shapes "../../vendor/gekko/shapes"
@@ -41,7 +42,7 @@ Frame :: struct {
 	inst:      [dynamic]Inst,
 	spans:     [dynamic]Span,
 	tdraws:    [dynamic]gtext.Draw,
-	pins:      [dynamic]^Sprite_Entry,
+	pins:      [dynamic]^sc.Entry,
 	label_buf: [dynamic]u8,
 	target:    Target,
 	scale:     [2]f64,
@@ -54,7 +55,7 @@ frame_init :: proc(f: ^Frame, alloc: runtime.Allocator) {
 	f.inst = make([dynamic]Inst, 0, 0, alloc)
 	f.spans = make([dynamic]Span, 0, 0, alloc)
 	f.tdraws = make([dynamic]gtext.Draw, 0, 0, alloc)
-	f.pins = make([dynamic]^Sprite_Entry, 0, 0, alloc)
+	f.pins = make([dynamic]^sc.Entry, 0, 0, alloc)
 	f.label_buf = make([dynamic]u8, 0, 0, alloc)
 }
 
@@ -64,7 +65,7 @@ frame_init :: proc(f: ^Frame, alloc: runtime.Allocator) {
 frame_reset :: proc(p: ^Painter) {
 	f := &p.frame
 	for e in f.pins {
-		sprite_unpin(e)
+		sprite_unpin(p, e)
 	}
 	clear(&f.pins)
 	clear(&f.inst)
@@ -343,7 +344,7 @@ b_text :: proc(b: ^B, text: string, shown: int, ellipsis: bool, font: bi.Font, r
 	pins_before := len(b.f.pins)
 	b_push(b, &b.f.pins, e)
 	if len(b.f.pins) == pins_before {
-		sprite_unpin(e)
+		sprite_unpin(b.p, e)
 		b_fail(b, .Allocation_Failed)
 		return
 	}

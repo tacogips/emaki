@@ -5,6 +5,7 @@ import "core:fmt"
 import demo "./demo"
 import pdf "emaki:pdf_source"
 import "core:os"
+import "core:strings"
 import host "emaki:workspace_host"
 import page "emaki:page"
 import opt "./options"
@@ -21,8 +22,20 @@ main :: proc() {
 run :: proc(args: []string) -> int {
 	opts, valid := opt.parse(args)
 	if !valid {
-		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--video PATH] [--images DIR] [--smoke | --offscreen] [--] [FILE]")
+		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--wrap] [--video PATH] [--images DIR] [--library PATH]... [--smoke | --offscreen] [--] [FILE]")
 		return 2
+	}
+	// A relative movie name joins the working directory without cleaning, so that
+	// symbolic links keep their meaning.
+	movie_buffer: string
+	defer delete(movie_buffer)
+	if opts.video != "" && opts.video[0] != '/' {
+		full, ok := movie_absolute(opts.video)
+		if !ok {
+			fmt.eprintln("cannot open video: the working directory or the name cannot be used")
+			return 1
+		}
+		movie_buffer, opts.video = full, full
 	}
 	if opts.video != "" && !movie_readable(opts.video) {
 		fmt.eprintln("cannot open video: it must be a readable local regular file and not a symlink")
@@ -40,7 +53,7 @@ run :: proc(args: []string) -> int {
 	scratch: []u8
 	if opts.path != "" {scratch = make([]u8, opt.MAX_BYTES+1)}
 	defer delete(scratch)
-	base, err := pane_inputs(opts, scratch)
+	base, err := pane_inputs(opts, scratch, opts.libraries[:opts.library_count])
 	if err != .None {
 		fmt.eprintfln("cannot read source: %v", err)
 		return 1
@@ -70,6 +83,13 @@ run :: proc(args: []string) -> int {
 		specs = storage[:len(specs)+1]
 	}
 	if opts.mode == .Interactive {specs = interactive_specs(storage[:],len(specs))}
+	// A typed title matches a pane without case. The pane's own title is passed on.
+	for spec in specs {
+		if opt.equal_ascii_fold(opts.focus, spec.title) {
+			opts.focus = spec.title
+			break
+		}
+	}
 	if opts.focus != "" {
 		known := false
 		for spec in specs {known = known || spec.title == opts.focus}
@@ -92,7 +112,9 @@ run :: proc(args: []string) -> int {
 	}
 	smoke: Smoke
 	ws: host.Workspace
+	// The smoke run is a scripted driver and keeps the plain Rich pane.
 	cfg := consumer_config(opts.focus,opts.video,&doc,scan_pages)
+	if opts.mode != .Smoke {cfg = interactive_config(opts.focus,opts.video,&doc,scan_pages)}
 	cfg.user = &smoke
 	echo: Echo
 	echo_init(&echo,&ws)
@@ -125,10 +147,24 @@ run :: proc(args: []string) -> int {
 	return 0
 }
 
+// The absolute form of a relative movie name. The caller owns the result.
+movie_absolute :: proc(path: string) -> (string, bool) {
+	cwd, cwd_err := os.get_working_directory(context.allocator)
+	if cwd_err != nil {return "", false}
+	defer delete(cwd)
+	full, err := strings.concatenate({cwd, "/", path})
+	if err != nil || !opt.movie_path(full) {
+		delete(full)
+		return "", false
+	}
+	return full, true
+}
+
 when host.TEARDOWN_FIXTURE {
 	teardown :: proc(args: []string) -> int {
 		if len(args) != 1 || (args[0] != "commit" && args[0] != "early" && args[0] != "discard" && args[0] != "refuse" && args[0] != "timeout" && args[0] != "ime") {return 2}
 		opts,_ := opt.parse(nil)
+		opts.vim = true // the probe edits through Vim, as before the default changed
 		specs,err := pane_inputs(opts,nil)
 		if err != .None {return 1}
 		specs[0],specs[1],specs[3] = specs[1],specs[3],specs[0]

@@ -14,7 +14,7 @@ import pc "../pdf_cache"
 import gfx "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 
 Rig :: struct {
 	fixture:  gt.Fixture,

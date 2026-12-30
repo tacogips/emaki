@@ -9,7 +9,7 @@ import scene "../editor_scene"
 import ed "../editor"
 import ci "../code_input"
 import ce "../code_editor"
-import vr "../mac/vim_route"
+import vr "../vim_policy"
 import dh "../document_host"
 import graph "./diagram_pane"
 import di "../diagram_input"
@@ -18,7 +18,7 @@ import vsrc "../viewer_source"
 import window "../../vendor/gekko/window"
 
 pointer_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
-	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point)
+	return body_hit(b,point) || book_tool_at(b,point) >= 0 || lasso_button_at(b,point) || canvas_tool_at(b,point) >= 0 || rich_band_at(b,point)
 }
 
 body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
@@ -129,8 +129,10 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			ok, changed := graph.event(&b.graph,di.Wheel{pos=local,delta={0,dy},zoom=true})
 			return {handled=ok,damage=changed}
 		case .Code:
+			if !code_wrap_sync(b) {return {}}
 			ed.engine_scroll_by(&b.eng,-f32(dy))
 			if b.ime.preview.ready {ed.engine_scroll_by(&b.ime.preview,-f32(dy))}
+			if !code_wrap_sync(b) {return {}}
 		case .Document:
 			if !b.doc_ready || dh.scroll_by(&b.doc_host,-f32(dy)) != .None {return {}}
 			b.doc_reload, _, _ = vsrc.step(b.doc_reload, .Scroll)
@@ -151,22 +153,19 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			return code_key(b,ev)
 		case .Document: return document_key(b,ev)
 		case .Rich:
+			if reply, owned := rich_tools_key(b,ev); owned {return reply}
 			if lasso_escape(b,ev) {return {handled=true,damage=true}}
 			return rich_key(b,ev)
-		case .Draw: return sketch_key(b,ev)
+		case .Draw, .Diagram: return canvas_key(b,ev)
 		case .Reader, .Catalog, .Scans: return book_key(b,ev)
 		case .Stream: return stream_key(b,ev)
-		case .Diagram:
-			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
-			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
-			if ev.code == 49 {return {handled=diagram_arm(b)}}
-			ok, changed := graph.event(&b.graph,di.Key_Event{cmd=.Fit})
-			return {handled=ok,damage=changed}
 		}
 	case sw.Text_Event:
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Stream {return stream_text(b,ev.text)}
+		if b.kind == .Draw || b.kind == .Diagram {return canvas_text(b,ev.text)}
+		if b.kind == .Document {return document_text(b,ev.text)}
 		if b.kind == .Code {
 			if !code_rollback(b) {return {handled=true}}
 			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
@@ -216,6 +215,7 @@ replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u6
 
 component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	if reply, routed := lasso_control_pointer(b,ev); routed {return reply}
+	if reply, routed := rich_tools_pointer(b,ev); routed {return reply}
 	local := ev.window - [2]f64{b.body.x,b.body.y}
 	reply: sw.Reply
 	switch b.kind {
@@ -223,10 +223,9 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	case .Rich:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		reply = rich_pointer(b,ev.phase,local,ev.mods)
-	case .Draw: reply = sketch_pointer(b,ev.phase,local)
+	case .Draw, .Diagram: reply = canvas_pointer(b,ev)
 	case .Reader, .Catalog, .Scans: reply = book_pointer(b, ev)
 	case .Stream: reply = stream_pointer(b, ev)
-	case .Diagram: reply = diagram_pointer(b,ev,local)
 	case .Code:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
@@ -261,6 +260,7 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	if lasso_escape(b,ev) {return {handled=true,damage=true}}
 	extend := .Shift in ev.mods
 	if reply, owned := code_hop_key(b,ev); owned {return reply}
+	if reply, owned := code_switch_key(b,ev); owned {return reply}
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
 	if .Control in ev.mods && .Option not_in ev.mods && ed.engine_allows_text_input(&b.eng) {
 		if reply := code_readline(b,ev); reply.handled {return reply}
@@ -289,6 +289,26 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	return {handled=true,damage=true}
 }
 
+// Command-Option-V switches Vim and Command-Option-L soft wrap. Rust has no
+// key for either; the strip leaves Option chords to the pane.
+code_switch_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> (reply: sw.Reply, owned: bool) {
+	if ev.mods != {.Command,.Option} {return {}, false}
+	letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+	if letter != 'v' && letter != 'l' {return {}, false}
+	if ev.is_repeat {return {handled=true}, true}
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	err: Error
+	if letter == 'v' {
+		err = set_code_vim(ws,key,!ed.engine_vim_enabled(&b.eng))
+	} else {
+		err = set_code_wrap(ws,key,!b.wrap.on)
+	}
+	// A busy pane consumes the chord and changes nothing.
+	if err != .None && err != .Busy {fail(ws,.Component)}
+	return {handled=true,damage=err == .None}, true
+}
+
 // The keymap names of the native editing keys.
 code_named_key :: proc(code: u16) -> string {
 	switch code {
@@ -304,28 +324,6 @@ code_named_key :: proc(code: u16) -> string {
 	case window.KEY_RETURN, window.KEY_KEYPAD_ENTER: return ci.KEY_ENTER_NAME
 	}
 	return ""
-}
-
-diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw.Reply {
-	if ev.source != .Physical {return {}}
-	switch ev.phase {
-	case .Down:
-		if !b.space.active || b.space.pending != 0 || !b.graph.ctrl.space_held || ev.mods != {} {return {}}
-		ok, _ := graph.event(&b.graph,di.Pointer_Down{button=.Left,pos=local})
-		if !ok {return {}}
-		b.pan_token = di.controller_token(&b.graph.ctrl)
-		return {handled=true,capture=.Acquire}
-	case .Move:
-		if b.pan_token == 0 {return {}}
-		ok, changed := graph.event(&b.graph,di.Pointer_Move{pos=local,token=b.pan_token})
-		return {handled=ok,damage=changed}
-	case .Up:
-		if b.pan_token == 0 {return {}}
-		ok, changed := graph.event(&b.graph,di.Pointer_Up{button=.Left,pos=local,token=b.pan_token})
-		b.pan_token = 0
-		return {handled=ok,damage=changed,capture=.Release}
-	}
-	return {}
 }
 
 // A lifecycle revocation already cleared held. Consume its exact callback

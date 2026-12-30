@@ -454,6 +454,9 @@ registered_document_prepare_failure_sweep :: proc(t: ^testing.T) {
 }
 
 import dh "../document_host"
+import "core:thread"
+import NS "core:sys/darwin/Foundation"
+import win "../../vendor/gekko/window"
 
 @(test)
 selection_failure_invalidates_published_stamp :: proc(t: ^testing.T) {
@@ -478,4 +481,86 @@ selection_failure_invalidates_published_stamp :: proc(t: ^testing.T) {
 	if !testing.expect(t,document_prepare(b)) {return}
 	_,fresh := dh.frame(&b.doc_host,s.stamp)
 	testing.expect(t,fresh && s.prepared && len(s.layout.sel_bgs[0]) > 0)
+}
+
+// Each engine refusal keeps its class. Overflow needs an exhausted revision, which no spec can
+// reach, so the mapping itself covers it.
+@(test)
+code_engine_errors_keep_their_class :: proc(t: ^testing.T) {
+	testing.expect_value(t, code_error(.None), Error.None)
+	testing.expect_value(t, code_error(.Invalid_Utf8), Error.Invalid)
+	testing.expect_value(t, code_error(.Invalid_Config), Error.Invalid)
+	testing.expect_value(t, code_error(.Out_Of_Memory), Error.Allocation)
+	testing.expect_value(t, code_error(.Overflow), Error.Limit)
+}
+
+@(test)
+code_startup_classifies_text_and_allocation_failures :: proc(t: ^testing.T) {
+	bad := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "\xff"}}
+	ws: Workspace
+	testing.expect_value(t, init(&ws, {}, bad[:]), Error.Invalid)
+	testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+	testing.expect_value(t, destroy(&ws), Error.None)
+
+	for vim_on in ([?]bool{false, true}) {
+		specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "one\ntwo\n", vim = vim_on}}
+		f := Fault_Allocator{backing = context.allocator}
+		a := mem.Allocator{procedure = fault_allocate, data = &f}
+		testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+		count := f.calls
+		testing.expect_value(t, destroy(&ws), Error.None)
+		// 1 to 4 are the spec copies and the pane box, then the engine and its line map.
+		// 5 reserves the visible rows, which grow later if refused.
+		testing.expect(t, count > 8)
+		for n in 1 ..= count {
+			if n == 5 {continue}
+			f.calls, f.fail_at = 0, n
+			err := init(&ws, {}, specs[:], a)
+			testing.expectf(t, err == .Allocation, "vim=%v allocation %d: %v", vim_on, n, err)
+			testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+			testing.expect_value(t, destroy(&ws), Error.None)
+			f.fail_at = 0
+			testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+			testing.expect_value(t, destroy(&ws), Error.None)
+		}
+	}
+}
+
+Worker_Run :: struct {
+	ws:    ^Workspace,
+	track: ^mem.Tracking_Allocator,
+	off:   bool,
+	ok:    bool,
+	out:   Report,
+}
+
+// A refused run acquired no timer, so its cleanup must not report a leak.
+@(test)
+run_refused_off_the_main_thread_releases_the_session :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	ws, ws_err := new(Workspace)
+	if !testing.expect(t, ws_err == nil && ws != nil, "setup: workspace allocation") {return}
+	defer free(ws)
+	specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "x"}}
+	if !testing.expect_value(t, init(ws, {}, specs[:], mem.tracking_allocator(&track)), Error.None) {return}
+	run := Worker_Run{ws = ws, track = &track}
+	// lifetime: the worker borrows `run`, `ws` and `track` and is joined below.
+	worker := thread.create_and_start_with_poly_data(&run, proc(r: ^Worker_Run) {
+		context.allocator = mem.tracking_allocator(r.track)
+		r.off = !bool(NS.Thread.isMainThreadStatic())
+		if !r.off {return}
+		r.out, r.ok = run_window(r.ws, {title = "refused", width = 640, height = 480})
+	})
+	if !testing.expect(t, worker != nil) {_ = destroy(ws);return}
+	thread.destroy(worker)
+	testing.expect(t, run.off)
+	testing.expect(t, !run.ok)
+	testing.expect_value(t, run.out.window_failure, win.Failure.Not_Main_Thread)
+	testing.expect(t, !run.out.cleanup_failed)
+	testing.expect(t, !ws.init_entered && !ws.attached && ws.app == nil && ws.schedule == (Schedule{}))
+	testing.expect_value(t, destroy(ws), Error.None)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

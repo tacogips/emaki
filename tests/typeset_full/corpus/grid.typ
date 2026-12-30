@@ -1,0 +1,1 @@
+#grid(columns: (1fr, 2fr), gutter: 6pt, [left], [right])

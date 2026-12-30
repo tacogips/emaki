@@ -179,6 +179,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		focus   = host_focus,
 		draw    = host_draw,
 		close   = host_close,
+		close_request = host_close_request,
 	}
 	result := window.run(config, hooks, h)
 

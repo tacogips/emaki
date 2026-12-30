@@ -667,3 +667,70 @@ test_withdraw_uses_exact_key_identity_across_width_lod_and_source :: proc(t: ^te
 	jobs_destroy(&c, &jobs)
 	check_invariants(t, &c)
 }
+
+// replace_demand accepts only replacements that keep every deferral, whoever owns it.
+@(test)
+test_replace_demand_blocks_when_a_deferral_would_be_lost :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	f: Fail_Alloc
+	c: Cache_Core
+	new_core(t, &c, default_config(), fail_alloc_make(&f, a))
+	defer core_destroy(&c)
+	ca, _ := register_consumer(&c, 1)
+	cb, _ := register_consumer(&c, 1)
+	k1, k2, k3, k4 := key_of(1), key_of(2), key_of(3), key_of(4)
+	set_demand(&c, ca, []Cache_Key{k1, k2})
+	set_demand(&c, cb, []Cache_Key{k3})
+	jobs, _ := jobs_to_start(&c)
+	defer jobs_destroy(&c, &jobs)
+	testing.expect_value(t, len(jobs), 3)
+	// k1 is resident, k2 pending and the peer's k3 refused.
+	adm, _ := complete(&c, k1, jobs[0].generation, 4)
+	testing.expect_value(t, adm, Admission.Inserted)
+	fail(&c, k3, jobs[2].generation)
+	testing.expect_value(t, deferred_count(&c), 1)
+
+	// Dropping the resident would reset the peer's deferral.
+	blocked, res := replace_demand(&c, ca, []Cache_Key{k2})
+	testing.expect(t, blocked)
+	testing.expect_value(t, res, page.Resource_Error.None)
+	// Asking for a deferred key would clear its deferral.
+	blocked, _ = replace_demand(&c, ca, []Cache_Key{k1, k2, k3})
+	testing.expect(t, blocked)
+	blocked, _ = replace_demand(&c, cb, nil)
+	testing.expect(t, blocked)
+	testing.expect_value(t, len(c.consumers[0].demand), 2)
+	testing.expect_value(t, len(c.consumers[1].demand), 1)
+	testing.expect_value(t, deferred_count(&c), 1)
+	testing.expect_value(t, job_count(&c), 1)
+
+	// The same set in another order is accepted without allocating.
+	arm(&f, 1)
+	blocked, res = replace_demand(&c, ca, []Cache_Key{k2, k1})
+	testing.expect(t, !blocked && !did_fail(&f))
+	testing.expect_value(t, res, page.Resource_Error.None)
+
+	// A refused allocation changes nothing and the retry replaces, keeping the pending
+	// generation and the peer's deferral.
+	generation := inspect(&c, k2).generation
+	arm(&f, 1)
+	blocked, res = replace_demand(&c, ca, []Cache_Key{k1, k2, k4})
+	testing.expect(t, !blocked && did_fail(&f))
+	testing.expect_value(t, res, page.Resource_Error.Out_Of_Memory)
+	testing.expect_value(t, len(c.consumers[0].demand), 2)
+	blocked, res = replace_demand(&c, ca, []Cache_Key{k1, k2, k4})
+	testing.expect(t, !blocked)
+	testing.expect_value(t, res, page.Resource_Error.None)
+	testing.expect_value(t, len(c.consumers[0].demand), 3)
+	testing.expect_value(t, inspect(&c, k2).generation, generation)
+	testing.expect_value(t, deferred_count(&c), 1)
+	// Nothing was dispatched.
+	testing.expect_value(t, job_count(&c), 1)
+	testing.expect_value(t, inspect(&c, k4).lookup, Lookup.Missing)
+
+	blocked, res = replace_demand(&c, Consumer_Id(99), []Cache_Key{k4})
+	testing.expect(t, !blocked && res == .None)
+	check_invariants(t, &c)
+}

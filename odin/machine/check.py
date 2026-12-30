@@ -9,12 +9,12 @@ import re
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
+import recorded  # noqa: E402
 
 P = Path('odin/machine')
 D = Path(os.environ['RAVEN_RUN_DIR'])
-BASE = '6937479572a8e8fa83aecd514469fa73a44d409d'
-SOURCE = 'crates/emaki-core/src/machine.rs'
 DEPS = '.agents/skills/odin-package-design/scripts/deps.py'
 MODES = check_modes.select(('checked', '-debug'), ('speed', '-o:speed'))
 GUI = re.compile(r'/(Metal|MetalKit|AppKit|Cocoa|QuartzCore|AVFoundation|CoreVideo)\.framework/')
@@ -123,40 +123,27 @@ def main():
         run('odin', 'test', P, '-vet', flag, '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
             '-define:ODIN_TEST_TRACK_MEMORY=true', f'-out:{D / ("machine-" + label)}')
 
-    # Rust control: the pinned file is compiled unchanged, with the driver
-    # appended in the same module so Seq's private field is readable.
-    rust = D / 'rust'
-    rust.mkdir(exist_ok=True)
-    pinned = subprocess.run(['git', 'show', f'{BASE}:{SOURCE}'], check=True, stdout=subprocess.PIPE).stdout
-    blob = subprocess.run(['git', 'rev-parse', f'{BASE}:{SOURCE}'], check=True,
-                          stdout=subprocess.PIPE, text=True).stdout.strip()
-    reference = rust / 'reference.rs'
-    reference.write_bytes(pinned + Path('tests/machine/vectors.rs').read_bytes())
-    if not reference.read_bytes().startswith(pinned) or \
-            subprocess.run(['git', 'hash-object', '--stdin'], input=pinned, check=True,
-                           stdout=subprocess.PIPE).stdout.decode().strip() != blob:
-        raise RuntimeError('pinned Rust source was modified')
-    rustc = ['mise', 'x', 'rust@1.100.1', '--', 'rustc', '--edition=2024', '-Adead_code']
-    run(*rustc, '--test', reference, '-o', rust / 'unit')
-    unit = run(rust / 'unit', capture=True)
-    if unit.returncode != 0 or 'test result: ok. 2 passed' not in unit.stdout:
-        raise RuntimeError('pinned Rust unit tests failed')
-    run(*rustc, reference, '-o', rust / 'vectors')
-    expected = subprocess.run([str(rust / 'vectors')], check=True, stdout=subprocess.PIPE, text=True).stdout
-    if len(expected.splitlines()) != 30 + 64 * 13:
-        raise RuntimeError('unexpected Rust vector count')
+    expected = recorded.load(Path("tests/machine/recorded"), "vectors.txt")
+    assert len(expected.splitlines()) == 30 + 64 * 13
     for label, flag in MODES:
         consumer = D / f'consumer-{label}'
         run('odin', 'build', 'tests/machine/consumer', '-collection:emaki=odin', '-vet', flag, f'-out:{consumer}')
-        actual = subprocess.run([str(consumer)], check=True, stdout=subprocess.PIPE, text=True).stdout
-        if actual != expected:
-            raise RuntimeError(f'{label} consumer differs from the pinned Rust implementation')
+        actual = subprocess.check_output([consumer])
+        compare_vectors(expected, actual)
         if sys.platform == 'darwin':
             for binary in (consumer, replays[label]):
                 libs = subprocess.run(['otool', '-L', str(binary)], check=True,
                                       stdout=subprocess.PIPE, text=True).stdout
                 if GUI.search(libs):
                     raise RuntimeError(f'{binary} links a GUI framework')
+
+    recorded.reject_changed_answer(lambda data: compare_vectors(data, actual), expected,
+                                   rb"\Aseq 0 (\d)", "differs from the stored Rust vectors at row 0")
+
+
+def compare_vectors(expected, actual):
+    for i, (want, got) in enumerate(zip(expected.splitlines(keepends=True), actual.splitlines(keepends=True), strict=True)):
+        assert want == got, f"consumer differs from the stored Rust vectors at row {i}: {want!r} != {got!r}"
 
 
 if __name__ == '__main__':

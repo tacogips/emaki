@@ -343,7 +343,8 @@ uncertain_replacement_disables_further_saves :: proc(t: ^testing.T) {
 JSONL_WITH_EXTRA :: `{"k":"doc","v":1,"id":"d","title":"図形","libraries":["flowchart"]}` + "\n" + `{"k":"el","id":"box","shape":"flowchart/rect","x":40,"y":40,"w":100,"h":100,"z":"a","style":{"fill":"#ff0000"},"extra":{"語":"検索"}}` + "\n"
 
 host_over_file :: proc(t: ^testing.T, path: string, read_only := false) -> ^Host {
-	h := host_make(read_only)
+	h, h_err := host_make(read_only)
+	assert(h_err == nil)
 	if !testing.expect(t, host_open_path(h, path), diag_text(h)) {
 		host_free(h)
 		return nil
@@ -508,4 +509,33 @@ replacement_keeps_group_and_flags :: proc(t: ^testing.T) {
 	defer file_state_destroy(&fs)
 	disk := open_fs(t, &fs, path)
 	testing.expect_value(t, file_save(&fs, "mine\n", disk).err, File_Error.None)
+}
+
+@(test)
+host_save_warns_about_a_stranded_temporary :: proc(t: ^testing.T) {
+	fx := fixture_make("hostresidue")
+	defer fixture_destroy(fx)
+	path := fixture_path(fx, "a.jsonl")
+	testing.expect(t, write_file(path, JSONL_WITH_EXTRA))
+	h := host_over_file(t, path)
+	if h == nil {return}
+	defer host_free(h)
+	drag_box(h, 90, 210)
+	h.fs.hooks.fail_unlink = true
+	h.fs.hooks.fail_fsync = true
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
+	testing.expectf(t, strings.contains(string(h.save_fail[:h.save_fail_len]), ".tmp"), "I/O fault: %q", string(h.save_fail[:h.save_fail_len]))
+	testing.expect_value(t, entry_count(fx), 2)
+	h.fs.hooks.fail_fsync = false
+	p := path
+	h.fs.hooks.user = &p
+	h.fs.hooks.before_rename = touch_external
+	testing.expect(t, press(h, window.KEY_S, {.Command}))
+	testing.expectf(t, strings.contains(string(h.save_fail[:h.save_fail_len]), ".tmp"), "second guard: %q", string(h.save_fail[:h.save_fail_len]))
+	got, _ := read_file(path)
+	testing.expect_value(t, got, "external!\n")
+	testing.expect_value(t, h.disk, JSONL_WITH_EXTRA)
+	testing.expect_value(t, h.lc.baseline, u64(1))
+	testing.expect(t, !h.lc.clean && !h.lc.save_off)
+	testing.expect_value(t, entry_count(fx), 3)
 }

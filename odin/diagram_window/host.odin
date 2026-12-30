@@ -4,12 +4,14 @@ package emaki_diagram_window
 // The native diagram editor host. One Host owns, at a fixed address for the whole
 // blocking window.run, the builtin catalog, the single stable edit.Session, the input
 // controller, the presenter, the file state, the Metal painters and view, the completion
-// slots and the service timer. Only the main thread touches it; GPU completion blocks write
+// slots and the service timer. Only the main thread touches it; GPU completion latches write
 // only their own atomic slot.
 //
 // Single document authority. input.Binding and presenter.Source designate the same
 // session and catalog with the same fresh nonzero epochs. The window never borrows
-// diagram_command.Session.ed and never mutates the session except through the controller.
+// diagram_command.Session.ed. Native input mutates the session through the controller; a JSON
+// command runs the command bridge on the same session and host_publish brings the controller
+// in line.
 //
 // Teardown order: close hook (timer, completions, view, painters) while Gekko still owns
 // the renderer; after run presenter, controller, session, catalog, file state, strings.
@@ -28,6 +30,7 @@ import codec "../diagram_io"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
+import tools "../diagram_tools"
 import watch "../diagram_watch"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
@@ -40,7 +43,7 @@ TICK_INTERVAL :: 0.02 // seconds, only while work is pending
 WATCH_IDLE_MAX_NS :: u64(1_000_000_000) // an idle watcher still compares the libraries this often
 CLOSE_WAIT_NS :: i64(3_000_000_000)
 BACKGROUND :: [4]f64{0.97, 0.97, 0.98, 1}
-BUILTIN_DEFAULT_SHAPE :: "flowchart/rect"
+BUILTIN_DEFAULT_SHAPE :: tools.DEFAULT_SHAPE
 
 SLOT_FREE :: u32(0)
 SLOT_PENDING :: u32(1)
@@ -78,11 +81,13 @@ Frame_Meta :: struct {
 	drawn:    bool, // the encode produced a nonnil submission (visible drawing)
 }
 
-// One stable slot per encoded frame. `state` is the only field a completion thread
+// One stable slot per encoded frame. The latch state is the only word a completion thread
 // touches and it is the last access (release store).
 Host_Slot :: struct {
-	state: u32, // atomic
-	block: ^NS.Block,
+	// lifetime: the host owns this storage at a stable address until the latch is retired,
+	// after a terminal state or a definitive abandonment; a pinned host never frees it.
+	latch: gm.Latch,
+	used:  bool, // main thread only: a zero latch also reads Pending
 	sub:   dview.Submission,
 	inc:   u64,
 	meta:  Frame_Meta,
@@ -148,6 +153,7 @@ Host :: struct {
 	frames_ok:      int,
 	// input state
 	capture:        bool,
+	button:         input.Mouse_Button, // the button that owns the captured gesture
 	token:          u64,
 	swallow:        bool, // after a double click, ignore the rest of the press
 	space:          bool,
@@ -174,9 +180,7 @@ Host :: struct {
 	title:          [320]u8,
 	title_len:      int,
 	// service timer
-	timer:          ^NS.Timer,
-	timer_block:    ^NS.Block,
-	timer_dead:     bool,
+	timer:          window.Service_Timer, // the Host must not move until it is released
 	timer_parked:   bool, // the next fire was moved past the tick cadence
 	watch_idle_ns:  u64, // wait before the next idle library poll
 	timer_fault:    bool, // tests: the headless timer_start reports failure
@@ -539,13 +543,7 @@ shape_defs :: proc(h: ^Host) -> []dg.Shape_Def {
 }
 
 default_shape_index :: proc(h: ^Host) -> int {
-	shapes := shape_defs(h)
-	for i in 0 ..< len(shapes) {
-		if shapes[i].id == BUILTIN_DEFAULT_SHAPE {
-			return i
-		}
-	}
-	return 0
+	return tools.default_shape(h.active_cat)
 }
 
 // The binding and source designate one session and catalog with identical epochs.
@@ -581,9 +579,12 @@ host_destroy :: proc(h: ^Host) {
 	host_watch_stop(h) // close admission first
 	consumer_release(h) // revoke the native senders before anything they reach is freed
 	action_menu_release(h)
-	timer_invalidate(h) // then make the timer unreachable before anything it reaches is freed
+	window.timer_invalidate(&h.timer) // then make the timer unreachable before anything it reaches is freed
 	host_destroy_render(h)
-	timer_release(h)
+	if !timer_retire(h) {
+		h.leaked = true // its callback is on the stack and still borrows the Host
+		return
+	}
 	if h.lc.phase == .Live {
 		lc_close(&h.lc)
 	}
@@ -832,7 +833,12 @@ host_release_space :: proc(h: ^Host) {
 // ---- hooks: pointer ----------------------------------------------------------------------
 
 host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
-	h := (^Host)(user)
+	host_button((^Host)(user), .Left, e)
+}
+
+// One press, drag or release of either button. A press takes over from a live gesture of the
+// other button; a drag or release of a button that does not own the gesture is ignored.
+host_button :: proc(h: ^Host, button: input.Mouse_Button, e: window.Pointer) {
 	if !host_accepting(h) || !h.have_metrics || !metrics_ok(h.metrics) {
 		return
 	}
@@ -862,38 +868,39 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	switch e.kind {
 	case .Down:
 		if h.capture { // a lost release: close the old gesture first
-			_ = dispatch(h, input.Pointer_Exit{button = .Left, token = h.token})
+			_ = dispatch(h, input.Pointer_Exit{button = h.button, token = h.token})
 			h.capture = false
 		}
 		h.swallow = false
-		if e.click_count >= 2 {
+		if button == .Left && e.click_count >= 2 {
 			_ = dispatch(h, input.Double_Click{pos = pos})
 			h.swallow = true
 			return
 		}
-		st := dispatch(h, input.Pointer_Down{pos = pos, button = .Left, shift = shift})
+		st := dispatch(h, input.Pointer_Down{pos = pos, button = button, shift = shift})
 		if st == .Ok {
 			h.token = input.controller_token(&h.ctrl)
+			h.button = button
 			h.capture = true
 		}
 	case .Drag:
-		if !h.capture || h.swallow {
+		if !h.capture || h.swallow || button != h.button {
 			return
 		}
 		_ = dispatch(h, input.Pointer_Move{pos = pos, shift = shift, token = h.token})
 	case .Up:
-		if h.swallow {
+		if h.swallow && button == .Left {
 			h.swallow = false
 			return
 		}
-		if !h.capture {
+		if !h.capture || button != h.button {
 			return // orphan release
 		}
 		h.capture = false
 		if canvas_contains(pos.x, pos.y, h.metrics.width, h.metrics.height) {
-			_ = dispatch(h, input.Pointer_Up{button = .Left, pos = pos, shift = shift, token = h.token})
+			_ = dispatch(h, input.Pointer_Up{button = button, pos = pos, shift = shift, token = h.token})
 		} else {
-			_ = dispatch(h, input.Pointer_Exit{button = .Left, token = h.token})
+			_ = dispatch(h, input.Pointer_Exit{button = button, token = h.token})
 		}
 	case .Enter, .Leave, .Move:
 	}
@@ -1045,7 +1052,7 @@ host_cycle_shape :: proc(h: ^Host, delta: int) {
 	if n == 0 {
 		return
 	}
-	h.shape_idx = ((h.shape_idx + delta) % n + n) % n
+	h.shape_idx = tools.cycle_shape(h.shape_idx, delta, n)
 	if h.ctrl.tool == .Insert {
 		host_set_tool(h, .Insert)
 	} else {

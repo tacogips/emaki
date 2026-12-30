@@ -22,7 +22,6 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:os"
-import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -959,32 +958,6 @@ run_timed_sample :: proc(
 	return
 }
 
-percentile :: proc(sorted: []f64, q: f64) -> f64 {
-	if len(sorted) == 0 {return math.nan_f64()}
-	i := int(math.ceil(q * f64(len(sorted)))) - 1
-	return sorted[clamp(i, 0, len(sorted) - 1)]
-}
-
-median_of :: proc(vals: []f64) -> f64 {
-	if len(vals) == 0 {return math.nan_f64()}
-	cp := make([]f64, len(vals))
-	defer delete(cp)
-	copy(cp, vals)
-	slice.sort(cp)
-	n := len(cp)
-	if n % 2 == 1 {return cp[n / 2]}
-	return 0.5 * (cp[n / 2 - 1] + cp[n / 2])
-}
-
-p95_of :: proc(vals: []f64) -> f64 {
-	if len(vals) == 0 {return math.nan_f64()}
-	cp := make([]f64, len(vals))
-	defer delete(cp)
-	copy(cp, vals)
-	slice.sort(cp)
-	return percentile(cp, 0.95)
-}
-
 parse_args :: proc(cfg: ^Config) -> bool {
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
@@ -1023,28 +996,120 @@ parse_args :: proc(cfg: ^Config) -> bool {
 	return true
 }
 
-write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pair_Record) {
-	if len(dir) == 0 {return}
-	_ = os.make_directory(dir)
-	path := fmt.tprintf("%s/%s-%dx.csv", dir, cname, scale_factor)
+// An omitted directory is optional. A requested export that cannot be written is a failure.
+write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pair_Record) -> bool {
+	if len(dir) == 0 {return true}
+	if err := os.make_directory(dir); err != nil && !os.is_dir(dir) {
+		fmt.eprintfln("FAIL: cannot create raw CSV directory %s: %v", dir, err)
+		return false
+	}
+	// Every part is checked before anything is written: a refused allocation would otherwise
+	// publish a shortened path or table.
+	digits: [32]u8
+	path, perr := strings.concatenate({dir, "/", cname, "-", strconv.write_int(digits[:], i64(scale_factor), 10), "x.csv"})
+	if perr != nil {
+		fmt.eprintfln("FAIL: out of memory for the raw CSV path of %s", cname)
+		return false
+	}
+	defer delete(path)
 	sb := strings.builder_make()
 	defer strings.builder_destroy(&sb)
-	strings.write_string(&sb, "pair,order,cpu_a_ms,cpu_b_ms,cpu_pct,gpu_a_ms,gpu_b_ms,gpu_pct\n")
+	RAW_HEADER :: "pair,order,cpu_a_ms,cpu_b_ms,cpu_pct,gpu_a_ms,gpu_b_ms,gpu_pct\n"
+	complete := strings.write_string(&sb, RAW_HEADER) == len(RAW_HEADER)
+	row: [4096]u8 // six f64 columns of at most 320 bytes each stay well inside
 	for r in recs {
-		fmt.sbprintfln(&sb, "%d,%s,%.6f,%.6f,%.4f,%.6f,%.6f,%.4f", r.idx, r.order, r.a.cpu_ms, r.b.cpu_ms, r.cpu_dp, r.a.gpu_ms, r.b.gpu_ms, r.gpu_dp)
+		if !complete {break}
+		line := fmt.bprintf(row[:], "%d,%s,%.6f,%.6f,%.4f,%.6f,%.6f,%.4f\n", r.idx, r.order, r.a.cpu_ms, r.b.cpu_ms, r.cpu_dp, r.a.gpu_ms, r.b.gpu_ms, r.gpu_dp)
+		complete = len(line) < len(row) && strings.write_string(&sb, line) == len(line)
 	}
-	_ = os.write_entire_file_from_string(path, strings.to_string(sb))
+	if !complete {
+		fmt.eprintfln("FAIL: out of memory for raw CSV %s", path)
+		return false
+	}
+	if err := os.write_entire_file_from_string(path, strings.to_string(sb)); err != nil {
+		fmt.eprintfln("FAIL: cannot write raw CSV %s: %v", path, err)
+		return false
+	}
+	return true
 }
 
-// Releases a color on every path; a refused release turns the exit code nonzero.
-finish_color :: proc(c: ^gputest.Color, code: ^int) {
-	if st := gputest.release_color(c); st != .Ok {
+// The fixture and color calls of a run. Tests replace them to refuse a step without a device.
+Ops :: struct {
+	user:    rawptr,
+	open:    proc(user: rawptr, f: ^gputest.Fixture) -> gputest.Status,
+	close:   proc(user: rawptr, f: ^gputest.Fixture) -> gputest.Status,
+	acquire: proc(user: rawptr, f: ^gputest.Fixture, c: ^gputest.Color, size: [2]int) -> gputest.Status,
+	release: proc(user: rawptr, c: ^gputest.Color) -> gputest.Status,
+}
+
+NATIVE_OPS := Ops {
+	open    = proc(_: rawptr, f: ^gputest.Fixture) -> gputest.Status {return gputest.init(f)},
+	close   = proc(_: rawptr, f: ^gputest.Fixture) -> gputest.Status {return gputest.destroy(f)},
+	acquire = proc(_: rawptr, f: ^gputest.Fixture, c: ^gputest.Color, size: [2]int) -> gputest.Status {
+		return gputest.make_color(f, c, size, .Private)
+	},
+	release = proc(_: rawptr, c: ^gputest.Color) -> gputest.Status {return gputest.release_color(c)},
+}
+
+// Releases a color on every path. Deferred cleanup runs after the return value is fixed, so a
+// refusal is recorded in the caller's flag and the status is decided after the scope returns.
+finish_color :: proc(ops: ^Ops, c: ^gputest.Color, failed: ^bool) {
+	if st := ops.release(ops.user, c); st != .Ok {
 		fmt.eprintfln("gputest.release_color: %v", st)
-		code^ = 1
+		failed^ = true
 	}
 }
 
-run :: proc() -> (code: int) {
+// The fixture is opened first and destroyed last, after everything body owns.
+with_fixture :: proc(ops: ^Ops, f: ^gputest.Fixture, data: rawptr, body: proc(data: rawptr, failed: ^bool) -> int) -> int {
+	if st := ops.open(ops.user, f); st != .Ok {
+		fmt.eprintfln("gputest.init: %v", st)
+		return 1
+	}
+	failed := false
+	code := body(data, &failed) // everything body deferred has been released
+	if st := ops.close(ops.user, f); st != .Ok {
+		fmt.eprintfln("gputest.destroy: %v", st)
+		failed = true
+	}
+	// An earlier failure keeps its own code.
+	return 1 if failed && code == 0 else code
+}
+
+// Runs body for each scale over its own A and B colors at stable addresses. B is released
+// before A on every path. A nonzero body code ends the run.
+for_scales :: proc(
+	ops: ^Ops, f: ^gputest.Fixture, scales: []int, failed: ^bool, data: rawptr,
+	body: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int,
+) -> int {
+	for factor in scales {
+		size := [2]int{int(LW) * factor, int(LH) * factor}
+		ca, cb: gputest.Color
+		if st := ops.acquire(ops.user, f, &ca, size); st != .Ok {
+			fmt.eprintfln("target color A allocation failed: %v", st)
+			return 1
+		}
+		defer finish_color(ops, &ca, failed)
+		if st := ops.acquire(ops.user, f, &cb, size); st != .Ok {
+			fmt.eprintfln("target color B allocation failed: %v", st)
+			return 1
+		}
+		defer finish_color(ops, &cb, failed)
+		if c := body(data, factor, &ca, &cb); c != 0 {return c}
+	}
+	return 0
+}
+
+// lifetime: cfg and h are owned by run and outlive every call that borrows the session.
+Session :: struct {
+	cfg:     ^Config,
+	h:       ^Host,
+	ops:     ^Ops,
+	rev:     u64,
+	any_ran: bool,
+}
+
+run :: proc() -> int {
 	cfg := Config {
 		scale_mode  = 0,
 		case_filter = "all",
@@ -1055,14 +1120,13 @@ run :: proc() -> (code: int) {
 
 	// Stable owner address on this thread, destroyed last.
 	h: Host
-	if st := gputest.init(&h.fixture); st != .Ok {
-		fmt.eprintfln("gputest.init: %v", st)
-		return 1
-	}
-	defer if st := gputest.destroy(&h.fixture); st != .Ok {
-		fmt.eprintfln("gputest.destroy: %v", st)
-		code = 1
-	}
+	session := Session{cfg = &cfg, h = &h, ops = &NATIVE_OPS}
+	return with_fixture(session.ops, &h.fixture, &session, run_session)
+}
+
+run_session :: proc(data: rawptr, failed: ^bool) -> int {
+	s := (^Session)(data)
+	cfg, h := s.cfg, s.h
 	rend := gputest.renderer(&h.fixture)
 	if rend == nil || !gpu.ready(rend) {
 		fmt.eprintln("fixture renderer is not ready")
@@ -1099,240 +1163,205 @@ run :: proc() -> (code: int) {
 	if cfg.scale_mode == 1 {scales = scales_all[0:1]}
 	if cfg.scale_mode == 2 {scales = scales_all[1:2]}
 
+	if code := for_scales(s.ops, &h.fixture, scales, failed, s, measure_scale); code != 0 {return code}
+	if !s.any_ran {
+		fmt.eprintfln("no cases matched --case %s", cfg.case_filter)
+		return 2
+	}
+	return 0
+}
+
+measure_scale :: proc(data: rawptr, factor: int, ca, cb: ^gputest.Color) -> int {
+	s := (^Session)(data)
+	cfg, h := s.cfg, s.h
 	cases := [4]Case_Id{.Dense_Labels, .Singleton_Spans, .Mixed_Spans, .Geometry_Only}
 	clear := gpu.Clear_Color{0.12, 0.14, 0.18, 1}
 	lsize := [2]f64{LW, LH}
-	rev := u64(0)
-	any_ran := false
+	W, H := int(LW) * factor, int(LH) * factor
+	target := paths.Target{logical = lsize, pixels = {W, H}}
 
-	for factor in scales {
-		W, H := int(LW) * factor, int(LH) * factor
-		target := paths.Target{logical = lsize, pixels = {W, H}}
+	fmt.printfln("\n=== scale %dx (%dx%d pixels) ===", factor, W, H)
 
-		// Separate A and B colors per scale at stable addresses, released on every path.
-		ca, cb: gputest.Color
-		if st := gputest.make_color(&h.fixture, &ca, {W, H}, .Private); st != .Ok {
-			fmt.eprintfln("target color A allocation failed: %v", st)
+	for cid in cases {
+		cname := case_name(cid)
+		if cfg.case_filter != "all" && cfg.case_filter != cname {continue}
+		s.any_ran = true
+
+		sd := build_scene_data(cid)
+		defer scene_data_destroy(&sd)
+
+		s.rev += 1
+		in_ := dv.Prepare_Input {
+			doc            = &sd.doc,
+			catalog        = &sd.cat,
+			sidecar        = &sd.side,
+			scene_revision = s.rev,
+			camera         = dg.camera_make(0, 0, 10000),
+			origin         = {0, 0},
+			size           = lsize,
+			clip           = gpu.Rect{0, 0, LW, LH},
+			target         = target,
+		}
+		sprites_before := h.view.stats.sprites_made
+		if err := dv.view_prepare(&h.view, &in_); err != .None {
+			fmt.eprintfln("case %s: view_prepare failed: %v", cname, err)
 			return 1
 		}
-		defer finish_color(&ca, &code)
-		if st := gputest.make_color(&h.fixture, &cb, {W, H}, .Private); st != .Ok {
-			fmt.eprintfln("target color B allocation failed: %v", st)
+		prep_tex_uploads := h.view.stats.sprites_made - sprites_before
+		f := h.view.current
+		hist := compute_histogram(f)
+		fmt.printfln(
+			"case=%s scale=%dx hist: spans(q=%d p=%d s=%d) ops(q=%d p=%d s=%d) sprite_len(1:%d 2..127:%d >127:%d min=%d max=%d) prep_tex_uploads=%d frame_bytes=%d cache_bytes=%d retired=%d",
+			cname, factor,
+			hist.quad_spans, hist.path_spans, hist.sprite_spans,
+			hist.total_quads, hist.total_paths, hist.total_sprites,
+			hist.sprite_len_1, hist.sprite_len_2_127, hist.sprite_len_gt_127,
+			hist.sprite_min_len, hist.sprite_max_len,
+			prep_tex_uploads, f.bytes, h.view.cache_bytes, len(h.view.retired),
+		)
+		if !validate_fixture_distribution(cid, hist) {
+			fmt.eprintfln("FAIL: fixture %s scale %dx missed intended span distribution!", cname, factor)
 			return 1
 		}
-		defer finish_color(&cb, &code)
 
-		fmt.printfln("\n=== scale %dx (%dx%d pixels) ===", factor, W, H)
+		// 1. Exact BGRA parity + observed counts (outside timing).
+		counts_a, counts_b, non_clear, pok := verify_bgra_parity(h, ca, cb, target, clear)
+		if !pok {return 1}
 
-		for cid in cases {
-			cname := case_name(cid)
-			if cfg.case_filter != "all" && cfg.case_filter != cname {continue}
-			any_ran = true
+		// 2. Warmed encode heap-allocation checks (outside timing).
+		alloc_a, aok := measure_encode_allocs(h, ca, target, clear, .Scalar_A)
+		alloc_b, bok := measure_encode_allocs(h, cb, target, clear, .Batched_B)
+		if !aok || !bok {
+			fmt.eprintfln("FAIL: alloc measurement failed on %s %dx", cname, factor)
+			return 1
+		}
+		if alloc_a.view_allocs != 0 || alloc_a.ctx_allocs != 0 || alloc_a.tmp_allocs != 0 ||
+		   alloc_a.bad_frees != 0 || alloc_a.peak_bytes != 0 ||
+		   alloc_b.view_allocs != 0 || alloc_b.ctx_allocs != 0 || alloc_b.tmp_allocs != 0 ||
+		   alloc_b.bad_frees != 0 || alloc_b.peak_bytes != 0 {
+			fmt.eprintfln("FAIL: non-zero encode heap allocations or bad frees A=%v B=%v", alloc_a, alloc_b)
+			return 1
+		}
 
-			sd := build_scene_data(cid)
-			defer scene_data_destroy(&sd)
+		// 3. Device allocated bytes before the warmed run.
+		mem_before := gputest.memory(&h.fixture)
+		if !mem_before.device_valid {
+			fmt.eprintfln("FAIL: device memory sample unavailable before warmup on %s %dx", cname, factor)
+			return 1
+		}
 
-			rev += 1
-			in_ := dv.Prepare_Input {
-				doc            = &sd.doc,
-				catalog        = &sd.cat,
-				sidecar        = &sd.side,
-				scene_revision = rev,
-				camera         = dg.camera_make(0, 0, 10000),
-				origin         = {0, 0},
-				size           = lsize,
-				clip           = gpu.Rect{0, 0, LW, LH},
-				target         = target,
-			}
-			sprites_before := h.view.stats.sprites_made
-			if err := dv.view_prepare(&h.view, &in_); err != .None {
-				fmt.eprintfln("case %s: view_prepare failed: %v", cname, err)
-				return 1
-			}
-			prep_tex_uploads := h.view.stats.sprites_made - sprites_before
-			f := h.view.current
-			hist := compute_histogram(f)
-			fmt.printfln(
-				"case=%s scale=%dx hist: spans(q=%d p=%d s=%d) ops(q=%d p=%d s=%d) sprite_len(1:%d 2..127:%d >127:%d min=%d max=%d) prep_tex_uploads=%d frame_bytes=%d cache_bytes=%d retired=%d",
-				cname, factor,
-				hist.quad_spans, hist.path_spans, hist.sprite_spans,
-				hist.total_quads, hist.total_paths, hist.total_sprites,
-				hist.sprite_len_1, hist.sprite_len_2_127, hist.sprite_len_gt_127,
-				hist.sprite_min_len, hist.sprite_max_len,
-				prep_tex_uploads, f.bytes, h.view.cache_bytes, len(h.view.retired),
-			)
-			if !validate_fixture_distribution(cid, hist) {
-				fmt.eprintfln("FAIL: fixture %s scale %dx missed intended span distribution!", cname, factor)
-				return 1
-			}
-
-			// 1. Exact BGRA parity + observed counts (outside timing).
-			counts_a, counts_b, non_clear, pok := verify_bgra_parity(&h, &ca, &cb, target, clear)
-			if !pok {return 1}
-
-			// 2. Warmed encode heap-allocation checks (outside timing).
-			alloc_a, aok := measure_encode_allocs(&h, &ca, target, clear, .Scalar_A)
-			alloc_b, bok := measure_encode_allocs(&h, &cb, target, clear, .Batched_B)
-			if !aok || !bok {
-				fmt.eprintfln("FAIL: alloc measurement failed on %s %dx", cname, factor)
-				return 1
-			}
-			if alloc_a.view_allocs != 0 || alloc_a.ctx_allocs != 0 || alloc_a.tmp_allocs != 0 ||
-			   alloc_a.bad_frees != 0 || alloc_a.peak_bytes != 0 ||
-			   alloc_b.view_allocs != 0 || alloc_b.ctx_allocs != 0 || alloc_b.tmp_allocs != 0 ||
-			   alloc_b.bad_frees != 0 || alloc_b.peak_bytes != 0 {
-				fmt.eprintfln("FAIL: non-zero encode heap allocations or bad frees A=%v B=%v", alloc_a, alloc_b)
-				return 1
-			}
-
-			// 3. Device allocated bytes before the warmed run.
-			mem_before := gputest.memory(&h.fixture)
-			if !mem_before.device_valid {
-				fmt.eprintfln("FAIL: device memory sample unavailable before warmup on %s %dx", cname, factor)
-				return 1
-			}
-
-			// Warmup pairs (alternating AB/BA).
-			for p in 0 ..< cfg.warmup {
-				if p % 2 == 0 {
-					sa := run_timed_sample(&h, &ca, target, clear, .Scalar_A)
-					sb := run_timed_sample(&h, &cb, target, clear, .Batched_B)
-					if !sa.complete || !sb.complete {
-						fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
-						return 1
-					}
-				} else {
-					sb := run_timed_sample(&h, &cb, target, clear, .Batched_B)
-					sa := run_timed_sample(&h, &ca, target, clear, .Scalar_A)
-					if !sa.complete || !sb.complete {
-						fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
-						return 1
-					}
-				}
-			}
-
-			// Measured pairs (alternating AB/BA).
-			recs := make([dynamic]Pair_Record, 0, cfg.pairs)
-			defer delete(recs)
-			cpu_a := make([dynamic]f64, 0, cfg.pairs)
-			cpu_b := make([dynamic]f64, 0, cfg.pairs)
-			gpu_a := make([dynamic]f64, 0, cfg.pairs)
-			gpu_b := make([dynamic]f64, 0, cfg.pairs)
-			cpu_dp_all := make([dynamic]f64, 0, cfg.pairs)
-			cpu_dp_ab := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-			cpu_dp_ba := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-			gpu_dp_all := make([dynamic]f64, 0, cfg.pairs)
-			gpu_dp_ab := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-			gpu_dp_ba := make([dynamic]f64, 0, cfg.pairs / 2 + 1)
-			defer {
-				delete(cpu_a); delete(cpu_b); delete(gpu_a); delete(gpu_b)
-				delete(cpu_dp_all); delete(cpu_dp_ab); delete(cpu_dp_ba)
-				delete(gpu_dp_all); delete(gpu_dp_ab); delete(gpu_dp_ba)
-			}
-
-			failures := 0
-			bad_ts := 0
-			for p in 0 ..< cfg.pairs {
-				sa, sb: Sample
-				ord: string
-				if p % 2 == 0 {
-					ord = "AB"
-					sa = run_timed_sample(&h, &ca, target, clear, .Scalar_A)
-					sb = run_timed_sample(&h, &cb, target, clear, .Batched_B)
-				} else {
-					ord = "BA"
-					sb = run_timed_sample(&h, &cb, target, clear, .Batched_B)
-					sa = run_timed_sample(&h, &ca, target, clear, .Scalar_A)
-				}
+		// Warmup pairs (alternating AB/BA).
+		for p in 0 ..< cfg.warmup {
+			if p % 2 == 0 {
+				sa := run_timed_sample(h, ca, target, clear, .Scalar_A)
+				sb := run_timed_sample(h, cb, target, clear, .Batched_B)
 				if !sa.complete || !sb.complete {
-					failures += 1
-					continue
+					fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
+					return 1
 				}
-				if !sa.timed || !sb.timed || sa.bad_ts || sb.bad_ts {
-					bad_ts += 1
-					continue
-				}
-				cdp := 100.0 * (sb.cpu_ms - sa.cpu_ms) / sa.cpu_ms
-				gdp := 100.0 * (sb.gpu_ms - sa.gpu_ms) / sa.gpu_ms
-				append(&recs, Pair_Record{idx = p, order = ord, a = sa, b = sb, cpu_dp = cdp, gpu_dp = gdp})
-				append(&cpu_a, sa.cpu_ms)
-				append(&cpu_b, sb.cpu_ms)
-				append(&gpu_a, sa.gpu_ms)
-				append(&gpu_b, sb.gpu_ms)
-				append(&cpu_dp_all, cdp)
-				append(&gpu_dp_all, gdp)
-				if ord == "AB" {
-					append(&cpu_dp_ab, cdp)
-					append(&gpu_dp_ab, gdp)
-				} else {
-					append(&cpu_dp_ba, cdp)
-					append(&gpu_dp_ba, gdp)
+			} else {
+				sb := run_timed_sample(h, cb, target, clear, .Batched_B)
+				sa := run_timed_sample(h, ca, target, clear, .Scalar_A)
+				if !sa.complete || !sb.complete {
+					fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
+					return 1
 				}
 			}
-
-			mem_after := gputest.memory(&h.fixture)
-			// Every command was waited to a terminal status synchronously; verify in_flight == 0.
-			in_flight_after := h.view.current.in_flight
-			mem_drained := gputest.memory(&h.fixture)
-
-			if failures > 0 || bad_ts > 0 || len(recs) != cfg.pairs || in_flight_after != 0 {
-				fmt.eprintfln("FAIL: case=%s scale=%dx failures=%d bad_ts=%d samples=%d/%d in_flight=%d",
-					cname, factor, failures, bad_ts, len(recs), cfg.pairs, in_flight_after)
-				return 1
-			}
-			if !mem_after.device_valid || !mem_drained.device_valid {
-				fmt.eprintfln("FAIL: device memory sample unavailable after samples on %s %dx", cname, factor)
-				return 1
-			}
-
-			write_raw_csv(cfg.raw_dir, factor, cname, recs[:])
-
-			c_a_med := median_of(cpu_a[:])
-			c_a_p95 := p95_of(cpu_a[:])
-			c_b_med := median_of(cpu_b[:])
-			c_b_p95 := p95_of(cpu_b[:])
-			c_dp_med := median_of(cpu_dp_all[:])
-			c_dp_ab := median_of(cpu_dp_ab[:])
-			c_dp_ba := median_of(cpu_dp_ba[:])
-			c_p95_dp := 100.0 * (c_b_p95 - c_a_p95) / c_a_p95
-
-			g_a_med := median_of(gpu_a[:])
-			g_a_p95 := p95_of(gpu_a[:])
-			g_b_med := median_of(gpu_b[:])
-			g_b_p95 := p95_of(gpu_b[:])
-			g_dp_med := median_of(gpu_dp_all[:])
-			g_dp_ab := median_of(gpu_dp_ab[:])
-			g_dp_ba := median_of(gpu_dp_ba[:])
-			g_p95_dp := 100.0 * (g_b_p95 - g_a_p95) / g_a_p95
-
-			fmt.printfln(
-				"  [BGRA=OK non_clear=%d] passes=%d/%d draws(q=%d p=%d s=%d) sprite_uploads(A=%d B=%d) sprite_bytes(A=%d B=%d) allocs(A=%d/%d/%d peak=%dB bad=%d B=%d/%d/%d peak=%dB bad=%d)",
-				non_clear, counts_a.passes, counts_b.passes,
-				counts_b.quad_draws, counts_b.path_draws, counts_b.sprite_draws,
-				counts_a.sprite_uploads, counts_b.sprite_uploads,
-				counts_a.sprite_bytes, counts_b.sprite_bytes,
-				alloc_a.view_allocs, alloc_a.ctx_allocs, alloc_a.tmp_allocs, alloc_a.peak_bytes, alloc_a.bad_frees,
-				alloc_b.view_allocs, alloc_b.ctx_allocs, alloc_b.tmp_allocs, alloc_b.peak_bytes, alloc_b.bad_frees,
-			)
-			fmt.printfln(
-				"  CPU(ms): A med=%.4f p95=%.4f | B med=%.4f p95=%.4f | paired_pct med=%+.2f%% (AB=%+.2f%% BA=%+.2f%%) p95_pct=%+.2f%%",
-				c_a_med, c_a_p95, c_b_med, c_b_p95, c_dp_med, c_dp_ab, c_dp_ba, c_p95_dp,
-			)
-			fmt.printfln(
-				"  GPU(ms): A med=%.4f p95=%.4f | B med=%.4f p95=%.4f | paired_pct med=%+.2f%% (AB=%+.2f%% BA=%+.2f%%) p95_pct=%+.2f%%",
-				g_a_med, g_a_p95, g_b_med, g_b_p95, g_dp_med, g_dp_ab, g_dp_ba, g_p95_dp,
-			)
-			fmt.printfln(
-				"  MEM: frame_bytes=%d cache_bytes=%d retired=%d dev_alloc(before=%d after=%d drained=%d) fail=%d bad_ts=%d",
-				f.bytes, h.view.cache_bytes, len(h.view.retired),
-				mem_before.device_allocated, mem_after.device_allocated, mem_drained.device_allocated, failures, bad_ts,
-			)
 		}
-	}
 
-	if !any_ran {
-		fmt.eprintfln("no cases matched --case %s", cfg.case_filter)
-		return 2
+		// Measured pairs (alternating AB/BA). All storage is reserved before the first one.
+		samples: Samples
+		if !samples_init(&samples, cfg.pairs) {
+			fmt.eprintfln("FAIL: cannot store %d pairs on %s %dx", cfg.pairs, cname, factor)
+			return 1
+		}
+		defer samples_destroy(&samples)
+
+		failures := 0
+		bad_ts := 0
+		for p in 0 ..< cfg.pairs {
+			sa, sb: Sample
+			ord: string
+			if p % 2 == 0 {
+				ord = "AB"
+				sa = run_timed_sample(h, ca, target, clear, .Scalar_A)
+				sb = run_timed_sample(h, cb, target, clear, .Batched_B)
+			} else {
+				ord = "BA"
+				sb = run_timed_sample(h, cb, target, clear, .Batched_B)
+				sa = run_timed_sample(h, ca, target, clear, .Scalar_A)
+			}
+			if !sa.complete || !sb.complete {
+				failures += 1
+				continue
+			}
+			if !sa.timed || !sb.timed || sa.bad_ts || sb.bad_ts {
+				bad_ts += 1
+				continue
+			}
+			if !samples_add(&samples, p, ord, sa, sb) {
+				fmt.eprintfln("FAIL: cannot store pair %d on %s %dx", p, cname, factor)
+				return 1
+			}
+		}
+
+		mem_after := gputest.memory(&h.fixture)
+		// Every command was waited to a terminal status synchronously; verify in_flight == 0.
+		in_flight_after := h.view.current.in_flight
+		mem_drained := gputest.memory(&h.fixture)
+
+		if failures > 0 || bad_ts > 0 || len(samples.recs) != cfg.pairs || in_flight_after != 0 {
+			fmt.eprintfln("FAIL: case=%s scale=%dx failures=%d bad_ts=%d samples=%d/%d in_flight=%d",
+				cname, factor, failures, bad_ts, len(samples.recs), cfg.pairs, in_flight_after)
+			return 1
+		}
+		if !mem_after.device_valid || !mem_drained.device_valid {
+			fmt.eprintfln("FAIL: device memory sample unavailable after samples on %s %dx", cname, factor)
+			return 1
+		}
+
+		// Computed before anything is published: a refused copy leaves no partial report.
+		stats, summarized := summarize(&samples)
+		if !summarized {
+			fmt.eprintfln("FAIL: cannot compute statistics on %s %dx", cname, factor)
+			return 1
+		}
+		if !write_raw_csv(cfg.raw_dir, factor, cname, samples.recs[:]) {return 1}
+
+		c_a_med, c_a_p95 := stats.median[.Cpu_A], stats.p95[.Cpu_A]
+		c_b_med, c_b_p95 := stats.median[.Cpu_B], stats.p95[.Cpu_B]
+		c_dp_med := stats.median[.Cpu_Pct]
+		c_dp_ab, c_dp_ba := stats.median[.Cpu_Pct_AB], stats.median[.Cpu_Pct_BA]
+		c_p95_dp := 100.0 * (c_b_p95 - c_a_p95) / c_a_p95
+
+		g_a_med, g_a_p95 := stats.median[.Gpu_A], stats.p95[.Gpu_A]
+		g_b_med, g_b_p95 := stats.median[.Gpu_B], stats.p95[.Gpu_B]
+		g_dp_med := stats.median[.Gpu_Pct]
+		g_dp_ab, g_dp_ba := stats.median[.Gpu_Pct_AB], stats.median[.Gpu_Pct_BA]
+		g_p95_dp := 100.0 * (g_b_p95 - g_a_p95) / g_a_p95
+
+		fmt.printfln(
+			"  [BGRA=OK non_clear=%d] passes=%d/%d draws(q=%d p=%d s=%d) sprite_uploads(A=%d B=%d) sprite_bytes(A=%d B=%d) allocs(A=%d/%d/%d peak=%dB bad=%d B=%d/%d/%d peak=%dB bad=%d)",
+			non_clear, counts_a.passes, counts_b.passes,
+			counts_b.quad_draws, counts_b.path_draws, counts_b.sprite_draws,
+			counts_a.sprite_uploads, counts_b.sprite_uploads,
+			counts_a.sprite_bytes, counts_b.sprite_bytes,
+			alloc_a.view_allocs, alloc_a.ctx_allocs, alloc_a.tmp_allocs, alloc_a.peak_bytes, alloc_a.bad_frees,
+			alloc_b.view_allocs, alloc_b.ctx_allocs, alloc_b.tmp_allocs, alloc_b.peak_bytes, alloc_b.bad_frees,
+		)
+		fmt.printfln(
+			"  CPU(ms): A med=%.4f p95=%.4f | B med=%.4f p95=%.4f | paired_pct med=%+.2f%% (AB=%+.2f%% BA=%+.2f%%) p95_pct=%+.2f%%",
+			c_a_med, c_a_p95, c_b_med, c_b_p95, c_dp_med, c_dp_ab, c_dp_ba, c_p95_dp,
+		)
+		fmt.printfln(
+			"  GPU(ms): A med=%.4f p95=%.4f | B med=%.4f p95=%.4f | paired_pct med=%+.2f%% (AB=%+.2f%% BA=%+.2f%%) p95_pct=%+.2f%%",
+			g_a_med, g_a_p95, g_b_med, g_b_p95, g_dp_med, g_dp_ab, g_dp_ba, g_p95_dp,
+		)
+		fmt.printfln(
+			"  MEM: frame_bytes=%d cache_bytes=%d retired=%d dev_alloc(before=%d after=%d drained=%d) fail=%d bad_ts=%d",
+			f.bytes, h.view.cache_bytes, len(h.view.retired),
+			mem_before.device_allocated, mem_after.device_allocated, mem_drained.device_allocated, failures, bad_ts,
+		)
 	}
 	return 0
 }

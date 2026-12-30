@@ -1,0 +1,1 @@
+#figure(kind: table, supplement: "Table", caption: figure.caption(position: top)[価格], table(columns: 2, align: (right, left), stroke: none, table.hline(stroke: 1pt), [a], [$mat(delim: #none, 1, 2)$], table.hline(stroke: .5pt), [b&c], [d], table.hline(stroke: 1pt)))

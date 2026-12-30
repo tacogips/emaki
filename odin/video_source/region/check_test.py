@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Controls for the region evidence gate."""
 import json
+import shutil
 import importlib.util
 import os
 import time
@@ -13,6 +14,8 @@ from unittest import mock
 
 os.environ["ODIN_CHECK_RELEASE"] = "1"  # the existing cases assert the release check
 import check  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_jobs  # noqa: E402
 
 
 class SharedCommandVerdictTests(unittest.TestCase):
@@ -701,7 +704,8 @@ class StageTranscriptControls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exited 7"):
                 check.run_stage(self.root, "sample", [["tool", "arg"]])
         log = (self.root / "sample.log").read_text(encoding="utf-8")
-        for item in ('"argv": ["tool", "arg"]', '"timeout": 900',
+        self.assertGreaterEqual(json.loads(log.splitlines()[0])["timeout"], 1800)
+        for item in ('"argv": ["tool", "arg"]',
                      "first\nlast\n", "diagnostic\n", "exit=7 duration="):
             self.assertIn(item, log)
 
@@ -786,7 +790,7 @@ class EvidenceControls(unittest.TestCase):
         if value is not None:
             env["RIELA_VIDEO_EVIDENCE"] = str(value)
         return subprocess.run([sys.executable, "-B", str(Path(check.__file__))],
-                              env=env, capture_output=True, text=True, timeout=15)
+                              env=env, capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
 
     def test_missing_relative_and_outside_rejected(self):
         for value in (None, "relative", self.root / "missing", Path(tempfile.gettempdir())):
@@ -1124,6 +1128,107 @@ class DefaultModes(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.audit_shared_commands("PASS 9 directed and 200 random command traces, builds=none,speed, "
                                          "owner reuse and lost sibling controls\n", "", 0)
+
+
+class DirectEntryEvaluator(unittest.TestCase):
+    """The direct entry runs without the source task's export: no download may be possible."""
+
+    RELEASE = "v0.5.0"
+    PASSED = "ok {} passed 1 test(s)\n1 passing (1ms)\n"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-evaluator-test-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.quint = self.root / "quint"
+        self.quint.write_text(f"QUINT_EVALUATOR_VERSION = '{self.RELEASE}'")
+        self.evidence = self.root / "evidence"
+        self.evidence.mkdir()
+        self.seen = []
+
+    def cache(self, name, mode=0o755, release=RELEASE):
+        home = self.root / name
+        path = home / f"rust-evaluator-{release}" / "quint_evaluator"
+        path.parent.mkdir(parents=True)
+        path.write_text(name)
+        path.chmod(mode)
+        return home
+
+    def evaluate(self, stage, env):
+        home = Path(env.get("QUINT_HOME", self.root / "inherited"))
+        self.seen.append((stage, home))
+
+    def stage(self, evidence, stage, commands, env=None, cwd=None, results=None):
+        self.evaluate(stage, os.environ if env is None else env)
+        if stage == "region-model-control":
+            answers = ["0.35.0\n", "", self.PASSED.format("skipRetryTest"), self.PASSED.format("sharedSkipTest")]
+            results.extend((text, "", 0) for text in answers)
+        elif stage == "region-trace-control":
+            raise ValueError("stop after trace generation")
+        elif results is not None:
+            results.extend(("", "", 0) for _ in commands)
+        return stage + ".log"
+
+    def enter(self, configured, decisions):
+        environment = {key: value for key, value in os.environ.items() if key != "QUINT_HOME"}
+        environment["HOME"] = str(self.cache("decoy-home/.quint").parent)
+        if configured is not None:
+            environment["QUINT_HOME"] = str(configured)
+        patches = [
+            mock.patch.dict(os.environ, environment, clear=True),
+            mock.patch.object(check, "evidence_directory", return_value=self.evidence),
+            mock.patch.object(check, "source_digest", return_value="digest"),
+            mock.patch.object(check, "package_stages", return_value={}),
+            mock.patch.object(check, "run_stage", self.stage),
+            mock.patch.object(check.quint_evaluator, "pinned_quint", return_value=str(self.quint)),
+            *decisions,
+        ]
+        for patch in patches:
+            patch.start()
+        try:
+            with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                return check.main()
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+
+    def private(self):
+        for stage, home in self.seen:
+            self.assertEqual(home, self.evidence / "quint-home", stage)
+            copy = home / f"rust-evaluator-{self.RELEASE}" / "quint_evaluator"
+            self.assertEqual(copy.read_text(), "configured", stage)
+
+    def test_unusable_caches_evaluate_nothing(self):
+        stubs = [mock.patch.object(check, "lean_stage", return_value="lean.log"),
+                 mock.patch.object(check, "region_vector_control", return_value="vectors.log")]
+        for name, configured in (
+                ("missing", self.root / "absent"),
+                ("wrong release", self.cache("wrong", release="v0.4.9")),
+                ("not executable", self.cache("plain", mode=0o644))):
+            with self.subTest(name):
+                self.seen.clear()
+                (self.root / "decoy-home").exists() and shutil.rmtree(self.root / "decoy-home")
+                self.assertEqual(self.enter(configured, stubs), 1)
+                self.assertEqual(self.seen, [])
+
+    def test_model_and_traces_use_the_private_copy_of_the_configured_cache(self):
+        stubs = [mock.patch.object(check, "lean_stage", return_value="lean.log"),
+                 mock.patch.object(check, "region_vector_control", return_value="vectors.log")]
+        self.assertEqual(self.enter(self.cache("configured"), stubs), 1)
+        self.assertEqual([stage for stage, _ in self.seen], ["region-model-control", "region-trace-control"])
+        self.private()
+
+    def test_command_audit_and_mutations_use_the_private_copy(self):
+        stubs = [mock.patch.object(check, "decision_checks", return_value={}),
+                 mock.patch.object(check, "command_evidence", return_value={}),
+                 mock.patch.object(check, "audit_shared_commands"),
+                 mock.patch.object(check, "audit_mutation_runs"),
+                 mock.patch.object(check, "native_stage", return_value="native.log"),
+                 mock.patch.object(check, "benchmark_stage", return_value="benchmark.log"),
+                 mock.patch.object(check, "publish_manifest")]
+        self.assertEqual(self.enter(self.cache("configured"), stubs), 0)
+        self.assertEqual([stage for stage, _ in self.seen], ["shared-commands", "mutations"])
+        self.private()
 
 
 if __name__ == "__main__":

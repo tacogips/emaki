@@ -10,7 +10,7 @@ import gpu "../../vendor/gekko/gpu"
 import pb "../../vendor/gekko/pixel_buffer"
 import text "../../vendor/gekko/text"
 import vs "../video_source"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import rl "../rich_layout"
 import rp "../rich_paint"
 

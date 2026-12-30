@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "cli"))
+sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
 from build_paths import active_home
 RAVEN_HOME = active_home(ROOT)
 CHECK = ROOT / "odin/video_pass/check.py"

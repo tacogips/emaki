@@ -27,6 +27,7 @@ test_unwind_flushes_coalesced_host_work :: proc(t: ^testing.T) {
 	texts := []string{EXPORT, MOVE_5, `{"cmd":`, `{"cmd":"apply_ops","ops":[{"op":"bogus"}]}`}
 	for text in texts {
 		h := open(t, BOX_DOC)
+		if h == nil {return}
 		h.title_dirty = true
 		h.redraw_pending = true
 		h.pending_resize = VALID_METRICS
@@ -44,6 +45,7 @@ test_unwind_flushes_coalesced_host_work :: proc(t: ^testing.T) {
 
 	// A busy host refuses before entering: its section, flags and counters stay untouched.
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	h.busy = true
 	h.title_dirty = true
@@ -63,6 +65,7 @@ test_unwind_flushes_coalesced_host_work :: proc(t: ^testing.T) {
 @(test)
 test_demand_exhaustion_after_publication :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	h.lc.demand = max(u64)
 	rep: Reply
@@ -84,6 +87,7 @@ test_demand_exhaustion_after_publication :: proc(t: ^testing.T) {
 test_label_draft_is_preserved_then_cancelled :: proc(t: ^testing.T) {
 	for cancel in ([]string{MOVE_5, `{"cmd":"set_camera","panX":7,"panY":0,"zoom":1}`}) {
 		h := open(t, BOX_DOC)
+		if h == nil {return}
 		win.host_pointer(nil, h, window.Pointer{kind = .Down, x = 90, y = 90, click_count = 2})
 		win.host_pointer(nil, h, window.Pointer{kind = .Up, x = 90, y = 90, click_count = 2})
 		if !h.ctrl.draft.active {
@@ -110,6 +114,7 @@ test_label_draft_is_preserved_then_cancelled :: proc(t: ^testing.T) {
 @(test)
 test_read_only_with_populated_history_and_decoys :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	testing.expect(t, expect_ok(t, h, MOVE_5))
 	testing.expect(t, expect_ok(t, h, MOVE_5))
@@ -136,6 +141,7 @@ test_read_only_with_populated_history_and_decoys :: proc(t: ^testing.T) {
 @(test)
 test_export_during_preview_is_committed_only :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	jl0, svg0: Reply
 	defer reply_destroy(&jl0)
@@ -160,6 +166,7 @@ test_export_during_preview_is_committed_only :: proc(t: ^testing.T) {
 @(test)
 test_stale_token_cannot_finish_a_fresh_gesture :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	ptr(h, .Down, 90, 90)
 	ptr(h, .Drag, 110, 90)
@@ -181,6 +188,7 @@ test_stale_token_cannot_finish_a_fresh_gesture :: proc(t: ^testing.T) {
 @(test)
 test_suspended_and_deferred_damage_is_retained :: proc(t: ^testing.T) {
 	h := open(t, BOX_DOC)
+	if h == nil {return}
 	defer win.host_free(h)
 	win.host_resize(nil, h, window.Metrics{})
 	testing.expect(t, h.lc.susp)
@@ -192,6 +200,7 @@ test_suspended_and_deferred_damage_is_retained :: proc(t: ^testing.T) {
 	lc_ok(t, h, "suspended")
 
 	g := open(t, BOX_DOC)
+	if g == nil {return}
 	defer win.host_free(g)
 	g.lc.deferred = true
 	s2 := shot_of(g)

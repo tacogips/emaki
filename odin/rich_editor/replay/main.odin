@@ -21,7 +21,6 @@ package main
 // generation counter (only whether it advanced, `bumped`).
 
 import "core:strings"
-import "core:fmt"
 import "core:mem"
 import "core:os"
 import re ".."
@@ -70,12 +69,15 @@ Expected :: struct {
 	fs:                                 []int,
 	cr, rel:                            int,
 	dfd:                                bool,
+	fq, fi:                             []int,
+	sq, ni, rd:                         int,
+	cf, ab:                             re.Slot_Set,
 }
 
 VARS := []string {
 	"op", "i1", "i2", "f1", "f2", "res", "err", "bumped", "resolvedIme", "text", "vt", "sa", "sh", "vsa", "vsh",
 	"selk", "foc", "comp", "ofr", "oto", "mk", "us", "rs", "clip", "drag", "sc", "rv", "fresh",
-	"gen", "dirty", "sx", "fs", "fg", "cr", "rel", "dfd",
+	"gen", "dirty", "sx", "fs", "fg", "cr", "rel", "dfd", "fq", "fi", "sq", "ni", "cf", "ab", "rd",
 }
 
 decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_Error) {
@@ -83,6 +85,19 @@ decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_
 	out = q.alloc_slice(int, len(list), a) or_return
 	for item, i in list {
 		out[i] = q.expect_int(item, int) or_return
+	}
+	return out, nil
+}
+
+decode_slots :: proc(v: q.Value) -> (out: re.Slot_Set, err: q.Decode_Error) {
+	set := q.expect_set(v) or_return
+	for item in set {
+		i := q.expect_int(item, int) or_return
+		// A slot outside the machine cannot be named: it never equals a production set.
+		if i < 0 || i >= re.SLOT_COUNT {
+			_ = q.expect_bool(item) or_return
+		}
+		out += {i}
 	}
 	return out, nil
 }
@@ -128,6 +143,13 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.cr = q.expect_int(q.field_value(row, "cr"), int) or_return
 	r.rel = q.expect_int(q.field_value(row, "rel"), int) or_return
 	r.dfd = q.expect_bool(q.field_value(row, "dfd")) or_return
+	r.fq = decode_ints(q.field_value(row, "fq"), a) or_return
+	r.fi = decode_ints(q.field_value(row, "fi"), a) or_return
+	r.sq = q.expect_int(q.field_value(row, "sq"), int) or_return
+	r.ni = q.expect_int(q.field_value(row, "ni"), int) or_return
+	r.rd = q.expect_int(q.field_value(row, "rd"), int) or_return
+	r.cf = decode_slots(q.field_value(row, "cf")) or_return
+	r.ab = decode_slots(q.field_value(row, "ab")) or_return
 	return r, nil
 }
 
@@ -153,8 +175,13 @@ clip_write :: proc(user: rawptr, value: string) -> bool {
 	if !c.write_ok {
 		return false
 	}
+	// The replacement exists before the old text is released, so a refusal changes nothing.
+	copied, err := strings.clone(value)
+	if err != nil {
+		return false
+	}
 	delete(c.written)
-	c.written = fmt.aprintf("%s", value)
+	c.written = copied
 	c.writes += 1
 	return true
 }
@@ -172,6 +199,9 @@ State :: struct {
 	err:    bool,
 	bumped: bool,
 	resolved_ime: bool,
+	// What the step's reconcile reported and how many obligations the step ended.
+	confirmed, abandoned: re.Slot_Set,
+	retired:              int,
 }
 
 make_style :: proc() -> (re.Style, bool) {
@@ -216,20 +246,32 @@ token_of :: proc(r: rune) -> int {
 	return -1
 }
 
-tokens_of :: proc(value: string, allocator: mem.Allocator) -> [dynamic]int {
-	out := make([dynamic]int, 0, len(value), allocator)
+// Both conversions report a refused allocation: a shortened result would compare equal to a
+// shortened expectation.
+tokens_of :: proc(value: string, allocator: mem.Allocator) -> ([dynamic]int, bool) {
+	out, err := make([dynamic]int, 0, len(value), allocator)
+	if err != nil {return nil, false}
 	for r in value {
-		append(&out, token_of(r))
+		if _, push := append(&out, token_of(r)); push != nil {
+			delete(out)
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }
 
-text_of_tokens :: proc(tokens: []int) -> string {
-	b := make([dynamic]u8, 0, 16, context.temp_allocator)
+text_of_tokens :: proc(tokens: []int) -> (string, bool) {
+	size := 0
 	for t in tokens {
-		append(&b, ..transmute([]u8)TOKEN_STR[t])
+		size += TOKEN_BYTES[t]
 	}
-	return string(b[:])
+	b, err := make([]u8, size, context.temp_allocator)
+	if err != nil {return "", false}
+	at := 0
+	for t in tokens {
+		at += copy(b[at:], TOKEN_STR[t])
+	}
+	return string(b), true
 }
 
 // Token index of a byte offset, or -1 when it is not a boundary of the tokens.
@@ -294,7 +336,10 @@ create :: proc(s: ^State, text: string) -> bool {
 
 // A pointer position over the committed document boundary `index`, from a probe panel.
 hit_point :: proc(s: ^State, index: int) -> (x, y: f64, ok: bool) {
-	tokens := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	tokens, converted := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	if !converted {
+		return
+	}
 	probe: re.Panel
 	if re.init(&probe, rc.text(&s.p.cmds), nil, s.style) != .None {
 		return
@@ -326,7 +371,8 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	if a.op != "init" || a.i1 < 0 || a.i1 >= len(INIT_TEXTS) || a.i2 != 0 || a.f1 || a.f2 {
 		return false
 	}
-	if !create(s, text_of_tokens(INIT_TEXTS[a.i1])) {
+	initial, converted := text_of_tokens(INIT_TEXTS[a.i1])
+	if !converted || !create(s, initial) {
 		return false
 	}
 	s.act = a
@@ -349,10 +395,18 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	was_composing := p.comp.active
 	undo_before := rc.history(&p.cmds).undo
 	preview := ""
-	if was_composing {preview = strings.clone(rc.text(active_owner(p)), context.temp_allocator)}
+	if was_composing {
+		copied, err := strings.clone(rc.text(active_owner(p)), context.temp_allocator)
+		if err != nil {return false}
+		preview = copied
+	}
 	before_hist := rc.history(&p.cmds)
-	tokens := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	// Both copies precede every dispatch: a refusal leaves the panel untouched.
+	tokens, converted := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	if !converted {return false}
 	res, failed := false, false
+	s.confirmed, s.abandoned = {}, {}
+	released := s.frames.released
 	r: re.Result
 	clipboard := re.Clipboard{user = &s.clip, read = clip_read, write = clip_write}
 
@@ -480,38 +534,65 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			res = false
 		}
 	case "reconcile":
-		submitted := max(u32) if a.f1 else u32(0)
-		confirmed, abandoned := re.frames_reconcile(&s.frames, submitted)
-		res = confirmed != {} || abandoned != {}
-	case "complete":
-		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT {
+		if a.i1 < 0 || u64(a.i1) > u64(max(u32)) {
 			return false
 		}
-		slot := s.frames.slots[a.i1]
-		done := re.frames_complete(&s.frames, a.i1, slot.inc)
+		s.confirmed, s.abandoned = re.frames_reconcile(&s.frames, u32(a.i1))
+		res = s.confirmed != {} || s.abandoned != {}
+	case "complete":
+		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT || a.i2 < 0 {
+			return false
+		}
+		// The callback names its own incarnation; the window drain confirms, then completes.
+		inc := u64(a.i2)
+		gen := s.frames.slots[a.i1].gen
+		done := re.Complete_Result.Ignored
+		if re.frames_confirm(&s.frames, a.i1, inc) {
+			done = re.frames_complete(&s.frames, a.i1, inc)
+		}
 		res = done == .Done
 		if res {
 			// The public acknowledgement must distinguish an older generation (Stale), the
 			// live one (None) and one that never existed (Invalid).
 			live := re.state(p).generation
 			want: re.Error = .None
-			if slot.gen < live {
+			if gen < live {
 				want = .Stale
-			} else if slot.gen > live {
+			} else if gen > live {
 				want = .Invalid
 			}
-			got := re.frame_finished(p, slot.gen, a.f1)
+			got := re.frame_finished(p, gen, a.f1)
 			failed = got == .Invalid || got != want
 		}
 	case:
 		return false
 	}
+	s.retired = int(s.frames.released - released)
 	s.act = a
 	s.res = res
 	s.err = r.err != .None || failed
 	s.resolved_ime = was_composing && !p.comp.active && preview == rc.text(&p.cmds) && rc.history(&p.cmds).undo == undo_before + 1
 	s.bumped = generation(s) != before_gen
 	return true
+}
+
+tokens_valid :: proc(tokens: []int) -> bool {
+	for t in tokens {
+		if t < 0 || t >= len(TOKEN_UNITS) {return false}
+	}
+	return true
+}
+
+// The public marked range: presence, then both UTF-16 endpoints taken from the expected visible
+// tokens at ofr and ofr + the mark's length. A mark outside those tokens is rejected.
+compare_marked :: proc(e: Expected, got: rc.Optional_Range, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	ok := q.check_field(diffs, "api_marked", e.comp, got.present)
+	if !e.comp || !got.present {return ok}
+	// ofr is bounded before the subtraction, so an extreme offset cannot wrap the sum.
+	in_tokens := tokens_valid(e.vt) && e.ofr >= 0 && e.ofr <= len(e.vt) && len(e.mk) <= len(e.vt) - e.ofr
+	if !q.check_field(diffs, "api_marked_tokens", true, in_tokens) {return false}
+	want := rc.UTF16_Range{units_before(e.vt, e.ofr), units_before(e.vt, e.ofr + len(e.mk))}
+	return q.check_field(diffs, "api_marked_range", want, got.value) && ok
 }
 
 compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
@@ -528,9 +609,14 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "resolvedIme", e.resolved_ime, s.resolved_ime) && ok
 	ok = q.check_field(diffs, "bumped", e.bumped, s.bumped) && ok
 
-	committed := tokens_of(rc.text(&p.cmds), context.temp_allocator)
 	visible_owner := active_owner(p)
-	visible := tokens_of(rc.text(visible_owner), context.temp_allocator)
+	// All three observations exist before any of them is compared.
+	committed, committed_ok := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	visible, visible_ok := tokens_of(rc.text(visible_owner), context.temp_allocator)
+	written, written_ok := tokens_of(s.clip.written, context.temp_allocator)
+	if !q.check_field(diffs, "replay_storage", true, committed_ok && visible_ok && written_ok) {
+		return false
+	}
 	ok = q.check_list(diffs, "text", e.text, committed[:]) && ok
 	ok = q.check_list(diffs, "vt", e.vt, visible[:]) && ok
 	ok = q.check_field(diffs, "foc", e.foc, p.focused) && ok
@@ -544,21 +630,16 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "vsh", e.vsh, index_of_byte(visible[:], vsel.head)) && ok
 	// Public UTF-16 queries, checked against the model's expected tokens and never against
 	// Panel fields: the length, the ordered selection and the marked range.
-	exp_len := int(units_before(e.vt, len(e.vt)))
-	ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
-	lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
-	want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
-	ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
-	api_marked := re.marked_range(p)
-	ok = q.check_field(diffs, "api_marked", e.comp, api_marked.present) && ok
-	if e.comp && api_marked.present {
-		want_units := 0
-		for t in e.mk {
-			want_units += TOKEN_UNITS[t]
-		}
-		got_units := int(api_marked.value.to) - int(api_marked.value.from)
-		ok = q.check_field(diffs, "api_marked_len", want_units, got_units) && ok
-		ok = q.check_field(diffs, "api_marked_in_text", true, int(api_marked.value.to) <= exp_len) && ok
+	// Every expected token is validated before the first UTF-16 sum over them.
+	if q.check_field(diffs, "vt_tokens", true, tokens_valid(e.vt)) {
+		exp_len := int(units_before(e.vt, len(e.vt)))
+		ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
+		lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
+		want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
+		ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
+		ok = compare_marked(e, re.marked_range(p), diffs) && ok
+	} else {
+		ok = false
 	}
 	if e.comp && p.comp.active {
 		ok = q.check_field(diffs, "ofr", e.ofr, index_of_byte(committed[:], p.comp.orig.from)) && ok
@@ -571,7 +652,6 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	h := rc.history(&p.cmds)
 	ok = q.check_field(diffs, "us", e.us_len, h.undo) && ok
 	ok = q.check_field(diffs, "rs", e.rs_len, h.redo) && ok
-	written := tokens_of(s.clip.written, context.temp_allocator)
 	ok = q.check_list(diffs, "clip", e.clip, written[:]) && ok
 	ok = q.check_field(diffs, "drag", e.drag, p.dragging) && ok
 	ok = q.check_field(diffs, "sc", e.sc, int(p.scroll_y / LINE_HEIGHT + 0.5)) && ok
@@ -580,14 +660,28 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "fresh", e.fresh, st.current) && ok
 	ok = q.check_field(diffs, "dirty", e.dirty, st.dirty) && ok
 	ok = q.check_field(diffs, "sx", e.sx, s.sx) && ok
-	slots := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
-	for slot in s.frames.slots {
-		append(&slots, int(slot.state))
-	}
-	ok = q.check_list(diffs, "fs", e.fs, slots[:]) && ok
+	ok = compare_slots(e, s, diffs) && ok
 	ok = q.check_field(diffs, "cr", e.cr, int(s.frames.created)) && ok
 	ok = q.check_field(diffs, "rel", e.rel, int(s.frames.released)) && ok
 	ok = q.check_field(diffs, "dfd", e.dfd, s.frames.deferred) && ok
+	ok = q.check_field(diffs, "sq", e.sq, int(s.seq)) && ok
+	ok = q.check_field(diffs, "ni", e.ni, int(s.frames.next_inc)) && ok
+	ok = q.check_field(diffs, "cf", e.cf, s.confirmed) && ok
+	ok = q.check_field(diffs, "ab", e.ab, s.abandoned) && ok
+	ok = q.check_field(diffs, "rd", e.rd, s.retired) && ok
+	ok = q.check_field(diffs, "outstanding", e.cr - e.rel, int(re.frames_outstanding(&s.frames))) && ok
+	return ok
+}
+
+// The state, sequence and incarnation of every frame slot.
+compare_slots :: proc(e: Expected, s: ^State, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	slots, seqs, incs: [re.SLOT_COUNT]int
+	for slot, i in s.frames.slots {
+		slots[i], seqs[i], incs[i] = int(slot.state), int(slot.seq), int(slot.inc)
+	}
+	ok := q.check_list(diffs, "fs", e.fs, slots[:])
+	ok = q.check_list(diffs, "fq", e.fq, seqs[:]) && ok
+	ok = q.check_list(diffs, "fi", e.fi, incs[:]) && ok
 	return ok
 }
 

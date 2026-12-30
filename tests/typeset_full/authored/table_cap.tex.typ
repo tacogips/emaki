@@ -1,0 +1,1 @@
+#figure(kind: table, supplement: "Table", caption: [cap])[x]

@@ -8,7 +8,7 @@ import "base:runtime"
 import ci "../code_input"
 import ed "../editor"
 import hl "../highlight"
-import hp "../hop"
+import hp "../hop/session"
 import "../workspace_host/code_ime"
 import ime "../../vendor/gekko/ime"
 
@@ -17,6 +17,7 @@ Config :: struct {
 	line_numbers: bool,
 	read_only:    bool,
 	vim:          bool,
+	wrap:         bool, // soft wrap; a host that draws the text applies it
 }
 
 config_default :: proc() -> Config {

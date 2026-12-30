@@ -210,7 +210,8 @@ cancel_token_create :: proc(allocator := context.allocator) -> (t: Cancel_Token,
 		return {}, resource_from_alloc(e)
 	}
 	cell.allocator = allocator
-	cell.refs = 1
+	// Relaxed: the token is not published yet, and every later access to refs is atomic.
+	intrinsics.atomic_store_explicit(&cell.refs, 1, .Relaxed)
 	return Cancel_Token{cell = cell}, .None
 }
 
@@ -332,6 +333,8 @@ Page_Source_Table :: struct {
 	// (bitmap, render error, status). cancel is borrowed and may be nil. Backend decisions
 	// on error precedence are kept.
 	render:        proc(state: rawptr, page, width_px, height_px: u32, cancel: ^Cancel_Token, allocator: runtime.Allocator) -> (Rgba_Bitmap, Render_Error, Resource_Error),
+	// Optional. A nil slot answers Unsupported.
+	text_boxes: proc(state: rawptr, page: u32, place: Text_Place, out: []Norm_Rect, cancel: ^Cancel_Token, allocator: runtime.Allocator) -> (int, Boxes_Status, Resource_Error),
 }
 
 // Non-owning raw state pointer plus table.
@@ -362,4 +365,14 @@ page_source_image_regions :: proc(s: Page_Source, page: u32, allocator := contex
 
 page_source_render :: proc(s: Page_Source, page, width_px, height_px: u32, cancel: ^Cancel_Token, allocator := context.allocator) -> (Rgba_Bitmap, Render_Error, Resource_Error) {
 	return s.table.render(s.state, page, width_px, height_px, cancel, allocator)
+}
+
+// Query a borrowed source. Only out[:count] has meaning on success.
+page_source_text_boxes :: proc(s: Page_Source, page: u32, place: Text_Place, out: []Norm_Rect,
+	cancel: ^Cancel_Token = nil, allocator := context.allocator) -> (count: int, status: Boxes_Status, res: Resource_Error) {
+	if s.table == nil || s.table.text_boxes == nil do return 0, .Unsupported, .None
+	if cancel != nil && cancel_token_is_cancelled(cancel^) do return 0, .Cancelled, .None
+	n, answer, err := s.table.text_boxes(s.state, page, place, out, cancel, allocator)
+	if err != .None do return 0, .Unsupported, err
+	return n, answer, .None
 }

@@ -146,6 +146,8 @@ Registration :: struct {
 	width: strip.Width_Spec,
 	user:  rawptr,
 	ops:   Pane_Ops,
+	// The pane serves Command-J itself, as a mounted Code_Editor does.
+	claims_cmd_j: bool,
 }
 
 // ---- metrics and input values ----------------------------------------------------------------

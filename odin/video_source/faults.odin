@@ -6,6 +6,11 @@ Fault :: enum { Control, Scratch, Acquire, Draw, Cancel }
 @(private)
 refusal: [Fault]int
 
+when ODIN_TEST {
+	@(private)
+	region_faults: struct {path, size: int}
+}
+
 // Install refusals for the next `times` calls at `point` (test builds
 // only; the stored plan is consulted solely under ODIN_TEST). Existing
 // mutation control, published so consumer tests in other packages can

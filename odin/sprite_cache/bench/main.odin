@@ -162,7 +162,7 @@ same_key :: proc(a, b: Key) -> bool {
 
 b_get :: proc(b: ^B, k: Key) {
 	b.tick += 1
-	h := sc.key_hash(sc.Key{k.text, k.size, k.rgba, k.scale})
+	h := sc.key_hash(sc.Key{text = k.text, size = k.size, rgba = k.rgba, scale = k.scale})
 	b.probes += 1
 	if i, ok := b.index[h]; ok {
 		if same_key(b.cells[i].key, k) {
@@ -186,7 +186,7 @@ b_get :: proc(b: ^B, k: Key) {
 			}
 		}
 		old := &b.cells[best]
-		delete_key(&b.index, sc.key_hash(sc.Key{old.key.text, old.key.size, old.key.rgba, old.key.scale}))
+		delete_key(&b.index, sc.key_hash(sc.Key{text = old.key.text, size = old.key.size, rgba = old.key.rgba, scale = old.key.scale}))
 		delete(old.key.text)
 		old^ = {}
 		append(&b.free, best)
@@ -352,7 +352,7 @@ run :: proc(n, passes: int, warm: bool) {
 			os.exit(1)
 		}
 		touch :: proc(target: ^sc.Cache, k: Key) {
-			e, status := sc.acquire_slot(target, sc.Key{k.text, k.size, k.rgba, k.scale}, 0)
+			e, status := sc.acquire_slot(target, sc.Key{text = k.text, size = k.size, rgba = k.rgba, scale = k.scale}, 0)
 			if status != .Ok {
 				fmt.eprintln("bench: acquire failed", status)
 				os.exit(1)

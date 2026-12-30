@@ -2,6 +2,8 @@
 
 Usage: check.py HOST_DIR TRACE_DIR. Both directories are private to the run.
 """
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +13,7 @@ import sys
 sys.path.insert(0, "tests")
 import workspace_silent as silent
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 PHASES = ("Init", "Service", "Draw", "Close")
@@ -30,9 +33,11 @@ SCENARIOS = {
     "never": ["never_attached"],
 }
 TRACES = [
-    "abaTest", "busyCloseTest", "cancelTest", "emptyMarkTest", "handoffTest", "invalidTest",
-    "japaneseTest", "lockedTest", "replaceTest", "rowContactTest", "rowPartialTest",
-    "rowReplaceTest", "rowScrollTest", "rowSettleTest",
+    "abaTest", "budgetCancelTest", "budgetEqualTest", "budgetEvictTest", "budgetRetryTest",
+    "busyCloseTest", "cancelTest", "closeAfterHandoffTest", "emptyMarkTest",
+    "handoffTest", "invalidTest", "japaneseTest", "lockOnlyTest", "lockedTest", "replaceTest",
+    "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest", "rowSettleTest",
+    "scopeCaptureTest",
 ]
 # Offscreen pixel tests of the painted underline, run from the shipped consumer.
 PIXEL_TESTS = ["main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x"]
@@ -54,7 +59,25 @@ MUTATIONS = [
      "japaneseTest", "shown"),
     ("no-row-rebase", CORE, "return lo - row_from, hi - row_from, true", "return lo, hi, true",
      "rowScrollTest", "span"),
+    ("wrong-capture", CORE, "return {b.publication}\n", "return {b.publication + 1}\n",
+     "scopeCaptureTest", "capture"),
+    ("skipped-lock", "odin/editor/editor.odin", "\te.read_only = read_only\n", "\t_ = read_only\n",
+     "lockOnlyTest", "lock"),
+    ("ignored-close", "odin/workspace_host/decision/protocol.odin",
+     "case .close: p.live, p.tier = false, 0", "case .close: if focused {p.live, p.tier = false, 0}",
+     "closeAfterHandoffTest", "liveness"),
+    ("refusal-publishes", CORE, "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\treturn false\n",
+     "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\tb.projection += 1\n\t\treturn false\n",
+     "budgetRetryTest", "effects"),
+    ("unrecorded-accept", CORE, "if settle && !recorded(c, base, proposed.text) {return false, .None}",
+     "if false && !recorded(c, base, proposed.text) {return false, .None}", "budgetRetryTest", "refused"),
+    ("budget-floor", "odin/workspace_host/code_ime_replay/main.odin",
+     "budget = uint(budget)\n", "budget = uint(max(budget, 1))\n", "budgetRetryTest", "budget"),
 ]
+# Without the suffix adjustment a cut falls inside a scalar although the bytes still rebuild.
+UNADJUSTED = "\tfor tail > 0 && !(scalar_start(a, len(a)-tail) && scalar_start(z, len(z)-tail)) {tail -= 1}\n"
+PROOF = "odin/workspace_host/proofs/CodeIme.lean"
+ORACLE = "odin/workspace_host/proofs/CodeImeOracle.lean"
 
 
 def run_pixels(out):
@@ -62,7 +85,7 @@ def run_pixels(out):
         result = silent.run_direct(
             ["odin", "test", "odin/workspace_host/consumer", "-vet", "-collection:emaki=odin", f"-o:{mode}",
              "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-             f"-define:ODIN_TEST_NAMES={','.join(PIXEL_TESTS)}", f"-out:{out / ('pixels-' + mode)}"], 900)
+             f"-define:ODIN_TEST_NAMES={','.join(PIXEL_TESTS)}", f"-out:{out / ('pixels-' + mode)}"], check_jobs.TIMEOUT)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
         sys.stdout.write(output)
         result.check_returncode()
@@ -75,10 +98,10 @@ def run_fixtures(out):
     for mode in check_modes.modes():
         binary = out / f"code-ime-{mode}"
         silent.build(["odin", "build", "tests/code_ime", "-vet", "-collection:emaki=odin",
-                      "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"], 900)
+                      "-define:WORKSPACE_QUERY_FIXTURE=true", f"-o:{mode}", f"-out:{binary}"], check_jobs.TIMEOUT)
         for case, expected in SCENARIOS.items():
             label = f"code-ime {mode} {case}"
-            result = silent.run_direct([binary, case], 180)
+            result = silent.run_direct([binary, case], check_jobs.TIMEOUT)
             sys.stdout.write(result.stdout.decode(errors="replace"))
             sys.stderr.write(result.stderr.decode(errors="replace"))
             silent.require_inert(result, PHASES, label)
@@ -89,12 +112,48 @@ def run_fixtures(out):
                 raise AssertionError(f"{label}: scenarios {seen}")
 
 
-def replay(tree, out, trace, label):
+def build_runner(tree, out, label):
     binary = out / f"replay-{label}"
     silent.build(["odin", "build", str(tree / "odin/workspace_host/code_ime_replay"), "-vet",
-                  f"-out:{binary}"], 600)
+                  f"-out:{binary}"], check_jobs.TIMEOUT)
+    return binary
+
+
+def replay(binary, trace):
     return subprocess.run([str(binary), str(trace)], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=180)
+                          capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
+
+
+def lean_vectors(out):
+    olean = out / "olean"
+    olean.mkdir(exist_ok=True)
+    env = dict(os.environ, LEAN_PATH=str(olean))
+    options = dict(env=env, check=True, timeout=check_jobs.TIMEOUT, stdin=subprocess.DEVNULL, text=True)
+    subprocess.run(["mise", "exec", "--", "lean", "-o", str(olean / "CodeIme.olean"), PROOF], **options)
+    done = subprocess.run(["mise", "exec", "--", "lean", "--run", ORACLE], capture_output=True, **options)
+    path = out / "vectors.txt"
+    path.write_text(done.stdout)
+    return path
+
+
+def match_vectors(binary, vectors):
+    return subprocess.run([str(binary), "--vectors", str(vectors)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
+
+
+def reject_tampered_budget(binary, out, traces):
+    """Only the expected budget of budgetRetryTest's zero-budget step is altered."""
+    trace = json.loads((traces / "budgetRetryTest.itf.json").read_text())
+    if trace["states"][3]["st"]["budget"] != {"#bigint": "0"}:
+        raise AssertionError("budget control: step 3 no longer sets a zero budget")
+    trace["states"][3]["st"]["budget"] = {"#bigint": "123"}
+    path = out / "tampered-budget.itf.json"
+    path.write_text(json.dumps(trace))
+    done = subprocess.run([str(binary), str(path)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=check_jobs.TIMEOUT)
+    if done.returncode != 1 or "mismatch budget" not in done.stderr.splitlines():
+        raise AssertionError(f"tampered budget: got {done.returncode} {done.stderr}")
+    print("CONTROL_REJECTED tampered-budget")
 
 
 def run_mutations(out, traces):
@@ -103,11 +162,35 @@ def run_mutations(out, traces):
         raise AssertionError(f"named traces differ: {found}")
     tree = out / "mutation-tree"
     for part in ("odin", "vendor/gekko", "vendor/raven/quint-odin"):
-        shutil.copytree(part, tree / part, ignore=shutil.ignore_patterns(".git", ".raven"))
+        shutil.copytree(part, tree / part, symlinks=True, ignore=shutil.ignore_patterns(".git", ".raven"))
+    # One runner of the unchanged tree serves every clean input; each change gets its own.
+    clean = build_runner(tree, out, "baseline")
     for trace in sorted({m[4] for m in MUTATIONS}):
-        done = replay(tree, out, traces / f"{trace}.itf.json", f"baseline-{trace}")
+        done = replay(clean, traces / f"{trace}.itf.json")
         if done.returncode:
             raise AssertionError(f"baseline {trace} failed: {done.stderr}")
+    vectors = lean_vectors(out)
+    reject_tampered_budget(clean, out, traces)
+    done = match_vectors(clean, vectors)
+    sys.stdout.write(done.stdout)
+    if done.returncode:
+        raise AssertionError(f"vectors failed: {done.stderr}")
+    path = tree / CORE
+    original = path.read_text()
+    if original.count(UNADJUSTED) != 1:
+        raise AssertionError("unadjusted-suffix: expected one match")
+    path.write_text(original.replace(UNADJUSTED, ""))
+    try:
+        changed = build_runner(tree, out, "unadjusted-suffix")
+        replay(changed, traces / "japaneseTest.itf.json")
+        done = match_vectors(changed, vectors)
+    finally:
+        path.write_text(original)
+    # The first vector is the cent sign against G with cedilla: both end in the byte A2.
+    wanted = "mismatch vector splice c2a2 c4a2 0 2 c4a2 c4a2"
+    if done.returncode != 1 or wanted not in done.stderr.splitlines():
+        raise AssertionError(f"unadjusted-suffix: wanted {wanted}, got {done.returncode} {done.stderr}")
+    print("MUTATION_REJECTED unadjusted-suffix vector")
     for name, file, old, new, trace, field in MUTATIONS:
         path = tree / file
         original = path.read_text()
@@ -115,7 +198,7 @@ def run_mutations(out, traces):
             raise AssertionError(f"{name}: expected one match, found {original.count(old)}")
         path.write_text(original.replace(old, new))
         try:
-            done = replay(tree, out, traces / f"{trace}.itf.json", name)
+            done = replay(build_runner(tree, out, name), traces / f"{trace}.itf.json")
         finally:
             path.write_text(original)
         if done.returncode != 1 or f"mismatch {field}" not in done.stderr.splitlines():

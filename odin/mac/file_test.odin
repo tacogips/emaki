@@ -4,6 +4,7 @@ package main
 
 // File transaction tests on isolated generated fixtures under .raven (never smoke).
 
+import "../editor"
 import "core:c"
 import "core:fmt"
 import "core:strings"
@@ -566,4 +567,43 @@ test_replacement_keeps_group_and_flags :: proc(t: ^testing.T) {
 	defer file_state_destroy(&fs)
 	defer delete(data)
 	testing.expect_value(t, file_save(&fs, "mine", "one").err, File_Error.None)
+}
+
+// do_save rebuilds its message from the error class, so a leftover sibling needs its own path.
+@(test)
+test_save_reports_a_stranded_temporary :: proc(t: ^testing.T) {
+	dir := fixture_dir()
+	p := fx_path(dir, "doc.txt")
+	if !testing.expect(t, fx_write(p, "one\n")) {
+		return
+	}
+	h, herr := new(Host)
+	if !testing.expectf(t, h != nil && herr == nil, "host allocation: %v", herr) {
+		return
+	}
+	defer free(h)
+	h.allocator = context.allocator
+	if !testing.expect_value(t, editor.engine_init(&h.eng, "one\n", editor.config_default()), editor.Error.None) {
+		return
+	}
+	defer editor.engine_destroy(&h.eng)
+	data, ok := opened(t, &h.fs, p)
+	if !ok {
+		return
+	}
+	defer file_state_destroy(&h.fs)
+	delete(data)
+	h.path = p
+	applied, ierr := editor.engine_insert_text(&h.eng, "x")
+	if !testing.expect(t, applied && ierr == .None) {
+		return
+	}
+	h.fs.hooks.fail_rename = true
+	h.fs.hooks.fail_unlink = true
+	testing.expect(t, do_save(h))
+	testing.expectf(t, strings.contains(string(h.status[:h.status_len]), ".tmp"), "status %q", string(h.status[:h.status_len]))
+	got, _ := fx_read(p)
+	testing.expect_value(t, got, "one\n")
+	testing.expect(t, h.dirty && !h.fs.save_disabled)
+	testing.expect_value(t, len(fx_names(dir)), 2)
 }

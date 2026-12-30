@@ -430,13 +430,15 @@ def stage_audit(g):
         if path.name != "nav_test.odin" and (len(lines) < 2 or lines[1].strip() != "#+build darwin"):
             raise Fail(f"{path.relative_to(ROOT)} lost its darwin guard")
     prod = [p for p in PKG.glob("*.odin") if not p.name.endswith("_test.odin")]
-    if {p.name for p in prod} != {"nav.odin", "view.odin"}:
+    if {p.name for p in prod} != {"nav.odin", "publish.odin", "view.odin"}:
         raise Fail(f"unexpected production sources: {sorted(p.name for p in prod)}")
     for path in prod:
         code = strip_comments_odin(path.read_text())
         for imp in re.findall(r'^[ \t]*import[ \t]+(?:\w+[ \t]+)?"([^"]+)"', code, flags=re.M):
             if imp not in PRODUCTION_IMPORT_ALLOW:
                 raise Fail(f"{path.name} imports {imp!r}, outside the allowlist")
+        if re.search(r"\bpc\s*\.\s*set_demand\b", code):
+            raise Fail(f"{path.name} replaces cache demand without the deferral guard (pc.replace_demand)")
         for banned in ("foreign ", "vendor/gekko/window", "gputest", "page_images", "core:sys/darwin"):
             if banned in code:
                 raise Fail(f"{path.name} contains {banned!r}")
@@ -709,6 +711,7 @@ def require_withdrawal_regressions(source):
         "test_deferred_cleanup_wakes_blocked_peer",
         "test_catalog_rotation_under_fixed_host_order",
         "test_catalog_turn_withdrawal_wakes_next",
+        "test_publication_that_drops_a_resident_keeps_a_peer_deferral",
     ):
         match = re.search(r"^@\(test\)\s*" + name + r"\s*::\s*proc\s*\([^)]*\)\s*\{", code, re.M)
         if not match:
@@ -908,8 +911,10 @@ def stage_native(g, lean):
         g.facts[f"window_work_{mode}"] = check_window_work(out + err)
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)
-    pixel_controls.exercise(g, ROOT, validate_native_output)
-    lifecycle_controls.exercise(g, ROOT)
+    binaries = pixel_controls.Binaries(g)
+    pixel_controls.exercise(g, ROOT, validate_native_output, binaries)
+    lifecycle_controls.exercise(g, ROOT, binaries)
+    return binaries
 
 
 # Rerun a fixed set from the original checkout after mutation controls.
@@ -933,12 +938,13 @@ PRESSURE_CASES = (
 )
 
 
-def stage_pressure(g):
-    names = ",".join("catalog_view." + name for name in PRESSURE_CASES)
-    _, out, err = g.run("pressure-after-controls", [
-        "odin", "test", PKG, "-vet", "-debug", "-o:none",
-        "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-        "-define:ODIN_TEST_NAMES=" + names, f"-out:{g.evidence / 'pressure.test'}"],
+def stage_pressure(g, binaries):
+    import pixel_controls
+
+    # The controls' verified checkout binary has the pressure group's flags.
+    build = binaries.reuse(ROOT, pixel_controls.sources(ROOT))
+    _, out, err = binaries.run(
+        "pressure-after-controls", build, ["catalog_view." + name for name in PRESSURE_CASES],
         extra_env={"MTL_DEBUG_LAYER": "1"})
     validate_native_output(out + err, len(PRESSURE_CASES), "pressure-after-controls")
     g.facts["pressure_cases"] = PRESSURE_CASES
@@ -2361,8 +2367,7 @@ def main():
         # A control must not accidentally alter the checkout or its clean oracle.
         clean_after_controls = stage_oracle(g, cases_path)
         require_same(cases, expected, clean_after_controls, "odin-oracle-after-controls")
-        stage_native(g, lean)
-        stage_pressure(g)
+        stage_pressure(g, stage_native(g, lean))
         stage_consumer(g)
         stage_deps(g)
         stage_replay(g)

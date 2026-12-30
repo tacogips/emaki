@@ -1,0 +1,26 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Controller events and one Rust reply per event.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/doc.rs": "04825a8739bc8d91426e6d67656fc324b5c7d2f4",
+  "crates/emaki-core/src/vim.rs": "59f50d16756ba332ef1934f30c5bb8d5b616dd1a",
+  "crates/emaki-core/src/vim/motions.rs": "14e334b6bd15690f648529193fd749fe1a8fc7b3"
+ },
+ "helper": {
+  "tests/vim_oracle/reference.rs": "715fbaf5066656f7f1162943058c6c0d1761ea574d2d98ac67d77d13d5b7c178"
+ },
+ "files": {
+  "actions.csv": {
+   "stored": "actions.csv.xz",
+   "bytes": 592754,
+   "sha256": "72b453042a63307bd253078c13c29adfb1112f4b853046c10d55a0c2263601a7"
+  },
+  "rust.csv": {
+   "stored": "rust.csv.xz",
+   "bytes": 546601,
+   "sha256": "51aefeb31659cdcc1590862f5b66840380cc81573faa989afd211ae39ebacadd"
+  }
+ }
+}

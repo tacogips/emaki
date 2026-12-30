@@ -7,6 +7,7 @@ import window "../../vendor/gekko/window"
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 
+// The focus witness is one global, so one test owns it: tests run on several threads.
 @(test)
 journey_focus_transition_is_latched :: proc(t: ^testing.T) {
  installed := journey_witness_install()
@@ -28,10 +29,12 @@ journey_focus_transition_is_latched :: proc(t: ^testing.T) {
  n := intrinsics.objc_send(^NS.Object, (^NS.Object)(intrinsics.objc_find_class("NSString")), "stringWithUTF8String:", cstring("NSWindowDidBecomeKeyNotification"))
  intrinsics.objc_send(nil, center, "postNotificationName:object:", n, (^NS.Object)(nil))
  testing.expect(t, !journey_focus_transition)
+ // No observer is left to write the witness under the verdict cases.
+ expect_journey_terminal_verdicts(t)
 }
 
-@(test)
-journey_terminal_verdict :: proc(t: ^testing.T) {
+@(private = "file")
+expect_journey_terminal_verdicts :: proc(t: ^testing.T) {
  h: Host
  h.journey.phase = .Done
  journey_focus_transition = false

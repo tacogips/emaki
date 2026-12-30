@@ -2,20 +2,21 @@ package typeset
 
 import "core:sync"
 
-// Process wide accounting of the resources a flight touches, for leak and
-// residue checks. Every counter is monotonic. acquired minus released is zero
-// when nothing is outstanding.
+// Process-wide accounting for resource balance and render progress. Every
+// counter is monotonic. Acquired minus released is zero when nothing is outstanding.
 Stats :: struct {
-	launches:     u64, // children started
-	launch_fails: u64, // launches refused or injected to fail
-	reaped:       u64, // children waited for, exactly once each
-	killed:       u64, // children killed on timeout, abort or cancellation
-	fds_opened:   u64,
-	fds_closed:   u64,
-	dirs_made:    u64,
-	dirs_removed: u64,
-	published:    u64, // flights that published pages
-	injected:     u64, // controlled test faults applied
+	launches:        u64, // children started
+	launch_fails:    u64, // launches refused or injected to fail
+	reaped:          u64, // children waited for, exactly once each
+	killed:          u64, // children killed on timeout, abort or cancellation
+	fds_opened:      u64,
+	fds_closed:      u64,
+	dirs_made:       u64,
+	dirs_removed:    u64,
+	published:       u64, // flights that published pages
+	injected:        u64, // controlled test faults applied
+	pages_validated: u64, // completed page validation calls, including failures
+	images_decoded:  u64, // completed decode_image calls, including failures
 }
 
 @(private)
@@ -33,6 +34,8 @@ stats_snapshot :: proc() -> Stats {
 		dirs_removed = sync.atomic_load(&g_stats.dirs_removed),
 		published = sync.atomic_load(&g_stats.published),
 		injected = sync.atomic_load(&g_stats.injected),
+		pages_validated = sync.atomic_load(&g_stats.pages_validated),
+		images_decoded = sync.atomic_load(&g_stats.images_decoded),
 	}
 }
 

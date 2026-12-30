@@ -37,11 +37,13 @@ editor dependency. Leave `pdf_bridge` in charge of rich panel rendering.
   `render_element`. The interactive draw returns .Token only after setup.
   Return a checked opaque slot token and Page or Book
   information, or Fallback with error, reason and placeholder label. No raw
-  child pointers. Route mount and retire through the existing PDF renderer
-  callbacks. Retain the underlying mount as opaque. A forwarding Provider
-  records a borrow of the successful lease for that mount only. Read the
-  normalized spec with page.pdf_embed_spec_parse_named and resolve against
-  the leased count. Require text and region callbacks before interactive use.
+  child pointers. Mount through element_host.pdf_mount_described, which
+  parses the spec once and returns the borrowed source, ID, count, range,
+  kind, view, crop and source name. The name is a slice of the key payload.
+  Retire through the PDF renderer callback and retain the underlying mount as
+  opaque. The forwarding Provider only counts leases. A slot keeps one child
+  state, Empty, Page, Reader or Catalog, published after the child is set up.
+  Require text and region callbacks before interactive use.
   Preserve exact source bytes, one-based syntax, default
   reader and zero-based half-open ranges. No second acquisition for input.
 * `layout`, `set_visible`, `set_tool`, `set_highlights`, `choose_page`,

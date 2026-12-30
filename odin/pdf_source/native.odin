@@ -32,6 +32,8 @@ BITMAP_INFO_RGBA_PREMULTIPLIED_BIG :: u32(1 | (4 << 12))
 // CGInterpolationQuality high.
 INTERPOLATION_HIGH :: i32(3)
 
+Outline_Dict_Callback :: #type proc "c" (key: cstring, value: Rawref, user: rawptr)
+
 Scanner_Callback :: #type proc "c" (scanner: Rawref, info: rawptr)
 
 @(default_calling_convention = "c")
@@ -46,6 +48,21 @@ foreign frameworks {
 	CGPDFPageGetBoxRect :: proc(pdf_page: Rawref, box: i32) -> Rect ---
 	CGPDFPageGetRotationAngle :: proc(pdf_page: Rawref) -> i32 ---
 	CGPDFPageGetDrawingTransform :: proc(pdf_page: Rawref, box: i32, rect: Rect, rotate: i32, preserve_aspect_ratio: bool) -> Affine ---
+
+	// CoreGraphics: retained catalog destination operands
+	CGPDFDocumentGetCatalog :: proc(doc: Rawref) -> Rawref ---
+	CGPDFPageGetDictionary :: proc(pdf_page: Rawref) -> Rawref ---
+	CGPDFDictionaryGetCount :: proc(dict: Rawref) -> uint ---
+	CGPDFDictionaryGetObject :: proc(dict: Rawref, key: cstring, value: ^Rawref) -> bool ---
+	CGPDFDictionaryGetString :: proc(dict: Rawref, key: cstring, value: ^Rawref) -> bool ---
+	CGPDFDictionaryApplyFunction :: proc(dict: Rawref, callback: Outline_Dict_Callback, user: rawptr) ---
+	CGPDFArrayGetObject :: proc(array: Rawref, index: uint, value: ^Rawref) -> bool ---
+	CGPDFArrayGetDictionary :: proc(array: Rawref, index: uint, value: ^Rawref) -> bool ---
+	CGPDFArrayGetString :: proc(array: Rawref, index: uint, value: ^Rawref) -> bool ---
+	CGPDFArrayGetName :: proc(array: Rawref, index: uint, value: ^cstring) -> bool ---
+	CGPDFObjectGetType :: proc(obj: Rawref) -> i32 ---
+	CGPDFStringGetLength :: proc(s: Rawref) -> uint ---
+	CGPDFStringGetBytePtr :: proc(s: Rawref) -> [^]u8 ---
 
 	// CoreGraphics: bitmap drawing
 	CGColorSpaceRelease :: proc(space: Rawref) ---

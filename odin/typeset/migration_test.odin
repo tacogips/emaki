@@ -141,9 +141,9 @@ historical_sources_match_hand_written_typst_pages :: proc(t: ^testing.T) {
 	drawing := "#rect(width: 68pt, height: 18pt, fill: blue)\n#circle(radius: 12pt, fill: orange)"
 	cases := [?]Page_Case {
 		{"standalone.typ", .Typst, 0, HISTORICAL_FIXED, "= Test\n\n$ x^2 $\n\n#rect(width: 68pt, height: 18pt, fill: blue)\n#circle(radius: 12pt, fill: orange)", 1},
-		{"standalone.tex", .Latex, 0, HISTORICAL_FIXED, "= Orbit\n\nA *command* and _environment_.\n\n== Gravity\n\nThe acceleration is $a = v^2 / r$.\n\n$ F = G frac(m_1 m_2, r^2) $", 1},
+		{"standalone.tex", .Latex, 0, HISTORICAL_FIXED, "= Orbit\n\nA *command* and _environment_.\n\n== Gravity\n\nThe acceleration is $a = v^2 \\/ r$.\n\n$ F = G frac(m_1 m_2, r^2) $", 1},
 		{"pagebreak.typ", .Typst, 0, HISTORICAL_FIXED, "= First\n#pagebreak()\n= Second", 2},
-		{"mixed.dj", .Djot, 0, HISTORICAL_AUTO, "$ a = v^2 / r $", 1},
+		{"mixed.dj", .Djot, 0, HISTORICAL_AUTO, "$ a = v^2 \\/ r $", 1},
 		{"mixed.dj", .Djot, 1, HISTORICAL_AUTO, "$ F = G frac(m_1 m_2, r^2) $", 1},
 		{"mixed.dj", .Djot, 2, HISTORICAL_AUTO, "$ T = 2 pi sqrt(r^3 / (G M)) $", 1},
 		{"mixed.dj", .Djot, 3, HISTORICAL_AUTO, drawing, 1},
@@ -164,11 +164,11 @@ historical_sources_match_hand_written_typst_pages :: proc(t: ^testing.T) {
 	expect_clean(t, &cfg, before)
 }
 
-// A measured difference from the Rust preview, which compiled the source as
-// Typst markup. Djot fragments keep quotes and dashes literal. Standalone
-// documents are covered by document_raster_test.odin.
+// Djot fragments are Typst markup, as in the Rust version, so quotes and dashes
+// take their typographic form. Standalone documents are covered by
+// document_raster_test.odin.
 @(test)
-typst_quotes_and_dashes_stay_literal_unlike_the_historical_markup :: proc(t: ^testing.T) {
+typst_fragment_quotes_and_dashes_match_the_historical_markup :: proc(t: ^testing.T) {
 	cfg, ok := real_config(t)
 	if !ok {
 		return
@@ -179,20 +179,20 @@ typst_quotes_and_dashes_stay_literal_unlike_the_historical_markup :: proc(t: ^te
 		return
 	}
 	defer m.destroy(&doc)
-	expect_same_pages(t, &cfg, &doc, 0, HISTORICAL_FIXED, `#"say \"hi\" -- done"`, 1)
-	historical := strings.concatenate({HISTORICAL_FIXED, `say "hi" -- done`})
-	defer delete(historical)
-	literal := direct(&cfg, &doc, 0)
-	defer m.result_destroy(&literal.res)
-	markup := direct(&cfg, &doc, 0, Hooks{source_override = historical})
-	defer m.result_destroy(&markup.res)
-	if !expect_pages(t, &literal, 1) || !expect_pages(t, &markup, 1) {
+	expect_same_pages(t, &cfg, &doc, 0, HISTORICAL_FIXED, `say "hi" -- done`, 1)
+	literal := strings.concatenate({HISTORICAL_FIXED, `#"say \"hi\" -- done"`})
+	defer delete(literal)
+	smart := direct(&cfg, &doc, 0)
+	defer m.result_destroy(&smart.res)
+	plain := direct(&cfg, &doc, 0, Hooks{source_override = literal})
+	defer m.result_destroy(&plain.res)
+	if !expect_pages(t, &smart, 1) || !expect_pages(t, &plain, 1) {
 		return
 	}
-	a, aok := page_image(t, &literal.res, 0)
-	b, bok := page_image(t, &markup.res, 0)
+	a, aok := page_image(t, &smart.res, 0)
+	b, bok := page_image(t, &plain.res, 0)
 	if aok && bok {
-		testing.expect(t, string(a.rgba) != string(b.rgba), "literal text differs from markup shorthands")
+		testing.expect(t, string(a.rgba) != string(b.rgba), "markup shorthands differ from literal text")
 	}
 	if aok {
 		image_destroy(&a, context.allocator)

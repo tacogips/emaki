@@ -53,4 +53,18 @@ input rows there use one measured height for painting, carets and hit tests.
 The windowed composer keeps its scene layout and its row height mismatch.
 `mise run verify:stream-pane` runs the five embedded tests, the workspace tests,
 the never-shown selector fixture and six mutation controls. Rich mode, wrapping,
-horizontal scrolling, history selection and a visible window run remain open.
+horizontal scrolling of the input and a visible window run remain open.
+
+## Wrapped history
+
+Both hosts now wrap the history and support selection, copy, lasso and Hop
+([design](../../docs/migration/emaki-stream-history.md)). `odin/stream_history`
+holds the chunk index, the selection and the copy. In `native/`,
+`history_rows.odin` shapes the visible rows, `history_input.odin` handles
+pointer, keys and copy, and `history_overlay.odin` handles labels and the lasso.
+`mise run verify:stream-history` runs the proof, the model replay, the tests in
+`native/history_view_test.odin` and the consumer tests, and seven mutation
+controls. The history follows new output only while it is at the end; a submit
+no longer moves it. Open: the streaming marker, search and Vim motions in the
+history, timer scrolling outside the pane, right-to-left selection rectangles,
+and a visible window run.

@@ -193,6 +193,24 @@ run_app :: proc(args: []string) -> int {
 	return status
 }
 
+// The window configuration of one mode, shared with the hidden input test.
+host_window_config :: proc(mode: Mode) -> window.Config {
+	config := window.Config {
+		title     = WINDOW_TITLE,
+		width     = WINDOW_WIDTH,
+		height    = WINDOW_HEIGHT,
+		activate  = mode != .Smoke,
+		key_mode  = .Normal,
+		installer = install_extra_input,
+	}
+	if mode == .Journey {
+		config.activate = false
+		config.nonactivating = true
+		config.capture_drawable = true
+	}
+	return config
+}
+
 // Opens the document, runs the window and tears everything down once.
 run_host :: proc(h: ^Host, cli: Cli) -> int {
 	opened := false
@@ -219,18 +237,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		return 1
 	}
 
-	config := window.Config {
-		title    = WINDOW_TITLE,
-		width    = WINDOW_WIDTH,
-		height   = WINDOW_HEIGHT,
-		activate = h.mode != .Smoke,
-		key_mode = .Normal,
-	}
-	if h.mode == .Journey {
-		config.activate = false
-		config.nonactivating = true
-		config.capture_drawable = true
-	}
+	config := host_window_config(h.mode)
 	hooks := window.Hooks {
 		init    = host_init,
 		resize  = host_resize,

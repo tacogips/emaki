@@ -204,6 +204,7 @@ stage_borrowed :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, revoke
  native_segment_release(&w.seg)
  if err != .None {plan_data_destroy(&stage, w.allocator); return err}
  pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = revoked}
+ stage = {} // moved: pending is the only owner
  return .None
 }
 

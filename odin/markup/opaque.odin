@@ -51,12 +51,16 @@ opaque_opener :: proc(src: string, rl, hi: int) -> (o: Opener, ok: bool) {
 			return
 		}
 		rest := rl + cnt
-		if rest >= hi || !is_hws(src[rest]) {
+		w := word_at(src, rest, hi)
+		if w.lo >= w.hi || !all_hws(src, w.hi, hi) {
 			return
 		}
-		w := word_at(src, rest, hi)
-		if w.lo >= w.hi {
-			return
+		for i in w.lo ..< w.hi {
+			d := src[i]
+			if !((d | 0x20) >= 'a' && (d | 0x20) <= 'z') &&
+			   !(d >= '0' && d <= '9') && d != ':' && d != '_' && d != '-' {
+				return
+			}
 		}
 		return Opener{div = true, ch = ':', cnt = cnt, lang = w}, true
 	}
@@ -182,7 +186,7 @@ before_eol :: proc "contextless" (s: string, lo, hi: int) -> int {
 run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	src := p.src
 	n := len(src)
-	base := len(p.frames) + qd
+	base := container_depth(p, qd)
 	if base + 1 > p.lim.depth {
 		fail(p, .Depth_Limit)
 		return
@@ -316,7 +320,10 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 	if r.quoted {
 		alo = syntax_start(p, ln)
 	}
+	text_line := line + 1
+	alo, line = attr_start(p, qd, alo, line)
 	if closed {
+		p.lazy_qd = qd
 		p.skip_to = cl.next
 		p.skip_no = cl.no + 1
 		// Consume the closers of those nested openers when they directly follow.
@@ -357,14 +364,14 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 				}
 				ck.body = btxt
 			}
-			emit_typeset_block(p, syn, .Block, anchor, body, depth, qd, -1, ck)
+			emit_typeset_block(p, syn, .Block, anchor, body, depth, qd, text_line, ck)
 			return
 		}
 		if op.div {
 			if r.quoted {
 				ck.body = ck.whole
 			}
-			emit_code(p, rl, cl.hi, anchor, depth, line, qd, ck)
+			emit_code(p, rl, cl.hi, anchor, depth, text_line - 1, qd, ck)
 		} else {
 			// A raw block (`=format`) excludes the final line ending of its body.
 			raw := len(lang) > 0 && lang[0] == '='
@@ -378,11 +385,12 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 			if raw {
 				body_hi = before_eol(src, fence_lo, cl.lo)
 			}
-			emit_code(p, fence_lo, body_hi, anchor, depth, line + 1, qd, ck)
+			emit_code(p, fence_lo, body_hi, anchor, depth, text_line, qd, ck)
 		}
 		return
 	}
 	// Unclosed: Code from the opener to the end of the region.
+	p.lazy_qd = 0
 	end_hi := n
 	if dropped {
 		p.skip_to = drop.lo
@@ -405,5 +413,5 @@ run_opaque :: proc(p: ^Parser, ln: Line, rl: int, op: Opener, qd: int) {
 		}
 		ck = Cooked{on = true, body = string(cooked), whole = string(cooked)}
 	}
-	emit_code(p, rl, end_hi, Anchor{bytes = {alo, end_hi}, line = line}, depth, line, qd, ck)
+	emit_code(p, rl, end_hi, Anchor{bytes = {alo, end_hi}, line = line}, depth, text_line - 1, qd, ck)
 }

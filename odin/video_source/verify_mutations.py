@@ -4,6 +4,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = {
@@ -34,11 +37,11 @@ def observe(work, key, stage):
     ]
     for step, cmd in zip(["build", "observe"], commands):
         try:
-            result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=300)
+            result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=check_jobs.TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             (work / f"{stage}-{step}.out").write_bytes(exc.stdout or b"")
             (work / f"{stage}-{step}.err").write_bytes(exc.stderr or b"")
-            (work / f"{stage}-{step}.status").write_text("timeout after 300 seconds\n")
+            (work / f"{stage}-{step}.status").write_text(f"timeout after {check_jobs.TIMEOUT} seconds\n")
             raise
         except OSError as exc:
             (work / f"{stage}-{step}.out").write_bytes(b"")

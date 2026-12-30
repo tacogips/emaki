@@ -291,7 +291,7 @@ run_case :: proc(t: ^testing.T, g: ^Gpu, cache: ^Cache, c: Case) {
 		}
 		draws: [len(runs)]gtext.Draw
 		for run, i in runs {
-			e, est := acquire_frame(cache, id, Key{run.text, run.size, WHITE, scale})
+			e, est := acquire_frame(cache, id, Key{run.text, run.size, WHITE, scale, {}})
 			if !testing.expect_value(t, est, Status.Ok) || !testing.expect(t, e != nil, "acquired entry") {
 				_ = abort_frame(cache, id)
 				return
@@ -376,7 +376,7 @@ eviction_after_completion_releases_real_textures :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, bst, Status.Ok) {
 			return
 		}
-		e, st := acquire_frame(&cache, id, Key{fmt.tprintf("evict %d", i), 14, WHITE, {1, 1}})
+		e, st := acquire_frame(&cache, id, Key{fmt.tprintf("evict %d", i), 14, WHITE, {1, 1}, {}})
 		if !testing.expect_value(t, st, Status.Ok) || !testing.expect(t, e != nil, "acquired entry") {
 			_ = abort_frame(&cache, id)
 			return
@@ -430,20 +430,20 @@ slot_mode_holds_textures_until_release_with_real_sprites :: proc(t: ^testing.T) 
 		_ = destroy(&cache)
 	}
 	sa, sb: Status
-	a, sa = acquire_slot(&cache, Key{"slot a", 14, WHITE, {2, 2}}, 0)
+	a, sa = acquire_slot(&cache, Key{"slot a", 14, WHITE, {2, 2}, {}}, 0)
 	a_held = sa == .Ok
-	b, sb = acquire_slot(&cache, Key{"slot b", 14, WHITE, {2, 2}}, 1)
+	b, sb = acquire_slot(&cache, Key{"slot b", 14, WHITE, {2, 2}, {}}, 1)
 	b_held = sb == .Ok
 	if !testing.expect(t, sa == .Ok && sb == .Ok) {
 		return
 	}
-	_, sc := acquire_slot(&cache, Key{"slot c", 14, WHITE, {2, 2}}, 0)
+	_, sc := acquire_slot(&cache, Key{"slot c", 14, WHITE, {2, 2}, {}}, 0)
 	testing.expect_value(t, sc, Status.Busy)
 	testing.expect_value(t, stats(&cache).live, 2)
 	b_held = !release_slot(&cache, b, 1)
 	testing.expect(t, !b_held) // out of order: only slot 1 completes
 	sc2: Status
-	c, sc2 = acquire_slot(&cache, Key{"slot c", 14, WHITE, {2, 2}}, 1)
+	c, sc2 = acquire_slot(&cache, Key{"slot c", 14, WHITE, {2, 2}, {}}, 1)
 	c_held = sc2 == .Ok
 	testing.expect_value(t, sc2, Status.Ok)
 	if !c_held {

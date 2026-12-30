@@ -148,10 +148,10 @@ advertised_axes :: proc(font: rawptr) -> (set: Axis_Set, ok: bool) {
 		if entry == nil {
 			return set, false
 		}
-		id, id_ok := integer_i64(cf_dictionary_value(entry, k_axis_identifier))
-		lo, lo_ok := number_f64(cf_dictionary_value(entry, k_axis_minimum))
-		def, def_ok := number_f64(cf_dictionary_value(entry, k_axis_default))
-		hi, hi_ok := number_f64(cf_dictionary_value(entry, k_axis_maximum))
+		id, id_ok := integer_i64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisIdentifierKey)))
+		lo, lo_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMinimumValueKey)))
+		def, def_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisDefaultValueKey)))
+		hi, hi_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMaximumValueKey)))
 		if !id_ok || !lo_ok || !def_ok || !hi_ok || !finite_value(lo) || !finite_value(hi) || !(lo <= def && def <= hi) {
 			return set, false
 		}
@@ -175,7 +175,7 @@ face_identity :: proc(font: rawptr) -> (identity: Face_Identity, ok: bool) {
 	traits := cf_made(ct_font_trait_values(font))
 	defer cf_release(traits)
 	if traits != nil {
-		if number := cf_dictionary_value(traits, k_weight_trait); number != nil {
+		if number := cf_dictionary_value(traits, rawptr(CT.kFontWeightTrait)); number != nil {
 			value, value_ok := number_f64(number)
 			if !value_ok || !finite_value(value) {
 				return {}, false

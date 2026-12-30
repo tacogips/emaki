@@ -8,6 +8,7 @@ package chart_view
 // the whole frame). Capacity is kept between frames, so a warmed repeated build makes no
 // heap call.
 
+import sc "../sprite_cache"
 import "base:runtime"
 import "core:mem"
 import "core:unicode/utf8"
@@ -50,7 +51,7 @@ Frame :: struct {
 	spans:      [dynamic]Span,
 	pdraws:     [dynamic]paths.Draw,
 	tdraws:     [dynamic]gtext.Draw,
-	pins:       [dynamic]^Sprite_Entry,
+	pins:       [dynamic]^sc.Entry,
 	cmds:       [dynamic]paths.Command, // scratch path commands
 	pts:        [dynamic][2]f64, // scratch polygon points
 	label_buf:  [dynamic]u8, // scratch for truncated text
@@ -77,7 +78,7 @@ frame_init :: proc(f: ^Frame, alloc: runtime.Allocator) {
 	f.spans = make([dynamic]Span, 0, 0, alloc)
 	f.pdraws = make([dynamic]paths.Draw, 0, 0, alloc)
 	f.tdraws = make([dynamic]gtext.Draw, 0, 0, alloc)
-	f.pins = make([dynamic]^Sprite_Entry, 0, 0, alloc)
+	f.pins = make([dynamic]^sc.Entry, 0, 0, alloc)
 	f.cmds = make([dynamic]paths.Command, 0, 0, alloc)
 	f.pts = make([dynamic][2]f64, 0, 0, alloc)
 	f.label_buf = make([dynamic]u8, 0, 0, alloc)
@@ -90,7 +91,7 @@ frame_init :: proc(f: ^Frame, alloc: runtime.Allocator) {
 frame_reset :: proc(p: ^Painter) {
 	f := &p.frame
 	for e in f.pins {
-		sprite_unpin(e)
+		sprite_unpin(p, e)
 	}
 	clear(&f.pins)
 	for i in 0 ..< f.n_prepared {
@@ -382,7 +383,7 @@ b_text :: proc(b: ^B, text: string, size: f32, rgba: [4]f32, x, top, box_w, box_
 	pins_before := len(b.f.pins)
 	b_push(b, &b.f.pins, e) // counts growth like every other frame array
 	if len(b.f.pins) == pins_before {
-		sprite_unpin(e)
+		sprite_unpin(b.p, e)
 		b_fail(b, .Allocation_Failed)
 		return
 	}

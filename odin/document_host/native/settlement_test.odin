@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gt "../../../vendor/gekko/gputest"
-import rf "../../../tests/render_frame"
+import rf "../../../vendor/gekko/gputest/frame"
 import rl "../../rich_layout"
 import rp "../../rich_paint"
 

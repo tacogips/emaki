@@ -7,11 +7,14 @@ import tempfile
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
 SEEDS = (69374795, 69374796)
 LENGTHS = {"discardTest": 16, "repeatedTest": 18, "reverseTest": 27, "reuseTest": 31}
+RANDOM_TRACES, RANDOM_LENGTH, PAUSED_LENGTH = 100, 41, 4
+PAUSED = PKG / "tests/paused-end.itf.json"
 WITNESSES = {
     ("acquire", "Empty"), ("encode", "Bound"), ("encode", "Full"), ("encode", "Mapping"),
     ("encode", "Ready"), ("encode", "Stale"), ("invalidRow", "Stale"), ("deliver", "Stale"),
@@ -26,16 +29,18 @@ def run(directory, name, args, code=0, cwd=ROOT):
     print("+", name, flush=True)
     log = directory / (name + ".log")
     try:
-        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=900)
+        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=check_jobs.TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         output = ((exc.stdout or b"") + (exc.stderr or b"")).decode(errors="replace")
-        log.write_text(" ".join(map(str, args)) + "\n" + output + "\ntimeout after 900 seconds\n")
+        log.write_text(" ".join(map(str, args)) + "\n" + output + f"\ntimeout after {check_jobs.TIMEOUT} seconds\n")
         raise
     except OSError as exc:
         log.write_text(" ".join(map(str, args)) + f"\nlaunch failed: {exc}\n")
         raise
     output = (p.stdout + p.stderr).decode(errors="replace")
     log.write_text(" ".join(map(str, args)) + "\n" + output + f"\nexit={p.returncode}\n")
+    (directory / (name + ".json")).write_text(json.dumps(
+        {"argv": list(map(str, args)), "exit": p.returncode, "output": output}))
     if p.returncode != code:
         raise ValueError(f"{log} expected exit {code}, got {p.returncode}: {output[-800:]}")
     return output
@@ -70,10 +75,10 @@ def validate(work):
         raise ValueError("missing directed traces")
     for seed in SEEDS:
         paths = sorted(work.glob(f"random_{seed}_*.itf.json"))
-        if len(paths) != 100:
+        if len(paths) != RANDOM_TRACES:
             raise ValueError(f"seed {seed} emitted {len(paths)} traces")
-        traces.extend((path, 41) for path in paths)
-    traces.append((ROOT/PKG/"tests/paused-end.itf.json", 4))
+        traces.extend((path, RANDOM_LENGTH) for path in paths)
+    traces.append((ROOT/PAUSED, PAUSED_LENGTH))
     for path, size in traces:
         states = json.loads(path.read_bytes())["states"]
         if len(states) != size or states[0]["op"] != "init":
@@ -85,8 +90,52 @@ def validate(work):
                 raise ValueError(f"{path} did not drain")
     if WITNESSES - witnesses:
         raise ValueError(f"missing witnesses {WITNESSES - witnesses}")
+    # Recorded before the runner sees any path; audit() compares it with what was executed.
+    (work / "manifest.json").write_text(json.dumps(
+        [{"path": str(path), "states": size} for path, size in traces]))
     print(f"{len(traces)} traces, {sum(actions.values())} states, {len(witnesses)} directed observations")
     return [path for path, _ in traces]
+
+
+def audit(work, modes):
+    """Check the recorded manifest against the declared inputs and each executed replay."""
+    work = work.resolve(strict=True)
+    manifest = json.loads((work / "manifest.json").read_bytes())
+    paths = [entry["path"] for entry in manifest]
+    if len({Path(p).resolve() for p in paths}) != len(paths):
+        raise ValueError("duplicate trace in the manifest")
+    groups = Counter()
+    states = 0
+    for entry in manifest:
+        path = Path(entry["path"]).resolve(strict=True)
+        parts = path.name.split("_")
+        if path == (ROOT / PAUSED).resolve():
+            group, size = ("paused",), PAUSED_LENGTH
+        elif path.parent == work and parts[0] == "directed" and parts[1] in LENGTHS:
+            group, size = ("directed", parts[1]), LENGTHS[parts[1]]
+        elif path.parent == work and parts[0] == "random":
+            group, size = ("random", int(parts[1])), RANDOM_LENGTH
+        else:
+            raise ValueError(f"undeclared trace {path}")
+        actual = len(json.loads(path.read_bytes())["states"])
+        if not actual == size == entry["states"]:
+            raise ValueError(f"truncated or malformed {path}")
+        groups[group] += 1
+        states += actual
+    declared = {("directed", name): 1 for name in LENGTHS}
+    declared.update({("random", seed): RANDOM_TRACES for seed in SEEDS})
+    declared[("paused",)] = 1
+    if groups != declared:
+        raise ValueError(f"manifest does not hold the declared inputs: {dict(groups)}")
+    for mode in modes:
+        record = json.loads((work / f"replay-{mode}.json").read_bytes())
+        argv = record["argv"]
+        if Path(argv[0]).resolve() != work / f"runner-{mode}" or argv[1:] != paths:
+            raise ValueError(f"{mode} replay arguments differ from the manifest")
+        expected = f"Replayed {len(paths)} traces (video_source) leaks=0 bad_frees=0"
+        if record["exit"] != 0 or record["output"].strip() != expected:
+            raise ValueError(f"{mode} replay status or output: exit {record['exit']} {record['output'][-400:]}")
+    return len(paths), states
 
 
 def build(work, name, mode, cwd=ROOT):

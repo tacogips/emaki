@@ -145,7 +145,7 @@ Export_Gap :: struct {
 
 // Gaps explain coverage and block closure of the inventory rows.
 @(private = "file")
-EXPORT_GAPS := [?]Export_Gap{{"media::FfmpegFrameSource", "!formats"}}
+EXPORT_GAPS := [?]Export_Gap{}
 
 @(private = "file")
 last_segment :: proc(path: string) -> string {

@@ -26,7 +26,9 @@ cached :: proc(
 	failure: mc.Failure,
 	info: Run_Info,
 ) {
-	res, failure = render_cached_with(cfg, hooks, c, doc, idx, context.allocator, &info)
+	detail: Detail
+	res, failure = render_cached_with(cfg, hooks, c, doc, idx, context.allocator, &info, &detail)
+	expect_reason(&res, &detail)
 	return
 }
 
@@ -91,7 +93,7 @@ negative_results_are_reused_and_temporary_ones_are_not :: proc(t: ^testing.T) {
 	}
 	defer mc.destroy(&cache)
 	before := stats_snapshot()
-	// grammar rejection is cached as Rejected and never launches
+	// a compiler refusal is cached as Rejected and launches once
 	bad, bok := parse_text(t, "::: typst\n#read(\"x\")\n:::\n")
 	if bok {
 		defer m.destroy(&bad)
@@ -101,7 +103,7 @@ negative_results_are_reused_and_temporary_ones_are_not :: proc(t: ^testing.T) {
 			testing.expect_value(t, m.view(&r).status, m.Status.Rejected)
 			m.result_destroy(&r)
 		}
-		testing.expect_value(t, stats_delta(before, stats_snapshot()).launches, u64(0))
+		testing.expect_value(t, stats_delta(before, stats_snapshot()).launches, u64(1))
 	}
 	doc, dok := parse_text(t, DRAWING)
 	if !dok {
@@ -174,11 +176,10 @@ generation_invalidation_and_cancellation_force_new_work :: proc(t: ^testing.T) {
 	defer m.destroy(&cancel_doc)
 	flag := i32(0)
 	cancelling := cfg
-	stall, sok := stall_compiler(t, cfg, "cache-cancel")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	cancelling.compiler = stall
 	cancelling.cancel = &flag
 	raise :: proc(data: rawptr, child: ^Child) {

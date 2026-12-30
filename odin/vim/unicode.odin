@@ -1,8 +1,8 @@
 package vim
 
-// The committed static ranges are derived from the pinned Rust oracle.
-// No parser or startup initialization is needed. Check every scalar with
-// mise run parity:vim-unicode after changing either toolchain.
+// The committed static ranges come from the original Rust classifier.
+// No parser or startup initialization is needed. mise run parity:vim-unicode compares the table and
+// the class of every scalar with the stored answers.
 @(private)
 Rune_Range :: [2]rune
 

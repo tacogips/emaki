@@ -34,7 +34,10 @@ module editor {
     comp: bool, ofr: int, oto: int, mk: List[int],
     us: List[EditRecord], rs: List[EditRecord], clip: List[int],
     drag: bool, sc: int, rv: bool, fresh: bool, gen: int, dirty: bool, sx: int,
-    fs: List[int], fg: List[int], cr: int, rel: int, dfd: bool
+    fs: List[int], fg: List[int], cr: int, rel: int, dfd: bool,
+    // Each slot's submission sequence and incarnation (zero when free), the last of each
+    // issued, and the slots the step's reconcile confirmed and abandoned.
+    fq: List[int], fi: List[int], sq: int, ni: int, cf: Set[int], ab: Set[int]
   }
 
   var op: str
@@ -73,6 +76,13 @@ module editor {
   var cr: int
   var rel: int
   var dfd: bool
+  var fq: List[int]
+  var fi: List[int]
+  var sq: int
+  var ni: int
+  var cf: Set[int]
+  var ab: Set[int]
+  var rd: int
 
   pure def imin(a: int, b: int): int = if (a < b) a else b
   pure def imax(a: int, b: int): int = if (a > b) a else b
@@ -114,7 +124,8 @@ module editor {
   def cur: World = {
     text: text, sa: sa, sh: sh, selk: selk, foc: foc, comp: comp, ofr: ofr, oto: oto, mk: mk,
     us: us, rs: rs, clip: clip, drag: drag, sc: sc, rv: rv, fresh: fresh, gen: gen,
-    dirty: dirty, sx: sx, fs: fs, fg: fg, cr: cr, rel: rel, dfd: dfd
+    dirty: dirty, sx: sx, fs: fs, fg: fg, cr: cr, rel: rel, dfd: dfd,
+    fq: fq, fi: fi, sq: sq, ni: ni, cf: Set(), ab: Set()
   }
 
   action emit(o: str, a1: int, a2: int, b1: bool, b2: bool, w: World, ok: bool, bad: bool): bool = all {
@@ -126,6 +137,7 @@ module editor {
     us' = w.us, rs' = w.rs, clip' = w.clip, drag' = w.drag, sc' = w.sc, rv' = w.rv,
     fresh' = w.fresh, gen' = w.gen, dirty' = w.dirty, sx' = w.sx, fs' = w.fs, fg' = w.fg,
     cr' = w.cr, rel' = w.rel, dfd' = w.dfd,
+    fq' = w.fq, fi' = w.fi, sq' = w.sq, ni' = w.ni, cf' = w.cf, ab' = w.ab, rd' = w.rel - rel,
   }
 
   // A disabled or rejected input: nothing changes.
@@ -141,6 +153,7 @@ module editor {
     us' = List(), rs' = List(), clip' = List(), drag' = false, sc' = 0, rv' = false,
     fresh' = true, gen' = 1, dirty' = true, sx' = 1, fs' = List(0, 0), fg' = List(0, 0),
     cr' = 0, rel' = 0, dfd' = false,
+    fq' = List(0, 0), fi' = List(0, 0), sq' = 0, ni' = 0, cf' = Set(), ab' = Set(), rd' = 0,
   }
 
   action init = {
@@ -353,37 +366,50 @@ module editor {
     if (free.size() == 0) emit("reserve", 0, 0, false, false, { ...cur, dfd: true }, false, false)
     else {
       val i = free.fold(2, (m, x) => imin(m, x))
-      emit("reserve", i, 0, false, false, { ...cur, fs: cur.fs.replaceAt(i, 1) }, true, false)
+      emit("reserve", i, 0, false, false,
+           { ...cur, fs: cur.fs.replaceAt(i, 1), fi: cur.fi.replaceAt(i, ni + 1), ni: ni + 1 }, true, false)
     }
   }
 
   // Encode only against a current layout; a stale one is never painted and the reserved
-  // slot is cancelled with no obligation.
+  // slot is cancelled with no obligation. Each encode takes the next submission sequence.
   action fr_encode(i: int): bool = all {
     fs.indices().contains(i), fs.nth(i) == 1,
     if (fresh)
       emit("encode", i, 0, false, false,
-           { ...cur, fs: fs.replaceAt(i, 2), fg: fg.replaceAt(i, gen), cr: cr + 1 }, true, false)
-    else emit("encode", i, 0, false, false, { ...cur, fs: fs.replaceAt(i, 0) }, false, false),
+           { ...cur, fs: fs.replaceAt(i, 2), fg: fg.replaceAt(i, gen), fq: fq.replaceAt(i, sq + 1),
+             sq: sq + 1, cr: cr + 1 }, true, false)
+    else emit("encode", i, 0, false, false,
+              { ...cur, fs: fs.replaceAt(i, 0), fi: fi.replaceAt(i, 0) }, false, false),
   }
 
-  // Reconcile against Gekko's submitted counter: all Encoded slots are confirmed or abandoned.
-  action fr_reconcile(sub: bool): bool = {
+  // Reconcile against the submitted count: an encoded sequence up to the cutoff was
+  // committed, a later one was abandoned and its obligation ends here.
+  action fr_reconcile(cut: int): bool = {
     val enc = cur.fs.indices().filter(i => cur.fs.nth(i) == 2)
-    val n = enc.size()
+    val done = enc.filter(i => cur.fq.nth(i) <= cut)
+    val gone = enc.exclude(done)
     val fs2 = 0.to(1).fold(List(), (acc, i) =>
-      acc.append(if (cur.fs.nth(i) == 2) (if (sub) 3 else 0) else cur.fs.nth(i)))
-    emit("reconcile", 0, 0, sub, false,
-         { ...cur, fs: fs2, rel: if (sub) cur.rel else cur.rel + n }, n > 0, false)
+      acc.append(if (done.contains(i)) 3 else if (gone.contains(i)) 0 else cur.fs.nth(i)))
+    val fq2 = 0.to(1).fold(List(), (acc, i) => acc.append(if (gone.contains(i)) 0 else cur.fq.nth(i)))
+    val fi2 = 0.to(1).fold(List(), (acc, i) => acc.append(if (gone.contains(i)) 0 else cur.fi.nth(i)))
+    emit("reconcile", cut, 0, false, false,
+         { ...cur, fs: fs2, fq: fq2, fi: fi2, cf: done, ab: gone, rel: cur.rel + gone.size() },
+         enc.size() > 0, false)
   }
 
-  // Completion retires a submitted slot once; frame_finished acknowledges damage only for
-  // the live generation and a successful frame.
-  action fr_complete(i: int, ok: bool): bool = all {
-    fs.indices().contains(i), fs.nth(i) == 3,
+  // One completion callback names a slot and the incarnation it was armed with. It confirms an
+  // encoded frame it names, then retires it once. Any other callback changes nothing.
+  // frame_finished acknowledges damage only for the live generation and a successful frame.
+  action fr_complete(i: int, inc: int, ok: bool): bool = all {
+    fs.indices().contains(i), inc >= 0,
+    val named = inc != 0 and fi.nth(i) == inc and (fs.nth(i) == 2 or fs.nth(i) == 3)
     val live = fg.nth(i) == gen
-    emit("complete", i, 0, ok, false,
-         { ...cur, fs: fs.replaceAt(i, 0), rel: rel + 1, dirty: if (live and ok) false else dirty }, true, false),
+    if (named)
+      emit("complete", i, inc, ok, false,
+           { ...cur, fs: fs.replaceAt(i, 0), fq: fq.replaceAt(i, 0), fi: fi.replaceAt(i, 0),
+             rel: rel + 1, dirty: if (live and ok) false else dirty }, true, false)
+    else nochange("complete", i, inc, ok, false, false),
   }
 
   action step = {
@@ -394,6 +420,9 @@ module editor {
     nondet flag2 = Bool.oneOf()
     nondet d = Set(-2, -1, 1, 2).oneOf()
     nondet slot = 0.to(1).oneOf()
+    // Cutoffs around the newest sequence, and both current and earlier incarnations.
+    nondet cut = Set(0, imax(0, sq - 1), sq).oneOf()
+    nondet inc = Set(fi.nth(0), fi.nth(1), ni, imax(0, ni - 1), imax(0, ni - 2)).oneOf()
     any {
       focus_a(flag1),
       rescale_a(if (flag1) 2 else 1),
@@ -415,15 +444,16 @@ module editor {
       scroll_a(d),
       fr_reserve,
       fr_encode(slot),
-      fr_reconcile(flag1),
-      fr_complete(slot, flag1),
+      fr_reconcile(cut),
+      fr_complete(slot, inc, flag1),
     }
   }
 
   // ---------------------------------------------------------------------------
   // Invariants
 
-  val slots_ok: bool = fs.indices().forall(i => fs.nth(i) >= 0 and fs.nth(i) <= 3 and fg.nth(i) <= gen)
+  val slots_ok: bool = fs.indices().forall(i => fs.nth(i) >= 0 and fs.nth(i) <= 3 and fg.nth(i) <= gen
+    and (fs.nth(i) == 0) == (fi.nth(i) == 0) and fi.nth(i) <= ni and fq.nth(i) <= sq)
   val oblig_ok: bool = cr >= rel and cr - rel == fs.indices().filter(i => fs.nth(i) == 2 or fs.nth(i) == 3).size()
   val cuts_ok: bool = sa >= 0 and sh >= 0 and sa <= text.length() and sh <= text.length()
                       and vsa >= 0 and vsh >= 0 and vsa <= vt.length() and vsh <= vt.length()
@@ -493,24 +523,42 @@ module editor {
     .then(fr_reserve)
     .then(fr_encode(0))
     .then(insert_a(0))
-    .then(all { assert(not(fresh) and dirty and fs == List(2, 0)), fr_reconcile(true) })
-    .then(fr_complete(0, true))
+    .then(all { assert(not(fresh) and dirty and fs == List(2, 0)), fr_reconcile(1) })
+    .then(fr_complete(0, 1, true))
     .then(all { assert(dirty and cr == 1 and rel == 1), fr_reserve })
     .then(fr_encode(0))
     .then(all { assert(fs == List(0, 0) and cr == 1), layout_a })
     .then(fr_reserve)
     .then(fr_encode(0))
-    .then(fr_reconcile(true))
-    .then(fr_complete(0, true))
+    .then(fr_reconcile(2))
+    .then(fr_complete(0, 3, true))
     .then(all { assert(not(dirty) and cr == 2 and rel == 2), up_a })
 
   run abandon_retry_run = init_a(1)
     .then(fr_reserve)
     .then(fr_encode(0))
-    .then(fr_reconcile(false))
-    .then(all { assert(fs == List(0, 0) and cr == 1 and rel == 1 and dirty), fr_reserve })
+    .then(fr_reconcile(0))
+    .then(all { assert(fs == List(0, 0) and cr == 1 and rel == 1 and dirty and ab == Set(0)), fr_reserve })
     .then(fr_encode(0))
-    .then(fr_reconcile(true))
-    .then(all { assert(fs == List(3, 0)), fr_complete(0, true) })
+    .then(fr_reconcile(2))
+    .then(all { assert(fs == List(3, 0) and cf == Set(0)), fr_complete(0, 2, true) })
     .then(all { assert(not(dirty) and cr == 2 and rel == 2), up_a })
+
+  // Two frames, only the first submitted. The abandoned slot is reused; its old callback retires
+  // nothing and the new frame's own callback arrives before any reconcile.
+  run frame_reuse_run = init_a(1)
+    .then(fr_reserve)
+    .then(fr_encode(0))
+    .then(fr_reserve)
+    .then(fr_encode(1))
+    .then(fr_reconcile(1))
+    .then(all { assert(fs == List(3, 0) and cf == Set(0) and ab == Set(1) and rd == 1 and cr == 2), insert_a(0) })
+    .then(layout_a)
+    .then(fr_reserve)
+    .then(fr_encode(1))
+    .then(all { assert(fs == List(3, 2) and fi == List(1, 3) and fq == List(1, 3)), fr_complete(1, 2, true) })
+    .then(all { assert(not(res) and rd == 0 and fs == List(3, 2) and cr - rel == 2 and dirty), fr_complete(0, 1, true) })
+    .then(all { assert(res and rd == 1 and fs == List(0, 2) and dirty), fr_complete(1, 3, true) })
+    .then(all { assert(res and rd == 1 and fs == List(0, 0) and cr == rel and not(dirty)), fr_complete(1, 3, true) })
+    .then(all { assert(not(res) and rd == 0 and cr == 3 and rel == 3), up_a })
 }

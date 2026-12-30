@@ -399,7 +399,7 @@ Rules for production `odin/**/*.odin`. Skip `_test.odin`; remove comments; do no
 - `mac/native.odin`: one `class_addMethod` for `save:`.
 - `terminal/view/ime_view.odin` and any other file that *compares* selectors for product policy, listed by its literals.
 - `composer/journey/*`, `mac/smoke.odin`, `mac/vim_smoke.odin`, `document_host/native/smoke`, `file_window/drive_darwin.odin` and `workspace_host/consumer/*`: programs that *send* selectors or measure the result independently.
-- `file_window/host_darwin.odin`, `drawing_window/closeguard.odin`, `diagram_window/journey.odin`, `diagram_window/consumer.odin`: other methods, listed by selector.
+- `file_window/host_darwin.odin`, `diagram_window/journey.odin`, `diagram_window/consumer.odin`: other methods, listed by selector.
 
 Planted controls, each in a private copy, each must be reported: a `method_setImplementation` in `mac/native.odin`; a `class_replaceMethod` in a new file; an `NSTextInputClient` registration in `document_host/native/client.odin`; a `convertRectToScreen:` in `terminal/app/hooks.odin`; a fourteenth name in the workspace list; a stale `ALLOWED` entry.
 

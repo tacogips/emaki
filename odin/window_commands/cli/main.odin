@@ -4,7 +4,8 @@ package main
 // window-commands [--read-only] [--] PATH
 //
 // A JSONL stdin driver over one real headless window host. Each input line is one JSON
-// command run through the same wc.execute the window uses; each reply is one compact JSON
+// command run through wc.execute (the window menu runs the bridge itself, and both reconcile
+// through win.host_publish); each reply is one compact JSON
 // object on stdout, flushed before the next line is read. The document is only ever read: the
 // driver never enters window.run, never starts Metal, never saves, never rewrites PATH and
 // creates no files. Editable mode changes the in-memory session only.
@@ -131,18 +132,30 @@ run :: proc(args: []string) -> int {
 		return 2
 	}
 	_ = sys_signal(SIGPIPE, rawptr(uintptr(1))) // SIG_IGN: a closed pipe is a write error
-	h := win.host_make(opts.read_only)
-	defer win.host_free(h)
-	if !win.host_open_path(h, opts.path) {
-		fmt.eprintfln("window-commands: %s", win.diag_text(h))
+	h, herr := win.host_make(opts.read_only)
+	if herr != nil {
+		fmt.eprintln("window-commands: out of memory")
 		return 1
+	}
+	defer win.host_free(h)
+	if !start(h, opts.path) {
+		return 1
+	}
+	return serve(h)
+}
+
+// Opens the document into a fresh host and reports why it cannot serve.
+start :: proc(h: ^win.Host, path: string) -> bool {
+	if !win.host_open_path(h, path) {
+		fmt.eprintfln("window-commands: %s", win.diag_text(h))
+		return false
 	}
 	win.host_resize(nil, h, win.HEADLESS_METRICS)
 	if wc.host_fatal(h) {
 		fmt.eprintln("window-commands: the window host did not start")
-		return 1
+		return false
 	}
-	return serve(h)
+	return true
 }
 
 main :: proc() {

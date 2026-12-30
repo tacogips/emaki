@@ -15,17 +15,35 @@ TITLE :: "Emaki   ·   ⌘↩ Save a copy"
 App :: struct {
 	panel: editor.Panel,
 	directory: string,
+	toolbar: ^Toolbar, // window run only; too large for a stack
 }
 
-viewport :: proc(_: rawptr, metrics: window.Metrics, active: bool) -> editor.Viewport {
+// The panel starts below the toolbar.
+viewport :: proc(user: rawptr, metrics: window.Metrics, active: bool) -> editor.Viewport {
 	v := editor.reading_viewport(nil, metrics, active)
 	v.focused = active
+	app := (^App)(user)
+	top := toolbar_height(app.toolbar, metrics.width) if app != nil else 0
+	if top > v.bounds.y {
+		cut := min(top - v.bounds.y, v.bounds.height)
+		v.bounds.y += cut
+		v.bounds.height -= cut
+		v.clip.y += cut
+		v.clip.height = max(v.clip.height - cut, 0)
+	}
 	return v
+}
+
+// Writes at most len(data) bytes; a negative result leaves the reason in errno.
+Writer :: #type proc(fd: p.FD, data: string) -> int
+
+file_write :: proc(fd: p.FD, data: string) -> int {
+	return int(p.write(fd, raw_data(data), uint(len(data))))
 }
 
 // Stage privately in the selected directory. The final name is published
 // only after a complete write. link refuses to replace an existing snapshot.
-publish :: proc(directory, data: string) -> (path: string, ok: bool) {
+publish :: proc(directory, data: string, write: Writer = file_write) -> (path: string, ok: bool) {
 	pattern := fmt.tprintf("%s/.emaki-XXXXXX", directory)
 	name, err := strings.clone_to_cstring(pattern, context.temp_allocator)
 	if err != nil {return}
@@ -34,9 +52,10 @@ publish :: proc(directory, data: string) -> (path: string, ok: bool) {
 	defer _ = p.unlink(name)
 	defer if fd >= 0 {_ = p.close(fd)}
 	for bytes := data; len(bytes) > 0; {
-		n := p.write(fd, raw_data(bytes), uint(len(bytes)))
+		n := write(fd, bytes)
+		if n < 0 && p.errno() == .EINTR {continue}
 		if n <= 0 {return}
-		bytes = bytes[int(n):]
+		bytes = bytes[n:]
 	}
 	if p.fsync(fd) != .OK {return}
 	closed := p.close(fd)
@@ -112,11 +131,14 @@ run :: proc(args: []string) -> bool {
 		free(app)
 		return false
 	}
-	result, e := editor.run_window(&app.panel,
+	app.toolbar = new(Toolbar)
+	result, e := editor.run_chrome_window(&app.panel,
 		{title=TITLE, width=820, height=720, activate=true},
-		{user=app, viewport=viewport, notify=notify})
+		{user=app, viewport=viewport, notify=notify},
+		chrome(app.toolbar))
 	if !window.result_ok(result) || e == .GPU {return false}
 	if editor.destroy(&app.panel) != .None {return false}
+	free(app.toolbar)
 	free(app)
 	return e == .None
 }

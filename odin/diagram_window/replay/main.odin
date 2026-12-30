@@ -118,30 +118,42 @@ Expected :: struct {
 // host_watch_tick on a fake monotonic clock, so Pass 1, parse, merge, compatibility,
 // staging, Pass 2, bind and commit are the production path.
 Repl_Fake :: struct {
-	bytes:   [2]string,
+	bytes:     [2]string,
+	allocator: mem.Allocator,
 	variant: int,
 	now:     u64,
 }
 
 REPL_INTERVAL :: u64(250_000_000)
 
-repl_fake_make :: proc() -> ^Repl_Fake {
-	f := new(Repl_Fake)
+// The fake, or nothing: a refused allocation releases what was built.
+repl_fake_make :: proc(allocator := context.allocator) -> (^Repl_Fake, bool) {
+	f, err := new(Repl_Fake, allocator)
+	if err != nil {
+		return nil, false
+	}
+	f.allocator = allocator
 	asset := catalog.BUILTIN_FLOWCHART_JSONL
 	first := strings.index_byte(asset, '\n')
 	rest := asset[first + 1:]
 	second := strings.index_byte(rest, '\n')
-	line, _ := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1)
-	f.bytes[0] = line
-	f.bytes[1], _ = strings.replace(line, `"name":"Rect"`, `"name":"Rect Two"`, 1)
-	return f
+	line, lined := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1, allocator)
+	f.bytes[0] = line if lined else ""
+	renamed, ok := strings.replace(line, `"name":"Rect"`, `"name":"Rect Two"`, 1, allocator)
+	f.bytes[1] = renamed if ok else ""
+	// Both substitutions match the asset, so each must have allocated.
+	if !lined || !ok {
+		repl_fake_free(f)
+		return nil, false
+	}
+	return f, true
 }
 
 repl_fake_free :: proc(f: ^Repl_Fake) {
 	if f == nil {return}
-	delete(f.bytes[0])
-	delete(f.bytes[1])
-	free(f)
+	delete(f.bytes[0], f.allocator)
+	delete(f.bytes[1], f.allocator)
+	free(f, f.allocator)
 }
 
 repl_ident :: proc(f: ^Repl_Fake) -> watch.Ident {
@@ -163,6 +175,8 @@ repl_stat :: proc(data: rawptr, path: string) -> (id: watch.Ident, st: watch.Rea
 
 State :: struct {
 	fake:  ^Repl_Fake,
+	// Where the fake is allocated; the context allocator when unset.
+	fake_allocator: mem.Allocator,
 	h:     ^win.Host,
 	op:    string,
 	ok:    bool,
@@ -511,8 +525,16 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	drop_host(s)
-	h := win.host_make(!a.b)
-	s.fake = repl_fake_make()
+	h, err := win.host_make(!a.b)
+	if err != nil {
+		return false
+	}
+	fake, made := repl_fake_make(s.fake_allocator if s.fake_allocator.procedure != nil else context.allocator)
+	if !made {
+		win.host_free(h)
+		return false
+	}
+	s.fake = fake
 	h.reader = watch.Reader {
 		data = s.fake,
 		read = repl_read,

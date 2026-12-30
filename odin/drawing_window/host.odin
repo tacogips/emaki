@@ -4,15 +4,15 @@ package emaki_drawing_window
 // The native drawing editor host. One Host owns, at a fixed address for the whole blocking
 // window.run, the document (Doc: original bytes, envelope, live canvases, the one
 // controller), the lifecycle, the layout, the file state, the Metal painters, the two
-// completion slots, the service timer and the close guard. Only the main thread touches it;
-// GPU completion blocks write only their own atomic slot state.
+// completion slots and the service timer. Only the main thread touches it;
+// GPU completion latches write only their own atomic state.
 //
 // Single document authority. The controller is bound to &doc.live[0] and every mutation
 // passes through `dispatch`. The host never mutates a codec view, never rebinds the
 // controller and never resizes the live array.
 //
 // Teardown order: close hook (timer, completions, frames, painters) while Gekko still owns
-// the renderer; after run the guard proxy, controller, live canvases, envelope, file state.
+// the renderer; after run controller, live canvases, envelope, file state.
 
 import "base:intrinsics"
 import "base:runtime"
@@ -76,11 +76,13 @@ Frame_Meta :: struct {
 	preview:  bool, // the frame was prepared with a gesture preview
 }
 
-// One stable slot per encoded frame. `state` is the only field a completion thread touches
-// and it is the last access (release store).
+// One stable slot per encoded frame. The latch state is the only word a completion thread
+// touches and it is the last access (release store).
 Host_Slot :: struct {
-	state: u32, // atomic
-	block: ^NS.Block,
+	// lifetime: the host owns this storage at a stable address until the latch is retired,
+	// after a terminal state or a definitive abandonment; a pinned host never frees it.
+	latch: gm.Latch,
+	used:  bool, // main thread only: a zero latch also reads Pending
 	sub:   v.Submission, // the canvas frame's ticket; frame == nil for a zero ticket
 	frame: v.Frame, // the canvas frame, owned by this slot
 	has_canvas: bool, // the frame was prepared for the current attempt
@@ -148,16 +150,13 @@ Host :: struct {
 	in_decision:       bool, // the decision is being asked (suppresses nested actions)
 	close_approved:    bool, // the close was decided: native windowShouldClose answers yes
 	ask:               proc(h: ^Host, can_save: bool) -> Close_Choice, // nil: native alert
-	guard:             Guard,
 	// feedback
 	status:            [96]u8,
 	status_len:        int,
 	title:             [320]u8,
 	title_len:         int,
 	// service timer
-	timer:             ^NS.Timer,
-	timer_block:       ^NS.Block,
-	timer_dead:        bool,
+	timer:             window.Service_Timer, // the Host must not move until it is released
 	// counters visible to tests
 	display_requests:  int,
 	close_requests:    int,
@@ -415,8 +414,10 @@ host_destroy :: proc(h: ^Host) {
 		return // pending completion blocks still point into the host
 	}
 	host_destroy_render(h)
-	timer_release(h)
-	guard_release(h)
+	if !timer_retire(h) {
+		h.leaked = true // its callback is on the stack and still borrows the Host
+		return
+	}
 	if h.lc.phase == .Live {
 		lc_close(&h.lc)
 	}

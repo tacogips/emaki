@@ -1,4 +1,5 @@
 import copy
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -70,7 +71,9 @@ class ReplayEvidenceTest(unittest.TestCase):
                         self.assertIs(recorded_replay(["runner", "trace"], Path("evidence.log")), outcome)
                 content = "".join(call.args[0] for call in opened.return_value.write.call_args_list)
                 self.assertIn('"argv": ["runner", "trace"]', content)
-                self.assertIn('"timeout": 90', content)
+                header = json.loads(content.splitlines()[0])
+                self.assertGreaterEqual(header["timeout"], 1800)
+                self.assertEqual(header["timeout"], run.call_args.kwargs["timeout"])
                 self.assertIn('"environment":', content)
                 self.assertIn(marker, content)
                 self.assertIn("duration=", content)

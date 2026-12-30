@@ -190,13 +190,20 @@ paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent: gpu.P
 		return .Ok
 	}
 	gpu.restore_full(enc, pixels)
-	defer {
-		gpu.restore_full(enc, pixels)
-		if !gpu.set_clip(enc, pixels, parent) {
-			fail(w, w.stage, .Bad_Input)
-			status = .Input
-		}
+	status = paint_clipped(enc, pixels, w)
+	// A deferred assignment cannot change the returned status, so the parent is restored
+	// here, once, on every clipped path. An earlier failure keeps its status and record.
+	gpu.restore_full(enc, pixels)
+	if !gpu.set_clip(enc, pixels, parent) {
+		fail(w, w.stage, .Bad_Input)
+		if status == .Ok {status = .Input}
 	}
+	return status
+}
+
+// Draws one stage under the media clip. paint restores the parent clip afterwards.
+@(private)
+paint_clipped :: proc(enc: ^gpu.Encoder, pixels: [2]int, w: ^Walk) -> pb.Status {
 	if !gpu.set_clip(enc, pixels, w.effective.clip_px) {
 		fail(w, w.stage, .Bad_Input)
 		return .Input

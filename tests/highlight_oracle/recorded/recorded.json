@@ -1,0 +1,28 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Twenty documents (name to text) and the token rows for them, after the offscreen edit rows.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/doc.rs": "04825a8739bc8d91426e6d67656fc324b5c7d2f4",
+  "crates/emaki-core/src/highlight.rs": "cf73461f5301fa9673b2a575fd3b4b063994a123",
+  "crates/emaki-core/src/highlight": "4b2d5103f3a4dda943dcbfa20b46367d6221be10",
+  "test/fixtures/languages/rust.rs": "9c249ff1fb933f1d4db04ac6046b5d14552a8113"
+ },
+ "helper": {
+  "tests/highlight_oracle/reference.rs": "baebda426fee1a91aacffa05a07005f4168a74bb7774dce181a471c2862e61eb"
+ },
+ "files": {
+  "inputs.json": {
+   "stored": "inputs.json",
+   "bytes": 45744,
+   "sha256": "1ba26fae281d3f623c3d3f26760ac96f5ce0a9aaf41f44c747ae4067adc04c7f",
+   "bundle": true
+  },
+  "expected": {
+   "stored": "expected.xz",
+   "bytes": 170649,
+   "sha256": "4b757218c5641860843e0fbe81f6d44fc8e5e23807c8115e72abc969dea0e35b"
+  }
+ }
+}

@@ -42,10 +42,10 @@ verify_invariants :: proc(c: ^Cache) -> (ok: bool, why: string) {
 			return false, "negative charge"
 		}
 		bytes_sum += cell.bytes
-		if !key_valid(Key{cell.text, cell.size, cell.rgba, cell.scale}) {
+		if !key_valid(Key{text = cell.text, size = cell.size, rgba = cell.rgba, scale = cell.scale, flags = cell.flags}) {
 			return false, "live key is invalid"
 		}
-		if cell.hash != hash_of(c, Key{cell.text, cell.size, cell.rgba, cell.scale}) {
+		if cell.hash != hash_of(c, Key{text = cell.text, size = cell.size, rgba = cell.rgba, scale = cell.scale, flags = cell.flags}) {
 			return false, "stored hash differs from the key"
 		}
 		row_sum := u64(0)
@@ -192,7 +192,7 @@ verify_invariants :: proc(c: ^Cache) -> (ok: bool, why: string) {
 				if j < 0 || j >= capacity || inner > live {
 					return false, "bucket chain leaves the slab or cycles"
 				}
-				if c.cells[j].hash == cell.hash && key_equal(&c.cells[j].entry, Key{cell.text, cell.size, cell.rgba, cell.scale}) {
+				if c.cells[j].hash == cell.hash && key_equal(&c.cells[j].entry, Key{text = cell.text, size = cell.size, rgba = cell.rgba, scale = cell.scale, flags = cell.flags}) {
 					return false, "duplicate key in a chain"
 				}
 			}

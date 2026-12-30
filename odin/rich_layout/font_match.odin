@@ -32,18 +32,6 @@ foreign coretext_match {
 	ct_font_symbolic :: proc(font: rawptr) -> u32 ---
 	@(link_name = "CTFontCopyTable")
 	ct_font_table :: proc(font: rawptr, tag: u32, options: u32) -> rawptr ---
-	@(link_name = "kCTFontVariationAxisIdentifierKey")
-	k_axis_identifier: rawptr
-	@(link_name = "kCTFontVariationAxisMinimumValueKey")
-	k_axis_minimum: rawptr
-	@(link_name = "kCTFontVariationAxisMaximumValueKey")
-	k_axis_maximum: rawptr
-	@(link_name = "kCTFontVariationAxisDefaultValueKey")
-	k_axis_default: rawptr
-	@(link_name = "kCTFontWeightTrait")
-	k_weight_trait: rawptr
-	@(link_name = "kCTFontWidthTrait")
-	k_width_trait: rawptr
 }
 
 @(default_calling_convention = "c")
@@ -186,14 +174,14 @@ wght_axis :: proc(font: rawptr) -> (axis: Wght_Axis) {
 		if entry == nil {
 			continue
 		}
-		id := cf_dictionary_value(entry, k_axis_identifier)
+		id := cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisIdentifierKey))
 		tag: i64
 		if id == nil || cf_number_value(id, NUMBER_SINT64, &tag) == 0 || tag != WGHT_TAG {
 			continue
 		}
-		lo, lo_ok := number_f64(cf_dictionary_value(entry, k_axis_minimum))
-		def, def_ok := number_f64(cf_dictionary_value(entry, k_axis_default))
-		hi, hi_ok := number_f64(cf_dictionary_value(entry, k_axis_maximum))
+		lo, lo_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMinimumValueKey)))
+		def, def_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisDefaultValueKey)))
+		hi, hi_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMaximumValueKey)))
 		if lo_ok && def_ok && hi_ok && valid_wght_axis(lo, def, hi) {
 			axis.id, axis.lo, axis.def, axis.hi, axis.ok = id, lo, def, hi, true
 		}
@@ -227,7 +215,7 @@ static_weight :: proc(font: rawptr, traits: rawptr) -> (f64, bool) {
 		}
 	}
 	if traits != nil {
-		if trait, ok := number_f64(cf_dictionary_value(traits, k_weight_trait)); ok {
+		if trait, ok := number_f64(cf_dictionary_value(traits, rawptr(CT.kFontWeightTrait))); ok {
 			return trait_weight(trait)
 		}
 	}
@@ -255,7 +243,7 @@ rank_of :: proc(font: rawptr, weight: f64, italic: bool) -> (rank: Font_Rank) {
 	traits := cf_made(ct_font_trait_values(font))
 	defer cf_release(traits)
 	if traits != nil {
-		if width, ok := number_f64(cf_dictionary_value(traits, k_width_trait)); ok && width == width {
+		if width, ok := number_f64(cf_dictionary_value(traits, rawptr(CT.kFontWidthTrait))); ok && width == width {
 			rank.width = abs(width)
 		}
 	}

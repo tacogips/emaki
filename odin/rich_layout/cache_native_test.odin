@@ -315,7 +315,7 @@ resize_aba_changes_breaks_and_returns_without_row_work :: proc(tt: ^testing.T) {
 	testing.expect(tt, rows_b > rows_a, "narrow width wraps into more rows")
 	before := probe^
 	testing.expect(tt, frame(tt, &rig, data, test_options(240), "A again"))
-	testing.expect_value(tt, probe.line_init, before.line_init)
+	testing.expect_value(tt, probe.caret_boundaries, before.caret_boundaries)
 	testing.expect_value(tt, probe.typesetter_create, before.typesetter_create)
 	testing.expect_value(tt, probe.line_range, before.line_range)
 	testing.expect_value(tt, probe.suggest, before.suggest)
@@ -352,7 +352,7 @@ selection_scroll_and_origin_changes_do_not_reshape :: proc(tt: ^testing.T) {
 		testing.expect(tt, frame(tt, &rig, data, options, "selection moved"))
 	}
 	testing.expect_value(tt, probe.typesetter_create, before.typesetter_create)
-	testing.expect_value(tt, probe.line_init, before.line_init)
+	testing.expect_value(tt, probe.caret_boundaries, before.caret_boundaries)
 	testing.expect_value(tt, probe.line_range, before.line_range)
 }
 
@@ -678,9 +678,9 @@ take :: proc(w: ^Workspace, store, scratch: ^Tally) -> Snapshot {
 
 report :: proc(label: string, before, after: Snapshot, store, scratch: ^Tally) {
 	fmt.printfln(
-		"MEASURE %-22s line_init=%d typesetter=%d line_full=%d line_range=%d suggest=%d shape_hit=%d shape_miss=%d layout_hit=%d layout_miss=%d evict=%d bypass=%d store_calls=%d build_calls=%d retained=%d peak=%d native_est=%d live_store=%d",
+		"MEASURE %-22s caret_boundaries=%d typesetter=%d line_full=%d line_range=%d suggest=%d shape_hit=%d shape_miss=%d layout_hit=%d layout_miss=%d evict=%d bypass=%d store_calls=%d build_calls=%d retained=%d peak=%d native_est=%d live_store=%d",
 		label,
-		after.probe.line_init - before.probe.line_init,
+		after.probe.caret_boundaries - before.probe.caret_boundaries,
 		after.probe.typesetter_create - before.probe.typesetter_create,
 		after.probe.line_full - before.probe.line_full,
 		after.probe.line_range - before.probe.line_range,
@@ -733,7 +733,7 @@ measured_warm_frames_do_no_shaping_and_changing_widths_do :: proc(tt: ^testing.T
 	testing.expect_value(tt, warm.stats.layout_hits - warm_before.stats.layout_hits, u64(100))
 	testing.expect_value(tt, warm.stats.shape_hits - warm_before.stats.shape_hits, u64(100))
 	testing.expect_value(tt, warm.stats.layout_misses, warm_before.stats.layout_misses)
-	testing.expect_value(tt, warm.probe.line_init, warm_before.probe.line_init)
+	testing.expect_value(tt, warm.probe.caret_boundaries, warm_before.probe.caret_boundaries)
 	testing.expect_value(tt, warm.probe.typesetter_create, warm_before.probe.typesetter_create)
 	testing.expect_value(tt, warm.probe.line_full, warm_before.probe.line_full)
 	testing.expect_value(tt, warm.probe.line_range, warm_before.probe.line_range)

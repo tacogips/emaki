@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "130 commands: frame bytes made by the Python encoder and the state Rust reached. The Rust codec and dispatch agreed on each.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src": "e95ee0329ee648c669f24cd7641bc107c699981a"
+ },
+ "helper": {
+  "tests/protocol_oracle/reference.rs": "1c4e4337153d9cd23a99ea4563b179c5fcdd990223794d301499450ac1a95577"
+ },
+ "files": {
+  "cases.tsv": {
+   "stored": "cases.tsv",
+   "bytes": 11747,
+   "sha256": "6ec4084a36191ac3bd3ca2cf2566cf919663fbb4e67b03d461f246262f2606d5"
+  }
+ }
+}

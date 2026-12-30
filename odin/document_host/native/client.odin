@@ -13,6 +13,7 @@ import NS "core:sys/darwin/Foundation"
 
 import host ".."
 import ime "../../../vendor/gekko/ime"
+import win "../../../vendor/gekko/window"
 
 Client_Error :: enum u8 {
 	None,
@@ -25,6 +26,8 @@ Client_Error :: enum u8 {
 
 // Address-stable from attach until detach completes.
 Client :: struct {
+	origin: [2]f64,
+	gate: Client_Gate,
 	session: ime.Session,
 	surface: ^Surface, // nil as soon as a detach is requested
 	view:    rawptr,
@@ -253,6 +256,14 @@ client_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 	if s == nil {
 		return .Refused
 	}
+	if c.gate.document != nil && !c.gate.document(c.gate.user) {
+		if m.kind == .Command && c.gate.action != nil {
+			if command, known := ime.edit_command(ime.selector_name(m.selector)); known {
+				c.gate.action(c.gate.user, command.op)
+			}
+		}
+		return .Refused
+	}
 	switch m.kind {
 	case .Insert:
 		host.dispatch(s.host, host.Edit_Kind.Insert)
@@ -326,6 +337,10 @@ client_edit :: proc(s: ^Surface, op: ime.Edit_Op) {
 client_action :: proc(user: rawptr, op: ime.Edit_Op) -> bool {
 	c := (^Client)(user)
 	context = c.ctx
+	if c.gate.action != nil {
+		decision := c.gate.action(c.gate.user, op)
+		if decision != .Pass {return decision == .Consumed}
+	}
 	if s := client_surface(c); s != nil {
 		client_edit(s, op)
 	}
@@ -336,6 +351,13 @@ client_action :: proc(user: rawptr, op: ime.Edit_Op) -> bool {
 client_key :: proc(user: rawptr, event: rawptr, k: ime.Key_State) -> ime.Key_Route {
 	c := (^Client)(user)
 	context = c.ctx
+	if c.gate.key != nil {
+		switch c.gate.key(c.gate.user, client_area_key(event, k)) {
+		case .Consumed: return .Consumed
+		case .Blocked: return .Next_Responder
+		case .Pass:
+		}
+	}
 	s := client_surface(c)
 	if s == nil || adapter_handle_key(s, event, false) {
 		return .Consumed
@@ -350,6 +372,10 @@ client_key :: proc(user: rawptr, event: rawptr, k: ime.Key_State) -> ime.Key_Rou
 client_equivalent :: proc(user: rawptr, event: rawptr, k: ime.Key_State) -> bool {
 	c := (^Client)(user)
 	context = c.ctx
+	if c.gate.key != nil {
+		decision := c.gate.key(c.gate.user, client_area_key(event, k))
+		if decision != .Pass {return decision == .Consumed}
+	}
 	s := client_surface(c)
 	return s != nil && adapter_handle_key(s, event, true)
 }
@@ -362,6 +388,7 @@ client_snapshot :: proc(user: rawptr) -> (ime.View, bool) {
 	if s == nil {
 		return {}, false
 	}
+	if c.gate.document != nil && !c.gate.document(c.gate.user) {return {}, false}
 	body, tok := host.text(s.host)
 	snap, sok := host.snapshot(s.host)
 	if !tok || !sok {
@@ -397,7 +424,7 @@ client_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 		return {}, 0, false
 	}
 	_, end, eok := ime.range_to_bytes(v.text, {uint(actual.location), uint(actual.length)})
-	screen, sok := ime.view_to_screen(c.view, {x0, y0, x1 - x0, y1 - y0})
+	screen, sok := ime.view_to_screen(c.view, {x0 + c.origin.x, y0 + c.origin.y, x1 - x0, y1 - y0})
 	if !eok || !sok || !client_geometry_current(c, s, stamp) {
 		return {}, 0, false
 	}
@@ -417,7 +444,7 @@ client_hit :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, ok:
 	if !lok || !client_geometry_current(c, s, stamp) {
 		return 0, false
 	}
-	idx, iok := surface_character_index16(s, local.x, local.y)
+	idx, iok := surface_character_index16(s, local.x - c.origin.x, local.y - c.origin.y)
 	if !iok {
 		return 0, false
 	}
@@ -433,4 +460,21 @@ client_settled :: proc(user: rawptr) {
 	if c.pending {
 		client_detach(c)
 	}
+}
+
+@(private)
+Client_Decision :: enum u8 {Pass, Consumed, Blocked}
+
+@(private)
+Client_Gate :: struct {
+	user: rawptr, // lifetime: the Viewer owns this callback context until detach
+	key: proc(user: rawptr, key: Area_Key) -> Client_Decision,
+	action: proc(user: rawptr, op: ime.Edit_Op) -> Client_Decision,
+	document: proc(user: rawptr) -> bool,
+}
+
+@(private)
+client_area_key :: proc(event: rawptr, k: ime.Key_State) -> Area_Key {
+	return {k.key_code, event_first_rune(event) if event != nil else 0,
+	        win.modifiers_from_flags(k.flags), k.is_repeat}
 }

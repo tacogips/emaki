@@ -1,5 +1,11 @@
 # Typesetting provider contract
 
+> Superseded in part by [the full slice design](../../docs/migration/emaki-typeset-full.md). Typst input is no longer admitted by a closed
+> grammar: it reaches the compiler unchanged under a sandbox profile, the prelaunch layout estimates no longer apply to it, and results without
+> pages carry a `Detail` with a reason. See "Changed by the full slice" at the end.
+>
+> The LaTeX constructs and the files `inline.odin`, `latex_*.odin` are described in [the LaTeX structures design](../../docs/migration/emaki-typeset-latex.md).
+
 Proposed for independent review before implementation. Checked against the public Odin contracts and Rust revision `6937479572a8e8fa83aecd514469fa73a44d409d` by inspection only.
 
 ## Publication invariant
@@ -82,3 +88,23 @@ Recorded gaps.
 * Typst font coverage and translation length can differ from the Rust implementation. No raster parity claim is made.
 
 The recorded gaps above remain open. No parity with the Rust implementation is claimed.
+
+## Changed by the full slice
+
+The typed Typst grammar (`typst.odin`, `document.odin`) is unused by `render`. It is kept, with its tests, until a later slice deletes it.
+The LaTeX translator admits only `article` as a document class. The symbol table holds 549 entries (the design says 551; the stated rule gives 549).
+
+Test expectations that changed, because the behaviour changed:
+
+* `process_test.odin`, `rejected_inputs_remain_visible_without_launching`: forbidden Typst now launches and is refused by the compiler with a
+  reason; `#eval` now draws; LaTeX keeps "no launch".
+* `process_test.odin`: the tampering case that removed page 2 is gone with `min_pages`. The page count of a Typst document is no longer
+  estimated before the launch, so a page that disappears from the end of the listing is not detected. A gap in the numbering still is.
+  The wrong-size case uses a LaTeX document, whose size is still checked exactly.
+* `cache_test.odin`: a refused Typst document counts one launch instead of none.
+* `document_raster_test.odin`: the native URL expectation is `https://example.org//path`; `- a` followed by `second`, `a /* b` and `// only`
+  now give pages; `a/*x*/#read` is refused with `File_Access` after a launch.
+* `multiline_test.odin`: a forbidden tail is refused with `File_Access` instead of never launching.
+* `grammar_test.odin`: `/` in math is emitted as `\/` in two expectations; `\text{no}` moved from the rejected list to an expected body.
+* `migration_test.odin`: `\/` in LaTeX expectations; quotes and dashes in Typst fragments are smart, as in Rust.
+* Tests that need a running child use the built program `tests/stall` instead of a shell script, which the profile does not allow.

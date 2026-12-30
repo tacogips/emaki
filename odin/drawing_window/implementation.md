@@ -12,12 +12,12 @@ checks](tests.md) cover the integrated behavior.
 | `lifecycle.odin` | pure `Lifecycle` state machine (slots, obligations, demand/ack, close veto, save guard) shared by host, Lean, Quint and replay |
 | `layout.odin` | toolbar flow layout, hit testing, control state, swatch/size validation |
 | `plan.odin` | key to intent plan (Cmd-S, Cmd-Z, Cmd-Shift-Z, Escape, Space, Cmd-W/Q) |
-| `file.odin` | no-follow open, guarded safe replacement (adapted from `diagram_window`, 64 MiB cap, writable admission) |
+| `file.odin` | this host's rules over `odin/document_file` (no-follow walk, 64 MiB cap, writable admission, staged check, parent sync first) |
 | `document.odin` | single-writer document owner, lossless admission, dirty test, `verify_proposed` |
 | `toolbar.odin` | Metal quads and Core Text sprites for the toolbar, validated before the encoder opens |
 | `host.odin` | Gekko hooks (resize, pointer, key, focus), gesture routing, save, close decision, unwind |
 | `draw.odin` | compose/prepare/encode, completion slots, reconcile, service timer, draw/close/init hooks |
-| `closeguard.odin` | Objective-C proxy for `windowShouldClose:` / `applicationShouldTerminate:`, NSAlert |
+| `close.odin` | answers for Gekko's `close_request` hook, NSAlert |
 | `smoke.odin` | deterministic finite phase machine (demo 8 phases, fixture 9) with GPU completion |
 | `run.odin`, `app/main.odin` | CLI parsing, `run_app`, entrypoint |
 | `testsupport.odin` | headless host construction shared by tests and replay |
@@ -65,11 +65,13 @@ checks](tests.md) cover the integrated behavior.
    `frame_done` is `Stale`.
 2. **Cmd-S on a clean document** (`host_save`): returns before any encode or I/O.
 3. **Quit and close**:
-   * `applicationShouldTerminate:` answers `NSTerminateNow` only without a session
-     (`terminate_reply`); every other case cancels and unwinds through `window.run`
-     (failed, stopping or approved sessions request the stop they owe), so the GPU drain,
-     `host_close`, `host_destroy` and the failure exit status always run;
-   * `g_prev_win`/`g_prev_app` are cleared in `guard_uninstall` and `guard_release`;
+   * Gekko's window and application delegates ask `host_close_request`. A quit is always
+     refused and unwinds through `window.run` (failed, stopping or approved sessions request the
+     stop they owe), so the GPU drain, `host_close`, `host_destroy` and the failure exit status
+     run. Gekko does not ask the hook while an alert or sheet is up, so such a request is not
+     recorded in `close_intent` (the decision being asked covers it). Gekko also stops asking
+     once the window stops and would then let a quit terminate; no event is processed between
+     the stop and the delegate detach on this window's blocking drain (read, not tested);
    * `host_run_decision` applies what the modal alert queued (resize, blur, Space release,
      redraw, title) through `host_unwind`, shared with `host_leave`; a close intent queued by the
      alert is dropped (the decision it asks for was just made).
@@ -128,9 +130,10 @@ uses disposable files and compiles the Rust reference encoder.
 
 ## Residual risks
 
-* Close-guard installation, the NSAlert path and the Gekko close classification are only
-  reachable natively (coordinator smoke). `terminate_reply`, the guard bookkeeping and
-  `host_defer_frame` are tested through seams.
+* Delivery from AppKit to the close hook is Gekko's code with Gekko's tests; it is not
+  verified in this window (`smoke:drawing-window` shows a window and was not run). The NSAlert
+  path is reachable natively only. `host_close_request` and `host_defer_frame` are tested
+  through seams.
 * `Window.lean` models counters over `Nat` with an explicit limit; the 64-bit narrowing is
   covered by `add_no_wrap`/`succ_no_wrap`, not by a Lean-native-call binding.
 * A noncooperating writer can still race the final guard and the rename (`file.odin` header).

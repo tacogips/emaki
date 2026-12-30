@@ -397,6 +397,14 @@ basename :: proc(path: string) -> string {
 	return path[i + 1:]
 }
 
+// join_cwd adds a separator only when the absolute working directory lacks one, as "/"
+// does not. The argument is not normalized: rel_path still rejects empty and dot components.
+@(private)
+join_cwd :: proc(cwd, arg: string, allocator: runtime.Allocator) -> (string, runtime.Allocator_Error) {
+	sep := "" if strings.has_suffix(cwd, "/") else "/"
+	return strings.concatenate({cwd, sep, arg}, allocator)
+}
+
 // session_init binds the trusted root, builds an empty untitled engine and, when the
 // arguments name a file, opens it as the one authorized initial selection. A failed
 // initial open is reported in startup_error and leaves a usable untitled session.
@@ -445,7 +453,7 @@ session_init :: proc(s: ^Session, cfg: Config, allocator := context.allocator) -
 		case strings.has_prefix(arg, "/"):
 			abs, aerr = strings.clone(arg, allocator)
 		case strings.has_prefix(cfg.cwd, "/"):
-			abs, aerr = strings.concatenate({cfg.cwd, "/", arg}, allocator)
+			abs, aerr = join_cwd(cfg.cwd, arg, allocator)
 		case:
 			s.startup_error = .Invalid_Path // a relative argument needs an absolute working directory
 		}
@@ -746,7 +754,7 @@ do_open_named :: proc(s: ^Session, path: string) -> Outcome {
 	if strings.has_prefix(path, "/") {
 		abs = strings.clone(path, s.allocator) or_else ""
 	} else if strings.has_prefix(s.cwd, "/") && len(path) > 0 {
-		abs = strings.concatenate({s.cwd, "/", path}, s.allocator) or_else ""
+		abs = join_cwd(s.cwd, path, s.allocator) or_else ""
 	} else {
 		return failed(.Invalid_Path)
 	}

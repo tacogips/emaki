@@ -3,6 +3,9 @@
 
   Self-contained, no imports, no `sorry`, no `admit`, no new axioms.
 
+  The resident model takes each demand class as given. That `pick_victim` derives it from the
+  visible demand union and the LOD is checked by the Quint replay, not proved.
+
   Scope. Every statement is over unbounded `Nat`. The Odin core uses `u64` byte counts, `int`
   entry counts and a `u64` clock. The refinement from these to the fixed-width code is an
   ASSUMPTION stated here, not proved:
@@ -169,6 +172,253 @@ theorem evict_none_not_fit (limitB limitN incoming : Nat) :
     simp only [evict] at h
     rw [ite_eq_left hfit] at h
     exact absurd h (by simp)
+
+/-! ### Actual residents: which victim leaves (`pick_victim` and `complete`)
+
+The charge-only loop above cannot say which resident leaves. Here residents are explicit:
+class 0 is undemanded, 1 a demanded Page and 2 a demanded Thumbnail; only ages strictly below
+the job's start age are eligible. -/
+
+structure Resident where
+  key : Nat
+  age : Nat
+  bytes : Nat
+  cls : Nat
+deriving DecidableEq
+
+/-- `a` leaves before `b`: lower demand class, then older. -/
+def better (a b : Resident) : Bool :=
+  decide (a.cls < b.cls) || (decide (a.cls = b.cls) && decide (a.age < b.age))
+
+/-- The scan of `pick_victim`: the best so far changes only for a strictly better resident. -/
+def pickFrom (best : Resident) : List Resident → Resident
+  | [] => best
+  | e :: es => pickFrom (if better e best then e else best) es
+
+def pick (before : Nat) (es : List Resident) : Option Resident :=
+  match es.filter (fun e => decide (e.age < before)) with
+  | [] => none
+  | e :: rest => some (pickFrom e rest)
+
+theorem better_iff (a b : Resident) :
+    better a b = true ↔ a.cls < b.cls ∨ (a.cls = b.cls ∧ a.age < b.age) := by
+  simp [better]
+
+/-- The scan returns one of its inputs and none of them is strictly better. -/
+theorem pickFrom_spec (l : List Resident) :
+    ∀ best : Resident, pickFrom best l ∈ best :: l ∧
+      ∀ e ∈ best :: l, better e (pickFrom best l) = false := by
+  induction l with
+  | nil =>
+    intro best
+    refine ⟨by simp [pickFrom], fun e he => ?_⟩
+    have : e = best := by simpa using he
+    subst this
+    simp [pickFrom, better]
+  | cons x xs ih =>
+    intro best
+    simp only [pickFrom]
+    cases hx : better x best with
+    | true =>
+      simp only [ite_true]
+      obtain ⟨hm, hmin⟩ := ih x
+      refine ⟨List.mem_cons_of_mem _ hm, fun e he => ?_⟩
+      rcases List.mem_cons.mp he with h | h
+      · subst h
+        have h1 := hmin x (List.mem_cons_self ..)
+        rw [Bool.eq_false_iff] at h1 ⊢
+        rw [Ne, better_iff] at h1 ⊢
+        rw [better_iff] at hx
+        omega
+      · exact hmin e h
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      obtain ⟨hm, hmin⟩ := ih best
+      refine ⟨?_, fun e he => ?_⟩
+      · rcases List.mem_cons.mp hm with h | h
+        · exact List.mem_cons.mpr (Or.inl h)
+        · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ h)
+      · rcases List.mem_cons.mp he with h | h
+        · exact hmin e (List.mem_cons.mpr (Or.inl h))
+        · rcases List.mem_cons.mp h with h | h
+          · subst h
+            have h1 := hmin best (List.mem_cons_self ..)
+            rw [Bool.eq_false_iff] at h1 hx ⊢
+            rw [Ne, better_iff] at h1 hx ⊢
+            omega
+          · exact hmin e (List.mem_cons_of_mem _ h)
+
+/-- No victim exactly when no resident is eligible. -/
+theorem pick_none_iff (before : Nat) (es : List Resident) :
+    pick before es = none ↔ ∀ e ∈ es, ¬ e.age < before := by
+  unfold pick
+  split
+  · rename_i h
+    simpa [List.filter_eq_nil_iff] using h
+  · rename_i e rest h
+    have he : e ∈ es.filter (fun e => decide (e.age < before)) := by rw [h]; simp
+    rw [List.mem_filter] at he
+    refine ⟨fun hn => by simp at hn, fun hall => ?_⟩
+    exact absurd (by simpa using he.2) (hall e he.1)
+
+/-- A victim is a resident, strictly older than the start age, and no eligible resident is
+strictly better. -/
+theorem pick_some (before : Nat) (es : List Resident) (v : Resident)
+    (h : pick before es = some v) :
+    v ∈ es ∧ v.age < before ∧ ∀ e ∈ es, e.age < before → better e v = false := by
+  unfold pick at h
+  split at h
+  · simp at h
+  · rename_i x rest hf
+    injection h with h
+    obtain ⟨hm, hmin⟩ := pickFrom_spec rest x
+    rw [h] at hm hmin
+    rw [← hf] at hm hmin
+    rw [List.mem_filter] at hm
+    refine ⟨hm.1, by simpa using hm.2, fun e he hage => ?_⟩
+    exact hmin e (List.mem_filter.mpr ⟨he, by simpa using hage⟩)
+
+def sumB : List Resident → Nat
+  | [] => 0
+  | e :: es => e.bytes + sumB es
+
+/-- Removing a resident removes one entry and exactly its charge. -/
+theorem erase_exact (v : Resident) :
+    ∀ es : List Resident, v ∈ es →
+      (es.erase v).length + 1 = es.length ∧ sumB (es.erase v) + v.bytes = sumB es := by
+  intro es
+  induction es with
+  | nil => simp
+  | cons x xs ih =>
+    intro hm
+    by_cases hx : x = v
+    · subst hx
+      rw [List.erase_cons_head]
+      refine ⟨rfl, ?_⟩
+      simp only [sumB]
+      omega
+    · have hm' : v ∈ xs := by
+        rcases List.mem_cons.mp hm with h | h
+        · exact absurd h.symm hx
+        · exact h
+      obtain ⟨hl, hs⟩ := ih hm'
+      rw [List.erase_cons_tail (by simpa using hx)]
+      refine ⟨by simp only [List.length_cons]; omega, ?_⟩
+      simp only [sumB]
+      omega
+
+def room (limitB limitN incoming : Nat) (es : List Resident) : Prop :=
+  es.length < limitN ∧ incoming ≤ limitB - sumB es
+
+instance (limitB limitN incoming : Nat) (es : List Resident) :
+    Decidable (room limitB limitN incoming es) := by unfold room; infer_instance
+
+/-- The eviction loop over actual residents: `(admitted, residents left, victims in order)`. -/
+def admit (limitB limitN incoming before : Nat) (es : List Resident) :
+    Bool × List Resident × List Resident :=
+  if room limitB limitN incoming es then (true, es, [])
+  else
+    match _h : pick before es with
+    | none => (false, es, [])
+    | some v =>
+      let r := admit limitB limitN incoming before (es.erase v)
+      (r.1, r.2.1, v :: r.2.2)
+termination_by es.length
+decreasing_by
+  have := (erase_exact v es (pick_some before es v _h).1).1
+  omega
+
+/-- Everything the loop guarantees, for admission and refusal alike: exact accounting of what
+left and what stayed, room iff admitted, exhaustion on refusal, eligible victims only, newer
+residents kept, and every victim no worse than any later victim or eligible survivor. -/
+theorem admit_spec (limitB limitN incoming before : Nat) (es : List Resident) :
+    let r := admit limitB limitN incoming before es
+    r.2.1.length + r.2.2.length = es.length ∧
+    sumB r.2.1 + sumB r.2.2 = sumB es ∧
+    (r.1 = true → room limitB limitN incoming r.2.1) ∧
+    (r.1 = false → ¬ room limitB limitN incoming r.2.1 ∧ ∀ e ∈ r.2.1, ¬ e.age < before) ∧
+    (∀ e ∈ r.2.1, e ∈ es) ∧
+    (∀ v ∈ r.2.2, v ∈ es ∧ v.age < before) ∧
+    (∀ e ∈ es, before ≤ e.age → e ∈ r.2.1) ∧
+    (∀ v ∈ r.2.2, ∀ e ∈ r.2.1, e.age < before → better e v = false) ∧
+    r.2.2.Pairwise (fun a b => better b a = false) := by
+  induction es using admit.induct limitB limitN incoming before with
+  | case1 es hfit =>
+    rw [admit, ite_eq_left hfit]
+    simp [hfit, sumB]
+    exact fun _ he _ => he
+  | case2 es hfit hp =>
+    rw [admit, ite_eq_right hfit]
+    split
+    · have hn := (pick_none_iff before es).mp hp
+      refine ⟨rfl, by simp [sumB], by simp, fun _ => ⟨hfit, hn⟩, fun _ he => he, by simp,
+        fun _ he _ => he, by simp, List.Pairwise.nil⟩
+    · rename_i v hv
+      rw [hp] at hv
+      exact absurd hv (by simp)
+  | case3 es hfit v hp ih =>
+    rw [admit, ite_eq_right hfit]
+    split
+    · rename_i hn
+      rw [hp] at hn
+      exact absurd hn (by simp)
+    · rename_i w hw
+      rw [hp] at hw
+      injection hw with hw
+      subst hw
+      obtain ⟨hvm, hva, hvmin⟩ := pick_some before es v hp
+      obtain ⟨hl, hs⟩ := erase_exact v es hvm
+      obtain ⟨a, b, c, d, e, f, g, i, j⟩ := ih
+      have sub : ∀ x ∈ es.erase v, x ∈ es := fun x hx => List.mem_of_mem_erase hx
+      refine ⟨?_, ?_, c, d, fun x hx => sub x (e x hx), ?_, ?_, ?_, ?_⟩
+      · simp only [List.length_cons]; omega
+      · simp only [sumB]; omega
+      · intro u hu
+        rcases List.mem_cons.mp hu with h | h
+        · subst h; exact ⟨hvm, hva⟩
+        · exact ⟨sub u (f u h).1, (f u h).2⟩
+      · intro x hx hage
+        have hne : x ≠ v := fun h => by subst h; omega
+        exact g x ((List.mem_erase_of_ne hne).mpr hx) hage
+      · intro u hu x hx hage
+        rcases List.mem_cons.mp hu with h | h
+        · subst h; exact hvmin x (sub x (e x hx)) hage
+        · exact i u h x hx hage
+      · refine List.Pairwise.cons (fun u hu => ?_) j
+        exact hvmin u (sub u (f u hu).1) (f u hu).2
+
+/-- The whole admission of `complete`: an oversized image evicts nothing. -/
+def completeR (limitB limitN incoming before : Nat) (es : List Resident) :
+    Bool × List Resident × List Resident :=
+  if limitB < incoming then (false, es, [])
+  else admit limitB limitN incoming before es
+
+theorem oversized_keeps_residents (limitB limitN incoming before : Nat) (es : List Resident)
+    (h : limitB < incoming) : completeR limitB limitN incoming before es = (false, es, []) := by
+  simp [completeR, h]
+
+/-- Both bounds hold after an admission from a state within the byte limit. -/
+theorem admit_keeps_both_bounds (limitB limitN incoming before : Nat) (es : List Resident)
+    (hl : sumB es ≤ limitB) (h : (admit limitB limitN incoming before es).1 = true) :
+    (admit limitB limitN incoming before es).2.1.length + 1 ≤ limitN ∧
+    sumB (admit limitB limitN incoming before es).2.1 + incoming ≤ limitB := by
+  obtain ⟨_, hs, hr, _⟩ := admit_spec limitB limitN incoming before es
+  have := hr h
+  unfold room at this
+  omega
+
+/-! The case the charges cannot separate: an older demanded thumbnail and a demanded page of
+one byte each, both older than the job. The page must leave. -/
+
+def oldThumbnail : Resident := { key := 1, age := 1, bytes := 1, cls := 2 }
+def demandedPage : Resident := { key := 2, age := 2, bytes := 1, cls := 1 }
+
+theorem selector_takes_the_page : pick 3 [oldThumbnail, demandedPage] = some demandedPage := by
+  decide
+
+theorem thumbnail_is_not_minimal :
+    ¬ ∀ e ∈ [oldThumbnail, demandedPage], e.age < 3 → better e oldThumbnail = false := by
+  decide
 
 /-! ### Generations -/
 

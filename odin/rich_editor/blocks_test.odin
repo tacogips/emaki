@@ -6,6 +6,7 @@ package rich_editor
 // readback. Coordinates, save contents and labels are stated independently of blocks.odin.
 
 import "base:runtime"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import codec "../rich_codec"
@@ -16,7 +17,7 @@ import d "../drawing"
 import eh "../element_host"
 import "../page"
 import pf "../page_images/fixtures"
-import rf "../../tests/render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
@@ -43,12 +44,59 @@ insert :: proc(t: ^testing.T, f: ^Fixture, media: []rich.Media_Kind) -> bool {
 	return relayout(t, f)
 }
 
+Setup_Step :: enum {None, Fixture, Configure, Attach, Insert, Relayout}
+
+// The step that failed and its error. None means the caller now owns the panel and its blocks.
+@(private = "file")
+Setup_Result :: struct {
+	step: Setup_Step,
+	err:  Error,
+}
+
+// Test only: refuses the first allocation of one step.
+@(private = "file")
+Denial :: struct {
+	state: ^Fail_State,
+	step:  Setup_Step,
+}
+
+@(private = "file")
+arm :: proc(denial: Denial, step: Setup_Step) {
+	if denial.state != nil && denial.step == step {denial.state.count, denial.state.fail_at = 0, 1}
+}
+
+@(private = "file")
+build_blocks :: proc(
+	t: ^testing.T, f: ^Fixture, b: ^Blocks, config: Block_Config, media: []rich.Media_Kind,
+	allocator := context.allocator, denial: Denial = {},
+) -> (result: Setup_Result) {
+	if !fixture_init(t, f, "", 1, true, allocator) {return {step = .Fixture}}
+	// The panel and any attached blocks pass to the caller only on success.
+	handed := false
+	defer if !handed {teardown(t, f)}
+	arm(denial, .Configure)
+	if e := configure(&f.p, block_viewport(), f.style).err; e != .None {return {.Configure, e}}
+	arm(denial, .Attach)
+	if e := attach_blocks(&f.p, b, config); e != .None {return {.Attach, e}}
+	arm(denial, .Insert)
+	for item, i in media {
+		if i > 0 {
+			if r := dispatch(&f.p, {kind = .Insert, text = "\n"}); !r.changed {return {.Insert, r.err}}
+		}
+		if r := dispatch(&f.p, {kind = .Insert_Element, media = item}); !r.changed {return {.Insert, r.err}}
+	}
+	arm(denial, .Relayout)
+	if e := layout(&f.p); e != .None {return {.Relayout, e}}
+	if e := scroll_to_offset(&f.p, 0); e != .None {return {.Relayout, e}}
+	if e := layout(&f.p); e != .None {return {.Relayout, e}}
+	handed = true
+	return {}
+}
+
 @(private = "file")
 setup :: proc(t: ^testing.T, f: ^Fixture, b: ^Blocks, config: Block_Config, media: []rich.Media_Kind) -> bool {
-	if !fixture_init(t, f, "") {return false}
-	if !testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None) {return false}
-	if !testing.expect_value(t, attach_blocks(&f.p, b, config), Error.None) {return false}
-	return insert(t, f, media)
+	r := build_blocks(t, f, b, config, media)
+	return testing.expectf(t, r.step == .None, "setup: %v failed: %v", r.step, r.err)
 }
 
 @(private = "file")
@@ -82,18 +130,27 @@ stroke :: proc(t: ^testing.T, f: ^Fixture, slot: int, from, to: [2]f64) {
 }
 
 @(private = "file")
-saved_json :: proc(t: ^testing.T, f: ^Fixture) -> string {
+saved_json_in :: proc(f: ^Fixture, storage: runtime.Allocator) -> (string, bool) {
 	dst: codec.Encoded
-	if !testing.expect_value(t, save_document(&f.p, &dst), Error.None) {return ""}
+	if save_document(&f.p, &dst) != .None {return "", false}
 	defer codec.encoded_destroy(&dst)
-	return strings.clone(string(dst.bytes), context.temp_allocator)
+	return copied(string(dst.bytes), storage)
 }
 
 @(private = "file")
-decode_saved :: proc(t: ^testing.T, f: ^Fixture, env: ^codec.Doc_Envelope) -> []d.Canvas_Doc {
-	e := codec.decode(env, saved_json(t, f))
-	if !testing.expect_value(t, e.code, codec.Error.None) {return nil}
-	return codec.view(env).canvases
+saved_json :: proc(t: ^testing.T, f: ^Fixture, loc := #caller_location) -> (string, bool) {
+	out, ok := saved_json_in(f, context.temp_allocator)
+	testing.expect(t, ok, "setup: the saved JSON was not copied", loc = loc)
+	return out, ok
+}
+
+@(private = "file")
+decode_saved :: proc(t: ^testing.T, f: ^Fixture, env: ^codec.Doc_Envelope) -> ([]d.Canvas_Doc, bool) {
+	text, copied_ok := saved_json(t, f)
+	if !copied_ok {return nil, false}
+	e := codec.decode(env, text)
+	if !testing.expect_value(t, e.code, codec.Error.None) {return nil, false}
+	return codec.view(env).canvases, true
 }
 
 @(private = "file")
@@ -149,14 +206,17 @@ editable_canvas_publishes_one_stroke_and_keeps_preview_private :: proc(t: ^testi
 	if !ok {return}
 	testing.expect_value(t, blue_at(blank, s, 100, 70), 0)
 	before := state(&f.p)
-	clean := saved_json(t, &f)
+	clean, clean_ok := saved_json(t, &f)
+	if !clean_ok {return}
 
 	down := press(&f, .Down, s.x + 50, s.y + 40)
 	testing.expect(t, down.handled && !down.changed && !down.selection_changed)
 	drag := press(&f, .Drag, s.x + 150, s.y + 100)
 	testing.expect(t, drag.handled && drag.redraw && !drag.changed && !drag.selection_changed)
 	testing.expect(t, !state(&f.p).dragging)
-	testing.expect_value(t, saved_json(t, &f), clean)
+	held, held_ok := saved_json(t, &f)
+	if !held_ok {return}
+	testing.expect_value(t, held, clean)
 	preview, pok := shot(t, &rig, &f)
 	if !pok {return}
 	testing.expect(t, blue_at(preview, s, 100, 70) > 0)
@@ -166,8 +226,8 @@ editable_canvas_publishes_one_stroke_and_keeps_preview_private :: proc(t: ^testi
 	testing.expect(t, state(&f.p).history == before.history)
 	env: codec.Doc_Envelope
 	defer codec.destroy(&env)
-	canvases := decode_saved(t, &f, &env)
-	if !testing.expect_value(t, len(canvases), 1) {return}
+	canvases, decoded := decode_saved(t, &f, &env)
+	if !decoded || !testing.expect_value(t, len(canvases), 1) {return}
 	testing.expect_value(t, canvases[0].title, "Plan")
 	testing.expect_value(t, len(d.shapes(&canvases[0])), 1)
 	path := points(t, &canvases[0], 0)
@@ -177,12 +237,15 @@ editable_canvas_publishes_one_stroke_and_keeps_preview_private :: proc(t: ^testi
 	}
 	testing.expect(t, !press(&f, .Up, s.x + 150, s.y + 100).changed)
 
-	saved := saved_json(t, &f)
+	saved, saved_ok := saved_json(t, &f)
+	if !saved_ok {return}
 	testing.expect_value(t, load_document(&f.p, saved), Error.None)
 	reopened, rok := shot(t, &rig, &f)
 	if !rok {return}
 	testing.expect(t, blue_at(reopened, slot_at(&f, 0), 100, 70) > 0)
-	testing.expect_value(t, saved_json(t, &f), saved)
+	again, again_ok := saved_json(t, &f)
+	if !again_ok {return}
+	testing.expect_value(t, again, saved)
 }
 
 @(test)
@@ -214,8 +277,8 @@ editable_canvas_anchors_share_the_first_pool_row :: proc(t: ^testing.T) {
 	testing.expect(t, blue_at(img, slot_at(&f, 1), 50, 20) > 0)
 	env: codec.Doc_Envelope
 	defer codec.destroy(&env)
-	canvases := decode_saved(t, &f, &env)
-	if !testing.expect_value(t, len(canvases), 2) {return}
+	canvases, decoded := decode_saved(t, &f, &env)
+	if !decoded || !testing.expect_value(t, len(canvases), 2) {return}
 	testing.expect_value(t, canvases[0].title, "First")
 	testing.expect_value(t, len(d.shapes(&canvases[0])), 2)
 	testing.expect_value(t, canvases[1].title, "Second")
@@ -228,20 +291,28 @@ editable_canvas_missing_row_is_appended_once_and_survives_undo :: proc(t: ^testi
 	b: Blocks
 	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 9, title = "Fresh"}}) {return}
 	defer teardown(t, &f)
-	env: codec.Doc_Envelope
-	testing.expect_value(t, len(decode_saved(t, &f, &env)), 0)
-	codec.destroy(&env)
+	{
+		env: codec.Doc_Envelope
+		defer codec.destroy(&env)
+		empty, decoded := decode_saved(t, &f, &env)
+		if !decoded {return}
+		testing.expect_value(t, len(empty), 0)
+	}
 	stroke(t, &f, 0, {10, 10}, {40, 20})
 	stroke(t, &f, 0, {10, 50}, {40, 60})
 	testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)
-	removed: codec.Doc_Envelope
-	testing.expect_value(t, len(decode_saved(t, &f, &removed)), 0)
-	codec.destroy(&removed)
+	{
+		removed: codec.Doc_Envelope
+		defer codec.destroy(&removed)
+		empty, decoded := decode_saved(t, &f, &removed)
+		if !decoded {return}
+		testing.expect_value(t, len(empty), 0)
+	}
 	testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)
 	restored: codec.Doc_Envelope
 	defer codec.destroy(&restored)
-	canvases := decode_saved(t, &f, &restored)
-	if !testing.expect_value(t, len(canvases), 1) {return}
+	canvases, decoded := decode_saved(t, &f, &restored)
+	if !decoded || !testing.expect_value(t, len(canvases), 1) {return}
 	testing.expect_value(t, canvases[0].title, "Fresh")
 	testing.expect_value(t, len(d.shapes(&canvases[0])), 2)
 }
@@ -253,40 +324,44 @@ editable_canvas_revokes_held_gestures :: proc(t: ^testing.T) {
 	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 3, title = "Held"}}) {return}
 	defer teardown(t, &f)
 	s := slot_at(&f, 0)
-	clean := saved_json(t, &f)
+	clean, clean_ok := saved_json(t, &f)
+	if !clean_ok {return}
 	begin :: proc(t: ^testing.T, f: ^Fixture, s: gpu.Rect) {
 		relayout(t, f)
 		testing.expect(t, press(f, .Down, s.x + 20, s.y + 20).handled)
 		press(f, .Drag, s.x + 60, s.y + 60)
 		testing.expect(t, gesture_live(&f.p))
 	}
-	late :: proc(t: ^testing.T, f: ^Fixture, s: gpu.Rect, clean: string) {
+	late :: proc(t: ^testing.T, f: ^Fixture, s: gpu.Rect, clean: string) -> bool {
 		testing.expect(t, !gesture_live(&f.p))
 		testing.expect(t, !press(f, .Up, s.x + 90, s.y + 90).changed)
-		testing.expect_value(t, saved_json(t, f), clean)
+		current, ok := saved_json(t, f)
+		if !ok {return false}
+		testing.expect_value(t, current, clean)
+		return true
 	}
 
 	// Anchor removal and restoration without an intervening layout.
 	begin(t, &f, s)
 	testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)
 	testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)
-	late(t, &f, s, clean)
+	if !late(t, &f, s, clean) {return}
 
 	// Identical bytes still replace the document.
 	begin(t, &f, s)
 	testing.expect_value(t, load_document(&f.p, clean), Error.None)
-	late(t, &f, s, clean)
+	if !late(t, &f, s, clean) {return}
 
 	// A rejected load preserves the live gesture.
 	begin(t, &f, s)
 	testing.expect(t, load_document(&f.p, "{") != .None)
 	testing.expect(t, gesture_live(&f.p))
 	testing.expect(t, dispatch(&f.p, {kind = .Cancel}).handled)
-	late(t, &f, s, clean)
+	if !late(t, &f, s, clean) {return}
 
 	begin(t, &f, s)
 	testing.expect_value(t, configure(&f.p, block_viewport(false), f.style).err, Error.None)
-	late(t, &f, s, clean)
+	if !late(t, &f, s, clean) {return}
 	testing.expect_value(t, configure(&f.p, block_viewport(), f.style).err, Error.None)
 
 	// Modified presses and presses outside the slot never start a drawing.
@@ -354,8 +429,24 @@ inside :: proc(r: gpu.Rect) -> Box {
 	return {int(r.x), int(r.y), int(r.x + r.width), min(int(r.y + r.height), 280)}
 }
 
-@(test)
-editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing.T) {
+// Which step of the custom element scenario to refuse. Zero values refuse nothing.
+@(private = "file")
+Element_Faults :: struct {
+	shot:  int,
+	saved: bool,
+}
+
+// What the scenario had released by the time it returned, before the registry and log die.
+@(private = "file")
+Element_Outcome :: struct {
+	stopped:  bool,
+	cleanups: int,
+	mounts:   int,
+	retires:  int,
+}
+
+@(private = "file")
+custom_elements_run :: proc(t: ^testing.T, faults: Element_Faults, f: ^Fixture, b: ^Blocks, out: ^Element_Outcome) {
 	rig: Rig
 	if !rig_init(t, &rig) {return}
 	defer rig_destroy(t, &rig)
@@ -369,21 +460,32 @@ editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing
 	if !testing.expect_value(t, eh.init(&registry, context.allocator), eh.Error.None) {return}
 	defer testing.expect_value(t, eh.destroy(&registry), eh.Error.None)
 	testing.expect_value(t, eh.register(&registry, "chart", &renderer), eh.Error.None)
-	config := Block_Config{registry = &registry, tokens = {&log, red_token}, label_user = &log, labeled = log_label}
-	f: Fixture
-	b: Blocks
+	// The pane keeps these pointers until the teardown below, which runs before both locals end.
+	config := Block_Config {
+		registry = (^eh.Registry)(rawptr(&registry)),
+		tokens = {rawptr(&log), red_token},
+		label_user = rawptr(&log),
+		labeled = log_label,
+	}
 	media := []rich.Media_Kind{rich.Custom{kind = "chart", payload = "1,2,3"}, rich.Custom{kind = "nope", payload = "x"}}
-	if !setup(t, &f, &b, config, media) {return}
-	img, ok := shot(t, &rig, &f)
-	if !ok {return}
+	if !setup(t, f, b, config, media) {return}
+	// Armed until the explicit teardown below; runs before the registry and log are destroyed.
+	released := false
+	defer if !released {
+		teardown(t, f)
+		out.cleanups += 1
+		out.mounts, out.retires = log.mounts, log.retires
+	}
+	img, ok := element_shot(t, &rig, f, faults, 1)
+	if !ok {out.stopped = true; return}
 	id := rc.elements(&f.p.cmds)[0].id
 	testing.expect(t, log.mounts == 1 && log.draws == 1 && log.payload_ok && log.token == 77)
 	testing.expect_value(t, log.id, id)
 	testing.expect_value(t, log.rev, 1)
-	testing.expect_value(t, log.width, u32(slot_at(&f, 0).width))
-	testing.expect(t, count_where(img, inside(slot_at(&f, 0)), red) > 1000)
-	testing.expect_value(t, count_where(img, inside(slot_at(&f, 1)), red), 0)
-	testing.expect(t, ink_in(img, inside(slot_at(&f, 1))) > 0)
+	testing.expect_value(t, log.width, u32(slot_at(f, 0).width))
+	testing.expect(t, count_where(img, inside(slot_at(f, 0)), red) > 1000)
+	testing.expect_value(t, count_where(img, inside(slot_at(f, 1)), red), 0)
+	testing.expect(t, ink_in(img, inside(slot_at(f, 1))) > 0)
 	if testing.expect_value(t, len(log.labels), 1) {
 		testing.expect_value(t, log.labels[0], "Unsupported element: nope")
 	}
@@ -395,18 +497,53 @@ editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing
 	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command})).changed)}
 	testing.expect_value(t, len(rc.elements(&f.p.cmds)), 0)
 	for _ in 0 ..< 3 {testing.expect(t, dispatch(&f.p, key("z", {.Command, .Shift})).changed)}
-	testing.expect_value(t, scroll_to_offset_after_layout(t, &f), Error.None)
-	if _, again := shot(t, &rig, &f); !again {return}
+	testing.expect_value(t, scroll_to_offset_after_layout(t, f), Error.None)
+	if _, again := element_shot(t, &rig, f, faults, 2); !again {out.stopped = true; return}
 	testing.expect(t, log.mounts == 1 && log.retires == 0 && log.draws == 2)
 
 	// A successful load of the same bytes is a new revision with a new mount.
-	saved := saved_json(t, &f)
+	saved, saved_ok := saved_json(t, f)
+	if faults.saved {saved_ok = false}
+	if !saved_ok {out.stopped = true; return}
 	testing.expect_value(t, load_document(&f.p, saved), Error.None)
 	testing.expect_value(t, log.retires, 1)
-	if _, again := shot(t, &rig, &f); !again {return}
+	if _, again := element_shot(t, &rig, f, faults, 3); !again {out.stopped = true; return}
 	testing.expect(t, log.mounts == 2 && log.rev == 2)
-	teardown(t, &f)
+	teardown(t, f)
+	released = true
+	out.cleanups += 1
+	out.mounts, out.retires = log.mounts, log.retires
 	testing.expect_value(t, log.retires, 2)
+}
+
+// Test only: stands in for a refused capture so that the caller's cleanup can be observed.
+@(private = "file")
+element_shot :: proc(t: ^testing.T, rig: ^Rig, f: ^Fixture, faults: Element_Faults, n: int) -> (Shot, bool) {
+	if faults.shot == n {return {}, false}
+	return shot(t, rig, f)
+}
+
+@(test)
+editable_custom_elements_use_context_placeholders_and_retire :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	out: Element_Outcome
+	custom_elements_run(t, {}, &f, &b, &out)
+	testing.expect_value(t, out, Element_Outcome{cleanups = 1, mounts = 2, retires = 2})
+}
+
+@(test)
+editable_custom_elements_release_after_any_refused_step :: proc(t: ^testing.T) {
+	cases := [4]Element_Faults{{shot = 1}, {shot = 2}, {shot = 3}, {saved = true}}
+	for faults in cases {
+		f: Fixture
+		b: Blocks
+		out: Element_Outcome
+		custom_elements_run(t, faults, &f, &b, &out)
+		testing.expectf(t, out.stopped && out.cleanups == 1, "%v: %v", faults, out)
+		testing.expectf(t, out.mounts == out.retires, "%v: %d mounts, %d retired", faults, out.mounts, out.retires)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", faults)
+	}
 }
 
 @(private = "file")
@@ -610,7 +747,9 @@ editable_custom_pixels_follow_crop_and_replaced_payload :: proc(t: ^testing.T) {
 	testing.expect(t, !green(pixel(img, int(s.x) + 135, int(s.y) + 65)))
 
 	id := rc.elements(&f.p.cmds)[0].id
-	replaced, _ := strings.replace_all(saved_json(t, &f), "green-payload", "red-payload", context.temp_allocator)
+	text, text_ok := saved_json(t, &f)
+	if !text_ok {return}
+	replaced, _ := strings.replace_all(text, "green-payload", "red-payload", context.temp_allocator)
 	testing.expect_value(t, load_document(&f.p, replaced), Error.None)
 	testing.expect_value(t, rc.elements(&f.p.cmds)[0].id, id)
 	testing.expect_value(t, log.retires, 1)
@@ -640,7 +779,9 @@ editable_image_source_replaced_under_one_id_drops_old_pixels :: proc(t: ^testing
 	if !ok {return}
 	testing.expect(t, count_where(img, inside(slot_at(&f, 0)), green) > 1000)
 	id := rc.elements(&f.p.cmds)[0].id
-	replaced, _ := strings.replace_all(saved_json(t, &f), "good.png", "gone.png", context.temp_allocator)
+	text, text_ok := saved_json(t, &f)
+	if !text_ok {return}
+	replaced, _ := strings.replace_all(text, "good.png", "gone.png", context.temp_allocator)
 	testing.expect_value(t, load_document(&f.p, replaced), Error.None)
 	testing.expect_value(t, rc.elements(&f.p.cmds)[0].id, id)
 	next, nok := shot(t, &rig, &f)
@@ -651,32 +792,66 @@ editable_image_source_replaced_under_one_id_drops_old_pixels :: proc(t: ^testing
 	}
 }
 
-// The window adapter's abort path must release the drawings its frame recorded.
-@(test)
-editable_window_abort_retires_block_drawings :: proc(t: ^testing.T) {
+@(private = "file")
+Abort_Stage :: enum {Setup, Host, Painter, Frame, Encode, Done}
+
+@(private = "file")
+Abort_Faults :: struct {
+	host, painter, frame: bool,
+}
+
+// Returns the stage reached. Refused stages are reported by the caller, not here.
+@(private = "file")
+window_abort_run :: proc(t: ^testing.T, faults: Abort_Faults, f: ^Fixture, b: ^Blocks) -> (stage: Abort_Stage) {
 	NS.scoped_autoreleasepool()
 	rig: Rig
-	if !rig_init(t, &rig) {return}
+	if !rig_init(t, &rig) {return .Setup}
 	defer rig_destroy(t, &rig)
-	f: Fixture
-	b: Blocks
-	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 5, title = "Window"}}) {return}
-	defer fixture_destroy(t, &f)
-	h := new(Host)
-	defer free(h)
+	if !setup(t, f, b, {}, {rich.Canvas{canvas_id = 5, title = "Window"}}) {return .Setup}
+	defer teardown(t, f) // close_blocks first: a panel with blocks refuses destroy
+	refusing := Fail_State{backing = context.allocator, fail_at = 1 if faults.host else 0}
+	h, host_error := new(Host, fail_allocator(&refusing))
+	if host_error != nil || h == nil {return .Host}
+	defer free(h, fail_allocator(&refusing))
 	h.panel = &f.p
-	painter_error := rp.painter_init(&h.painter, gt.renderer(&rig.fixture), &rig.tp, context.allocator)
-	if !testing.expect_value(t, painter_error, rp.Error.None) {return}
+	painting := Fail_State{backing = context.allocator, fail_at = 1 if faults.painter else 0}
+	painter_error := rp.painter_init(&h.painter, gt.renderer(&rig.fixture), &rig.tp, fail_allocator(&painting) if faults.painter else context.allocator)
+	if painter_error != .None {return .Painter}
 	defer testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
 	capture: rf.Frame
-	if !start_frame(t, &rig, &capture, 1) {return}
+	if faults.frame {rig.fixture.fault.texture = 1}
+	if rf.begin(&capture, &rig.fixture, {int(LOGICAL.x), int(LOGICAL.y)}) != .Ok {return .Frame}
 	defer rf.release(&capture)
 	frame, _, err := encode_frame(&f.p, &h.painter, capture.cmd, capture.pass, LOGICAL, {})
-	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect_value(t, err, Error.None) {return .Encode}
 	testing.expect_value(t, close_blocks(&f.p), Error.Busy)
 	abort_slot(h, frame)
 	testing.expect(t, !h.leaked)
 	testing.expect_value(t, close_blocks(&f.p), Error.None)
+	return .Done
+}
+
+// The window adapter's abort path must release the drawings its frame recorded.
+@(test)
+editable_window_abort_retires_block_drawings :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	testing.expect_value(t, window_abort_run(t, {}, &f, &b), Abort_Stage.Done)
+}
+
+@(test)
+editable_window_abort_releases_the_panel_after_refused_setup :: proc(t: ^testing.T) {
+	cases := [3]struct {faults: Abort_Faults, stage: Abort_Stage} {
+		{{painter = true}, .Painter},
+		{{frame = true}, .Frame},
+		{{host = true}, .Host},
+	}
+	for c in cases {
+		f: Fixture
+		b: Blocks
+		testing.expect_value(t, window_abort_run(t, c.faults, &f, &b), c.stage)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", c.stage)
+	}
 }
 
 @(test)
@@ -686,9 +861,11 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 6, title = "Save"}}) {return}
 	defer teardown(t, &f)
 	stroke(t, &f, 0, {10, 10}, {40, 20})
-	expected := saved_json(t, &f)
+	expected, expected_ok := saved_json(t, &f)
+	if !expected_ok {return}
 	state := Fail_State{backing = context.allocator}
 	failures := 0
+	succeeded := false
 	for n in 1 ..< 500 {
 		state.count, state.fail_at = 0, n
 		dst: codec.Encoded
@@ -697,6 +874,7 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 		if e == .None {
 			testing.expect_value(t, string(dst.bytes), expected)
 			codec.encoded_destroy(&dst)
+			succeeded = true
 			break
 		}
 		failures += 1
@@ -704,7 +882,35 @@ editable_changed_drawing_save_survives_allocation_failures :: proc(t: ^testing.T
 		if !testing.expect_value(t, e, Error.Allocation) {break}
 	}
 	testing.expect(t, failures > 0)
-	testing.expect_value(t, saved_json(t, &f), expected)
+	testing.expect(t, succeeded, "the sweep stopped before a success")
+	final, final_ok := saved_json(t, &f)
+	if !final_ok {return}
+	testing.expect_value(t, final, expected)
+}
+
+// A refused insertion or relayout reports its own step and leaves nothing for the caller.
+@(test)
+editable_setup_unwinds_a_refused_late_step :: proc(t: ^testing.T) {
+	media := []rich.Media_Kind{rich.Canvas{canvas_id = 2, title = "Late"}}
+	for step in ([]Setup_Step{.Insert, .Relayout}) {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		state := Fail_State{backing = mem.tracking_allocator(&track)}
+		f: Fixture
+		b: Blocks
+		r := build_blocks(t, &f, &b, {}, media, fail_allocator(&state), {&state, step})
+		testing.expect_value(t, r, Setup_Result{step, .Allocation})
+		testing.expectf(t, state.refused.line != 0, "%v: nothing was refused", step)
+		testing.expectf(t, !f.p.ready && b.self == nil, "%v: the panel or its blocks stayed live", step)
+		testing.expectf(t, len(track.allocation_map) == 0, "%v: %d allocations stayed live", step, len(track.allocation_map))
+		testing.expect_value(t, len(track.bad_free_array), 0)
+
+		state.fail_at = 0
+		if !testing.expect_value(t, build_blocks(t, &f, &b, {}, media, fail_allocator(&state)), Setup_Result{}) {continue}
+		teardown(t, &f)
+		testing.expectf(t, len(track.allocation_map) == 0, "%v: %d allocations after the retry", step, len(track.allocation_map))
+	}
 }
 
 @(test)
@@ -720,10 +926,10 @@ editable_blocks_refuse_source_panels :: proc(t: ^testing.T) {
 
 // The encoding as the unindexed save produced it: a search of every row, then of every element.
 @(private = "file")
-reference_save :: proc(t: ^testing.T, p: ^Panel) -> string {
+reference_save :: proc(p: ^Panel, storage: runtime.Allocator) -> (out: string, ok: bool) {
 	b := p.blocks
-	rows := make([dynamic]d.Canvas_Doc, context.temp_allocator)
-	append(&rows, ..rc.canvases(&p.cmds))
+	rows := make([dynamic]d.Canvas_Doc, storage)
+	if _, err := append(&rows, ..rc.canvases(&p.cmds)); err != nil {return}
 	for order in 1 ..= b.changes {
 		for c in b.canvases {
 			if c.changed != order {continue}
@@ -737,14 +943,16 @@ reference_save :: proc(t: ^testing.T, p: ^Panel) -> string {
 					break
 				}
 			}
-			if !replaced {append(&rows, header)}
+			if !replaced {
+				if _, err := append(&rows, header); err != nil {return}
+			}
 		}
 	}
-	kept := make([dynamic]d.Canvas_Doc, context.temp_allocator)
+	kept := make([dynamic]d.Canvas_Doc, storage)
 	for row in rows {
 		for el in rc.elements(&p.cmds) {
-			if anchor, ok := el.media.(rich.Canvas); ok && anchor.canvas_id == row.id {
-				append(&kept, row)
+			if anchor, anchored := el.media.(rich.Canvas); anchored && anchor.canvas_id == row.id {
+				if _, err := append(&kept, row); err != nil {return}
 				break
 			}
 		}
@@ -758,68 +966,229 @@ reference_save :: proc(t: ^testing.T, p: ^Panel) -> string {
 		canvases   = kept[:],
 	}
 	dst: codec.Encoded
-	testing.expect_value(t, codec.encode(&dst, view, context.allocator).code, codec.Error.None)
+	if codec.encode(&dst, view, storage).code != .None {return}
 	defer codec.encoded_destroy(&dst)
-	return strings.clone(string(dst.bytes), context.temp_allocator)
+	return copied(string(dst.bytes), storage)
+}
+
+// The elements of measure_save: n without a drawing, then one canvas block per drawing.
+@(private = "file")
+save_media :: proc(n, drawings: int, storage: runtime.Allocator) -> ([dynamic]rich.Media_Kind, bool) {
+	media := make([dynamic]rich.Media_Kind, storage)
+	for _ in 0 ..< n {
+		if _, err := append(&media, rich.Custom{"k", "p"}); err != nil {return nil, false}
+	}
+	for i in 0 ..< drawings {
+		if _, err := append(&media, rich.Canvas{canvas_id = u64(i + 1), title = "changed"}); err != nil {return nil, false}
+	}
+	return media, true
 }
 
 // n unreferenced pool rows, n elements without a drawing and `drawings` changed canvases, one of
 // them over a pool id that appears twice and the others missing from the pool.
+// Progress of one measurement. A refused snapshot is returned to the caller to report.
 @(private = "file")
-measure_save :: proc(t: ^testing.T, n, drawings: int) {
+Save_Run :: struct {
+	snapshot_refused, comparisons, sweeps: int,
+}
+
+@(private = "file")
+measure_save :: proc(t: ^testing.T, n, drawings: int, saved_storage: runtime.Allocator) -> (run: Save_Run) {
 	f: Fixture
 	b: Blocks
-	media := make([dynamic]rich.Media_Kind, context.temp_allocator)
-	for _ in 0 ..< n {append(&media, rich.Custom{"k", "p"})}
-	for i in 0 ..< drawings {append(&media, rich.Canvas{canvas_id = u64(i + 1), title = "changed"})}
+	media, media_ok := save_media(n, drawings, context.temp_allocator)
+	if !testing.expect(t, media_ok, "setup: the media list was not built") {return}
 	if !setup(t, &f, &b, {}, media[:]) {return}
 	defer teardown(t, &f)
 	for i in 0 ..< n + 2 {
-		cv: d.Canvas_Doc
-		id := u64(1000 + i) if i < n else 2
-		testing.expect(t, d.canvas_init(&cv, id, "unused" if i < n else "pooled") == .None)
-		testing.expect(t, rc.append_canvas(&f.p.cmds, &cv) == .None)
-		d.canvas_destroy(&cv)
+		id, title := pooled_row(i, n)
+		if !testing.expectf(t, add_pooled(&f.p, id, title), "pool row %d was not added", i) {return}
 	}
+	if !testing.expect(t, pool_matches(&f.p, n), "the pool was not built") {return}
 	if !testing.expect_value(t, len(b.canvases), drawings) {return}
 	// First changes in the reverse of the block order.
 	#reverse for c in b.canvases {
 		canvas_publish(&b, c)
 	}
-	expected := reference_save(t, &f.p)
+	expected, expected_ok := reference_save(&f.p, context.temp_allocator)
+	if !testing.expect(t, expected_ok, "setup: the reference encoding was not built") {return}
 	total := len(rc.canvases(&f.p.cmds)) + len(rc.elements(&f.p.cmds)) + len(b.canvases)
 
 	rc.save_work = 0
-	got := saved_json(t, &f)
+	got, got_ok := saved_json_in(&f, saved_storage)
+	if !got_ok {
+		run.snapshot_refused += 1
+		return
+	}
 	work := rc.save_work
 	testing.expectf(t, work <= 4 * total, "n %d, %d drawings: %d visits for %d rows, elements and canvases", n, drawings, work, total)
 	testing.expectf(t, got == expected, "n %d: the encoding changed", n)
+	run.comparisons += 1
 
-	// Every refused allocation leaves the destination and the pool alone.
-	pool := len(rc.canvases(&f.p.cmds))
-	state := Fail_State{backing = context.allocator}
-	refused := 0
-	for k in 1 ..< 2000 {
-		state.count, state.fail_at = 0, k
+	// Every refused allocation, the canvas index among them, leaves a zero or a live destination
+	// and the pool alone, until the save succeeds.
+	stale: codec.Encoded
+	defer codec.encoded_destroy(&stale)
+	if !testing.expect_value(t, codec.encode(&stale, codec.Doc_View{doc_format = "rich"}).code, codec.Error.None) {return}
+	refusing := Fail_State{backing = context.allocator, fail_at = 1}
+	_, kept := copied(string(stale.bytes), fail_allocator(&refusing))
+	testing.expect(t, !kept, "a refused copy was reported as kept")
+	old_bytes, copy_ok := copied(string(stale.bytes), context.temp_allocator)
+	if !testing.expect(t, copy_ok) {return}
+	for live in ([2]bool{false, true}) {
+		run.sweeps += 1
+		state := Fail_State{backing = context.allocator}
+		refused := 0
+		succeeded, index_refused := false, false
 		dst: codec.Encoded
-		e := save_document(&f.p, &dst, fail_allocator(&state))
-		state.fail_at = 0
-		if e == .None {
-			testing.expect_value(t, string(dst.bytes), expected)
-			codec.encoded_destroy(&dst)
-			break
+		if live {dst, stale = stale, {}}
+		defer codec.encoded_destroy(&dst)
+		old_data := raw_data(dst.bytes)
+		for k in 1 ..< 2000 {
+			state.count, state.fail_at, state.refused = 0, k, {}
+			e := save_document(&f.p, &dst, fail_allocator(&state))
+			state.fail_at = 0
+			if e == .None {
+				succeeded = true
+				testing.expect_value(t, string(dst.bytes), expected)
+				break
+			}
+			refused += 1
+			index_refused ||= state.refused.procedure == "referenced_canvases"
+			if !testing.expect_value(t, e, Error.Allocation) {break}
+			if live {
+				testing.expect(t, raw_data(dst.bytes) == old_data && string(dst.bytes) == old_bytes)
+			} else {
+				testing.expect(t, !dst.ready && len(dst.bytes) == 0)
+			}
+			testing.expect(t, pool_matches(&f.p, n), "the pool changed")
+			retry: codec.Encoded
+			testing.expect_value(t, save_document(&f.p, &retry, fail_allocator(&state)), Error.None)
+			testing.expect_value(t, string(retry.bytes), expected)
+			codec.encoded_destroy(&retry)
 		}
-		refused += 1
-		testing.expect_value(t, len(dst.bytes), 0)
-		if !testing.expect_value(t, e, Error.Allocation) {break}
+		testing.expect(t, refused > 3)
+		testing.expectf(t, succeeded, "live=%v: the sweep stopped before a success", live)
+		testing.expectf(t, index_refused, "live=%v: no refusal reached the canvas index", live)
 	}
-	testing.expect(t, refused > 3)
-	testing.expect_value(t, len(rc.canvases(&f.p.cmds)), pool)
-	testing.expect_value(t, saved_json(t, &f), expected)
+	testing.expect(t, pool_matches(&f.p, n), "the pool changed")
+	final, final_ok := saved_json(t, &f)
+	if !final_ok {return}
+	testing.expect_value(t, final, expected)
+	run.comparisons += 1
+	return
+}
+
+// Pool row i of measure_save: n unreferenced rows, then id 2 twice.
+@(private = "file")
+pooled_row :: proc(i, n: int) -> (id: u64, title: string) {
+	if i < n {return u64(1000 + i), "unused"}
+	return 2, "pooled-first" if i == n else "pooled-second"
+}
+
+@(private = "file")
+add_pooled :: proc(p: ^Panel, id: u64, title: string) -> bool {
+	cv: d.Canvas_Doc
+	if d.canvas_init(&cv, id, title) != .None {return false}
+	defer d.canvas_destroy(&cv)
+	return rc.append_canvas(&p.cmds, &cv) == .None
+}
+
+// The whole pool in order, compared without copying it.
+@(private = "file")
+pool_matches :: proc(p: ^Panel, n: int) -> bool {
+	rows := rc.canvases(&p.cmds)
+	if len(rows) != n + 2 {return false}
+	for &row, i in rows {
+		id, title := pooled_row(i, n)
+		if row.id != id || row.title != title {return false}
+		if row.camera != (d.Canvas_Camera{0, 0, 1}) || len(d.shapes(&row)) != 0 {return false}
+	}
+	return true
+}
+
+@(private = "file")
+copied :: proc(value: string, allocator: runtime.Allocator) -> (string, bool) {
+	out, err := strings.clone(value, allocator)
+	if err != nil {return "", false}
+	return out, true
 }
 
 @(test)
 editable_save_work_is_linear_in_rows_elements_and_canvases :: proc(t: ^testing.T) {
-	measure_save(t, 24, 6)
-	measure_save(t, 48, 12)
+	for size in ([2][2]int{{24, 6}, {48, 12}}) {
+		run := measure_save(t, size.x, size.y, context.temp_allocator)
+		if !testing.expect(t, run.snapshot_refused == 0, "setup: the saved JSON was not copied") {return}
+	}
+}
+
+// Only the measured save's copy is refused. Nothing may use the missing snapshot.
+@(test)
+editable_save_measurement_stops_at_a_refused_snapshot :: proc(t: ^testing.T) {
+	state := Fail_State{backing = context.temp_allocator, fail_at = 1}
+	testing.expect_value(t, measure_save(t, 24, 6, fail_allocator(&state)), Save_Run{snapshot_refused = 1})
+	testing.expect_value(t, measure_save(t, 24, 6, context.temp_allocator), Save_Run{comparisons = 2, sweeps = 2})
+}
+
+// Temporary storage of the save oracle is refused at every allocation, apart from the save
+// under test. Each refusal is an explicit failure with no partial value, and a retry succeeds.
+@(test)
+editable_save_oracle_refuses_incomplete_temporary_data :: proc(t: ^testing.T) {
+	n, drawings := 3, 2
+	media, media_ok := save_media(n, drawings, context.temp_allocator)
+	if !testing.expect(t, media_ok) {return}
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, media[:]) {return}
+	defer teardown(t, &f)
+	#reverse for c in b.canvases {
+		canvas_publish(&b, c)
+	}
+	expected, expected_ok := reference_save(&f.p, context.temp_allocator)
+	if !testing.expect(t, expected_ok && len(expected) > 0) {return}
+
+	Step :: enum {Media, Reference, Saved}
+	for step in Step {
+		state := Fail_State{backing = context.temp_allocator}
+		lines: [32]i32
+		distinct_lines, refused := 0, 0
+		succeeded := false
+		for k in 1 ..< 500 {
+			state.count, state.fail_at, state.refused = 0, k, {}
+			storage := fail_allocator(&state)
+			got: string
+			ok: bool
+			count := 0
+			switch step {
+			case .Media:
+				list: [dynamic]rich.Media_Kind
+				list, ok = save_media(n, 40, storage)
+				count = len(list)
+			case .Reference:
+				got, ok = reference_save(&f.p, storage)
+				count = len(got)
+			case .Saved:
+				got, ok = saved_json_in(&f, storage)
+				count = len(got)
+			}
+			if state.refused.line == 0 {
+				testing.expectf(t, ok, "%v: nothing was refused but the step failed", step)
+				testing.expect_value(t, count, n + 40 if step == .Media else len(expected))
+				if step != .Media {testing.expect_value(t, got, expected)}
+				succeeded = true
+				break
+			}
+			refused += 1
+			if !testing.expectf(t, !ok && count == 0, "%v: refusal %d gave ok=%v with %d items", step, k, ok, count) {break}
+			seen := false
+			for line in lines[:distinct_lines] {seen ||= line == state.refused.line}
+			if !seen && distinct_lines < len(lines) {
+				lines[distinct_lines] = state.refused.line
+				distinct_lines += 1
+			}
+		}
+		testing.expectf(t, succeeded && refused > 0, "%v: %d refusals, succeeded %v", step, refused, succeeded)
+		// Rows, kept rows, the encoding and the final copy are separate refusal sites.
+		if step == .Reference {testing.expectf(t, distinct_lines >= 4, "%d reference sites", distinct_lines)}
+	}
 }

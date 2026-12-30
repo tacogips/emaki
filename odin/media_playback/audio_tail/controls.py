@@ -48,6 +48,7 @@ from fractions import Fraction
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
 import check_modes  # noqa: E402
+import check_jobs  # noqa: E402
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[3]
@@ -108,7 +109,7 @@ def resolve_odin():
     if mise is not None:
         try:
             proc = subprocess.run([mise, "which", "odin"], cwd=str(REPO),
-                                  capture_output=True, text=True, timeout=60, check=False)
+                                  capture_output=True, text=True, timeout=check_jobs.TIMEOUT, check=False)
         except (OSError, subprocess.TimeoutExpired):
             proc = None
         if proc is not None and proc.returncode == 0 and proc.stdout.strip():
@@ -133,7 +134,7 @@ def copy_sources(dest):
             shutil.copytree(REPO / rel, dest / rel, ignore=ignore)
 
 
-def run_step(name, argv, cwd, timeout=600):
+def run_step(name, argv, cwd, timeout=check_jobs.TIMEOUT):
     print(f"$ {' '.join(map(str, argv))}", flush=True)
     try:
         proc = subprocess.run(
@@ -193,7 +194,7 @@ def no_track_diagnostics(text, stage):
 
 def run_smoke(binary, fixtures, stage):
     fixtures.mkdir(parents=True)
-    code, text = run_step(stage, [binary, fixtures], cwd=fixtures, timeout=300)
+    code, text = run_step(stage, [binary, fixtures], cwd=fixtures)
     return code, text
 
 

@@ -176,9 +176,7 @@ Host :: struct {
 	completed:       [COMPLETED_RING]Completed,
 	completed_n:     int,
 	// service timer
-	timer:           ^NS.Timer,
-	timer_block:     ^NS.Block,
-	timer_dead:      bool,
+	timer:           window.Service_Timer, // the Host must not move until it is released
 	// smoke
 	smoke:           Smoke,
 }
@@ -441,7 +439,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
-	timer_invalidate(h)
+	window.timer_invalidate(&h.timer)
 	if hop_ready(h) {
 		hr.cancel(&h.hop) // quiet: no title or damage work while closing
 	}
@@ -466,7 +464,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.up -= {.Sync}
 	}
 	release_render(h)
-	timer_release(h)
+	_ = window.timer_release(&h.timer) // refused from the tick: host_destroy releases it
 }
 
 // Destroys the controller, then the view and the scene, once and in that order. A GPU
@@ -664,13 +662,9 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 
 // ---- service timer (frame draining, retained damage, smoke phases) ---------------------
 
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := (^Host)(user_data)
-	if h == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	NS.scoped_autoreleasepool()
 	host_tick(h)
 }
 
@@ -686,57 +680,16 @@ host_tick :: proc(h: ^Host) {
 		h.deferred_damage = false
 		request_damage(h)
 	}
-	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage && h.timer != nil && !h.timer_dead {
-		h.timer->invalidate() // safe inside the callback; released later outside it
-		h.timer_dead = true
+	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage {
+		window.timer_invalidate(&h.timer) // safe inside the tick; released later outside it
 	}
 }
 
 timer_start :: proc(h: ^Host) -> bool {
-	if h.timer != nil && h.timer_dead {
-		timer_release(h)
-	}
-	if h.timer != nil {
-		return true
-	}
-	blk := NS.Block_createLocalWithParam(h, service_tick)
-	if blk == nil {
-		return false
-	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		return false
-	}
-	t->retain() // kept beyond the pool that scheduled it
-	h.timer = t
-	h.timer_block = blk
-	h.timer_dead = false
-	return true
-}
-
-// Stops further firing (callable from anywhere on the main thread).
-timer_invalidate :: proc(h: ^Host) {
-	if h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
-	}
-}
-
-// Releases the timer and its block. Never call from inside the timer's own callback.
-timer_release :: proc(h: ^Host) {
-	if h.timer != nil {
-		if !h.timer_dead {
-			h.timer->invalidate()
-		}
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
-	}
-	h.timer_dead = false
+	if window.timer_active(&h.timer) {return true}
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&h.timer) != .None {return false}
+	return window.timer_start(&h.timer, TICK_INTERVAL, service_tick, h) == .None
 }
 
 // Bounded wait used only at close and at capacity, never per paint.

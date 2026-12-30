@@ -58,3 +58,33 @@ outlined :: proc(allocator := context.allocator) -> []u8 {
 	copy(out, text)
 	return out
 }
+
+// One outlined page. The fixture supplies raw PDF destination syntax so unknown,
+// partial, and named operands follow the same CoreGraphics path as ordinary bookmarks.
+placed :: proc(page_options, item_options: string) -> []u8 {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	offsets := make([dynamic]int, 0, 8)
+	defer delete(offsets)
+	strings.write_string(&b, "%PDF-1.4\n")
+	obj(&b, &offsets, "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /Dests << /legacy [3 0 R /XYZ 75 150 null] /named [3 0 R /Fit] >> /Names << /Dests 6 0 R >> >>")
+	obj(&b, &offsets, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	pg := fmt.aprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] %s >>", page_options)
+	defer delete(pg)
+	obj(&b, &offsets, pg)
+	obj(&b, &offsets, "<< /Type /Outlines /First 5 0 R >>")
+	item := fmt.aprintf("<< /Title (Placed) /Parent 4 0 R %s >>", item_options)
+	defer delete(item)
+	obj(&b, &offsets, item)
+	obj(&b, &offsets, "<< /Kids [7 0 R] >>")
+	obj(&b, &offsets, "<< /Names [(named) << /D [3 0 R /XYZ 75 150 null] >>] >>")
+	xref := strings.builder_len(b)
+	fmt.sbprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for offset in offsets {fmt.sbprintf(&b, "%010d 00000 n \n", offset)}
+	fmt.sbprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xref)
+	text := strings.to_string(b)
+	out, err := make([]u8, len(text))
+	if err != nil {return nil}
+	copy(out, text)
+	return out
+}

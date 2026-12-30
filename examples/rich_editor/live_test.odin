@@ -11,6 +11,7 @@ import editor "../../odin/rich_editor"
 import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
 import ime "../../vendor/gekko/ime"
+import window "../../vendor/gekko/window"
 
 Driver :: struct {
 	ctx: runtime.Context,
@@ -32,7 +33,7 @@ send_command :: proc(view: ^NS.Object, key: string) -> bool {
 	return intrinsics.objc_send(bool, view, "performKeyEquivalent:", ev)
 }
 
-drive :: proc "c" (user: rawptr, timer: ^NS.Timer) {
+drive :: proc(timer: ^window.Service_Timer, user: rawptr) {
 	d := (^Driver)(user)
 	context = d.ctx
 	d.ticks += 1
@@ -40,11 +41,10 @@ drive :: proc "c" (user: rawptr, timer: ^NS.Timer) {
 		fmt.eprintln("The editor did not receive keyboard focus within 10 seconds")
 		os.exit(1)
 	}
-	NS.scoped_autoreleasepool()
 	w := AK.Application.sharedApplication()->keyWindow()
 	if w == nil || w->title()->odinString() != TITLE {return}
 	if d.sent {
-		timer->invalidate()
+		window.timer_invalidate(timer)
 		w->performClose(nil)
 		return
 	}
@@ -66,14 +66,10 @@ when #config(EMAKI_SAVE_TEST, "") != "" {
 exercise_native :: proc(t: ^testing.T, dir: string) {
 	NS.scoped_autoreleasepool()
 	driver := Driver{ctx=context}
-	block := NS.Block_createLocalWithParam(&driver, drive)
-	if !testing.expect(t, block != nil) {return}
-	defer block->release()
-	timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.25, true, auto_cast block)
-	if !testing.expect(t, timer != nil) {return}
-	timer->retain()
-	defer timer->release()
-	defer timer->invalidate()
+	timer: window.Service_Timer
+	if !testing.expect_value(t, window.timer_start(&timer, 0.25, drive, &driver), window.Timer_Error.None) {return}
+	// Invalidates and releases; `driver` outlives it.
+	defer testing.expect_value(t, window.timer_release(&timer), window.Timer_Error.None)
 	if !testing.expect(t, run([]string{dir}) && driver.sent && driver.accepted) {return}
 	entries, err := os.read_directory_by_path(dir, -1, context.allocator)
 	if !testing.expect(t, err == nil) {return}

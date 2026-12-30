@@ -235,6 +235,7 @@ Pair :: struct {
 	res:      m.Result,
 	failure:  mc.Failure,
 	info:     Run_Info,
+	detail:   Detail,
 }
 
 // The leader holds its flight until the cache reports one joined reader, which it can only
@@ -257,13 +258,15 @@ hold_for_follower :: proc(data: rawptr, child: ^Child) {
 }
 
 leader_proc :: proc(p: ^Pair) {
-	p.res, p.failure = render_cached_with(p.cfg, p.hooks, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info)
+	p.res, p.failure = render_cached_with(p.cfg, p.hooks, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info, &p.detail)
+	expect_reason(&p.res, &p.detail)
 }
 
 // Renders only after the leader hook ran, so it cannot lead.
 follower_proc :: proc(p: ^Pair) {
 	sync.sema_wait_with_timeout(&p.up, 10 * time.Second)
-	p.res, p.failure = render_cached_with(p.cfg, Hooks{}, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info)
+	p.res, p.failure = render_cached_with(p.cfg, Hooks{}, p.cache, p.doc, 0, runtime.heap_allocator(), &p.info, &p.detail)
+	expect_reason(&p.res, &p.detail)
 }
 
 // Runs a leader with the given hooks and one follower for the same request. False: a thread
@@ -375,11 +378,10 @@ joined_follower_is_released_after_a_temporary_leader_failure :: proc(t: ^testing
 	defer m.destroy(&doc)
 	before := stats_snapshot()
 	// a signal death of the real child is temporary and must not be cached
-	stall, sok := stall_compiler(t, cfg, "flight")
+	stall, sok := stall_compiler(t, cfg)
 	if !sok {
 		return
 	}
-	defer remove_stall(stall)
 	stalled := cfg
 	stalled.compiler = stall
 	leader, follower: Pair

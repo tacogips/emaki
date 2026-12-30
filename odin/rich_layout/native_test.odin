@@ -409,6 +409,8 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
  // A retained stage borrows the original slabs across discard and retry.
  stamp = p.revision
  live := view(&p).inputs
+ // lifetime: p owns the slabs behind rows_ptr, text_ptr, bytes_ptr and units_ptr until the
+ // final commit, which moves the text and both indexes on and releases the rows.
  rows_ptr := raw_data(view(&p).rows)
  bytes_len, bytes_cap := len(p.data.scalar_bytes), cap(p.data.scalar_bytes)
  units_len, units_cap := len(p.data.scalar_units), cap(p.data.scalar_units)
@@ -423,13 +425,21 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
  for pass in 0 ..< 2 {
   stage_options := test_options(400)
   if pass == 1 {stage_options = options}
+  // The staged view carries this pass's scroll: the first row starts at the viewport top
+  // (0) less the scroll, and it is not the retained view.
+  scroll := f32(0) if pass == 0 else f32(2.5)
   // First calibrate the allocation range with a successful discarded stage.
   pending: Pending_Build
+  if pass == 1 {
+   if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, test_options(400)), Error.None) {return}
+   pending_discard(&pending)
+  }
   state.count = 0
   w.audit_bytes, w.audit_decodes, w.audit_tables = 0, 0, 0
   if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options), Error.None) {return}
   reached := state.count
-  testing.expect(tt, reached > 0 && len(pending_view(&pending).rows) > 0)
+  testing.expect(tt, reached > 0)
+  expect_staged(tt, &pending, scroll, rows_ptr)
   testing.expect_value(tt, w.audit_bytes, 0)
   testing.expect_value(tt, w.audit_decodes, 0)
   testing.expect_value(tt, w.audit_tables, 0)
@@ -443,7 +453,8 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
    state.count, state.fail_at = 0, ordinal
    err := stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options)
    state.fail_at = 0
-   testing.expect(tt, err == .Out_Of_Memory || err == .None)
+   // Every ordinal inside the measured range is required: none may be skipped.
+   testing.expectf(tt, err == .Out_Of_Memory, "pass %d: allocation %d of %d was not refused: %v", pass + 1, ordinal, reached, err)
    if err == .Out_Of_Memory {failures += 1}
    pending_discard(&pending)
    testing.expect(tt, p.invalidated && p.revision == stamp && !is_current(&p, live))
@@ -463,10 +474,11 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
    // Retry on the same retained owner after each injected failure.
    if err == .Out_Of_Memory {
     if !testing.expect_value(tt, stage_retained_commands(&pending, &p, stamp, &w, &editor, stage_options), Error.None) {return}
+    expect_staged(tt, &pending, scroll, rows_ptr)
     pending_discard(&pending)
    }
   }
-  testing.expect(tt, failures > 0)
+  testing.expect_value(tt, failures, reached)
   fmt.printf("retained pass %d: reached=%d required failures=%d\n", pass + 1, reached, failures)
  }
  pending: Pending_Build
@@ -484,6 +496,15 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
  testing.expect(tt, bounds_ok)
  testing.expect_value(tt, committed_bounds.x, old_bounds.x)
  testing.expect_value(tt, committed_bounds.w, old_bounds.w)
+}
+
+@(private = "file")
+expect_staged :: proc(tt: ^testing.T, pending: ^Pending_Build, scroll: f32, retained: [^]Row, loc := #caller_location) {
+	staged := pending_view(pending)
+	if !testing.expect(tt, len(staged.rows) > 0, "no staged rows", loc = loc) {return}
+	testing.expect(tt, raw_data(staged.rows) != retained, "the retained rows stood in for the staged ones", loc = loc)
+	testing.expect_value(tt, staged.inputs.scroll_y, scroll, loc = loc)
+	testing.expect_value(tt, staged.rows[0].y, -scroll, loc = loc)
 }
 
 @(test)

@@ -1,7 +1,7 @@
 #+build darwin
 package rich_capture
 
-import rf "../render_frame"
+import rf "../../vendor/gekko/gputest/frame"
 import gt "../../vendor/gekko/gputest"
 import text "../../vendor/gekko/text"
 import re "../../odin/rich_editor"

@@ -10,7 +10,7 @@
 // deep copy. Fields are package-controlled: read through the query procedures
 // and mutate only through the setters.
 //
-// Except for try_init_heights, allocation is fail-fast: allocation failure or size overflow traps.
+// Except for try_init_heights and try_init_uniform, allocation is fail-fast: allocation failure or size overflow traps.
 // Floating point: binary32 intermediates, source grouping, no reassociation.
 package heightmap
 
@@ -102,6 +102,25 @@ try_init_heights :: proc(hm: ^Heightmap, h: f32, heights: []f32, allocator := co
 	fill_prefix(&prefix, blocks[:], h)
 	hm^ = Heightmap{height_px=h, lines=uint(len(heights)), blocks=blocks, prefix=prefix, ready=true}
 	if count > 0 {bump(hm)}
+	return true
+}
+
+// Construct the same map as init followed by set_line_count(lines): no blocks,
+// the single zero prefix, revision zero and no per-line storage. A failed
+// allocation returns false and leaves the destination untouched.
+@(require_results)
+try_init_uniform :: proc(hm: ^Heightmap, h: f32, lines: uint, allocator := context.allocator) -> bool {
+	ensure(!hm.ready, "heightmap already initialized")
+	ensure(valid_height(h), "Invalid line height")
+	blocks, berr := make([dynamic]Block_Entry, 0, 0, allocator)
+	if berr != nil {return false}
+	prefix, perr := make([dynamic]f32, 0, 1, allocator)
+	if perr != nil {
+		delete(blocks)
+		return false
+	}
+	fill_prefix(&prefix, nil, h)
+	hm^ = Heightmap{height_px=h, lines=lines, blocks=blocks, prefix=prefix, ready=true}
 	return true
 }
 

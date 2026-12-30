@@ -1,0 +1,19 @@
+{
+ "recorded": "2026-12-30",
+ "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "note": "Edit scripts and hunks the Rust diff made for its own corpus.",
+ "commit": "6937479572a8e8fa83aecd514469fa73a44d409d",
+ "sources": {
+  "crates/emaki-core/src/diff.rs": "e1bc083dedec3f2fb381ac3018f16fe0a195116e"
+ },
+ "helper": {
+  "tests/diff_oracle/reference.rs": "2e65836d84d07a3e87b5f0816bd4825c8f310c6a946c318cce4a05ac062c77fb"
+ },
+ "files": {
+  "cases.csv": {
+   "stored": "cases.csv.xz",
+   "bytes": 655771,
+   "sha256": "0cc2f159b250296c4fc9bb0bf3a453e3c5e927f39701a5a37a7795ac8a610e3b"
+  }
+ }
+}

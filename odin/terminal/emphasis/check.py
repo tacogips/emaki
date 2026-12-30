@@ -572,8 +572,6 @@ def copy_closure(g, tag, dirs):
         for p in (ROOT / extra).glob("*.odin"):
             shutil.copyfile(p, tree / extra / p.name)
     (tree / "vendor").symlink_to(ROOT / "vendor")
-    # Some closure packages carry test files that import ../../tests/render_frame; share it read-only.
-    (tree / "tests").symlink_to(ROOT / "tests")
     return tree
 
 

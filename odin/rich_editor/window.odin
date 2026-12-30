@@ -46,24 +46,32 @@ Host_Slot :: struct {
 	state:     u32, // atomic; written last by the completion block
 }
 
+// The painter obligation of a slot, settled by the owner thread. nil is Empty: nothing is
+// owed. An Open_Frame is pinned and not yet submitted; a Submitted_Token waits for the
+// completion. It is separate from the atomic command identity the callback claims.
+@(private)
+Obligation :: union {
+	rp.Frame_Handle, // open frame
+	rp.Token, // submitted token
+}
+
 // Owner-only fields can be reset together without a non-atomic write to
 // the fields observed by the Metal callback.
 @(private)
 Slot_Data :: struct {
 	ticket:    Layer_Ticket,
 	block:     ^NS.Block,
-	frame:     rp.Frame_Handle,
-	has_frame: bool, // open, pinned, not yet submitted
-	token:     rp.Token,
-	has_token: bool,
+	owed:      Obligation,
 	gen:       u64,
 	inc:       u64,
 	epoch:     u32, // session epoch captured before encoding
 	seq:       u32, // Gekko submission sequence of this attempt
+	chrome:    bool, // the chrome encoded into this attempt and is owed `retired`
 }
 
 @(private)
 Up_Item :: enum u8 {
+	Chrome,
 	Layer,
 	Text_Painter,
 	Painter,
@@ -73,7 +81,9 @@ Up_Item :: enum u8 {
 
 @(private)
 Host :: struct {
+	reading: ^Reading_Run, // lifetime: owned by run_reader_with until safe return
 	layer: Window_Layer,
+	chrome: Window_Chrome,
 	quiesced: bool,
 	frame_debt: rp.Frame_Handle,
 	token_debt: rp.Token,
@@ -96,9 +106,7 @@ Host :: struct {
 	active:       bool,
 	frames:       Frames,
 	slots:        [SLOT_COUNT]Host_Slot,
-	timer:        ^NS.Timer,
-	timer_block:  ^NS.Block,
-	timer_dead:   bool,
+	timer:        window.Service_Timer, // the Host must not move until it is released
 	busy:         bool,
 	in_handler:   bool, // a Reading_Handler invocation is on the stack (see invoke_reading_key)
 	failed:       bool,
@@ -130,7 +138,7 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
 @(private)
-run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil) -> (window.Result, Error) {
+run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil, chrome := Window_Chrome{}, run: ^Reading_Run = nil) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -159,8 +167,9 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 	h.panel = p
 	h.client = client
 	h.layer = layer
-	h.frames.single = layer.open != nil
-	h.offscreen = config.backend != nil && layer.open != nil
+	h.chrome = chrome
+	h.frames.single = layer.open != nil || chrome.open != nil
+	h.offscreen = config.backend != nil && (layer.open != nil || run != nil)
 	h.read_key = read_key
 	h.session = sess
 	h.unattended = config.unattended
@@ -172,6 +181,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		init    = host_init,
 		resize  = host_resize,
 		pointer = host_pointer,
+		button = host_button, pinch = host_pinch,
 		scroll  = host_scroll,
 		focus   = host_focus,
 		draw    = host_draw,
@@ -187,7 +197,16 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		hooks.key = host_read_key
 		hooks.pointer = nil
 	}
+	if run != nil {
+		h.reading, run.entered = run, true
+		reading_hooks(&hooks)
+	}
 	result := window.run(cfg, hooks, h)
+	// Outside every tick now. A timer still held would borrow the Host, so it pins it.
+	// An empty owner is not asked: Gekko refuses that too off the main thread.
+	if h.timer != {} && window.timer_release(&h.timer) != .None {
+		h.leaked = true
+	}
 	err := h.err
 	if !window.result_ok(result) && err == .None {
 		err = .GPU
@@ -392,7 +411,14 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	if h.read_key == nil && !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
 		return false
 	}
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if h.chrome.open != nil {
+		h.up += {.Chrome} // close runs even after a partial open
+		if !h.chrome.open(h.chrome.user, h.panel, w, renderer) {
+			h.err, h.failed = .GPU, true
+			return false
+		}
+	}
+	if !(h.reading != nil && h.offscreen && native.window == nil) && !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
 		h.err = .Native
 		h.failed = true
 		return false
@@ -461,6 +487,7 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 		// New published geometry invalidates the epoch even at equal generation.
 		session_invalidate(&h.session.state)
 	}
+	if h.reading != nil && h.in_handler {return}
 	resample(h)
 	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
 		window.request_display(w)
@@ -557,6 +584,13 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		return
 	}
 	resample(h)
+	if ev.kind == .Down {settle(h, dispatch(h.panel, {kind = .Middle_Cancel}))}
+	if h.chrome.pointer != nil {
+		if owned, taken := h.chrome.pointer(h.chrome.user, ev); owned {
+			settle(h, taken)
+			return
+		}
+	}
 	r := dispatch(h.panel, ev, h.bridge.clipboard)
 	settle(h, r)
 	if r.request_focus {
@@ -601,6 +635,30 @@ slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
+// transfer_pins turns the open frame of a slot into its submitted token and is the only
+// place that submits. finished says that execution is proven over (the completion arrived):
+// only then may a refused transfer abort the frame and release its pins. A frame that may
+// still execute stays open. Returns false when the painter refused.
+@(private)
+transfer_pins :: proc(h: ^Host, hs: ^Host_Slot, finished: bool) -> bool {
+	frame, open := hs.owed.(rp.Frame_Handle)
+	if !open {
+		return true
+	}
+	token, err := rp.submit(&h.painter, frame)
+	if err == .None {
+		hs.owed = token
+		return true
+	}
+	if finished {
+		// Release the pin instead of leaving the painter pinned for close.
+		abort_slot(h, frame)
+		hs.owed = nil
+	}
+	fail(h, .Paint)
+	return false
+}
+
 // Releases a slot after its obligation was settled; the atomic state is written last.
 @(private)
 retire_slot :: proc(h: ^Host, i: int) {
@@ -608,6 +666,8 @@ retire_slot :: proc(h: ^Host, i: int) {
 	if hs.block != nil {
 		hs.block->release()
 	}
+	if hs.chrome && h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
+	movies_retire_slot(h.chrome.movies, hs)
 	hs.data = {}
 	intrinsics.atomic_store_explicit(&hs.pending, nil, .Release)
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
@@ -633,28 +693,17 @@ drain_slots :: proc(h: ^Host) {
 			continue
 		}
 		settled_ok := ok
-		if hs.has_frame {
-			token, err := rp.submit(&h.painter, hs.frame)
-			if err != .None {
-				// Execution is proven finished (the completion arrived): release the pin
-				// instead of leaving the painter pinned for close.
-				abort_slot(h,hs.frame)
-				settled_ok = false
-				fail(h, .Paint)
-			} else {
-				hs.token = token
-				hs.has_token = true
-			}
-			hs.has_frame = false
+		if !transfer_pins(h, hs, true) {
+			settled_ok = false
 		}
-		if hs.has_token {
-			if rp.complete(&h.painter, hs.token) != .None {
-				h.token_debt = hs.token
+		if token, submitted := hs.owed.(rp.Token); submitted {
+			if rp.complete(&h.painter, token) != .None {
+				h.token_debt = token
 				settled_ok = false
 				h.leaked = true
 				fail(h, .Paint)
 			} else {
-				retire_block_frame(h.panel, {hs.token.owner, hs.token.slot, hs.token.gen})
+				retire_block_frame(h.panel, {token.owner, token.slot, token.gen})
 			}
 		}
 		res := frames_complete(&h.frames, i, hs.inc)
@@ -694,21 +743,14 @@ reconcile :: proc(h: ^Host, submitted: u32) {
 	confirmed, abandoned := frames_reconcile(&h.frames, submitted)
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
-		if i in confirmed && hs.has_frame {
-			token, err := rp.submit(&h.painter, hs.frame)
-			if err == .None {
-				hs.has_frame = false
-				hs.token = token
-				hs.has_token = true
-			} else {
-				// The buffer may still execute: keep the frame pinned. drain_slots retries and,
-				// once the completion proves execution finished, aborts it.
-				fail(h, .Paint)
-			}
+		if i in confirmed {
+			// A refused transfer keeps the frame pinned: the buffer may still execute.
+			// drain_slots retries once the completion proves execution finished.
+			transfer_pins(h, hs, false)
 		}
 		if i in abandoned {
-			if hs.has_frame {
-				abort_slot(h,hs.frame)
+			if frame, open := hs.owed.(rp.Frame_Handle); open {
+				abort_slot(h, frame)
 			}
 			if h.session != nil {
 				session_on_abandon(&h.session.state, tickets[i])
@@ -769,6 +811,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, err)
 		return false
 	}
+	if movies_defer(h, f.renderer) {return window.defer_frame(w)}
 	idx, reserved := frames_reserve(&h.frames)
 	if !reserved {
 		if (h.session != nil || h.frames.single) && frames_occupied(&h.frames) == 0 {
@@ -831,16 +874,19 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, err)
 		return false
 	}
+	if movies_abandon(h, f, idx, frame, blk) {return window.defer_frame(w)}
 	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
 		abort_slot(h,frame)
+		if h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
+		movies_retired(h.chrome.movies, false, false)
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		fail(h, .Overflow)
 		return false
 	}
 	hs.ticket = encoded.ticket
-	hs.frame = frame
-	hs.has_frame = true
+	hs.chrome = h.chrome.encode != nil
+	hs.owed = frame
 	hs.gen = gen
 	hs.inc = h.frames.slots[idx].inc
 	hs.epoch = sess_epoch
@@ -869,7 +915,7 @@ host_quiesce :: proc(user: rawptr, reason: window.Reason) {
 	if h.quiesced {return}
 	h.quiesced = true
 	host_disable_driver(h, .Quiesce) // before input is cancelled or layers are frozen
-	timer_invalidate(h)
+	window.timer_invalidate(&h.timer)
 	// The event loop has unwound. Stop producers without releasing any
 	// resources that a submitted command can still reference.
 	if h.session != nil {
@@ -906,6 +952,11 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		}
 		time.sleep(500 * time.Microsecond)
 	}
+	// Every attempt retired: the chrome can release its GPU parts while the view is alive.
+	if frames_drained(&h.frames) && !h.leaked && .Chrome in h.up {
+		h.up -= {.Chrome}
+		h.chrome.close(h.chrome.user)
+	}
 	if frames_drained(&h.frames) && !h.leaked && .Layer in h.up {
 		h.up -= {.Layer}
 		if e := h.layer.close(h.layer.user); e != .None {
@@ -933,7 +984,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.failed = true
 		h.err = .GPU
 	}
-	timer_release(h)
+	_ = window.timer_release(&h.timer) // refused from the tick: released after the run
 	h.win = nil
 	h.native = {}
 	h.renderer = nil
@@ -948,23 +999,21 @@ timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.closing || h.failed {return false}
 	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
 	if h.layer.pending != nil {return true}
+	if .Chrome in h.up && h.chrome.pending(h.chrome.user) {return true}
+	if blocks_pending(h.panel) {return true}
 	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
 	p := h.panel
 	if p == nil || !p.media_attached || p.media_observer.needs_service == nil {return false}
-	if p.busy != 0 {return h.timer != nil && !h.timer_dead}
+	if p.busy != 0 {return window.timer_active(&h.timer)}
 	p.busy += 1
 	defer p.busy -= 1
 	return p.media_observer.needs_service(p.media_observer.user)
 }
 
 @(private)
-service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	h := (^Host)(user_data)
-	if h == nil {
-		return
-	}
+service_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
+	h := (^Host)(user)
 	context = h.ctx
-	NS.scoped_autoreleasepool()
 	service_body(h)
 }
 
@@ -985,6 +1034,11 @@ service_body :: proc(h: ^Host) {
 	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
+	// The chrome applies a waiting choice outside every callback and before the frame scope.
+	if !h.failed && .Chrome in h.up {
+		r := reading_chrome_service(h) if h.reading != nil else h.chrome.service(h.chrome.user)
+		if r.changed || r.selection_changed || r.input_changed || r.redraw || r.err != .None {settle(h, r)}
+	}
 	h.busy = true
 	defer h.busy = false
 	drain_slots(h)
@@ -993,9 +1047,10 @@ service_body :: proc(h: ^Host) {
 		session_service(h)
 	}
 	before := h.panel.generation
-	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
+	if h.chrome.movies.gate == nil && !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
+	if !h.failed && !h.frames.closing {_ = service_blocks(h.panel)}
 	if !h.failed && h.win != nil {
 		// A parked window has dirty=true but is not queued. Only a new
 		// display request can wake it. Do not re-arm a wake already sent.
@@ -1016,62 +1071,23 @@ service_body :: proc(h: ^Host) {
 			window.request_display(h.win)
 		}
 	}
-	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
+	if !timer_needed(h) {
+		window.timer_invalidate(&h.timer)
 	}
 }
 
 @(private)
 timer_ensure :: proc(h: ^Host) {
-	if h.unattended || !timer_needed(h) {
+	if h.unattended || (h.reading != nil && h.offscreen) || !timer_needed(h) {
 		return
 	}
-	if h.timer != nil && h.timer_dead {
-		timer_release(h)
-	}
-	if h.timer != nil {
+	if window.timer_active(&h.timer) {
 		return
 	}
-	blk := NS.Block_createLocalWithParam(h, service_tick)
-	if blk == nil {
+	// Releases an invalidated timer; its own tick refuses and keeps it owned.
+	if window.timer_release(&h.timer) != .None || window.timer_start(&h.timer, TICK_INTERVAL, service_tick, h) != .None {
 		fail(h, .Native)
-		return
 	}
-	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
-	if t == nil {
-		blk->release()
-		fail(h, .Native)
-		return
-	}
-	t->retain()
-	h.timer = t
-	h.timer_block = blk
-	h.timer_dead = false
-}
-
-@(private)
-timer_invalidate :: proc(h: ^Host) {
-	if h.timer != nil && !h.timer_dead {
-		h.timer->invalidate()
-		h.timer_dead = true
-	}
-}
-
-@(private)
-timer_release :: proc(h: ^Host) {
-	if h.timer != nil {
-		if !h.timer_dead {
-			h.timer->invalidate()
-		}
-		h.timer->release()
-		h.timer = nil
-	}
-	if h.timer_block != nil {
-		h.timer_block->release()
-		h.timer_block = nil
-	}
-	h.timer_dead = false
 }
 
 // ---------------------------------------------------------------------------
@@ -1260,10 +1276,10 @@ readline_key :: proc(h: ^Host, event: rawptr) -> bool {
 }
 
 @(private)
-route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Route {
+route_key :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> ime.Key_Route {
 	h := route_host(user)
 	context = h.ctx
-	if h.detach_pending || readline_key(h, event) {
+	if h.detach_pending || chrome_route(h, event, state) || readline_key(h, event) {
 		return .Consumed
 	}
 	return .Interpret
@@ -1271,12 +1287,13 @@ route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Rout
 
 // Command shortcuts arrive as key equivalents. Anything else belongs to the superclass.
 @(private)
-route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
+route_equivalent :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> bool {
 	h := route_host(user)
 	context = h.ctx
 	if h.detach_pending || h.bridge.in_delivery || h.failed {
 		return false
 	}
+	if chrome_route(h, event, state) {return true}
 	mods := window.modifiers_from_flags(intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags"))
 	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
 	if .Command not_in mods || chars == nil {

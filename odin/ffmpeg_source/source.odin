@@ -2,7 +2,7 @@
 package ffmpeg_source
 
 // Opt-in media_playback.Source over operator supplied ffmpeg and ffprobe
-// executables. Input is a local Matroska file. Nothing is searched on PATH.
+// executables. Input is a local file. Nothing is searched on PATH.
 
 import "base:runtime"
 import "core:fmt"
@@ -33,13 +33,16 @@ Provider :: struct {
 	ffmpeg_len, ffprobe_len:    int,
 	allocator:                  runtime.Allocator, // must be thread safe
 	call_timeout, reap_timeout: time.Duration,
+	input:                      Input,
+	size_limit:                 i64,
+	memory_limit:               u64,
 	counters:                   Stats,
 }
 
 // source validates both executables and returns a Source borrowing p. Streams
 // and frames are allocated with a, which must outlive the last release.
-source :: proc(p: ^Provider, ffmpeg_path, ffprobe_path: string, a: runtime.Allocator) -> (mp.Source, mp.Error) {
-	if p == nil || a.procedure == nil {
+source :: proc(p: ^Provider, ffmpeg_path, ffprobe_path: string, a: runtime.Allocator, input := Input.Matroska) -> (mp.Source, mp.Error) {
+	if p == nil || a.procedure == nil || (input != .Matroska && input != .Common) {
 		return {}, .Protocol
 	}
 	if !tool_path_ok(ffmpeg_path) || !tool_path_ok(ffprobe_path) {
@@ -49,8 +52,15 @@ source :: proc(p: ^Provider, ffmpeg_path, ffprobe_path: string, a: runtime.Alloc
 	p.ffmpeg_len = copy(p.ffmpeg[:], ffmpeg_path)
 	p.ffprobe_len = copy(p.ffprobe[:], ffprobe_path)
 	p.allocator = a
+	p.input = input
+	p.size_limit = VIDEO_LIMIT
+	if input == .Common {
+		p.size_limit = COMMON_VIDEO_LIMIT
+		p.memory_limit = COMMON_MEMORY_LIMIT
+	}
 	p.call_timeout = CALL_TIMEOUT
 	p.reap_timeout = REAP_TIMEOUT
+	// lifetime: the caller owns p until every session and stream closes.
 	return mp.Source{ctx = p, probe = source_probe, open = source_open}, .None
 }
 
@@ -140,6 +150,9 @@ probe_read :: proc(p: ^Provider, child: ^Child, c: ^mp.Cancel, f: ^Flag, scratch
 			time.tick_since(start) >= p.call_timeout,
 			child.exit,
 		)
+		if v != .Cancelled && child_over_memory(p, child) {
+			return .Overflow
+		}
 		if v != .Read_More {
 			return v
 		}
@@ -156,7 +169,7 @@ source_probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -
 	if e := mp.output_valid(out); e != .None {
 		return {}, e
 	}
-	if !video_path_ok(path) {
+	if !video_path_ok(path, p.size_limit) {
 		return {}, .Path
 	}
 	// One spare byte detects output beyond the limit.
@@ -167,17 +180,13 @@ source_probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -
 	defer delete(scratch, p.allocator)
 
 	args: Args
-	args_push(
-		&args,
-		string(p.ffprobe[:p.ffprobe_len]),
-		"-v", "error",
-		"-protocol_whitelist", "file",
-		"-f", "matroska",
-		"-select_streams", "v:0",
-		"-show_entries", "stream=width,height,avg_frame_rate,duration:format=duration",
-		"-of", "json",
-		"-i", path,
-	)
+	args_push(&args, string(p.ffprobe[:p.ffprobe_len]), "-v", "error")
+	input_args(&args, p.input)
+	entries := "stream=width,height,avg_frame_rate,duration:format=duration"
+	if p.input == .Common {
+		entries = "stream=width,height,avg_frame_rate,duration:format=duration:stream_side_data=rotation"
+	}
+	args_push(&args, "-select_streams", "v:0", "-show_entries", entries, "-of", "json", "-i", path)
 	child, spawned := child_spawn(p, &args)
 	if !spawned {
 		return {}, .Probe
@@ -204,7 +213,7 @@ source_probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -
 	if verdict != .Parse {
 		return {}, .Probe
 	}
-	return resolve_info(scratch[:got], out)
+	return resolve_info(scratch[:got], out, p.input)
 }
 
 // ---------------------------------------------------------------------------
@@ -257,13 +266,14 @@ source_open :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c
 	if start_slot > u64(max(i64)) {
 		return {}, .Overflow
 	}
-	if !video_path_ok(path) {
+	if !video_path_ok(path, p.size_limit) {
 		return {}, .Path
 	}
 	s, merr := new(Stream_State, p.allocator)
 	if merr != nil {
 		return {}, .Allocation
 	}
+	// lifetime: the caller owns p until this stream closes.
 	s^ = Stream_State {
 		provider  = p,
 		allocator = p.allocator,
@@ -276,19 +286,25 @@ source_open :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c
 		cap       = frame_cap(size),
 	}
 
-	fps_buf, trim_buf: [64]u8
+	fps_buf, trim_buf, seek_buf: [64]u8
 	filter_buf: [256]u8
 	fps := fmt.bprintf(fps_buf[:], "fps=%d:round=up", info.rate)
-	trim := fmt.bprintf(trim_buf[:], "trim=start_frame=%d", start_slot)
-	filter := fmt.bprintf(filter_buf[:], "%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", fps, trim, info.w, info.h)
+	skip := start_slot
 	args: Args
+	args_push(&args, string(p.ffmpeg[:p.ffmpeg_len]), "-nostdin", "-v", "error")
+	input_args(&args, p.input)
+	if p.input == .Common {
+		fps = fmt.bprintf(fps_buf[:], "fps=%d:round=up:start_time=0", info.rate)
+		seconds: u64
+		seconds, skip = seek_plan(start_slot, info.rate)
+		if seconds > 0 {
+			args_push(&args, "-ss", fmt.bprintf(seek_buf[:], "%d", seconds))
+		}
+	}
+	trim := fmt.bprintf(trim_buf[:], "trim=start_frame=%d", skip)
+	filter := fmt.bprintf(filter_buf[:], "%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", fps, trim, info.w, info.h)
 	args_push(
 		&args,
-		string(p.ffmpeg[:p.ffmpeg_len]),
-		"-nostdin",
-		"-v", "error",
-		"-protocol_whitelist", "file",
-		"-f", "matroska",
 		"-i", path,
 		"-map", "0:v:0",
 		"-an",
@@ -309,6 +325,7 @@ source_open :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c
 		free(s, p.allocator)
 		return {}, .Cancelled
 	}
+	// lifetime: the returned stream owns s until stream_close.
 	return mp.Stream{ctx = s, next = stream_next, close = stream_close}, .None
 }
 
@@ -334,6 +351,7 @@ frame_read :: proc(s: ^Stream_State, c: ^mp.Cancel, dst: []u8) -> Verdict {
 				cancelled = stop_requested(c, &s.flag),
 				excess = excess,
 				read_error = read_error,
+				over_memory = child_over_memory(p, &s.child),
 				eof = s.child.fd < 0,
 				timed_out = time.tick_since(start) >= p.call_timeout,
 				got = got,
