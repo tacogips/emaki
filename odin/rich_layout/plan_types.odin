@@ -204,7 +204,6 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
  if pending.carries_measures {
   measures_destroy(&pending.data.measures)
   pending.data.measures, old.measures = old.measures, {}
-  refresh_line_starts(&pending.data)
  }
  owner.data, owner.allocator = pending.data, pending.allocator
  owner.revision += 1

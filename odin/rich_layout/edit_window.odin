@@ -54,7 +54,63 @@ edit_window :: proc(owner: ^Plan_Data, data: Content, options: Options) -> (Edit
 	shared := min(len(old), len(new))
 	prefix := 0
 	for prefix < shared && old[prefix] == new[prefix] {prefix += 1}
-	if prefix == len(old) && prefix == len(new) {return {}, false}
+	equal_text := prefix == len(old) && prefix == len(new)
+	w: Edit_Window
+	if equal_text {
+		// No text boundary pins either edge: a changed input can widen both
+		// the prefix and suffix cuts around its entire range.
+		w = Edit_Window{
+			first = len(m.lines), head = uint(len(old)) + 1,
+			old_text = old, new_text = new, refs = m.lines[:], text_first = len(m.lines),
+		}
+	} else {
+		w = text_edit_window(owner, old, new, shared, prefix)
+	}
+	spans_aligned := align_edit_entries(&w, e.spans[:], data.spans, align_byte_entry, touch_byte_entry)
+	marks_aligned := align_edit_entries(&w, e.marks[:], options.marks, align_byte_entry, touch_byte_entry)
+	if (!spans_aligned && (!ordered_byte_entries(e.spans[:]) || !ordered_byte_entries(data.spans))) ||
+	   (!marks_aligned && (!ordered_byte_entries(e.marks[:]) || !ordered_byte_entries(options.marks))) {
+		return {}, false
+	}
+	_ = align_edit_entries(&w, e.formats[:], options.formats, align_line_entry, touch_line_entry)
+	_ = align_edit_entries(&w, e.blocks[:], data.blocks, align_line_entry, touch_line_entry)
+
+	// Lines paired by the text cut are also paired for the relative token lists.
+	// A missing list and an empty list both contribute zero tokens.
+	if len(e.token_lines) > 0 || len(options.tokens) > 0 {
+		for line in 0 ..< len(m.lines) {
+			if equal_text {
+				if !same_line_tokens(e, options.tokens, line, line) {
+					w.first = min(w.first, line)
+					w.old_end = max(w.old_end, line + 1)
+				}
+			} else if line < w.text_first {
+				if !same_line_tokens(e, options.tokens, line, line) {w.first = min(w.first, line)}
+			} else if line >= w.text_old_end {
+				if !same_line_tokens(e, options.tokens, line, line + w.lines) {w.old_end = max(w.old_end, line + 1)}
+			}
+		}
+	}
+	if equal_text && before.marked == data.marked && w.first >= w.old_end {return {}, false}
+	for mark, side in ([2]Opt_Range{before.marked, data.marked}) {
+		if mark.present {
+			from, to := min(mark.value.from, mark.value.to), max(mark.value.from, mark.value.to)
+			if to == from && to < max(uint) {to += 1}
+			widen_edit_bytes(&w, from, to, side == 1)
+		}
+	}
+	w.new_end = w.old_end + w.lines
+	if w.first >= w.old_end || w.old_end - w.first > max(16, len(m.lines) / 4) ||
+	   w.new_end - w.first > max(16, (len(m.lines) + w.lines) / 4) {
+		return {}, false
+	}
+	return w, true
+}
+
+// lifetime: the retained Plan_Data owns the old text and line references.
+@(private)
+text_edit_window :: proc(owner: ^Plan_Data, old, new: string, shared, prefix: int) -> Edit_Window {
+	m := &owner.measures
 	suffix := 0
 	for suffix < shared - prefix && old[len(old)-1-suffix] == new[len(new)-1-suffix] {suffix += 1}
 
@@ -71,47 +127,13 @@ edit_window :: proc(owner: ^Plan_Data, data: Content, options: Options) -> (Edit
 	dl := count_lf(new[head:new_tail]) - count_lf(old[head:old_tail])
 	old_units := owner.scalar_units[count_le(owner.scalar_bytes[:], old_tail) - 1] -
 	             owner.scalar_units[m.edit.starts[first].scalars]
-	w := Edit_Window{
+	return Edit_Window{
 		first = first, old_end = old_end, new_end = old_end + dl,
 		bytes = len(new) - len(old), units = edit_utf16_len(new[head:new_tail]) - int(old_units),
 		lines = dl, head = head, old_tail = old_tail, new_tail = new_tail,
 		old_text = old, new_text = new, refs = m.lines[:],
 		text_first = first, text_old_end = old_end,
 	}
-	spans_aligned := align_edit_entries(&w, e.spans[:], data.spans, align_byte_entry, touch_byte_entry)
-	marks_aligned := align_edit_entries(&w, e.marks[:], options.marks, align_byte_entry, touch_byte_entry)
-	if (!spans_aligned && (!ordered_byte_entries(e.spans[:]) || !ordered_byte_entries(data.spans))) ||
-	   (!marks_aligned && (!ordered_byte_entries(e.marks[:]) || !ordered_byte_entries(options.marks))) {
-		return {}, false
-	}
-	_ = align_edit_entries(&w, e.formats[:], options.formats, align_line_entry, touch_line_entry)
-	_ = align_edit_entries(&w, e.blocks[:], data.blocks, align_line_entry, touch_line_entry)
-
-	// Lines paired by the text cut are also paired for the relative token lists.
-	// A missing list and an empty list both contribute zero tokens.
-	if len(e.token_lines) > 0 || len(options.tokens) > 0 {
-		for line in 0 ..< first {
-			if !same_line_tokens(e, options.tokens, line, line) {w.first = min(w.first, line)}
-		}
-		for line in old_end ..< len(m.lines) {
-			if !same_line_tokens(e, options.tokens, line, line + dl) {
-				w.old_end = max(w.old_end, line + 1)
-			}
-		}
-	}
-	for mark, side in ([2]Opt_Range{before.marked, data.marked}) {
-		if mark.present {
-			from, to := min(mark.value.from, mark.value.to), max(mark.value.from, mark.value.to)
-			if to == from && to < max(uint) {to += 1}
-			widen_edit_bytes(&w, from, to, side == 1)
-		}
-	}
-	w.new_end = w.old_end + dl
-	if w.old_end - w.first > max(16, len(m.lines) / 4) ||
-	   w.new_end - w.first > max(16, (len(m.lines) + dl) / 4) {
-		return {}, false
-	}
-	return w, true
 }
 
 @(private)

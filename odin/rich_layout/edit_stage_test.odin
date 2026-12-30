@@ -8,6 +8,7 @@ import "core:strings"
 import "core:testing"
 import c "../rich_commands"
 import dec "../decor"
+import h "../highlight"
 import r "../rich"
 
 edit_glyphs_equal :: proc(left, right: []Glyph, lhs, rhs: View) -> bool {
@@ -157,6 +158,18 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	options := test_options(540)
 	if !testing.expect_value(tt, build_commands(&plan, &work, &commands, options), Error.None) {return}
 	if !testing.expect_value(tt, work.audit_lines, 2048) {return}
+	c.set_selection(&commands, {2, 25})
+	refresh: Pending_Build
+	defer pending_discard(&refresh)
+	invalidate(&plan)
+	if !testing.expect_value(tt, stage_refreshed_commands(&refresh, &plan, plan.revision, &work, &commands, options), Error.None) {return}
+	edit_geometry_rows = 0
+	records := raw_data(plan.data.measures.edit.starts[:])
+	if !testing.expect_value(tt, pending_commit(&refresh, &plan), Error.None) {return}
+	fmt.printf("Committed refresh geometry rows visited: %d\n", edit_geometry_rows)
+	if !testing.expect_value(tt, edit_geometry_rows, 0) ||
+	   !testing.expect(tt, raw_data(plan.data.measures.edit.starts[:]) == records) {return}
+
 	start := uint(len(body) / 2 + 4)
 	c.set_selection(&commands, {start, start})
 	applied, err := c.insert(&commands, "x")
@@ -171,6 +184,7 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	fmt.printf("edited stage walked lines=%d slab growths=%d\n", work.audit_lines, slab_growths)
 	testing.expect(tt, work.audit_lines > 0 && work.audit_lines <= 2)
 	testing.expect_value(tt, slab_growths, 0)
+	testing.expect_value(tt, edit_geometry_rows, 2047)
 }
 
 @(test)
@@ -216,4 +230,125 @@ edited_stage_faults_keep_previous_publication :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &plan, stamp, &work, &previous, options), Error.None) {return}
 	testing.expect_value(tt, pending_commit(&pending, &plan), Error.None)
 	fmt.printf("edited stage allocation fault ordinals: %d\n", reached)
+}
+
+@(test)
+edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
+	state := rand.create(99173)
+	gen := rand.default_random_generator(&state)
+	fixtures := [?]string{
+		"éx😀\na👨‍👩‍👧b",
+		"\tleft\tmiddle\tright",
+		BIDI_TEXT,
+		"Size changes inside the line and some more words to wrap around the width",
+		"abc אבג 123\nسلام world",
+		"alpha\n\tleft\tmiddle\nend",
+		"big words here\nsmall words there",
+		"color behind\nplain below",
+	}
+	workspace: Workspace
+	if !testing.expect_value(tt, workspace_init(&workspace, context.allocator), Error.None) {return}
+	defer workspace_destroy(&workspace)
+	ran, whole := 0, 0
+	widths := [?]i32{45, 180, 400}
+	replacements := [?]string{"x", "", "😀", "\n", "ab", "界", " ", "\nx"}
+	palette: dec.Palette
+	if !testing.expect_value(tt, dec.palette_init(&palette), dec.Error.None) {return}
+	defer dec.palette_destroy(&palette)
+	if !testing.expect_value(tt, dec.palette_set_token(&palette, "keyword", {0.2, 0.4, 0.6, 1}), dec.Error.None) {return}
+	marks := [1]dec.Mark{{4, 6, {color = Color{0.6, 0.2, 0.3, 1}}}}
+	tokens := [][]h.Line_Token{{{0, 3, "keyword"}}}
+	for seq in 0 ..< 120 {
+		fixture := seq % len(fixtures)
+		body, body_err := strings.concatenate({"top\nanchor line with words\n", fixtures[fixture], "\nextra\nmore text here\nlast\n"})
+		if !testing.expect_value(tt, body_err, nil) {return}
+		defer delete(body)
+		commands: c.Rich_Commands
+		if !testing.expect_value(tt, c.init(&commands, body), c.Error.None) {return}
+		defer c.destroy(&commands)
+		options := test_options(widths[(seq/len(fixtures))%3])
+		options.inputs.wrap = (seq / (len(fixtures)*3)) % 2 == 0
+		formats := [2]dec.Resolved_Line_Format{{line = 1, style = {background = Color{1, 0.5, 0, 1}}}, {line = 4, style = {background = Color{0, 0.5, 0, 1}}}}
+		options.formats, options.marks, options.tokens = formats[:], marks[:], tokens
+		// lifetime: the test owns palette until after both plans are destroyed.
+		options.palette = &palette
+		_, serr := r.add_span(&commands.store, {from = 4, to = 9, highlight = {true, {1, 1, 0, 1}}}, uint(len(body)))
+		if !testing.expect_value(tt, serr, r.Error.None) {return}
+		_, serr = r.add_span(&commands.store, {from = uint(len(body)) - 12, to = uint(len(body)) - 3, highlight = {true, {0, 1, 1, 1}}, underline = {true, true}}, uint(len(body)))
+		if !testing.expect_value(tt, serr, r.Error.None) {return}
+		edited: Plan
+		defer plan_destroy(&edited)
+		if !testing.expect_value(tt, build_commands(&edited, &workspace, &commands, options), Error.None) {return}
+		for step in 0 ..< 8 {
+			label := fmt.tprintf("sequence %d step %d", seq, step)
+			// A committed selection or scroll refresh first.
+			{
+				text := c.text(&commands)
+				a := uint(rand.int_max(len(text)+1, gen))
+				for int(a) < len(text) && text[a] & 0xc0 == 0x80 {a += 1}
+				b := a
+				if step % 4 != 3 {
+					b = uint(rand.int_max(len(text)+1, gen))
+					for int(b) < len(text) && text[b] & 0xc0 == 0x80 {b += 1}
+				}
+				c.set_selection(&commands, {a, b})
+				options.inputs.scroll_y = f32(step) * 2.5
+				pending: Pending_Build
+				defer pending_discard(&pending)
+				stamp := edited.revision
+				invalidate(&edited)
+				if !testing.expect_value(tt, stage_refreshed_commands(&pending, &edited, stamp, &workspace, &commands, options), Error.None) {return}
+				if !testing.expect_value(tt, pending_commit(&pending, &edited), Error.None) {return}
+				ow: Workspace
+				if !testing.expect_value(tt, workspace_init(&ow, context.allocator), Error.None) {return}
+				defer workspace_destroy(&ow)
+				o: Plan
+				defer plan_destroy(&o)
+				if !testing.expect_value(tt, build_commands(&o, &ow, &commands, options), Error.None) {return}
+				if !views_equal(tt, view(&edited), view(&o), label, faces_by_value = true) {return}
+				if !testing.expectf(tt, same(edited.data.measures.edit.starts[:], o.data.measures.edit.starts[:]), "%s: starts differ after refresh", label) {return}
+			}
+			text := c.text(&commands)
+			sel := c.selection(&commands)
+			from, to := max(7, int(min(sel.anchor, sel.head))), max(7, int(max(sel.anchor, sel.head)))
+			if step % 2 == 0 {
+				from = 7 + rand.int_max(len(text)-6, gen)
+				for from < len(text) && text[from] & 0xc0 == 0x80 {from += 1}
+				to = from
+			}
+			replacement := replacements[step]
+			if to == from && replacement == "" {replacement = "x"}
+			if text[from:to] == replacement {replacement = "q"}
+			c.set_selection(&commands, {uint(from), uint(to)})
+			applied, apply_err := c.insert(&commands, replacement)
+			if !testing.expect(tt, applied && apply_err == .None) {return}
+			if step % 3 == 1 {c.set_selection(&commands, {1, uint(len(c.text(&commands)))})}
+			options.inputs.scroll_y = f32(step) * 3.25
+			stamp := edited.revision
+			invalidate(&edited)
+			pending: Pending_Build
+			defer pending_discard(&pending)
+			stage_err := stage_edited_commands(&pending, &edited, stamp, &workspace, &commands, options)
+			oracle: Plan
+			oracle_work: Workspace
+			if !testing.expect_value(tt, workspace_init(&oracle_work, context.allocator), Error.None) {return}
+			defer workspace_destroy(&oracle_work)
+			defer plan_destroy(&oracle)
+			if !testing.expect_value(tt, build_commands(&oracle, &oracle_work, &commands, options), Error.None) {return}
+			if stage_err == .Whole_Build {
+				whole += 1
+				if !testing.expect_value(tt, build_commands(&edited, &workspace, &commands, options), Error.None) {return}
+				continue
+			}
+			if !testing.expectf(tt, stage_err == .None, "%s: stage %v", label, stage_err) {return}
+			if !views_equal(tt, pending_view(&pending), view(&oracle), label, faces_by_value = true) {return}
+			m, n := &pending.data.measures, &oracle.data.measures
+			if !testing.expectf(tt, same(m.edit.starts[:], n.edit.starts[:]) && same(m.rows[:], n.rows[:]) &&
+				same(m.stops[:], n.stops[:]) && same(m.lines[:], n.lines[:]) && same(m.bounds[:], n.bounds[:]), "%s: measurements differ", label) {return}
+			if !testing.expect_value(tt, pending_commit(&pending, &edited), Error.None) {return}
+			ran += 1
+		}
+	}
+	fmt.printf("Edit stages after committed refresh: %d whole: %d\n", ran, whole)
+	testing.expect(tt, ran >= 600)
 }
