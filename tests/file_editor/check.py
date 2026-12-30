@@ -39,6 +39,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -211,7 +213,7 @@ def lean_and_vectors():
     names = theorem_names(verified)
     src = (ROOT / verified).resolve()
     env = lean_env(src.parent, OUT / "lean/olean", OUT / "lean/out")
-    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    formal_part.proved(verified)
     olean = Path(env["LEAN_PATH"])
     run(LEAN, f"--root={ROOT / TESTS / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -628,6 +630,9 @@ def mutations(directed):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:file-editor", [(f"{name}-{i}", PKG / file, old)
+                                      for name, spec in MUTATIONS.items()
+                                      for i, (file, old, _) in enumerate(spec["edits"])])
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
@@ -635,11 +640,12 @@ def main():
     private_api()
     deps()
     directed = quint_and_replay()
-    mutations(directed)
-    expected = ["lean", "odin test", "allocation", "example", "private", "deps", "quint", "replay", "mutations"]
+    if enabled:
+        mutations(directed)
+    expected = ["lean", "odin test", "allocation", "example", "private", "deps", "quint", "replay"] + (["mutations"] if enabled else [])
     if sorted(PASSED) != sorted(expected):
         fail(f"groups passed {PASSED}, expected {expected}")
-    manifest = {"status": "complete", "passed": PASSED, "pending": [], "skipped": [], "seed": SEED,
+    manifest = {"status": "complete", "passed": PASSED, "pending": [], "skipped": [] if enabled else ["mutations"], "seed": SEED,
                 "log": str(LOG), "commands": len(COMMANDS)}
     log(json.dumps(manifest, indent=2))
 

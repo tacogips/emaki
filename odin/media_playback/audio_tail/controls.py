@@ -47,6 +47,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -665,6 +666,9 @@ def rejection_controls(inspect_movie, fixtures, work):
 
 
 def main(argv):
+    enabled = fault_controls.wanted("verify:media-playback", [
+        ("duration-source", Path(PKG) / "avfoundation/provider.odin", OLD),
+    ], REPO)
     need(len(argv) == 2, "usage: controls.py <fresh output directory>")
     out = Path(argv[1]).resolve()
     if out.exists():
@@ -701,31 +705,32 @@ def main(argv):
                 first_fixtures = fixtures
             facts["modes"][mode]["pristine_binary_sha256"] = sha256(binary.read_bytes())
 
-            source.write_bytes(mutated)
-            patch_path = flags_stage / "mutant.patch"
-            patch_path.write_text(patch, encoding="utf-8")
-            mut_binary = build(odin, iso, mode, "mutant", flags_stage)
-            mfixtures = flags_stage / "mutant-fixtures"
-            mcode, mtext = run_smoke(mut_binary, mfixtures, f"run-mutant-{mode}")
-            mutant_assertions(mtext, mcode, mfixtures, inspect_movie, f"mutant {mode}")
-            facts["modes"][mode].update({
-                "patch": str(patch_path),
-                "pristine_sha256": sha256(pristine),
-                "mutant_sha256": sha256(mutated),
-                "mutant_binary_sha256": sha256(mut_binary.read_bytes()),
-                "mutant_failures": 1,
-            })
-            need(sha256(binary.read_bytes()) != sha256(mut_binary.read_bytes()),
-                 f"mutant {mode} binary equals pristine binary")
+            if enabled:
+                source.write_bytes(mutated)
+                patch_path = flags_stage / "mutant.patch"
+                patch_path.write_text(patch, encoding="utf-8")
+                mut_binary = build(odin, iso, mode, "mutant", flags_stage)
+                mfixtures = flags_stage / "mutant-fixtures"
+                mcode, mtext = run_smoke(mut_binary, mfixtures, f"run-mutant-{mode}")
+                mutant_assertions(mtext, mcode, mfixtures, inspect_movie, f"mutant {mode}")
+                facts["modes"][mode].update({
+                    "patch": str(patch_path),
+                    "pristine_sha256": sha256(pristine),
+                    "mutant_sha256": sha256(mutated),
+                    "mutant_binary_sha256": sha256(mut_binary.read_bytes()),
+                    "mutant_failures": 1,
+                })
+                need(sha256(binary.read_bytes()) != sha256(mut_binary.read_bytes()),
+                     f"mutant {mode} binary equals pristine binary")
 
-            source.write_bytes(pristine)
-            need(sha256(source.read_bytes()) == sha256(pristine),
-                 f"restored source is not byte-for-byte pristine ({mode})")
-            rbinary = build(odin, iso, mode, "restored", flags_stage)
-            rfixtures = flags_stage / "restored-fixtures"
-            rcode, rtext = run_smoke(rbinary, rfixtures, f"run-restored-{mode}")
-            baseline_assertions(rtext, rcode, rfixtures, inspect_movie, f"restored {mode}")
-            facts["modes"][mode]["restored_binary_sha256"] = sha256(rbinary.read_bytes())
+                source.write_bytes(pristine)
+                need(sha256(source.read_bytes()) == sha256(pristine),
+                     f"restored source is not byte-for-byte pristine ({mode})")
+                rbinary = build(odin, iso, mode, "restored", flags_stage)
+                rfixtures = flags_stage / "restored-fixtures"
+                rcode, rtext = run_smoke(rbinary, rfixtures, f"run-restored-{mode}")
+                baseline_assertions(rtext, rcode, rfixtures, inspect_movie, f"restored {mode}")
+                facts["modes"][mode]["restored_binary_sha256"] = sha256(rbinary.read_bytes())
 
         need(first_fixtures is not None, "no baseline fixtures were produced")
         rejection_controls(inspect_movie, first_fixtures, out / "controls-inputs")
@@ -741,7 +746,7 @@ def main(argv):
                                "audio stsz count decremented (exact table only), empty input")
     finally:
         (out / "controls-facts.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
-    print("AUDIO_TAIL_CONTROLS_OK")
+    print("AUDIO_TAIL_CONTROLS_OK" if enabled else "AUDIO_TAIL_CHECKS_OK")
 
 
 if __name__ == "__main__":

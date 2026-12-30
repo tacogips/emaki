@@ -12,9 +12,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 
-WORKERS = 3
+WORKERS = check_jobs.workers()
 ROWS = "odin/code_rows"
 PANE = "odin/workspace_host"
 # name, file, original, replacement, package, test
@@ -39,7 +40,7 @@ MUTATIONS = [
 
 
 def run(argv):
-    return subprocess.run([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    return check_jobs.run_limited([str(a) for a in argv], units=check_jobs.command_units(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=check_jobs.TIMEOUT)
 
 
@@ -91,12 +92,14 @@ def mutation(out, entry):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:code-pane", [row[:3] for row in MUTATIONS])
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    baseline(out)
-    with ThreadPoolExecutor(WORKERS) as pool:
-        for line in pool.map(lambda entry: mutation(out, entry), MUTATIONS):
-            print(line)
+    if enabled:
+        baseline(out)
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for line in pool.map(lambda entry: mutation(out, entry), MUTATIONS):
+                print(line)
 
 
 if __name__ == "__main__":

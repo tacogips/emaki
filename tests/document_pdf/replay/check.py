@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -255,22 +256,31 @@ def mirror(name, edit):
     return root
 
 
+FRESHNESS_ANCHOR = "\tif !fresh(p, d.token.generation, d.stamp) {\n\t\tp.stats.refused_stale += 1\n\t\treturn false, .None\n"
+
+
 def mutate_freshness(text):
-    needle = "\tif !fresh(p, d.token.generation, d.stamp) {\n\t\tp.stats.refused_stale += 1\n\t\treturn false, .None\n"
+    needle = FRESHNESS_ANCHOR
     if text.count(needle) != 1:
         fail("the settle freshness check was not found exactly once")
     return text.replace(needle, needle.replace("if !fresh(p, d.token.generation, d.stamp) {", "if false {"))
 
 
+ORIGIN_ANCHOR = "return x - f64(p.layout.origin.x), y - f64(p.layout.origin.y), true"
+
+
 def mutate_origin(text):
-    needle = "return x - f64(p.layout.origin.x), y - f64(p.layout.origin.y), true"
+    needle = ORIGIN_ANCHOR
     if text.count(needle) != 1:
         fail("the local point conversion was not found exactly once")
     return text.replace(needle, "return x - f64(p.layout.origin.x) + 5000, y - f64(p.layout.origin.y), true")
 
 
+RELEASE_ANCHOR = "\t\t\tpe.abort(&p.embeds, e.handle)\n\t\t\te.has_handle = false\n"
+
+
 def mutate_release(text):
-    needle = "\t\t\tpe.abort(&p.embeds, e.handle)\n\t\t\te.has_handle = false\n"
+    needle = RELEASE_ANCHOR
     if text.count(needle) != 1:
         fail("the handle abort was not found exactly once")
     return text.replace(needle, "\t\t\te.has_handle = false\n")
@@ -304,6 +314,8 @@ def shrink_report(binary, seed, path):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:document-pdf", [(name, "odin/document_pdf/panel.odin", old) for name, old in
+                                     (("freshness", FRESHNESS_ANCHOR), ("origin", ORIGIN_ANCHOR), ("release", RELEASE_ANCHOR))])
     if not RUN_ROOT:
         print("RAVEN_RUN_DIR is not set; run through the mise task")
         raise SystemExit(1)
@@ -332,7 +344,8 @@ def main():
             replay(binary, [path], f"{label} counts seed {seed}")
         replay(binary, [*directed.values(), *seeded.values()], f"{label} replay all")
     controls(binaries["checked"], directed)
-    mutations(directed)
+    if enabled:
+        mutations(directed)
     print(f"document_pdf replay check complete; traces and log in {WORK}", flush=True)
 
 

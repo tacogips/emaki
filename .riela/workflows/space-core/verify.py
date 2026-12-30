@@ -77,7 +77,7 @@ def verify(base, log, prove):
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'
     controls.mkdir()
-    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^SPACE_CONTROLS_OK$')
+    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], (r'^SPACE_CONTROLS_OK$' if check_modes.controls() else r'^SPACE_CHECKS_OK$'))
     unchanged(before, snapshot(ROOT, INPUTS))
 
 

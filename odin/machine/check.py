@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
 import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
@@ -87,7 +88,7 @@ def main():
         run('odin', 'check', P, '-no-entry-point', '-vet', f'-target:{target}')
         run('odin', 'check', 'tests/machine/consumer', '-collection:emaki=odin', '-vet', f'-target:{target}')
 
-    run(str(raven_home.raven()), 'lean', 'prove', P / 'Machine.lean')
+    formal_part.proved(P / 'Machine.lean')
     model = P / 'machine.qnt'
     run('bin/raven-quint', 'check', model)
     run('bin/raven-quint', 'check-codegen', P / 'replay/raven.model.json')

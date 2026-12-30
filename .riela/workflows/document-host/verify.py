@@ -6,6 +6,7 @@ import subprocess
 from evidence import audit, snapshot, unchanged
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes
 import raven_home
 
 from raven_workflow import prepare_storage
@@ -32,7 +33,8 @@ with log.open("w") as out:
             if result.returncode:
                 break
         else:
-            audit(base, previous, log.read_bytes()[offset:end].decode())
+            audit(base, previous, log.read_bytes()[offset:end].decode(),
+                  modes=check_modes.modes(), controls=check_modes.controls())
             unchanged(inputs, snapshot(root))
             passed = True
     except (OSError, ValueError) as error:

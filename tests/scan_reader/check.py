@@ -35,6 +35,8 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -66,6 +68,14 @@ def png(w, h, rgb):
 
 def sidecar(w, h, text):
     return json.dumps({"version": 1, "page_width": w, "page_height": h, "blocks": [{"text": text, "words": [{"text": text, "rect": [0.1, 0.1, 0.5, 0.2]}]}]}).encode()
+
+
+MUTATIONS = (
+    ('2-reverse-comparator', f'{PKG}/order.odin', 'return a < b', 'return a > b', ['field layer\\[0\\]\\.text: expected alpha actual gamma']),
+    ('3-shift-ocr-index', f'{PKG}/scan_darwin.odin', 'pi.deck_attach_ocr(deck, u32(i), doc.view)', 'pi.deck_attach_ocr(deck, u32(i + 1), doc.view)', ['field layers\\[0\\]: expected true actual false']),
+    ('4-suppress-warning', f'{PKG}/scan_darwin.odin', 'if sink.emit == nil {', 'if true {', ['field warnings: expected 1 actual 0']),
+    ('5-navigation-boundary', 'odin/workspace_host/decision/navigation.odin', 'if next {return c + 1 if c < last else last}', 'if next {return c + 1}', ['field cur: expected 2 actual 3']),
+)
 
 
 class Gate:
@@ -286,7 +296,7 @@ class Gate:
         olean.mkdir()
         lean = self.env["RAVEN_TOOL_LEAN"]
         lean_env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
-        self.run_step("lean-prove", [RAVEN, "lean", "prove", f"{PKG}/proofs/Verified.lean"], lean_env)
+        formal_part.proved(f"{PKG}/proofs/Verified.lean")
         code, text = self.run_step("lean-axioms", [lean, "-o", str(olean / "Verified.olean"), f"{PKG}/proofs/Verified.lean"], lean_env)
         self.need((olean / "Verified.olean").exists(), name, "Verified.olean was not produced")
         reported = {}
@@ -491,10 +501,8 @@ class Gate:
             self.replay(restored, self.directed, f"{name}-restored-replay-{mode}")
 
     def controls(self):
-        self.mutation("2-reverse-comparator", f"{PKG}/order.odin", "return a < b", "return a > b", [r"field layer\[0\]\.text: expected alpha actual gamma"])
-        self.mutation("3-shift-ocr-index", f"{PKG}/scan_darwin.odin", "pi.deck_attach_ocr(deck, u32(i), doc.view)", "pi.deck_attach_ocr(deck, u32(i + 1), doc.view)", [r"field layers\[0\]: expected true actual false"])
-        self.mutation("4-suppress-warning", f"{PKG}/scan_darwin.odin", "if sink.emit == nil {", "if true {", [r"field warnings: expected 1 actual 0"])
-        self.mutation("5-navigation-boundary", "odin/workspace_host/decision/navigation.odin", "if next {return c + 1 if c < last else last}", "if next {return c + 1}", [r"field cur: expected 2 actual 3"])
+        for row in MUTATIONS:
+            self.mutation(*row)
 
     # -- native consumer ------------------------------------------------------------------
 
@@ -623,6 +631,7 @@ class Gate:
 
 
 def main():
+    enabled = fault_controls.wanted("verify:scan-reader", [row[:3] for row in MUTATIONS])
     gate = Gate()
     try:
         if gate.check_environment():
@@ -635,7 +644,8 @@ def main():
             gate.quint()
             gate.build_replay()
             gate.run_replays()
-            gate.controls()
+            if enabled:
+                gate.controls()
             gate.host_regressions()
             gate.build_consumer()
             gate.native_cases()

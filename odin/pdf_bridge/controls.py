@@ -19,6 +19,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+
 ROOT = Path(__file__).resolve().parents[2]
 PKG = "odin/pdf_bridge"
 EVIDENCE: Path
@@ -425,7 +428,7 @@ MUTATIONS = [
 ]
 
 
-def stage_mutations():
+def stage_mutations(enabled=True):
     mirror = Path((EVIDENCE / "mirror.path").read_text(encoding="utf-8").strip())
     target = mirror / "odin" / "pdf_bridge" / "decision" / "decision.odin"
     original = (ROOT / PKG / "decision" / "decision.odin").read_text(encoding="utf-8")
@@ -434,6 +437,8 @@ def stage_mutations():
         base_bin = build_harness(mirror, f"harness-{mode}-base", f"{mode}-base")
         code, out = run(f"{mode}-baseline", [base_bin, mode])
         expect(code == 0 and ok_marker[mode] in out, f"baseline {mode} failed: {out[-2000:]}")
+        if not enabled:
+            continue
         mutated = original.replace(anchor, replacement, 1)
         expect(mutated != original, f"mutation anchor not found for {mode}")
         target.write_text(mutated, encoding="utf-8")
@@ -449,6 +454,8 @@ def stage_mutations():
 
 def main():
     global EVIDENCE
+    enabled = fault_controls.wanted("test:pdf-window", [(name, Path(PKG) / "decision/decision.odin", old, 2 if name == "release" else 1)
+                                     for name, _, old, _ in MUTATIONS])
     if len(sys.argv) != 2:
         print("usage: controls.py <fresh-evidence-directory>", file=sys.stderr)
         return 2
@@ -461,11 +468,11 @@ def main():
         stage_replay_regression()
         lean_vectors = stage_lean_vectors()
         stage_vectors(lean_vectors)
-        stage_mutations()
+        stage_mutations(enabled)
     except ControlError as exc:
         print(f"PDF_BRIDGE_CONTROLS_FAILED: {exc}", file=sys.stderr)
         return 1
-    print("PDF_BRIDGE_CONTROLS_OK")
+    print("PDF_BRIDGE_CONTROLS_OK" if enabled else "PDF_BRIDGE_CHECKS_OK")
     return 0
 
 

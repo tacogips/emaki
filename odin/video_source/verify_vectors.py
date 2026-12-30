@@ -10,6 +10,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
@@ -106,6 +107,7 @@ def verify(work):
 
     if "version 4.36.0," not in run("version", lean, "--version"):
         raise ValueError("expected Lean 4.36.0")
+    formal_part.proved(PROOF)
     proved = run("prove", str(raven_home.raven()), "lean", "prove", PROOF)
     if "axiom audit ok:" not in proved:
         raise ValueError("Raven did not complete axiom audit")

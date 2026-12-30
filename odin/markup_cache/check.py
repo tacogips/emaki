@@ -49,6 +49,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -393,11 +395,12 @@ def lean_prove(lean_file, tag, expect=0):
 VECTORS = None
 
 
-def stage_lean():
+def stage_lean(enabled=True):
     global VECTORS
     verified = PKG / "proofs/Verified.lean"
     names = theorem_names(verified)
-    _, env = lean_prove(verified, "lean")
+    formal_part.proved(verified)
+    env = lean_env((ROOT / verified).parent, OUT / "lean/olean", OUT / "lean/out")
     olean = Path(env["LEAN_PATH"])
     run(tool("lean"), f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean (warnings are errors)")
@@ -421,6 +424,8 @@ def stage_lean():
         fail("unexpected non-vector output from Oracle.lean")
     VECTORS = OUT / "vectors.txt"
     VECTORS.write_text("\n".join(lines) + "\n")
+    if not enabled:
+        return
     # False theorem control: the audited file plus one false boundary statement must fail to prove.
     src = (ROOT / verified).read_text()
     ctl = OUT / "controls/lean"
@@ -554,7 +559,7 @@ def expect_replay_mismatch(binary, trace, step_min, kind, field=None):
     return proc, int(m.group(1)), head
 
 
-def stage_quint_replay():
+def stage_quint_replay(enabled=True):
     model = (ROOT / MODEL).resolve()
     base_tree = replay_tree("replay")
     # deps.py resolves every directory and requires it inside the resolved
@@ -696,11 +701,13 @@ def stage_quint_replay():
     if len(itf_states(shrunk)) != bad_step + 1:
         fail("shrink did not keep the shortest failing prefix")
     expect_replay_mismatch(binaries["none"], shrunk, bad_step, "STATE_MISMATCH", "queue[0]/charge")
+    if not enabled:
+        return
     # Admit oversized in a Quint copy while keeping safe unchanged.
     qdir = OUT / "controls/quint"
     qdir.mkdir(parents=True, exist_ok=True)
     qsrc = (ROOT / MODEL).read_text()
-    needle = "pure def plan_ok(charge: int): bool = charge >= 0 and charge <= NENTRY"
+    needle = PLAN_RULE
     if qsrc.count(needle) != 1:
         fail("cannot locate plan_ok for the oversized Quint control")
     qcopy = qdir / "cache.qnt"
@@ -722,7 +729,7 @@ def stage_quint_replay():
         log(f"replay mutant {mid}: detected by {trace_name} field {field}")
 
 
-def stage_tsan():
+def stage_tsan(enabled=True):
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise Unexecuted("the ThreadSanitizer gate is defined for macOS arm64 only")
     # Lean also ships a clang without the macOS sanitizer runtime. Only
@@ -731,17 +738,18 @@ def stage_tsan():
     if not clang.is_absolute() or not clang.is_file():
         fail("xcrun did not return an installed Clang")
     env = {"PATH": str(clang.parent) + os.pathsep + BASE_ENV["PATH"]}
-    exe = OUT / "tsan-control"
-    run("odin", "build", PKG / "tsan_control", "-vet", "-debug", "-sanitize:thread", f"-out:{exe}", env=env, label="build tsan control")
-    # Darwin can abort on a sanitizer finding. Require a distinct normal
-    # exit status plus the actual race report, never an arbitrary crash.
-    race_env = {"TSAN_OPTIONS": "abort_on_error=0:halt_on_error=1:exitcode=66"}
-    racy = run(exe, "race", expect=66, env=race_env, label="tsan racing control")
-    if "WARNING: ThreadSanitizer: data race" not in racy.stdout:
-        fail("the intentionally racing control was not reported as ThreadSanitizer: data race")
-    twin = run(exe, "sync", label="tsan synchronized twin")
-    if "ThreadSanitizer" in twin.stdout or "tsan_control: sync counter=2" not in twin.stdout:
-        fail("the synchronized twin was reported or did not finish")
+    if enabled:
+        exe = OUT / "tsan-control"
+        run("odin", "build", PKG / "tsan_control", "-vet", "-debug", "-sanitize:thread", f"-out:{exe}", env=env, label="build tsan control")
+        # Darwin can abort on a sanitizer finding. Require a distinct normal
+        # exit status plus the actual race report, never an arbitrary crash.
+        race_env = {"TSAN_OPTIONS": "abort_on_error=0:halt_on_error=1:exitcode=66"}
+        racy = run(exe, "race", expect=66, env=race_env, label="tsan racing control")
+        if "WARNING: ThreadSanitizer: data race" not in racy.stdout:
+            fail("the intentionally racing control was not reported as ThreadSanitizer: data race")
+        twin = run(exe, "sync", label="tsan synchronized twin")
+        if "ThreadSanitizer" in twin.stdout or "tsan_control: sync counter=2" not in twin.stdout:
+            fail("the synchronized twin was reported or did not finish")
     names = test_names()
     proc = odin_test(PKG, "tests-tsan", ("-o:none", "-debug"), names=names, env=env, extra=("-sanitize:thread",))
     finished(proc.stdout, "suite under -sanitize:thread", len(names))
@@ -815,7 +823,7 @@ def stage_controls():
     tree = control_tree("consumer-leak")
     path = tree / PKG / "consumer/main.odin"
     text = path.read_text()
-    old = "markup.result_destroy(&first) // CONTROL: first result"
+    old = CONSUMER_ANCHOR
     if text.count(old) != 1:
         fail("consumer control target is not unique")
     path.write_text(text.replace(old, "_ = first"))
@@ -900,6 +908,9 @@ def write_evidence():
     contents = LOG.read_text()
     all_passed = True
     for group, stages in EVIDENCE_GROUPS.items():
+        if group == "mutations" and RESULTS.get("controls") == "LEFT OUT":
+            (dest / f"{group}.log").write_text("LEFT OUT: fault controls disabled\n")
+            continue
         sections = []
         complete_sections = True
         for stage in stages:
@@ -950,7 +961,7 @@ def write_evidence():
         all_passed = all_passed and passed
         (dest / f"{group}.log").write_text("".join(sections) + (f"PASS {group}\n" if passed else f"INCOMPLETE {group}\n"))
     if all_passed:
-        complete.write_text(json.dumps({"passed": True, "skipped": []}) + "\n")
+        complete.write_text(json.dumps({"passed": True, "skipped": ["mutations"] if RESULTS.get("controls") == "LEFT OUT" else []}) + "\n")
     return all_passed
 
 
@@ -996,6 +1007,10 @@ def failure_tail(bad):
     return lines
 
 
+PLAN_RULE = "pure def plan_ok(charge: int): bool = charge >= 0 and charge <= NENTRY"
+CONSUMER_ANCHOR = "markup.result_destroy(&first) // CONTROL: first result"
+
+
 def main(argv=()):
     global OUT, LOG, RAVEN
     try:
@@ -1013,7 +1028,20 @@ def main(argv=()):
     if refusal:
         log(f"REFUSED: {refusal}")
         raise SystemExit(2)
-    stages = selected_stages(PACKAGE_ONLY)
+    anchors = [("replay-" + name, path, old) for name, path, old, *_ in REPLAY_MUTANTS]
+    anchors += [("native-" + name, path, old) for name, path, old, *_ in MUTANTS]
+    anchors += [
+        ("quint-plan", MODEL, PLAN_RULE),
+        ("consumer-leak", PKG / "consumer/main.odin", CONSUMER_ANCHOR),
+        ("false-boundary", PKG / "proofs/Verified.lean", "def chargeOf "),
+        ("thread-race", PKG / "tsan_control/main.odin", 'atomic = os.args[1] == "sync"'),
+    ]
+    enabled = fault_controls.wanted("verify:markup-cache", anchors)
+    plan = selected_stages(PACKAGE_ONLY)
+    stages = [(name, (lambda fn=fn: fn(enabled=enabled)) if name in ("lean", "quint_replay", "tsan") else fn)
+              for name, fn in plan if name != "controls" or enabled]
+    if not enabled and any(name == "controls" for name, _ in plan):
+        RESULTS["controls"] = "LEFT OUT"
     emit_evidence = not PACKAGE_ONLY
     log(f"artifacts {OUT}")
     log(f"checkout {ROOT}")
@@ -1070,7 +1098,7 @@ def main(argv=()):
             write_manifest("RUNNING")
             if emit_evidence:
                 write_evidence()
-        bad = {k: v for k, v in RESULTS.items() if v != "PASSED"}
+        bad = {k: v for k, v in RESULTS.items() if v not in ("PASSED", "LEFT OUT")}
         if bad:
             log("GATE FAILED: " + json.dumps(bad, indent=1))
         else:

@@ -19,6 +19,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+
 ROOT = Path(__file__).resolve().parents[2]
 PKG = "odin/space_paint"
 EVIDENCE: Path
@@ -95,6 +98,7 @@ def as_int(value):
 
 def main():
     global EVIDENCE
+    enabled = fault_controls.wanted("verify:space", [("bodyedge", Path(PKG) / "geometry.odin", BODY_EDGE_MUTATION)])
     if len(sys.argv) != 2:
         print("usage: controls.py <fresh-evidence-directory>", file=sys.stderr)
         return 2
@@ -107,11 +111,11 @@ def main():
         stage_quint_and_replay()
         stage_tamper()
         stage_vectors()
-        stage_mutations()
+        stage_mutations(enabled)
     except ControlError as exc:
         print(f"SPACE_PAINT_CONTROLS_FAILED: {exc}", file=sys.stderr)
         return 1
-    print("SPACE_PAINT_CONTROLS_OK")
+    print("SPACE_PAINT_CONTROLS_OK" if enabled else "SPACE_PAINT_CHECKS_OK")
     return 0
 
 
@@ -1442,14 +1446,19 @@ def stage_vectors():
         expect(code == 0 and marker in out, f"gpu mode {mode} failed: {out[-2000:]}")
 
 
-def stage_mutations():
+BODY_EDGE_MUTATION = "body.left / plane.width"
+
+
+def stage_mutations(enabled=True):
     mirror = Path((EVIDENCE / "mirror.path").read_text(encoding="utf-8").strip())
     harness_bin = EVIDENCE / "harness"
     code, out = run("bodyedge-baseline", [harness_bin, "bodyedge"])
     expect(code == 0 and "BODY_EDGE_OK" in out, f"baseline bodyedge failed: {out[-2000:]}")
+    if not enabled:
+        return
     target = mirror / "odin" / "space_paint" / "geometry.odin"
     original = (ROOT / PKG / "geometry.odin").read_text(encoding="utf-8")
-    mutated = original.replace("body.left / plane.width", "0.0 / plane.width", 1)
+    mutated = original.replace(BODY_EDGE_MUTATION, "0.0 / plane.width", 1)
     expect(mutated != original, "mutation anchor not found in geometry.odin")
     target.write_text(mutated, encoding="utf-8")
     mutant_bin = build_harness(mirror, "harness-mutant", "harness-mutant")

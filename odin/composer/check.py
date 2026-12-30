@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 
@@ -38,7 +39,7 @@ def main():
         '--require', 'odin/composer', '--require', 'vendor/gekko/window',
         '--require', 'vendor/gekko/ime', *native_forbid,
         '--forbid-tests-under', 'odin')
-    run(RAVEN, 'lean', 'prove', P / 'Composer.lean')
+    formal_part.proved(P / 'Composer.lean')
     model = P / 'composer.qnt'
     run(RAVEN, 'quint', 'check', model)
     run('quint', 'test', model, '--backend', 'rust', '--seed=12345',

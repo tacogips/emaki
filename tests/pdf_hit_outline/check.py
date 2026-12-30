@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs
 import check_modes
 
@@ -52,8 +53,8 @@ MUTATIONS = (
 
 def run(argv, cwd, log):
     with log.open("w") as stream:
-        code = subprocess.run(
-            argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=stream,
+        code = check_jobs.run_limited(
+            argv, units=check_jobs.command_units(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=stream,
             stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT,
         ).returncode
     return code, log.read_text(errors="replace")
@@ -116,16 +117,18 @@ def run_control(out, mode, mutation):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:pdf-hit-outline", [(name, Path("odin") / package / file, old) for name, package, file, old, *_ in MUTATIONS])
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     modes = check_modes.modes()
-    with ThreadPoolExecutor(max_workers=min(2, check_jobs.workers())) as pool:
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         suites = [pool.submit(clean_suite, out, package, mode) for mode in modes for package in SUITES]
         for suite in suites:
             suite.result()
-        for _ in pool.map(lambda mutation: run_control(out, modes[0], mutation), MUTATIONS):
-            pass
-    print(f"PDF_HIT_OUTLINE_OK {len(MUTATIONS)}", flush=True)
+        if enabled:
+            for _ in pool.map(lambda mutation: run_control(out, modes[0], mutation), MUTATIONS):
+                pass
+    print("PDF_HIT_OUTLINE_OK", flush=True)
 
 
 if __name__ == "__main__":

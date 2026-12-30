@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,9 +142,9 @@ def exact_odin_test_counts(outputs):
     return True
 
 
-def validate_stage_logs(out, stages):
+def validate_stage_logs(out, stages, required=STAGES):
     """Check the files that a successful manifest would actually name."""
-    if set(stages) != set(STAGES) or len(set(stages.values())) != len(STAGES):
+    if set(stages) != set(required) or len(set(stages.values())) != len(required):
         raise ValueError('stage log inventory is incomplete or duplicated')
     for name in stages.values():
         path = Path(name)
@@ -264,7 +265,7 @@ TOOL_PROBES = (('mise', ['mise', '--version']), ('odin', ['mise', 'exec', '--', 
                ('quint', ['mise', 'exec', '--', 'quint', '--version']))
 
 
-def finish_audit(out, metadata, failures, inputs, fingerprint):
+def finish_audit(out, metadata, failures, inputs, fingerprint, required=STAGES):
     """Probe the tool versions, write report.json and publish the manifest only without failures."""
     metadata['failures'] = failures
     metadata['tools'] = {'python': sys.version}
@@ -289,9 +290,9 @@ def finish_audit(out, metadata, failures, inputs, fingerprint):
     for name in sorted(inputs.keys() | final_inputs.keys()):
         if inputs.get(name) != final_inputs.get(name):
             failures.append('input changed during audit: ' + name)
-    stages = {stage: stage + '.log' for stage in STAGES}
+    stages = {stage: stage + '.log' for stage in required}
     try:
-        validate_stage_logs(out, stages)
+        validate_stage_logs(out, stages, required)
     except ValueError as exc:
         failures.append(str(exc))
     (out / 'report.json').write_text(json.dumps(metadata, indent=2) + '\n')
@@ -319,6 +320,10 @@ def finish_audit(out, metadata, failures, inputs, fingerprint):
 
 
 def main():
+    import mutation_check
+
+    enabled = fault_controls.wanted("test:mac", mutation_check.control_texts())
+    required = STAGES if enabled else [stage for stage in STAGES if stage != "mutations"]
     try:
         out = evidence_path()
         check_test_inventory(ROOT / 'odin/vim_status')
@@ -336,9 +341,9 @@ def main():
         return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in paths if p.is_file() and not p.is_symlink()}
     inputs = fingerprint()
-    metadata = {'inputs_sha256': inputs, 'seed': 12345, 'commands': {}, 'command_statuses': {}, 'statuses': {}, 'skipped': []}
+    metadata = {'inputs_sha256': inputs, 'seed': 12345, 'commands': {}, 'command_statuses': {}, 'statuses': {}, 'skipped': [] if enabled else ['mutations']}
     failures = []
-    for stage in STAGES:
+    for stage in required:
         log = out / (stage + '.log')
         if stage in MISSING and stage not in ('lean', 'quint', 'native', 'editor'):
             log.write_text('FAIL: ' + MISSING[stage] + '\nexit status: 1\n')
@@ -348,8 +353,7 @@ def main():
             failures.append(stage + ': ' + MISSING[stage])
             continue
         if stage == 'lean':
-            commands = [['mise', 'exec', '--', str(raven_home.raven()), 'lean', 'prove',
-                         'odin/vim_status/proofs/Bounds.lean']]
+            commands = [[sys.executable, '-B', 'scripts/formal_part.py', 'odin/vim_status/proofs/Bounds.lean']]
         elif stage == 'vectors':
             commands = [['python3', '-B', 'odin/vim_status/proofs/vectors.py', '--check'],
                         *[['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:' + mode,
@@ -505,7 +509,7 @@ def main():
             failures.append(stage + ': ' + MISSING[stage])
             status = 1
         metadata['statuses'][stage] = status
-    return finish_audit(out, metadata, failures, inputs, fingerprint)
+    return finish_audit(out, metadata, failures, inputs, fingerprint, required)
 
 
 if __name__ == '__main__':

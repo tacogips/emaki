@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,7 +27,7 @@ COPY_DIRS = ('odin/vim_status', 'odin/vim', 'odin/document',
              'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/atlas',
              'vendor/gekko/metal', 'vendor/gekko/paths', 'vendor/raven/quint-odin')
 # Modules of scripts/ that the copied drivers import.
-COPY_FILES = ('scripts/check_jobs.py', 'scripts/check_modes.py', 'scripts/raven_home.py')
+COPY_FILES = ('scripts/check_jobs.py', 'scripts/fault_controls.py', 'scripts/check_modes.py', 'scripts/raven_home.py', 'scripts/odin_paths.py')
 EXPECTED_TESTS = 23
 TIMEOUT = check_jobs.TIMEOUT
 
@@ -220,7 +221,13 @@ def hash_tree(base, rel):
             for p in sorted((base / rel).rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
 
 
+def control_texts():
+    return [row[:3] for row in (*MUTANTS, *MAC_MUTANTS, *UNIT_MUTANTS, *PIXEL_MUTANTS)]
+
+
 def main(argv=None):
+    if not fault_controls.wanted("test:mac", control_texts()):
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--work-dir', required=True)
     args = parser.parse_args(argv)

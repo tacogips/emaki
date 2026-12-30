@@ -21,6 +21,8 @@ import tempfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -105,7 +107,7 @@ class Gate:
 
 
 def lean(gate):
-    gate.run([RAVEN, "lean", "prove", PROOF])
+    formal_part.proved(PROOF)
     out = gate.run_dir / "lean"
     oracle = gate.run_dir / "lean_oracle"
     oracle.mkdir()
@@ -145,6 +147,7 @@ def unit_tests(gate):
 
 
 def model(gate):
+    enabled = fault_controls.wanted("verify:workspace-video", [(name, PKG / "decisions/decisions.odin", old) for name, old, *_ in MUTATIONS])
     gate.run([RAVEN, "quint", "check", MODEL])
     traces = gate.run_dir / "traces"
     traces.mkdir()
@@ -166,7 +169,8 @@ def model(gate):
     altered = gate.run_dir / "altered.itf.json"
     altered.write_text(json.dumps(data))
     gate.run([replay, altered], expect=1)
-    mutations(gate, traces)
+    if enabled:
+        mutations(gate, traces)
 
 
 def mutations(gate, traces):

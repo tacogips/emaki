@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -70,7 +71,7 @@ CONTROLS = [
 
 
 def run(args, cwd):
-    return subprocess.run([str(a) for a in args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    return check_jobs.run_limited([str(a) for a in args], units=check_jobs.command_units(args), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=check_jobs.TIMEOUT)
 
 
@@ -152,6 +153,11 @@ def main(argv):
     work, traces = (Path(a).resolve() for a in argv)
     if not list(traces.glob("*.itf.json")):
         fail(f"no traces in {traces}")
+    if not fault_controls.wanted("verify:document-blocks", [
+        (f"{name}-{i}", path, old) for name, _, _, edits in CONTROLS
+        for i, (path, old, _) in enumerate(edits)
+    ]):
+        return 0
     work.mkdir(parents=True)
     with ThreadPoolExecutor(check_jobs.workers()) as pool:
         for future in [pool.submit(control, work, traces, entry) for entry in CONTROLS]:

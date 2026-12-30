@@ -34,6 +34,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 from odin_snapshot import snapshot_odin
@@ -209,7 +211,8 @@ def check_link(st: Stage, scratch: Path, proj: Path) -> None:
 
 def stage_lean(scratch: Path, proj: Path) -> Stage:
     st = Stage("lean")
-    if st.run([raven_bin(), "lean", "prove", HERE / "Session.lean"], cwd=proj,
+    formal_part.proved(HERE / "Session.lean")
+    if st.run([raven_bin(), "lean", "audit", HERE / "Session.lean"], cwd=proj,
               env=proj_env(scratch, proj), timeout=900) == 0:
         check_link(st, scratch, proj)
     return st
@@ -380,27 +383,29 @@ def run_app(st, scratch, project, pinned):
         st.note(f"Native evidence rejected: {exc}")
 
 
+MUTATIONS = [
+    ("epoch", "reading_session.odin", "session_vectors_stale",
+     "\t\tx.retired.epoch == s.epoch &&\n", "\t\ttrue &&\n",
+     ("expected session_eligible(s, x) to be false, got true",
+      "expected session_observe(&ss, x) to be None, got Dispatch_Key",
+      "expected s.credits to be 0, got 1")),
+    ("wake", "window.odin", "session_service_waiting_wakeup",
+     "(h.win.dirty && h.win.frame_deferral != .Waiting)", "h.win.dirty",
+     ("expected win.frame_deferral to be None, got Waiting",
+      "expected ctx.displays to be 1, got 0")),
+    ("close", "reading_session.odin", "session_service_failed_requests_close",
+     "if !w.stopped {\n\t\t\twindow.request_close(w)\n\t\t}\n\t\tif !sess.state.closed",
+     "if !sess.state.closed",
+     ("expected win.stopped to be true", "expected win.reason to be Requested")),
+]
+
+
 def stage_mutations(scratch: Path) -> Stage:
     st = Stage("mutations")
     mirror = scratch / "session-controls"
     snapshot_odin(ROOT, mirror)
     (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
-    controls = [
-        ("epoch", "reading_session.odin", "session_vectors_stale",
-         "\t\tx.retired.epoch == s.epoch &&\n", "\t\ttrue &&\n",
-         ("expected session_eligible(s, x) to be false, got true",
-          "expected session_observe(&ss, x) to be None, got Dispatch_Key",
-          "expected s.credits to be 0, got 1")),
-        ("wake", "window.odin", "session_service_waiting_wakeup",
-         "(h.win.dirty && h.win.frame_deferral != .Waiting)", "h.win.dirty",
-         ("expected win.frame_deferral to be None, got Waiting",
-          "expected ctx.displays to be 1, got 0")),
-        ("close", "reading_session.odin", "session_service_failed_requests_close",
-         "if !w.stopped {\n\t\t\twindow.request_close(w)\n\t\t}\n\t\tif !sess.state.closed",
-         "if !sess.state.closed",
-         ("expected win.stopped to be true", "expected win.reason to be Requested")),
-    ]
-    for label, filename, test, needle, replacement, expected in controls:
+    for label, filename, test, needle, replacement, expected in MUTATIONS:
         rel = Path("odin/rich_editor") / filename
         prod, copy = ROOT / rel, mirror / rel
         original = prod.read_bytes()
@@ -442,6 +447,7 @@ def stage_mutations(scratch: Path) -> Stage:
 
 
 def main() -> int:
+    enabled = fault_controls.wanted("verify:reading-session", [(row[0], Path("odin/rich_editor") / row[1], row[3]) for row in MUTATIONS])
     if Path.cwd().resolve() != ROOT:
         print(f"check.py must run from the repository root {ROOT}, not {Path.cwd()}", file=sys.stderr)
         return 2
@@ -466,7 +472,7 @@ def main() -> int:
             *([("speed", lambda: stage_speed(scratch))] if check_modes.release() else []),
             ("consumer", lambda: stage_consumer(scratch)),
             ("native", lambda: stage_native(scratch)),
-            ("mutations", lambda: stage_mutations(scratch)),
+            *([("mutations", lambda: stage_mutations(scratch))] if enabled else []),
         ]
         for name, fn in plan:
             print(f"stage {name} ...", flush=True)
@@ -491,14 +497,15 @@ def main() -> int:
     if cleanup_error:
         print("manifest withheld: scratch cleanup failed", file=sys.stderr)
         return 1
-    for name in STAGES:
+    required = STAGES if enabled else [name for name in STAGES if name != "mutations"]
+    for name in required:
         if name not in results:
             missing = Stage(name)
             missing.ok = False
             results[name] = missing
-    failed = [name for name in STAGES if not results[name].ok]
+    failed = [name for name in required if not results[name].ok]
     summary = "\n".join(
-        f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in STAGES
+        f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in required
     )
     print(summary)
     # Never append to reading-session-check.log in the Raven output directory here: the
@@ -510,8 +517,8 @@ def main() -> int:
     manifest = {
         "complete": True,
         "failures": [],
-        "skipped": [],
-        "stages": {name: f"stages/{name}.log" for name in STAGES},
+        "skipped": [] if enabled else ["mutations"],
+        "stages": {name: f"stages/{name}.log" for name in required},
     }
     (evidence / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

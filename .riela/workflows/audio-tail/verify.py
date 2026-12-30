@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes
 import raven_home
 
 HERE = Path(__file__).resolve().parent
@@ -67,7 +68,7 @@ def verify(base, log, prove):
     run(log, ['python', '-B', str(HERE / 'native.py'), str(out)], r'^AUDIO_TAIL_NATIVE_OK$')
     controls = out / 'controls'
     controls.mkdir()
-    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^AUDIO_TAIL_CONTROLS_OK$')
+    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], (r'^AUDIO_TAIL_CONTROLS_OK$' if check_modes.controls() else r'^AUDIO_TAIL_CHECKS_OK$'))
     run(log, ['python', '-B', 'odin/media_playback/check.py'], r'^summary: steps=[1-9][0-9]* failures=0 seed=[0-9]+ vector_rows=[1-9][0-9]* theorems=[1-9][0-9]* directed=[1-9][0-9]* random=[1-9][0-9]*$', timeout=10800)
     unchanged(before, snapshot(ROOT, INPUTS))
 

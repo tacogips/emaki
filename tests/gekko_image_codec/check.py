@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
@@ -180,6 +181,8 @@ class Gate:
             self.report(f"planted-{label}", None if found else "the boundary check accepted it")
 
     def main(self):
+        enabled = fault_controls.wanted("verify:gekko-image-codec",
+                                        [(label, file, edit[0]) for label, file, edit, *_ in CONTROLS])
         started = time.time()
         problems = boundary(REPO)
         self.report("boundary", "; ".join(problems) or None)
@@ -187,7 +190,9 @@ class Gate:
         count = sum(len(re.findall(r"^@\(test\)", p.read_text(encoding="utf-8"), re.M)) for p in (REPO / PKG).glob("*_test.odin"))
         jobs = [lambda m=m: self.passing(f"tests-{m}", count, root=REPO, mode=m) for m in check_modes.modes()]
         jobs += [lambda m=m: self.coexist(m) for m in check_modes.modes()]
-        jobs += [self.float_properties, *(lambda c=c: self.control(*c) for c in CONTROLS)]
+        jobs.append(self.float_properties)
+        if enabled:
+            jobs += [lambda c=c: self.control(*c) for c in CONTROLS]
         with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
             for future in [pool.submit(j) for j in jobs]:
                 try:

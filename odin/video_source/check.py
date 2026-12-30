@@ -12,10 +12,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import raven_home
+import fault_controls
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_mutations
 import verify_lifecycle  # noqa: E402
 
 
@@ -109,9 +111,10 @@ def environment(run):
 
 
 class Gate:
-    def __init__(self, evidence, env):
+    def __init__(self, evidence, env, enabled=True):
         self.base = evidence
         self.env = env
+        self.controls_enabled = enabled
         self.logs = {}
 
     def log(self, stage, text):
@@ -155,7 +158,7 @@ class Gate:
         self.run("lean", ["odin", "version"], "dev-2026-12")
         self.log("lean", {k: self.env[k] for k in ("PATH", "HOME", "TMPDIR", "RAVEN_TOOL_LEAN")})
         for name in ("lifecycle", "mutations"):
-            self.run("mutations", [*PYTHON, PKG / f"verify_{name}_test.py"])
+            self.run("debug", [*PYTHON, PKG / f"verify_{name}_test.py"])
         work, _ = self.helper("vectors", "vectors", "Lean 26 theorems audited",
                               *(f"{mode} matched 11328 vectors across 8 families"
                                 for mode in check_modes.modes()))
@@ -167,8 +170,8 @@ class Gate:
         ):
             self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")
-        work, out = self.helper("quint", "lifecycle",
-                                "pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
+        markers = ("pending mutation at step 7, outstanding expected 1 actual 0, clean restoration",)
+        work, out = self.helper("quint", "lifecycle", *(markers if self.controls_enabled else ()))
         traces, states = verify_lifecycle.audit(work, check_modes.modes())
         require(f"{traces} traces, {states} states," in out, "lifecycle totals differ from the replayed inputs")
         for name in ("version", "typecheck", "directed", "random-69374795", "random-69374796"):
@@ -177,11 +180,12 @@ class Gate:
             self.log("quint", data)
         for mode in check_modes.modes():
             self.log("replay", (work / f"replay-{mode}.log").read_text())
-        self.log("mutations", out)
-        self.helper("mutations", "mutations", "missing-surface 1 route expected=Software actual=Native restored=Software",
-                    "same-slot 2 acquire expected=Empty actual=OK restored=Empty",
-                    "bound-pending 1 outstanding expected=1 actual=0 restored=1",
-                    "emit 1 refs expected=2 actual=1 restored=2")
+        if self.controls_enabled:
+            self.log("mutations", out)
+            self.helper("mutations", "mutations", "missing-surface 1 route expected=Software actual=Native restored=Software",
+                        "same-slot 2 acquire expected=Empty actual=OK restored=Empty",
+                        "bound-pending 1 outstanding expected=1 actual=0 restored=1",
+                        "emit 1 refs expected=2 actual=1 restored=2")
 
     def build(self, stage, name, flags):
         exe = self.base / f"{name}-{flags[0].split(':')[1]}"
@@ -264,18 +268,20 @@ class Gate:
         self.runtime("debug", "none")
         if check_modes.release():
             self.runtime("speed", "speed")
-        require(self.logs.keys() == REQUIRED.keys(), "incomplete stage coverage")
+        required = REQUIRED.keys() if self.controls_enabled else REQUIRED.keys() - {"mutations"}
+        require(self.logs.keys() == required, "incomplete stage coverage")
         for stage, name in self.logs.items():
             log = self.base / name
             require(name == stage + ".log" and not log.is_symlink() and log.is_file()
                     and log.read_text().strip(), f"missing evidence: {stage}")
         temporary = self.base / "manifest.partial"
-        temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[], stages=self.logs,
+        temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[] if self.controls_enabled else ["mutations"], stages=self.logs,
                                              release=check_modes.release())))
         temporary.replace(self.base / "manifest.json")
 
 
 def main() -> int:
+    check_modes.controls()
     supplied = os.environ.get("RIELA_VIDEO_EVIDENCE")
     if not supplied or not Path(supplied).is_absolute():
         print("FAIL: RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory", file=sys.stderr)
@@ -300,10 +306,13 @@ def main() -> int:
         print("FAIL: verification harness is incomplete", file=sys.stderr)
         return 1
     try:
+        enabled = fault_controls.wanted("verify:video-source", [
+            (name, Path("odin") / src, old) for name, (src, old, *_) in verify_mutations.CASES.items()
+        ] + [("pending-retirement", PKG / "decisions/decisions.odin", verify_lifecycle.PENDING_ANCHOR)])
         require(under_raven(evidence), "use evidence under the Raven output directory")
         root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
         with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
-            Gate(evidence.resolve(strict=True), environment(Path(run))).verify()
+            Gate(evidence.resolve(strict=True), environment(Path(run)), enabled).verify()
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

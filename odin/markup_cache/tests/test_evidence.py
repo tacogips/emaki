@@ -363,8 +363,8 @@ class PackageOnlyTest(unittest.TestCase):
             out.mkdir()
             log = out / "commands.log"
             log.write_text("")
-            wrapped = [(name, (lambda n=name, f=fn: (calls.append(n), f())[1])) for name, fn in stages]
-            clean = {k: v for k, v in os.environ.items() if k not in (gate.EVIDENCE_VAR, gate.OUTER_GUARD)}
+            wrapped = [(name, (lambda n=name, f=fn, **_: (calls.append(n), f())[1])) for name, fn in stages]
+            clean = {k: v for k, v in os.environ.items() if k not in (gate.EVIDENCE_VAR, gate.OUTER_GUARD, gate.check_modes.ENV, gate.check_modes.CONTROLS_ENV)}
             with patch.object(gate, "OUT", out), patch.object(gate, "LOG", log), \
                     patch.object(gate, "RESULTS", {}), patch.object(gate, "FAILURES", {}), \
                     patch.object(gate, "COMMANDS", []), patch.object(gate, "RUN_DIR", None), \
@@ -439,6 +439,15 @@ class PackageOnlyTest(unittest.TestCase):
         self.assertNotIn("repo_tests", manifest["stages"])
         self.assertIn("PACKAGE CHECKS PASSED", text)
         self.assertNotIn("ALL CHECKS PASSED", text)
+
+    def test_default_records_a_control_as_left_out(self):
+        code, _, manifest, calls, _ = self.run_main(
+            ["--package-only"],
+            [("first", lambda: None), ("controls", lambda: self.fail("controls ran")),
+             ("repo_tests", lambda: self.fail("repository stage ran"))], {})
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["first"])
+        self.assertEqual(manifest["stages"], {"first": "PASSED", "controls": "LEFT OUT"})
 
     def test_exhaustive_run_keeps_repository_stage_and_evidence(self):
         with tempfile.TemporaryDirectory(prefix="exhaustive-evidence-", dir=raven_home.output_dir()) as tmp:
@@ -523,7 +532,7 @@ class PackageOnlyTest(unittest.TestCase):
             ["--package-only"],
             [("tests", failing_command), ("lean", failing_assertion), ("tsan", not_run), ("controls", lambda: None),
              ("repo_tests", lambda: self.fail("repo_tests must not run under --package-only"))],
-            {})
+            {gate.check_modes.CONTROLS_ENV: "1"})
         self.assertEqual(code, 1)
         self.assertEqual(calls, ["tests", "lean", "tsan", "controls"])
         self.assertEqual(manifest["stages"]["controls"], "PASSED")

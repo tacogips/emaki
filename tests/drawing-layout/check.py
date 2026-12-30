@@ -29,6 +29,7 @@ from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -732,6 +733,10 @@ def gate_mutant_height(run, mirror_root):
 
 
 def main_checks(run):
+    enabled = fault_controls.wanted("verify:drawing-layout", [
+        ("width", PKG / "layout.odin", "math.floor(w)"),
+        ("height", PKG / "layout.odin", "canvas_h := h - l.toolbar_h"),
+    ])
     gate_sources(run)
     gate_deps(run)
     vecs = gate_lean(run)
@@ -753,7 +758,8 @@ def main_checks(run):
     run.command("build-isolated", mise(run, "odin", "build", mirror / "driver", f"-collection:prod={iso / 'odin'}",
                                        "-o:" + check_modes.product(), f"-out:{iso_exe}"))
     gate_compare(run, iso_exe, "isolated")
-    gate_mutant(run, mirror)
+    if enabled:
+        gate_mutant(run, mirror)
 
 
 def finalize(run, failure):

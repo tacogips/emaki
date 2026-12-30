@@ -16,6 +16,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 from check import Failed, ROOT, HERE, PKG  # noqa: E402
@@ -81,6 +84,9 @@ def constructs(by_name):
 
 
 def checks(run_dir):
+    enabled = fault_controls.wanted("verify:typeset-latex", [
+        (name, Path("odin/typeset") / file, old) for name, file, old, *_ in MUTANTS
+    ])
     if sys.platform != "darwin":
         raise Failed("macOS is required")
     typst = shutil.which("typst")
@@ -133,7 +139,7 @@ def checks(run_dir):
         if failures:
             raise Failed("the controls need an unchanged tree that passes:\n" + "\n".join(failures))
 
-        jobs = [pool.submit(check.control, env, run_dir, m, by_name, digests, pinned_w3, stall) for m in MUTANTS]
+        jobs = [pool.submit(check.control, env, run_dir, m, by_name, digests, pinned_w3, stall) for m in MUTANTS] if enabled else []
         for job in jobs:
             try:
                 print(job.result(), flush=True)

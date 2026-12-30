@@ -38,6 +38,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 
@@ -398,7 +400,7 @@ def stage_consumer_and_lean(g):
     if re.search(r"\b(sorry|admit|axiom)\b", code):
         raise Fail("Mapping.lean uses sorry, admit or axiom")
     g.facts["lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
-    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/terminal/emphasis/Mapping.lean"], extra_env=env)
+    formal_part.proved(PKG / "Mapping.lean")
     g.run("lean-olean", ["lean", "--root=odin/terminal/emphasis", "-o", olean / "Mapping.olean", "odin/terminal/emphasis/Mapping.lean"], extra_env=env)
     _, out, _ = g.run("lean-oracle", ["lean", "--run", "odin/terminal/emphasis/Oracle.lean"], extra_env=env)
     lean_rows = parse_rows(out, "lean-oracle")
@@ -641,6 +643,9 @@ MUTANTS = [
 ]
 
 
+LEAN_SLANT = "(if s.italic then oblique else 0)"
+
+
 def stage_controls(g, lean_rows, lean_env):
     before = hash_sources(g)
     dirs = sorted(set(g.facts["closure"]["view"]) | set(g.facts["closure"]["app"]) | set(g.facts["closure"]["consumer"]))
@@ -701,7 +706,7 @@ def stage_controls(g, lean_rows, lean_env):
     lean_dir = g.scratch / "mut" / "lean"
     lean_dir.mkdir(parents=True)
     src = (PKG / "Mapping.lean").read_text()
-    old = "(if s.italic then oblique else 0)"
+    old = LEAN_SLANT
     if src.count(old) != 1:
         raise Fail("Mapping.lean: slant term does not occur exactly once")
     mutant = lean_dir / "Mapping.lean"
@@ -728,6 +733,9 @@ def main(argv):
     os.chdir(ROOT)
     g = Gate(args.seed)
     try:
+        anchors = [(m["id"], m["file"], m["old"]) for m in MUTANTS]
+        anchors.append(("lean-drop-oblique", PKG / "Mapping.lean", LEAN_SLANT))
+        enabled = fault_controls.wanted("verify:terminal-emphasis", anchors)
         require_tools(g)
         scratch_dir(g)
         hash_sources(g)
@@ -736,7 +744,10 @@ def main(argv):
         lean_rows, lean_env = stage_consumer_and_lean(g)
         directed, sampled = stage_quint(g)
         stage_replay(g, directed, sampled)
-        stage_controls(g, lean_rows, lean_env)
+        if enabled:
+            # Prove the pristine source in this run before testing the mutated proof.
+            g.run("control-lean-baseline", [raven_home.raven(), "lean", "prove", PKG / "Mapping.lean"], extra_env=lean_env)
+            stage_controls(g, lean_rows, lean_env)
         g.verdict = "pass"
     except Fail as exc:
         g.error = str(exc)

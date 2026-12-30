@@ -57,7 +57,7 @@ def unique_fields(pairs):
     return fields
 
 
-def audit(base, previous, transcript):
+def audit(base, previous, transcript, *, modes=('none', 'speed'), controls=True):
     # A command can print arbitrary JSON during execution. Only the trailing
     # object emitted by check.py describes the whole run.
     end = transcript.rstrip()
@@ -69,12 +69,13 @@ def audit(base, previous, transcript):
         break
     else:
         raise ValueError("missing final document-host manifest")
-    if data.get("status") != "complete" or data.get("pending") != [] or data.get("skipped", []) != []:
+    if data.get("status") != "complete" or data.get("pending") != [] or data.get("skipped", []) != ([] if controls else ["mutations"]):
         raise ValueError("document-host verification incomplete")
     passed = data.get("passed")
     if not isinstance(passed, list) or not all(isinstance(g, str) for g in passed):
         raise ValueError("invalid passed groups")
-    missing = GROUPS.difference(passed)
+    required = GROUPS if controls else GROUPS - {"mutations"}
+    missing = required.difference(passed)
     if len(set(passed)) != len(passed):
         raise ValueError("duplicate passed group")
     if missing:
@@ -82,18 +83,18 @@ def audit(base, previous, transcript):
     # A duplicated debug transcript must not stand in for the optimized run.
     blocks = re.split(r"(?m)^\$ ", end)
     for model, count in (("input", 110), ("publication", 117), ("interaction", 104)):
-        modes = {}
+        observed = {}
         for block in blocks:
             command, _, output = block.partition("\n")
             match = re.search(rf"/replay-clean-(none|speed) --model {model} (.+)$", command)
             if not match or not re.search(r"(?m)^Replayed ", output):
                 continue
             summary = f"Replayed {count} traces (document_host_{model}) leaks=0 bad_frees=0"
-            if (match[1] in modes or re.findall(r"(?m)^Replayed .*", output) != [summary]
+            if (match[1] in observed or re.findall(r"(?m)^Replayed .*", output) != [summary]
                     or not re.search(r"(?m)^exit 0 \(expected 0\) in [\d.]+s \[end of command\]$", output)):
                 raise ValueError("missing replay evidence for " + model)
-            modes[match[1]] = match[2]
-        if set(modes) != {"none", "speed"} or modes["none"] != modes["speed"]:
+            observed[match[1]] = match[2]
+        if set(observed) != set(modes) or len(set(observed.values())) != 1:
             raise ValueError("missing replay evidence for " + model)
     paths = [p for p in base.glob("document-host-*/commands.log")
              if str(p) == data.get("log") and p.parent not in previous
@@ -107,6 +108,6 @@ def audit(base, previous, transcript):
         actual = int(code)
         if actual < 0 or (actual == 0 if expected == "nonzero" else actual != int(expected)):
             raise ValueError("unexpected command status " + code + " for " + expected)
-    for mode in ("none", "speed"):
+    for mode in modes:
         if not re.search(rf"(?m)^tests -o:{mode}: [1-9]\d* tests; vectors ", end):
             raise ValueError("missing Odin test and vector results for " + mode)

@@ -30,6 +30,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -271,7 +273,7 @@ class Gate:
         # needed by the oracle is produced by plain `lean -o`, which is standard Lean.
         lean = self.env["RAVEN_TOOL_LEAN"]
         lean_env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
-        self.run_step("lean-prove", [RAVEN, "lean", "prove", f"{PKG}/proofs/Verified.lean"], lean_env)
+        formal_part.proved(f"{PKG}/proofs/Verified.lean")
         # Independent elaboration: writes Verified.olean and prints the axiom report of every theorem.
         code, text = self.run_step("lean-axioms", [lean, "-o", str(olean / "Verified.olean"), f"{PKG}/proofs/Verified.lean"], lean_env)
         self.need((olean / "Verified.olean").exists(), name, "Verified.olean was not produced")
@@ -470,7 +472,7 @@ class Gate:
 
     def quint(self):
         name = "quint"
-        model = f"{PKG}/images.qnt"
+        model = MODEL
         self.model = model
         self.itf = self.run / "itf"
         self.itf.mkdir()
@@ -618,7 +620,7 @@ class Gate:
     def control_quint_mutant(self):
         name = "control-4-quint-mutant"
         src = (REPO / self.model).read_text(encoding="utf-8")
-        marker = "    val publishLeases = leases\n"
+        marker = PUBLISH_LEASES
         self.need(src.count(marker) == 1, name, "mutation point not found exactly once")
         replacement = (
             "    val publishLeases = leases.keys().mapBy(s => "
@@ -697,12 +699,21 @@ class Gate:
         return 0 if not self.failures else 1
 
 
+MODEL = f"{PKG}/images.qnt"
+PUBLISH_LEASES = "    val publishLeases = leases\n"
+
+
 def main():
     if not (REPO / PKG).is_dir():
         print(f"run from the repository root: {PKG} not found in {REPO}", file=sys.stderr)
         return 2
     gate = Gate()
     try:
+        enabled = fault_controls.wanted("verify:page-images", [
+            ("quint-publish-leases", MODEL, PUBLISH_LEASES),
+            ("quint-module-name", MODEL, "module images {"),
+            ("replay-audit", f"{PKG}/replay/main.odin", '#config(PAGE_IMAGES_REPLAY_MUTANT, "")'),
+        ], REPO)
         if gate.check_environment():
             gate.audit_imports()
             gate.audit_dependencies()
@@ -728,9 +739,9 @@ def main():
                     gate.control_itf_lease()
                 if not gate.failures:
                     gate.control_itf_cancel()
-                if not gate.failures:
+                if enabled and not gate.failures:
                     gate.control_quint_mutant()
-                if not gate.failures:
+                if enabled and not gate.failures:
                     gate.control_replay_audit()
     except Exception as err:  # a crash of the gate itself is a failure, never a pass
         gate.fail("gate", f"{type(err).__name__}: {err}")

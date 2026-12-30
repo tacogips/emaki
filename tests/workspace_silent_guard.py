@@ -8,6 +8,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import fault_controls
+
 RUNNERS = ("tests/workspace_startup.py", "tests/workspace_input.py", "tests/workspace_teardown.py")
 HELPER = "tests/workspace_silent.py"
 NATIVE = "odin/workspace_host/native.odin"
@@ -111,44 +114,94 @@ def mutate(files, path, old, new, count=1):
     return copy
 
 
+MUTATION_COUNTS = {
+    ('mise.toml', 'description = "Verify the workspace and its PDF column at 1x and 2x"'): 1,
+    ('mise.toml', 'python -B tests/workspace_silent_guard.py'): 1,
+    ('odin/workspace_host/consumer/main.odin', 'smoke=true'): 1,
+    ('odin/workspace_host/inert.odin', '"occlusionState"'): 1,
+    ('odin/workspace_host/inert.odin', 'package emaki_workspace_host'): 1,
+    ('odin/workspace_host/inert.odin', 'posix.write('): 1,
+    ('odin/workspace_host/input_fixture/main.odin', 'smoke=true'): 1,
+    ('odin/workspace_host/native.odin', 'activate= !opts.smoke'): 1,
+    ('odin/workspace_host/native.odin', 'cfg.unattended = opts.smoke'): 1,
+    ('odin/workspace_host/native.odin', 'hooks.unattended_service = workspace_service'): 1,
+    ('odin/workspace_host/native.odin', 'if cfg.unattended {hooks.unattended_service'): 1,
+    ('odin/workspace_host/native.odin', 'package emaki_workspace_host'): 1,
+    ('odin/workspace_host/native.odin', 'ws.silent,ws.unattended = opts.smoke,cfg.unattended'): 1,
+    ('odin/workspace_host/startup_fixture/main.odin', 'smoke=true'): 1,
+    ('tests/workspace_input.py', 'import workspace_silent as silent'): 1,
+    ('tests/workspace_input.py', 'require_inert('): 1,
+    ('tests/workspace_input.py', 'silent.build('): 1,
+    ('tests/workspace_input.py', 'silent.run_direct('): 1,
+    ('tests/workspace_silent.py', 'MTL_DEBUG_LAYER'): 1,
+    ('tests/workspace_silent.py', 'import subprocess'): 1,
+    ('tests/workspace_silent.py', 'stdin=subprocess.DEVNULL'): 2,
+    ('tests/workspace_silent.py', 'timeout=timeout'): 2,
+    ('tests/workspace_startup.py', 'import workspace_silent as silent'): 1,
+    ('tests/workspace_startup.py', 'require_inert('): 1,
+    ('tests/workspace_startup.py', 'silent.build('): 1,
+    ('tests/workspace_startup.py', 'silent.run_direct('): 1,
+    ('tests/workspace_teardown.py', 'import workspace_silent as silent'): 1,
+    ('tests/workspace_teardown.py', 'require_inert('): 2,
+    ('tests/workspace_teardown.py', 'silent.build('): 1,
+    ('tests/workspace_teardown.py', 'silent.run_direct('): 2,
+}
+
+
+def control_plans():
+    def edit(path, old, new, count=1):
+        return path, old, new, count
+
+    controls = []
+    for runner in RUNNERS:
+        controls.append((f"{runner} activation import", edit(runner, "import workspace_silent as silent",
+                                                               "from macos_activation import foreground")))
+        controls.append((f"{runner} foreground run", edit(runner, "silent.run_direct(", "foreground.run(")))
+        controls.append((f"{runner} desktop open", edit(runner, "silent.build(", 'subprocess.run(["open", "-a", "x"]) or silent.build(')))
+        controls.append((f"{runner} shell", edit(runner, "silent.run_direct(", "silent.run_direct(shell=True) or silent.run_direct(")))
+        controls.append((f"{runner} unobserved", edit(runner, "require_inert(", "skipped(", -1)))
+    controls += [
+        ("smoke not unattended", edit(NATIVE, "cfg.unattended = opts.smoke", "cfg.unattended = false")),
+        ("service hook missing", edit(NATIVE, "hooks.unattended_service = workspace_service", "")),
+        ("service hook ungated", edit(NATIVE, "if cfg.unattended {hooks.unattended_service", "if true {hooks.unattended_service")),
+        ("activation for smoke", edit(NATIVE, "activate= !opts.smoke", "activate=true")),
+        ("activate literal", edit(NATIVE, "^", "\ncfg.activate = true\n")),
+        ("nonactivating literal", edit(NATIVE, "^", "\ncfg.nonactivating = true\n")),
+        ("front call", edit(NATIVE, "^", "\nmakeKeyAndOrderFront\n")),
+        ("unguarded mode change", edit(NATIVE, "ws.silent,ws.unattended = opts.smoke,cfg.unattended",
+                                         "cfg.unattended = false\n\tws.silent,ws.unattended = opts.smoke,cfg.unattended")),
+        ("helper keeps stdin", edit(HELPER, "stdin=subprocess.DEVNULL", "stdin=None", -1)),
+        ("helper without validation", edit(HELPER, "MTL_DEBUG_LAYER", "MTL_X")),
+        ("helper without timeout", edit(HELPER, "timeout=timeout", "timeout=None", -1)),
+        ("helper activation", edit(HELPER, "import subprocess", "import subprocess\nimport foreground")),
+        ("visual in graph", edit(MISE, 'description = "Verify the workspace and its PDF column at 1x and 2x"',
+                                   'description = "Verify the workspace and its PDF column at 1x and 2x"\nenv2 = "-define:WORKSPACE_VISUAL=true"')),
+        ("sink heap file", edit(INERT, "^", "\nf := os.new_file(3, \"x\")\n")),
+        ("listed from window list", edit(INERT, '"occlusionState"', '"orderedWindows"')),
+        ("listed without occlusion", edit(INERT, "^", "\n// orderedWindows\n")),
+        ("sink not descriptor",edit(INERT, "posix.write(", "other.write(")),
+        ("guard unwired", edit(MISE, "python -B tests/workspace_silent_guard.py", "true")),
+    ]
+    for path in FIXTURES:
+        controls.append((f"{path} not smoke", edit(path, "smoke=true", "smoke=false")))
+    return controls
+
+
 def check(root):
     root = Path(root)
     files = {p: (root / p).read_text() for p in (*RUNNERS, HELPER, NATIVE, INERT, MISE, *FIXTURES)}
     found = violations(files)
     if found:
         raise SystemExit("unsafe workspace probes:\n" + "\n".join(found))
-    controls = []
-    for runner in RUNNERS:
-        controls.append((f"{runner} activation import", mutate(files, runner, "import workspace_silent as silent",
-                                                               "from macos_activation import foreground")))
-        controls.append((f"{runner} foreground run", mutate(files, runner, "silent.run_direct(", "foreground.run(")))
-        controls.append((f"{runner} desktop open", mutate(files, runner, "silent.build(", 'subprocess.run(["open", "-a", "x"]) or silent.build(')))
-        controls.append((f"{runner} shell", mutate(files, runner, "silent.run_direct(", "silent.run_direct(shell=True) or silent.run_direct(")))
-        controls.append((f"{runner} unobserved", mutate(files, runner, "require_inert(", "skipped(", -1)))
-    controls += [
-        ("smoke not unattended", mutate(files, NATIVE, "cfg.unattended = opts.smoke", "cfg.unattended = false")),
-        ("service hook missing", mutate(files, NATIVE, "hooks.unattended_service = workspace_service", "")),
-        ("service hook ungated", mutate(files, NATIVE, "if cfg.unattended {hooks.unattended_service", "if true {hooks.unattended_service")),
-        ("activation for smoke", mutate(files, NATIVE, "activate= !opts.smoke", "activate=true")),
-        ("activate literal", mutate(files, NATIVE, "^", "\ncfg.activate = true\n")),
-        ("nonactivating literal", mutate(files, NATIVE, "^", "\ncfg.nonactivating = true\n")),
-        ("front call", mutate(files, NATIVE, "^", "\nmakeKeyAndOrderFront\n")),
-        ("unguarded mode change", mutate(files, NATIVE, "ws.silent,ws.unattended = opts.smoke,cfg.unattended",
-                                         "cfg.unattended = false\n\tws.silent,ws.unattended = opts.smoke,cfg.unattended")),
-        ("helper keeps stdin", mutate(files, HELPER, "stdin=subprocess.DEVNULL", "stdin=None", -1)),
-        ("helper without validation", mutate(files, HELPER, "MTL_DEBUG_LAYER", "MTL_X")),
-        ("helper without timeout", mutate(files, HELPER, "timeout=timeout", "timeout=None", -1)),
-        ("helper activation", mutate(files, HELPER, "import subprocess", "import subprocess\nimport foreground")),
-        ("visual in graph", mutate(files, MISE, 'description = "Verify the workspace and its PDF column at 1x and 2x"',
-                                   'description = "Verify the workspace and its PDF column at 1x and 2x"\nenv2 = "-define:WORKSPACE_VISUAL=true"')),
-        ("sink heap file", mutate(files, INERT, "^", "\nf := os.new_file(3, \"x\")\n")),
-        ("listed from window list", mutate(files, INERT, '"occlusionState"', '"orderedWindows"')),
-        ("listed without occlusion", mutate(files, INERT, "^", "\n// orderedWindows\n")),
-        ("sink not descriptor",mutate(files, INERT, "posix.write(", "other.write(")),
-        ("guard unwired", mutate(files, MISE, "python -B tests/workspace_silent_guard.py", "true")),
-    ]
-    for path in FIXTURES:
-        controls.append((f"{path} not smoke", mutate(files, path, "smoke=true", "smoke=false")))
+    plans = control_plans()
+    anchors = []
+    for name, (path, old, _, _) in plans:
+        text = "package emaki_workspace_host" if old == "^" else old
+        anchors.append((name, path, text, MUTATION_COUNTS[path, text]))
+    if not fault_controls.wanted("test:workspace-host", anchors, root):
+        print("WORKSPACE_SILENT_GUARD_OK")
+        return
+    controls = [(name, mutate(files, *edit)) for name, edit in plans]
     escaped = [name for name, tree in controls if not violations(tree)]
     if escaped:
         raise SystemExit("guard accepted unsafe mutations: " + ", ".join(escaped))

@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+
 CASES = {
     "stale_focus": ("i == before_focus", "true"),
     "wrong_visibility": ("!p.live || p.tier == 0 || n != 1", "!p.live || n != 1"),
@@ -69,8 +72,11 @@ def check(directory):
     base = Path(tempfile.mkdtemp(prefix="decision-controls.", dir=directory)).resolve()
     print("Decision control logs", base, flush=True)
     source = Path(__file__).resolve().parent / "decision"
+    enabled = fault_controls.wanted("test:workspace-host", [
+        (name, source / "protocol.odin", old) for name, (old, _) in CASES.items()
+    ])
     pristine = (source / "protocol.odin").read_text()
-    for label in ["baseline", *CASES, "restored"]:
+    for label in (["baseline", *CASES, "restored"] if enabled else ["baseline"]):
         root = base / label
         package = root / "odin/workspace_host/decision"
         package.mkdir(parents=True)

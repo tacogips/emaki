@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs
 import check_modes
 
@@ -49,8 +50,8 @@ def step(out, name, arguments, env, cwd=ROOT, expected=0):
     with log.open("w", encoding="utf-8") as stream:
         print(shlex.join(command), file=stream, flush=True)
         try:
-            proc = subprocess.run(
-                command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            proc = check_jobs.run_limited(
+                command, units=check_jobs.command_units(command), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                 stdout=stream, stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT,
             )
         except subprocess.TimeoutExpired:
@@ -137,6 +138,7 @@ def control(out, work, control_spec, mode, odin, build_env, env, pristine, one_p
 
 
 def main():
+    enabled = fault_controls.wanted("verify:emaki-media", [row[:3] for row in CONTROLS])
     if len(sys.argv) != 2 or not os.environ.get("RAVEN_RUN_DIR"):
         raise SystemExit("usage inside a Raven run: check.py OUTPUT_DIRECTORY")
     raven_run = Path(os.environ["RAVEN_RUN_DIR"]).resolve(strict=True)
@@ -175,12 +177,13 @@ def main():
             text = step(out, f"suite-{mode}", select(pristine, TESTS), env)
             if not re.search(rf"^Finished {len(TESTS)} tests in .*All tests were successful\.", text, re.M):
                 raise RuntimeError(f"{mode} did not report all {len(TESTS)} tests passing")
-            with ThreadPoolExecutor(check_jobs.workers()) as pool:
-                jobs = [pool.submit(control, out, work, spec, mode, odin, build_env, env,
-                                    pristine, legacy.ONE_TEST_PASSED)
-                        for spec in CONTROLS]
-                for job in jobs:
-                    job.result()
+            if enabled:
+                with ThreadPoolExecutor(check_jobs.workers()) as pool:
+                    jobs = [pool.submit(control, out, work, spec, mode, odin, build_env, env,
+                                        pristine, legacy.ONE_TEST_PASSED)
+                            for spec in CONTROLS]
+                    for job in jobs:
+                        job.result()
 
 
 if __name__ == "__main__":

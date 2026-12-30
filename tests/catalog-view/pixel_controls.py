@@ -4,6 +4,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 
 import pixels
 
@@ -94,7 +98,11 @@ class Binaries:
         return result
 
 
-def exercise(g, root, validate, binaries):
+def exercise(g, root, validate, binaries, enabled=None):
+    if enabled is None:
+        enabled = fault_controls.wanted("test:pdf-window", [
+            (name, row[0], row[1]) for name, row in EDITS.items()
+        ], root)
     staged = g.evidence / "pixel-control"
     staged.mkdir()
     original = sources(root)
@@ -149,6 +157,8 @@ def exercise(g, root, validate, binaries):
     baseline, hashes = capture("baseline", original)
     if hashes != clean_hashes:
         raise ValueError("staged captures differ from clean checkout")
+    if not enabled:
+        return
     for label, (rel, before, after) in EDITS.items():
         target = staged / rel
         if original[rel].count(before.encode()) != 1:

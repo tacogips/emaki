@@ -7,6 +7,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 
@@ -88,6 +89,10 @@ def verify(path):
 
 
 if __name__ == "__main__":
+    if not fault_controls.wanted("verify:video-source", [
+        (name, Path("odin") / src, old) for name, (src, old, *_) in CASES.items()
+    ]):
+        sys.exit(0)
     work = Path(tempfile.mkdtemp(prefix="video-controls.", dir=raven_home.output_dir()))
     print(work, flush=True)
     verify(work)

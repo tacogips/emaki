@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import clean_sources  # noqa: E402
 PKG = "odin/media_playback/reader_guard"
@@ -259,7 +260,7 @@ def check_clean(mirror, clean, package, label):
     return binary
 
 
-def stage_mutations():
+def stage_mutations(enabled=True):
     mirror = EVIDENCE / "mirror"
     (mirror / "odin").mkdir(parents=True)
     for tree in TREES:
@@ -278,6 +279,8 @@ def stage_mutations():
     expect(code == 0 and "All tests were successful." in out, "adapter tests failed: false")
     code, out = run("adapter-tests-true", ["mise", "exec", "--", "odin", "test", ADAPTER, "-vet", "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:VIDEO_SOURCE_COUNTERS=true", f"-out:{EVIDENCE / 'adapter-true'}"])
     expect(code == 0 and "All tests were successful." in out, "adapter tests failed: true")
+    if not enabled:
+        return
     for label, rel, anchor, replacement, test, diagnostic in MUTATIONS:
         prod = ROOT / rel
         copied = mirror / rel
@@ -304,6 +307,7 @@ def stage_mutations():
 
 def main():
     global EVIDENCE
+    enabled = fault_controls.wanted("verify:reader-guard", [row[:3] for row in MUTATIONS])
     if len(sys.argv) != 2:
         print("usage: controls.py <fresh-evidence-directory>", file=sys.stderr)
         return 2
@@ -314,11 +318,11 @@ def main():
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     try:
         stage_vectors()
-        stage_mutations()
+        stage_mutations(enabled)
     except ControlError as exc:
         print(f"READER_GUARD_CONTROLS_FAILED: {exc}", file=sys.stderr)
         return 1
-    print("READER_GUARD_CONTROLS_OK")
+    print("READER_GUARD_CONTROLS_OK" if enabled else "READER_GUARD_CHECKS_OK")
     return 0
 
 

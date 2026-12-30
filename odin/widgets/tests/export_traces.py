@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_jobs
+
 SCENARIOS = {
     "dragBack": "stage publish Down Move Leave Move Up Up",
     "outside": "stage publish Down Up",
@@ -37,13 +40,13 @@ def export(root, name):
     steps = 40 if random else len(SCENARIOS[name].split())
     pattern = name + ("-{seq}" if random else "") + ".itf.json"
     with (root / (name + ".log")).open("w") as log:
-        subprocess.run([
+        check_jobs.run_limited([
             "quint", "run", str(SPEC), "--backend", "rust", "--init", "init",
             "--step", "step" if random else name, "--invariant", "safe",
             "--max-samples", str(count), "--n-traces", str(count),
             "--max-steps", str(steps), "--seed", name.split("-")[-1] if random else "4700",
             "--out-itf", str(root / pattern),
-        ], stdout=log, stderr=subprocess.STDOUT, check=True)
+        ], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=check_jobs.TIMEOUT)
     paths = list(root.glob(pattern.replace("{seq}", "*")))
     if len(paths) != count:
         raise ValueError(f"{name}: got {len(paths)} traces, expected {count}")
@@ -59,7 +62,7 @@ def export(root, name):
 if __name__ == "__main__":
     directory = Path(sys.argv[1]).resolve()
     directory.mkdir()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         jobs = [pool.submit(export, directory, name)
                 for name in ["random-4701", "random-4702", *SCENARIOS]]
         for job in jobs:

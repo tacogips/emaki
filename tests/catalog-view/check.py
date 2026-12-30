@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -478,7 +480,8 @@ def stage_lean(g, cases_path):
     olean = g.evidence / "olean"
     olean.mkdir()
     env = {"RAVEN_LEAN_OLEAN": str(olean), "LEAN_PATH": str(olean)}
-    _, stdout, stderr = g.run("lean-prove", [raven_home.raven(), "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
+    formal_part.proved("tests/catalog-view/proofs/Verified.lean")
+    _, stdout, stderr = g.run("lean-audit", [raven_home.raven(), "lean", "audit", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
     g.facts["lean_audited"] = validate_lean_audit(stdout + "\n" + stderr, g.facts["lean_theorems"])
     unchanged()
     required = {"windowSlot_inverse", "windowSlot_unique", "windowSlot_no_wrap",
@@ -564,7 +567,13 @@ def stage_oracle(g, cases_path):
     return parse_results(out, "odin-oracle")
 
 
-def stage_controls(g, cases, expected, clean):
+NAV_MUTANTS = {
+    "top": ("return min(max(s, lo), hi)", "return min(max(a, 0), max_scroll)"),
+    "span": ("off := u64(id - span.start)", "off := u64(id)"),
+}
+
+
+def stage_controls(g, cases, expected, clean, enabled=True):
     """Matching baseline on a staged mirror, then one mutation at a time with an exact diff."""
     mirror = Path(tempfile.mkdtemp(prefix="catalog-view-mirror.", dir=raven_output())).resolve()
     for sub in ("odin/page", "odin/page_catalog"):
@@ -572,10 +581,6 @@ def stage_controls(g, cases, expected, clean):
     cases_path = g.evidence / "cases.txt"
     driver_src = (HERE / "oracle" / "main.odin").read_text().splitlines(keepends=True)[1:]
     nav = (PKG / "nav.odin").read_text()
-    mutants = {
-        "top": ("return min(max(s, lo), hi)", "return min(max(a, 0), max_scroll)"),
-        "span": ("off := u64(id - span.start)", "off := u64(id)"),
-    }
 
     def build(tag, nav_text, kinds):
         root = mirror / tag
@@ -600,7 +605,9 @@ def stage_controls(g, cases, expected, clean):
     base, subset = build("baseline", nav, "WFN")
     require_same(subset, clean, base, "mirror-baseline")
     g.facts["control_baseline_cases"] = len(subset)
-    for name, (old, new) in mutants.items():
+    if not enabled:
+        return
+    for name, (old, new) in NAV_MUTANTS.items():
         if nav.count(old) != 1:
             raise Fail(f"mutation {name}: anchor {old!r} is not unique in nav.odin")
         got, subset = build(name, nav.replace(old, new), "WFN")
@@ -887,7 +894,7 @@ def verify_turns(text, expected):
     return len(actual)
 
 
-def stage_native(g, lean):
+def stage_native(g, lean, enabled=True):
     import pixels
     import pixel_controls
     import lifecycle_controls
@@ -916,8 +923,8 @@ def stage_native(g, lean):
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)
     binaries = pixel_controls.Binaries(g)
-    pixel_controls.exercise(g, ROOT, validate_native_output, binaries)
-    lifecycle_controls.exercise(g, ROOT, binaries)
+    pixel_controls.exercise(g, ROOT, validate_native_output, binaries, enabled)
+    lifecycle_controls.exercise(g, ROOT, binaries, enabled)
     return binaries
 
 
@@ -1807,14 +1814,15 @@ def validate_random_trace_dir(path, raven_root):
 
 
 
-def validate_replay_manifest(evidence, report):
+def validate_replay_manifest(evidence, report, enabled=True):
     """Mirror the coordinator rules for CATALOG_REPLAY_EVIDENCE/manifest.json."""
     if not isinstance(report, dict):
         raise Fail("replay manifest is not an object")
-    if report.get("complete") is not True or report.get("failures") != [] or report.get("skipped") != []:
+    if report.get("complete") is not True or report.get("failures") != [] or report.get("skipped") != ([] if enabled else ["mutations"]):
         raise Fail("replay manifest is incomplete")
     stages = report.get("stages")
-    if not isinstance(stages, dict) or set(stages) != set(REPLAY_EVIDENCE_STAGES):
+    required = set(REPLAY_EVIDENCE_STAGES) if enabled else set(REPLAY_EVIDENCE_STAGES) - {"mutations"}
+    if not isinstance(stages, dict) or set(stages) != required:
         raise Fail("replay manifest stage set differs")
     evidence = Path(evidence)
     seen = set()
@@ -1972,7 +1980,7 @@ def _parse_replay_failure(text):
     return (m, fields)
 
 
-def stage_replay(g):
+def stage_replay(g, enabled=True):
     """Lean proof, named witnesses, random traces, vetted replay, closure
     validation and precise mutation controls for the public catalog replay."""
     evidence_env = os.environ.get("CATALOG_REPLAY_EVIDENCE")
@@ -1986,7 +1994,7 @@ def stage_replay(g):
         evidence.mkdir(parents=True, exist_ok=True)
     logs = {}
     try:
-        _stage_replay_inner(g, evidence, logs)
+        _stage_replay_inner(g, evidence, logs, enabled)
     except Fail as exc:
         manifest = {"complete": False, "failures": [str(exc)], "skipped": [],
                     "stages": {k: v for k, v in logs.items()
@@ -1994,17 +2002,17 @@ def stage_replay(g):
         (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         raise
     manifest = {
-        "complete": True, "failures": [], "skipped": [],
-        "stages": {k: logs[k] for k in REPLAY_EVIDENCE_STAGES},
+        "complete": True, "failures": [], "skipped": [] if enabled else ["mutations"],
+        "stages": {k: logs[k] for k in REPLAY_EVIDENCE_STAGES if enabled or k != "mutations"},
         "facts": g.facts.get("replay", {}),
     }
     (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    validate_replay_manifest(evidence, _strict_json_loads((evidence / "manifest.json").read_bytes()))
+    validate_replay_manifest(evidence, _strict_json_loads((evidence / "manifest.json").read_bytes()), enabled)
     g.facts["replay_evidence"] = str(evidence)
     g.say(f"replay evidence: {evidence}")
 
 
-def _stage_replay_inner(g, evidence, logs):
+def _stage_replay_inner(g, evidence, logs, enabled=True):
     facts = g.facts.setdefault("replay", {})
     # --- tools: pinned quint / rust evaluator presence ---
     _, out, _ = g.run("replay-quint-version", ["quint", "--version"])
@@ -2032,7 +2040,8 @@ def _stage_replay_inner(g, evidence, logs):
     facts["replay_lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
     olean = g.evidence / "replay-olean"
     olean.mkdir()
-    _, lout, lerr = g.run("replay-lean-prove", [raven_home.raven(), "lean", "prove", "tests/catalog-view/replay-spec/Replay.lean"],
+    formal_part.proved(REPLAY_LEAN)
+    _, lout, lerr = g.run("replay-lean-prove", [raven_home.raven(), "lean", "audit", "tests/catalog-view/replay-spec/Replay.lean"],
           extra_env={"RAVEN_LEAN_OLEAN": str(olean), "LEAN_PATH": str(olean)})
     require_complete_stage_log(_stage_log_text(g, "replay-lean-prove"), "replay-lean-prove")
     require_marker(lout + lerr, "axiom audit ok", "replay-lean-prove")
@@ -2172,8 +2181,8 @@ def _stage_replay_inner(g, evidence, logs):
             raise Fail(f"random trace {path.name}: changed during replay (post-replay re-hash mismatch)")
 
     # --- mutations: pristine / mutated / restored precise controls ---
-    logs["mutations"] = _evidence_compose(g, evidence, "mutations",
-                                          _replay_mutations(g, named))
+    if enabled:
+        logs["mutations"] = _evidence_compose(g, evidence, "mutations", _replay_mutations(g, named))
 
 
 def require_control_divergence(text, trace_path, step, op, field, expected, actual):
@@ -2188,6 +2197,21 @@ def require_control_divergence(text, trace_path, step, op, field, expected, actu
 def require_control_success(stdout, stderr, stage):
     if stdout.strip() != "Replayed 1 traces (catalog_view) leaks=0 bad_frees=0" or stderr.strip():
         raise Fail(f"{stage}: incomplete or contradictory control success")
+
+
+REPLAY_MUTANTS = [
+    ("hidden", ROOT / "odin" / "catalog_view" / "view.odin",
+     "nv.visible = old.visible",
+     "nv.visible = old.visible\n\tif !old.visible {pc.cache_set_visible(nv.cache, nv.consumer, false)}",
+     "hiddenReplaceTest", 7, "cache.pending", "true", "false"),
+    ("nav", ROOT / "odin" / "catalog_view" / "nav.odin",
+     "return min(max(s, lo), hi)", "return min(max(a, 0), max_scroll)",
+     "arrowsTest", 5, "view.scroll", "136", "168"),
+    ("pages", ROOT / "odin" / "pdf_reader" / "pages.odin",
+     "if intrinsics.atomic_load_explicit(&t.gpu_state, .Acquire) != GPU_PENDING {",
+     "if false {  // MUTATED duplicate-completion guard bypassed",
+     "reuseTest", 8, "result.out", "0", "1"),
+]
 
 
 def _replay_mutations(g, named):
@@ -2214,21 +2238,8 @@ def _replay_mutations(g, named):
     for path in mirror.rglob("*"):
         if path.is_file():
             path.chmod(0o444)
-    cases = [
-        ("hidden", ROOT / "odin" / "catalog_view" / "view.odin",
-         "nv.visible = old.visible",
-         "nv.visible = old.visible\n\tif !old.visible {pc.cache_set_visible(nv.cache, nv.consumer, false)}",
-         "hiddenReplaceTest", 7, "cache.pending", "true", "false"),
-        ("nav", ROOT / "odin" / "catalog_view" / "nav.odin",
-         "return min(max(s, lo), hi)", "return min(max(a, 0), max_scroll)",
-         "arrowsTest", 5, "view.scroll", "136", "168"),
-        ("pages", ROOT / "odin" / "pdf_reader" / "pages.odin",
-         "if intrinsics.atomic_load_explicit(&t.gpu_state, .Acquire) != GPU_PENDING {",
-         "if false {  // MUTATED duplicate-completion guard bypassed",
-         "reuseTest", 8, "result.out", "0", "1"),
-    ]
     lines = []
-    for tag, src_path, anchor, replacement, trace, step, field, exp, act in cases:
+    for tag, src_path, anchor, replacement, trace, step, field, exp, act in REPLAY_MUTANTS:
         rel = src_path.relative_to(ROOT)
         original_text = src_path.read_text()
         if original_text.count(anchor) != 1:
@@ -2279,11 +2290,11 @@ def _replay_mutations(g, named):
     return lines
 
 
-def require_complete_catalog(facts):
+def require_complete_catalog(facts, enabled=True):
     """Only combine evidence produced by this invocation, never a prior manifest."""
     replay = facts.get("replay", {})
     if (replay.get("random_traces") != REPLAY_RANDOM_TRACES or
-            not all(replay.get("mutation_" + name) for name in ("hidden", "nav", "pages")) or
+            (enabled and not all(replay.get("mutation_" + name) for name in ("hidden", "nav", "pages"))) or
             not all(replay.get(f"trace_{name}_sha256") for name in REPLAY_TESTS)):
         raise Fail("incomplete catalog replay")
     if (not facts.get("lean_audited") or not facts.get("production_sources_compiler") or
@@ -2299,12 +2310,21 @@ def require_complete_catalog(facts):
         phases = [facts.get(f"lifecycle-{tag}-{phase}", {}) for phase in
                   ("clean", "base", "restored", "after", "mutant")]
         clean = phases[0].get("sha256")
-        if (not clean or any(row.get("sha256") != clean or row.get("errors") != [] for row in phases[:4])
-                or not phases[4].get("errors") or phases[4].get("sha256") in (None, clean)):
+        required = phases[:4] if enabled else phases[:2]
+        if (not clean or any(row.get("sha256") != clean or row.get("errors") != [] for row in required)
+                or (enabled and (not phases[4].get("errors") or phases[4].get("sha256") in (None, clean)))):
             raise Fail(f"incomplete lifecycle evidence for {tag}")
 
 
 def main():
+    import lifecycle_controls
+    import pixel_controls
+
+    anchors = [(f"nav-{name}", PKG / "nav.odin", old) for name, (old, _) in NAV_MUTANTS.items()]
+    anchors += [(f"replay-{name}", file, old) for name, file, old, *_ in REPLAY_MUTANTS]
+    anchors += [(f"pixels-{name}", file, old) for name, (file, old, _) in pixel_controls.EDITS.items()]
+    anchors += [(f"lifecycle-{name}", row[1], row[2]) for name, row in lifecycle_controls.EDITS.items()]
+    enabled = fault_controls.wanted("test:pdf-window", anchors, ROOT)
     argv = sys.argv[1:]
     replay_only = "--replay-only" in argv
     if argv not in ([], ["--replay-only"]):
@@ -2341,15 +2361,15 @@ def main():
         require_same(cases, expected, lean, "lean-oracle")
         native = stage_oracle(g, cases_path)
         require_same(cases, expected, native, "odin-oracle")
-        stage_controls(g, cases, expected, native)
+        stage_controls(g, cases, expected, native, enabled)
         # A control must not accidentally alter the checkout or its clean oracle.
         clean_after_controls = stage_oracle(g, cases_path)
         require_same(cases, expected, clean_after_controls, "odin-oracle-after-controls")
-        stage_pressure(g, stage_native(g, lean))
+        stage_pressure(g, stage_native(g, lean, enabled))
         stage_consumer(g)
         stage_deps(g)
-        stage_replay(g)
-        require_complete_catalog(g.facts)
+        stage_replay(g, enabled)
+        require_complete_catalog(g.facts, enabled)
         verdict = "pass"
     except Fail as exc:
         error = str(exc)

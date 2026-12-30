@@ -40,6 +40,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -96,7 +98,7 @@ def log(text):
 def fail(message):
     log(f"GATE FAILED: {message}")
     manifest = {"status": "incomplete", "passed": PASSED, "pending": PENDING,
-                "skipped": [], "log": str(LOG), "commands": len(COMMANDS)}
+                "skipped": [] if enabled else ["mutations"], "log": str(LOG), "commands": len(COMMANDS)}
     (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     raise SystemExit(1)
 
@@ -351,7 +353,7 @@ def lean_and_vectors():
     outdir.mkdir(parents=True)
     env = {"RAVEN_TOOL_LEAN": LEAN, "RAVEN_LEAN_SRC": str(src.parent), "RAVEN_LEAN_OLEAN": str(olean),
            "RAVEN_LEAN_OUT": str(outdir), "LEAN_PATH": str(olean)}
-    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    formal_part.proved(verified)
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
     audit = OUT / "lean/Axioms.lean"
@@ -831,13 +833,16 @@ DRAW_TRACES_CACHE = None
 
 def mutations_native_overlay():
     """Require an intact baseline, then the precise missing-paint failure."""
-    check_overlay_mutant("native_selection_bg", "native/published.odin",
-                         "color = color})", "color = rl.Color{0, 0, 0, 0}})",
-                         r"published highlight covers ")
-    check_overlay_mutant("native_lasso_preview", "native/overlay.odin",
-                         "if !host.overlay_hit(s.host,b) {continue}",
-                         "if host.overlay_hit(s.host,b) {continue}",
-                         r"scale [12] preview changed=")
+    for mutant in OVERLAY_MUTANTS:
+        check_overlay_mutant(*mutant)
+
+
+OVERLAY_MUTANTS = [
+    ("native_selection_bg", "native/published.odin", "color = color})",
+     "color = rl.Color{0, 0, 0, 0}})", r"published highlight covers "),
+    ("native_lasso_preview", "native/overlay.odin", "if !host.overlay_hit(s.host,b) {continue}",
+     "if host.overlay_hit(s.host,b) {continue}", r"scale [12] preview changed="),
+]
 
 
 def check_overlay_mutant(name, rel, old, new, diagnostic):
@@ -1068,23 +1073,27 @@ def interaction_replay():
 
 
 def main():
+    enabled = fault_controls.wanted("verify:document-host", [(name, PKG / file, old) for name, file, old, *_ in
+                                      (*MUTANTS, *REPLAY_MUTANTS, *PUB_MUTANTS, *INT_MUTANTS, *OVERLAY_MUTANTS)])
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
     example()
     deps()
-    mutations_native(vectors)
+    if enabled:
+        mutations_native(vectors)
     focused, rand = quint_traces()
     replay(focused, rand)
     pub_focused, pub_rand = publication_traces()
     publication_replay(pub_focused, pub_rand, focused)
     interaction_replay()
-    mutations_replay(focused)
-    mutations_model(pub_focused, PUB_MUTANTS, "publication", ["--model", "publication"])
-    int_focused = [OUT / "interaction-itf" / (n + ".itf.json") for n in ("retainedTest", "reverseCopyTest", "blurCaptureTest", "midpointTest")]
-    mutations_model(int_focused, INT_MUTANTS, "interaction", ["--model", "interaction"])
-    mutations_native_overlay()
-    PASSED.append("mutations")
+    if enabled:
+        mutations_replay(focused)
+        mutations_model(pub_focused, PUB_MUTANTS, "publication", ["--model", "publication"])
+        int_focused = [OUT / "interaction-itf" / (n + ".itf.json") for n in ("retainedTest", "reverseCopyTest", "blurCaptureTest", "midpointTest")]
+        mutations_model(int_focused, INT_MUTANTS, "interaction", ["--model", "interaction"])
+        mutations_native_overlay()
+        PASSED.append("mutations")
     allocation()
     native_render()
     manifest = {"status": "complete" if not PENDING else "incomplete", "passed": PASSED, "pending": PENDING, "skipped": [], "log": str(LOG),

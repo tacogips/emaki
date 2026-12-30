@@ -965,6 +965,13 @@ class DefaultModes(unittest.TestCase):
             self.assertEqual(module.finish(evidence, without_debug, [], {}), 1)
             self.assertEqual(module.finish(evidence, stages, [], {}), 0)
             self.assertIs(json.loads((evidence / "manifest.json").read_text())["release"], False)
+            (evidence / "manifest.json").unlink()
+            default = {name: log for name, log in stages.items() if name != "mutations"}
+            self.assertEqual(module.finish(evidence, default, [], {}, enabled=False), 0)
+            manifest = json.loads((evidence / "manifest.json").read_text())
+            self.assertEqual(manifest["skipped"], ["mutations"])
+            self.assertNotIn("mutations", manifest["stages"])
+
 
 
 if __name__ == "__main__":

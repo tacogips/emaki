@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +56,7 @@ def child(argv, cwd, log_path):
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join([str(arg) for arg in argv]), file=log, flush=True)
         try:
-            code = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
+            code = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
                                   stderr=subprocess.STDOUT, timeout=TIMEOUT, check=False).returncode
         except subprocess.TimeoutExpired:
             code = 124
@@ -108,6 +109,7 @@ def mutation(spec, work, logs):
 
 
 def main(work):
+    enabled = fault_controls.wanted("verify:emaki-viewer", [row[:3] for row in MUTANTS])
     work.mkdir(parents=True)
     log_root = raven_home.output_dir() / "emaki-viewer"
     log_root.mkdir(parents=True, exist_ok=True)
@@ -127,9 +129,10 @@ def main(work):
                                      mode, logs, names) for package, names in cases]
             for check in checks:
                 check.result()
-        controls = [workers.submit(mutation, spec, work, logs) for spec in MUTANTS]
-        for control in controls:
-            control.result()
+        if enabled:
+            controls = [workers.submit(mutation, spec, work, logs) for spec in MUTANTS]
+            for control in controls:
+                control.result()
     return 0
 
 

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -133,7 +134,7 @@ def require_mismatch(done, name, field):
     print("CONTROL_REJECTED", name, field)
 
 
-def run_controls(out, traces):
+def run_controls(out, traces, enabled=True):
     found = sorted(p.name.removesuffix(".itf.json") for p in traces.glob("*Test.itf.json"))
     if found != TRACES:
         raise AssertionError(f"named traces differ: {found}")
@@ -166,6 +167,8 @@ def run_controls(out, traces):
         require_mismatch(done, name, field)
         if f" step {index} " not in done.stderr:
             raise AssertionError(f"{name}: not rejected at step {index}: {done.stderr}")
+    if not enabled:
+        return
     for name, file, old, new, trace, field in MUTATIONS:
         path = tree / file
         original = path.read_text()
@@ -196,12 +199,13 @@ def run_counted(out, package, names, label):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:code-editor", [row[:3] for row in MUTATIONS])
     out, traces = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     check_owned_imports()
     for entry in ENTRIES:
         check_closure(out, entry)
-    run_controls(out, traces)
+    run_controls(out, traces, enabled)
     run_counted(out, "odin/workspace_host", HOST_TESTS, "host")
     run_counted(out, "odin/workspace_host/consumer", PIXEL_TESTS, "pixels")
 

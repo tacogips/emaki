@@ -17,6 +17,8 @@ import sys
 from source_set import require_unchanged, snapshot
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -137,10 +139,11 @@ def mutations(traces):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:font-catalog", [(name, P / file, old) for name, file, old, *_ in MUTANTS])
     LOG.write_text('')
     before = snapshot()
     package_checks()
-    run(RAVEN, 'lean', 'prove', P / 'proofs/Verified.lean')
+    formal_part.proved(P / 'proofs/Verified.lean')
     SUMMARY.append('lean: Verified.lean accepted (abstract selection and weight decisions only)')
     run(RAVEN, 'quint', 'check', MODEL)
     run('quint', 'test', MODEL, '--backend', 'rust', '--seed=12345', '--match', '_run$',
@@ -159,7 +162,8 @@ def main():
         run(D / 'replay-speed', *traces)
     built = 'debug and speed builds' if check_modes.release() else 'the debug build'
     SUMMARY.append(f'directed replay: {len(traces)} ITF traces in {built}')
-    mutations(traces)
+    if enabled:
+        mutations(traces)
     # Restoration: sources are byte identical and the pristine replay still passes.
     require_unchanged(before, snapshot())
     for trace, data in pristine.items():

@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import raven_home
 def raven_output():
     return raven_home.output_dir(ROOT)
@@ -28,6 +29,8 @@ CASES = (
 
 
 def verify(traces):
+    if not fault_controls.wanted("test:video-pass", [(name, SOURCE / f"{file}.odin", old) for name, file, old, *_ in CASES]):
+        return
     traces = traces.resolve(strict=True)
     if raven_output() not in traces.parents:
         raise ValueError("expected traces below the Raven output directory")

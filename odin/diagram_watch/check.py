@@ -24,6 +24,7 @@ import tempfile
 
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 
 RAVEN = str(raven_home.raven())
@@ -84,9 +85,9 @@ def steps():
             "build-cli",
             lambda: ["odin", "build", "odin/diagram_window/app", "-vet", '-out:' + str((raven_home.output_dir() / 'diagram-watch-cli'))],
         ),
-        ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_watch/Watch.lean"]),
+        ("lean", lambda: [sys.executable, "-B", "scripts/formal_part.py", "odin/diagram_watch/Watch.lean"]),
         ("lean-vectors", lambda: [sys.executable, "-B", "odin/diagram_watch/check.py", "--vectors"]),
-        ("lean-window", lambda: [RAVEN, "lean", "prove", "odin/diagram_window/Window.lean"]),
+        ("lean-window", lambda: [sys.executable, "-B", "scripts/formal_part.py", "odin/diagram_window/Window.lean"]),
         ("quint-check", lambda: [RAVEN, "quint", "check", QNT]),
         ("quint-check-window", lambda: [RAVEN, "quint", "check", WINDOW_QNT]),
         (
@@ -290,6 +291,10 @@ def main():
         return assets_identical()
     if sys.argv[1:] == ["--vectors"]:
         return vectors_identical()
+    enabled = fault_controls.wanted("verify:diagram-watch", [
+        (name, "odin/diagram_watch/replay/main.odin", 'os.get_env("DIAGRAM_WATCH_NEGATIVE", context.temp_allocator)')
+        for name in NEGATIVES
+    ])
     shutil.rmtree(TRACE_DIR, ignore_errors=True)
     os.makedirs(TRACE_DIR, exist_ok=True)
     shutil.rmtree(WINDOW_TRACES, ignore_errors=True)
@@ -302,6 +307,8 @@ def main():
         if n not in table:
             print(f"unknown step {n}", file=sys.stderr)
             return 2
+    if not enabled and all(n.startswith("replay-negative-") for n in wanted):
+        return 1
     root = subprocess.run(
         ["python3", "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=False
     ).stdout.strip()
@@ -316,6 +323,9 @@ def main():
     replay_ok = False
     try:
         for n in wanted:
+            if n.startswith("replay-negative-") and not enabled:
+                lines.append(f"{n} left out")
+                continue
             effective, code = run_step(n, table[n](), env)
             if n == "replay":
                 replay_ok = effective == 0

@@ -31,6 +31,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -442,14 +444,15 @@ REQUIRED_THEOREMS = (
 )
 
 
-def stage_lean():
+def stage_lean(enabled=True):
     global VECTORS
     verified = PKG / "proofs/Verified.lean"
     names = theorem_names(verified)
     for required in REQUIRED_THEOREMS:
         if required not in names:
             fail(f"required theorem {required} is missing")
-    _, env = lean_prove(verified, "lean")
+    formal_part.proved(verified)
+    env = lean_env((ROOT / verified).parent, OUT / "lean/olean", OUT / "lean/out")
     olean = Path(env["LEAN_PATH"])
     run(tool("lean"), f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean (warnings are errors)")
@@ -473,6 +476,8 @@ def stage_lean():
         fail("unexpected non-vector output from Oracle.lean")
     VECTORS = OUT / "vectors.txt"
     VECTORS.write_text("\n".join(lines) + "\n")
+    if not enabled:
+        return
     # False theorem control: the audited file plus one false boundary statement must fail to prove.
     src = (ROOT / verified).read_text()
     ctl = OUT / "controls/lean"
@@ -609,12 +614,7 @@ def replay_trace(binary, trace, what):
     return dict(zip(COV_FIELDS, map(int, m.groups())))
 
 
-def random_seed(i):
-    # Well spread seeds, neighbouring small seeds can share a sampler stream.
-    return (i + 1) * 2654435761 % 4294967296
-
-
-def stage_quint_replay():
+def stage_quint_replay(enabled=True):
     model = (ROOT / MODEL).resolve()
     base_tree = replay_tree("replay")
     binaries = {mode: build_replay(base_tree, f"replay-{mode}", flags) for mode, flags in MODES}
@@ -635,9 +635,8 @@ def stage_quint_replay():
         fail(f"directed trace set {sorted(got)} != declared runs {sorted(declared)}")
     rand = OUT / "random"
     rand.mkdir()
-    for i in range(40):
-        run("quint", "run", model, "--backend", "rust", "--max-samples=1", "--max-steps=80", f"--seed={random_seed(i)}",
-            f"--out-itf={rand / f'{i}.itf.json'}", "--verbosity=1", label=f"quint random trace {i}")
+    run("quint", "run", model, "--backend", "rust", "--max-samples=40", "--n-traces=40", "--max-steps=80",
+        f"--seed={SEED}", f"--out-itf={rand / '{seq}.itf.json'}", "--verbosity=1", label="quint random traces")
     rtraces = sorted(rand.glob("*.itf.json"))
     if len(rtraces) != 40:
         fail(f"expected 40 random traces, found {len(rtraces)}")
@@ -715,6 +714,8 @@ def stage_quint_replay():
     for mode, _flags in MODES:
         replay_trace(binaries[mode], traces / "prepare.itf.json", f"minimized valid trace -o:{mode}")
         expect_replay_mismatch(binaries[mode], traces / "prepare-altered-phase.itf.json", 1, "STATE_MISMATCH", "phase")
+    if not enabled:
+        return
     # Production mutants that only the replay can see.
     by_name = {t.name: t for t in dtraces}
     for mid, rel, old, new, trace_name, field in REPLAY_MUTANTS:
@@ -726,7 +727,7 @@ def stage_quint_replay():
     qdir = OUT / "controls/quint"
     qdir.mkdir(parents=True, exist_ok=True)
     qsrc = (ROOT / MODEL).read_text()
-    needle = "s.pixels + w * h <= MAX_PIXELS,"
+    needle = PIXEL_GUARD
     if qsrc.count(needle) != 1:
         fail("cannot locate the aggregate pixel guard for the Quint control")
     qcopy = qdir / "typeset.qnt"
@@ -810,7 +811,7 @@ def expect_grammar_mismatch(proc, what):
         fail(f"{what}: the replay did not report a clean grammar mismatch")
 
 
-def stage_grammar_replay():
+def stage_grammar_replay(enabled=True):
     model = (ROOT / GRAMMAR).resolve()
     run(RAVEN, "quint", "check", GRAMMAR, label="raven quint check grammar")
     run("quint", "typecheck", model, label="quint typecheck grammar")
@@ -829,9 +830,8 @@ def stage_grammar_replay():
         fail(f"grammar trace set {sorted(got)} != declared runs {sorted(declared)}")
     rand = OUT / "grammar-random"
     rand.mkdir()
-    for i in range(40):
-        run("quint", "run", model, "--backend", "rust", "--max-samples=1", "--max-steps=80", f"--seed={random_seed(i)}",
-            f"--out-itf={rand / f'{i}.itf.json'}", "--verbosity=1", label=f"quint grammar trace {i}")
+    run("quint", "run", model, "--backend", "rust", "--max-samples=40", "--n-traces=40", "--max-steps=80",
+        f"--seed={SEED}", f"--out-itf={rand / '{seq}.itf.json'}", "--verbosity=1", label="quint grammar traces")
     rtraces = sorted(rand.glob("*.itf.json"))
     if len(rtraces) != 40:
         fail(f"expected 40 random grammar traces, found {len(rtraces)}")
@@ -852,6 +852,8 @@ def stage_grammar_replay():
         proc = grammar_replay(f"grammar-altered-{mode}", flags, [traces / "grammar-depth-altered.itf.json"], False,
                               expect=None)
         expect_grammar_mismatch(proc, f"altered grammar trace -o:{mode}")
+    if not enabled:
+        return
     by_name = {t.name: t for t in dtraces}
     for mid, old, new, trace_name in GRAMMAR_MUTANTS:
         proc = grammar_replay(f"grammar-mutant-{mid}", ("-o:none", "-debug"), [by_name[f"{trace_name}.itf.json"]],
@@ -890,7 +892,7 @@ def stage_controls():
     tree = control_tree("consumer-leak")
     path = tree / PKG / "consumer/main.odin"
     text = path.read_text()
-    old = "markup.result_destroy(&first) // CONTROL: first result"
+    old = CONSUMER_ANCHOR
     if text.count(old) != 1:
         fail("consumer control target is not unique")
     path.write_text(text.replace(old, "_ = first"))
@@ -925,8 +927,25 @@ def write_manifest(status):
     return manifest
 
 
+PIXEL_GUARD = "s.pixels + w * h <= MAX_PIXELS,"
+CONSUMER_ANCHOR = "markup.result_destroy(&first) // CONTROL: first result"
+
+
 def main():
     global OUT, LOG, RAVEN
+    anchors = [("replay-" + name, path, old) for name, path, old, *_ in REPLAY_MUTANTS]
+    anchors += [("native-" + name, path, old) for name, path, old, *_ in NATIVE_MUTANTS]
+    anchors += [(name, PKG / "document.odin", old) for name, old, *_ in GRAMMAR_MUTANTS]
+    anchors += [
+        ("aggregate-pixels", MODEL, PIXEL_GUARD),
+        ("false-boundary", PKG / "proofs/Verified.lean", "def fits "),
+        ("consumer-leak", PKG / "consumer/main.odin", CONSUMER_ANCHOR),
+    ]
+    enabled = fault_controls.wanted("verify:typeset", anchors)
+    stages = [(name, (lambda fn=fn: fn(enabled)) if name in ("lean", "quint_replay", "grammar_replay") else fn)
+              for name, fn in STAGES if name != "controls" or enabled]
+    if not enabled:
+        RESULTS["controls"] = "LEFT OUT"
     OUT = Path(tempfile.mkdtemp(prefix="typeset-", dir=raven_home.output_dir())).resolve()
     RAVEN = raven_home.raven()
     LOG = OUT / "commands.log"
@@ -938,12 +957,12 @@ def main():
             setup_scratch()
         except (OSError, subprocess.SubprocessError) as e:
             log(f"SETUP FAILED: {type(e).__name__}: {e}")
-            for name, _ in STAGES:
+            for name, _ in stages:
                 RESULTS[name] = "UNEXECUTED: scratch setup failed"
             write_manifest("FAILED")
             raise SystemExit(1)
         log(f"run dir {RUN_DIR}")
-        for name, fn in STAGES:
+        for name, fn in stages:
             log(f"=== stage {name} ===")
             LAST["command"] = None
             try:
@@ -960,7 +979,7 @@ def main():
                 FAILURES[name] = {"command": f"harness (last command: {LAST['command']})", "cause": f"{type(e).__name__}: {e}"}
             log(f"=== stage {name}: {RESULTS[name]} ===")
             write_manifest("RUNNING")
-        bad = {k: v for k, v in RESULTS.items() if v != "PASSED"}
+        bad = {k: v for k, v in RESULTS.items() if v not in ("PASSED", "LEFT OUT")}
         if not bad:
             exit_code = 0
         manifest = write_manifest("PASSED" if exit_code == 0 else "FAILED")

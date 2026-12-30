@@ -8,6 +8,8 @@ import tempfile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,7 +44,13 @@ def check_mutation(result, path, line):
         raise RuntimeError("missing exact false publication case or unexpected Lean failure")
 
 
+RECEIPT_ANCHOR = "live && current && terminal && receipt"
+
+
 def run():
+    enabled = fault_controls.wanted("test:inline-video", [
+        ("publication-receipt", PROOFS / "Publication.lean", RECEIPT_ANCHOR),
+    ], ROOT)
     base = raven_home.output_dir()
     base.mkdir(exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="editor-video-proofs.", dir=base))
@@ -59,27 +67,30 @@ def run():
         path = scratch / (name + ".lean")
         print(name, hashlib.sha256(original).hexdigest(), flush=True)
         path.write_bytes(original)
+        formal_part.proved(PROOFS / path.name)
         prove(path, REQUIRED[name], env)
-    path = scratch / "Publication.lean"
-    original = sources["Publication"]
-    expr = b"live && current && terminal && receipt"
-    if original.count(expr) != 1:
-        raise RuntimeError("publication predicate changed")
-    mutant = original.replace(expr, b"live && current && terminal && (receipt || true)")
-    line, = [i for i, row in enumerate(mutant.splitlines(), 1) if b"decide" in row]
-    path.write_bytes(mutant)
-    try:
-        result = subprocess.run([lean, str(path)], env=env, cwd=ROOT, timeout=180,
-                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        print(result.stdout, flush=True)
-        check_mutation(result, path, line)
-    finally:
-        path.write_bytes(original)
-    prove(path, REQUIRED["Publication"], env)
+    if enabled:
+        path = scratch / "Publication.lean"
+        original = sources["Publication"]
+        expr = RECEIPT_ANCHOR.encode()
+        if original.count(expr) != 1:
+            raise RuntimeError("publication predicate changed")
+        mutant = original.replace(expr, b"live && current && terminal && (receipt || true)")
+        line, = [i for i, row in enumerate(mutant.splitlines(), 1) if b"decide" in row]
+        path.write_bytes(mutant)
+        try:
+            result = subprocess.run([lean, str(path)], env=env, cwd=ROOT, timeout=180,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print(result.stdout, flush=True)
+            check_mutation(result, path, line)
+        finally:
+            path.write_bytes(original)
+        prove(path, REQUIRED["Publication"], env)
     for name, original in sources.items():
         if (PROOFS / (name + ".lean")).read_bytes() != original:
             raise RuntimeError(f"{name} changed during verification")
-    print(f"editor video: {sum(map(len, REQUIRED.values()))} required theorems, receipt counterexample and restored audit passed")
+    detail = ", receipt counterexample and restored audit passed" if enabled else ""
+    print(f"editor video: {sum(map(len, REQUIRED.values()))} required theorems{detail}")
 
 
 if __name__ == "__main__":

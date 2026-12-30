@@ -40,6 +40,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -378,9 +380,7 @@ def proofs():
     for name in REQUIRED_THEOREMS:
         if not re.search(rf"^theorem {re.escape(name)}\b", src, re.M):
             fail(f"theorem {name} is missing from Embed.lean")
-    _, out = run(RAVEN, "lean", "prove", lean, label="lean prove")
-    if not out.strip() or re.search(r"sorry|\berror\b", out, re.I):
-        fail("lean prove printed nothing, or reported sorry or an error")
+    formal_part.proved(lean)
 
 
 def model():
@@ -703,6 +703,7 @@ STEPS = (tools, deps, proofs, model, vectors, replay, tests, consumer, mutations
 
 
 def main():
+    enabled = fault_controls.wanted("verify:pdf-embed", [(c.name, PKG / c.file, c.old) for c in CONTROLS])
     shutil.rmtree(WORK, ignore_errors=True)
     (WORK / "tmp").mkdir(parents=True)
     LOG.write_text("")
@@ -715,6 +716,8 @@ def main():
     checkout_before = tree_digest(PKG)
     failed = []
     for step in STEPS:
+        if step is mutations and not enabled:
+            continue
         try:
             step()
         except Failure as exc:

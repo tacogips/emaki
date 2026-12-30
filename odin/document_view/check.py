@@ -37,6 +37,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -212,7 +214,7 @@ def lean_and_vectors():
     names = theorem_names(verified)
     src = (ROOT / verified).resolve()
     env = lean_env(src.parent, OUT / "lean/olean", OUT / "lean/out")
-    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    formal_part.proved(verified)
     olean = Path(env["LEAN_PATH"])
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -254,8 +256,10 @@ def odin_tests(vectors):
     run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
     run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
     for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/tests-{mode}",
-                   env={"DOCUMENT_VIEW_VECTORS": str(vectors)}, label=f"tests {mode}")
+        binary = OUT / f"tests-{mode}"
+        run("odin", "build", PKG, "-build-mode:test", "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD,
+            f"-out:{binary}", label=f"build tests {mode}")
+        proc = run(binary, env={"DOCUMENT_VIEW_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
         m = re.search(r"document_view vectors: compared extend=(\d+) localize=(\d+) anchor=(\d+)", proc.stdout)
         if not m or not all(int(x) > 0 for x in m.groups()):
@@ -304,9 +308,8 @@ def deps():
 
 def allocation():
     names = ",".join(f"document_view.{n}" for n in FAULT_TESTS)
-    for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={names}",
-                   f"-out:{OUT}/fault-{mode}", label=f"fault sweeps {mode}")
+    for mode, _ in MODES:
+        proc = run(OUT / f"tests-{mode}", f"-tests:{names}", label=f"fault sweeps {mode}")
         finished(proc.stdout, f"fault sweeps -o:{mode}", len(FAULT_TESTS))
     sweeps = (ROOT / PKG / "controller_fault_test.odin").read_text()
     for need_text in ("start_oom > 0", "release_oom > 0", "retry_oom > 0", "tick_oom > 0"):
@@ -646,13 +649,17 @@ def mutations(vectors, directed):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:document-view", [(f"{name}-{i}", PKG / rel, old)
+                                      for name, edits in MUTATIONS.items()
+                                      for i, (rel, old, _) in enumerate(edits) if old is not None])
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
     example()
     deps()
     directed = quint_and_replay()
-    mutations(vectors, directed)
+    if enabled:
+        mutations(vectors, directed)
     darwin_oracle()
     allocation()
     manifest = {"status": "complete",

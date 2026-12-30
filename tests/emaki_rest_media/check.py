@@ -9,6 +9,8 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 
 
 def load_fallback_check():
@@ -61,7 +63,7 @@ def fixtures(out, ffmpeg, env):
     raw.write_bytes(b"".join(bytes([value]) * (100 * 60 * 3) for value in SAMPLES))
     codecs = {"mkv": ["-c:v", "ffv1"], "webm": ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"],
               "avi": ["-c:v", "mpeg4", "-q:v", "2"]}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=fallback.check_jobs.workers()) as pool:
         jobs = [pool.submit(fallback.step, out, f"fixture-{ext}", [
             ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
             "-video_size", "100x60", "-framerate", "10", "-i", raw, "-an", *codec,
@@ -141,6 +143,7 @@ def mutation(out, mode, odin, spec, media, env):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:emaki-rest-media", [(row[0], row[2], row[3]) for row in CONTROLS])
     if len(sys.argv) != 2 or "RAVEN_RUN_DIR" not in os.environ:
         raise SystemExit("usage inside a Raven run: check.py OUTPUT_DIRECTORY")
     out = Path(sys.argv[1]).resolve()
@@ -174,8 +177,9 @@ def main():
             path = media / f"clip.{extension}"
             verify_pixels(offscreen(out, f"{mode}-{extension}", binaries[CONSUMER], path, env), path.name)
         offscreen(out, f"{mode}-invalid", binaries[CONSUMER], media / "invalid.mkv", env, expected=1)
-        for spec in CONTROLS:
-            mutation(out, mode, odin, spec, media, env)
+        if enabled:
+            for spec in CONTROLS:
+                mutation(out, mode, odin, spec, media, env)
 
 
 if __name__ == "__main__":

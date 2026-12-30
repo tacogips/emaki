@@ -28,6 +28,7 @@ HERE = ROOT / "tests/typeset_full"
 PKG = Path("odin/typeset")
 TREES = ("odin/markup", "odin/markup_cache", "odin/typeset", "vendor/gekko/spawn_attrs", "tests/typeset_full/render")
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 sys.path.append(str(HERE.parent))
@@ -81,7 +82,7 @@ def run(argv, cwd=ROOT, env=None, expect=0):
     """Runs one foreground command and returns its output. expect None: any status."""
     argv = [str(a) for a in argv]
     try:
-        proc = subprocess.run(argv, cwd=cwd, env=env, text=True, errors="replace",
+        proc = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=cwd, env=env, text=True, errors="replace",
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIME_LIMIT)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Failed(f"{argv[0]}: {e}") from None
@@ -279,6 +280,7 @@ def control(env, run_dir, mutant, by_name, digests, pinned_w3, stall):
 
 
 def check(run_dir):
+    enabled = fault_controls.wanted("verify:typeset-full", [(name, Path("odin/typeset") / file, old) for name, file, old, *_ in MUTANTS])
     if sys.platform != "darwin":
         raise Failed("macOS is required")
     typst = shutil.which("typst")
@@ -334,13 +336,14 @@ def check(run_dir):
         if failures:
             raise Failed("the controls need an unchanged tree that passes:\n" + "\n".join(failures))
 
-        jobs = [pool.submit(control, env, run_dir, m, by_name, digests, pinned_w3, stall) for m in MUTANTS]
-        for mutant, job in zip(MUTANTS, jobs):
-            try:
-                print(job.result(), flush=True)
-            except Failed as e:
-                print(f"FAIL {e}", flush=True)
-                failures.append(str(e))
+        if enabled:
+            jobs = [pool.submit(control, env, run_dir, m, by_name, digests, pinned_w3, stall) for m in MUTANTS]
+            for mutant, job in zip(MUTANTS, jobs):
+                try:
+                    print(job.result(), flush=True)
+                except Failed as e:
+                    print(f"FAIL {e}", flush=True)
+                    failures.append(str(e))
     if failures:
         raise Failed("\n".join(failures))
 

@@ -7,6 +7,7 @@ import tempfile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +49,8 @@ CASES = [
 
 
 def verify():
+    if not fault_controls.wanted("test:video-pass", [row[:3] for row in CASES]):
+        return
     with tempfile.TemporaryDirectory(dir=raven_home.output_dir(), prefix="pass-mutants.") as tmp:
         tree = Path(tmp)
         for name in ("vendor", "tests"):

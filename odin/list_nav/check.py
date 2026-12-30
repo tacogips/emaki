@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
@@ -486,7 +488,7 @@ def stage_lean(g, cases, allp):
     if re.search(r"\b(sorry|admit|axiom)\b", code):
         raise Fail("ListNav.lean uses sorry, admit or axiom")
     g.facts["lean_theorems"] = len(re.findall(r"^theorem\s", code, re.M))
-    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/list_nav/ListNav.lean"], extra_env=env)
+    formal_part.proved("odin/list_nav/ListNav.lean")
     g.run("lean-olean", ["lean", "--root=odin/list_nav", "-DwarningAsError=true", "-o", olean / "ListNav.olean",
                          "odin/list_nav/ListNav.lean"], extra_env=env)
     _, out, err = g.run("lean-oracle", ["lean", "--run", "odin/list_nav/Oracle.lean", str(cases.bits)], stdin_path=allp,
@@ -759,6 +761,7 @@ def shrink_control(g, mutant_replay, trace, directed):
 
 
 def main(argv):
+    enabled = fault_controls.wanted("verify:list-nav", [(m["id"], PKG / "list_nav.odin", m["old"]) for m in MUTANTS])
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--seed", type=int, default=20261216)
     parser.add_argument("--promote-regressions", action="store_true",
@@ -791,7 +794,8 @@ def main(argv):
         stage_replay(g, bins, directed, sampled)
         for binary in test_binaries:
             g.facts.setdefault("linked", {})[Path(binary).name] = otool_libs(g, binary)
-        stage_mutants(g, cases, allp, lean_results, directed)
+        if enabled:
+            stage_mutants(g, cases, allp, lean_results, directed)
         g.verdict = "pass"
     except Fail as exc:
         g.error = str(exc)

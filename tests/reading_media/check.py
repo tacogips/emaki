@@ -33,6 +33,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 from odin_snapshot import snapshot_odin
@@ -250,7 +252,8 @@ class Gate:
         env = {"RAVEN_LEAN_SRC": str(REPO), "RAVEN_LEAN_OLEAN": str(self.scratch / "lean-olean"),
                **owned_scratch.raven_env(self.scratch)}
         for rel in ("tests/reading_session/Session.lean", "tests/reading_media/Provider.lean"):
-            code, text = self.run_step("lean", [str(raven), "lean", "prove", rel],
+            formal_part.proved(rel)
+            code, text = self.run_step("lean", [str(raven), "lean", "audit", rel],
                                        cwd=str(proj), env_extra=env, timeout=LEAN_TIMEOUT)
             if code == 0:
                 self.need("lean", "only propext/Classical.choice/Quot.sound" in text,
@@ -388,7 +391,7 @@ class Gate:
                           marker="READING_MEDIA_OK mode=happy")
         # Remove exactly the Client media assignment once.
         text = original.decode("utf-8")
-        needle = "{user = user, viewport = reading_viewport, media = media}"
+        needle = MEDIA_ANCHOR
         self.need(stage, text.count(needle) == 1, f"mutant needle count={text.count(needle)}, expected 1")
         if text.count(needle) != 1:
             return
@@ -418,11 +421,12 @@ class Gate:
             self.run_step(stage, [str(restored_bin), "happy"], timeout=RUN_TIMEOUT,
                           marker="READING_MEDIA_OK mode=happy")
 
-    def finish(self):
+    def finish(self, enabled=True):
+        required = STAGES if enabled else [name for name in STAGES if name != "mutations"]
         # Every stage log must be a distinct nonempty regular file ending in
         # a complete exit-status line.
         seen = set()
-        for name in STAGES:
+        for name in required:
             p = self.logs[name]
             ok = p.is_file() and p.stat().st_size > 0 and str(p) not in seen
             seen.add(str(p))
@@ -441,8 +445,8 @@ class Gate:
         manifest = {
             "complete": True,
             "failures": [],
-            "skipped": [],
-            "stages": {name: f"{name}.log" for name in STAGES},
+            "skipped": [] if enabled else ["mutations"],
+            "stages": {name: f"{name}.log" for name in required},
         }
         (self.evidence / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -450,7 +454,13 @@ class Gate:
         return 0
 
 
+MEDIA_ANCHOR = "{user = user, viewport = reading_viewport, media = media}"
+
+
 def main():
+    enabled = fault_controls.wanted("verify:reading-media", [
+        ("drop-media", "odin/rich_editor/reading_session.odin", MEDIA_ANCHOR),
+    ])
     if platform.system() != "Darwin":
         print("reading-media gate requires macOS (Metal windows)", file=sys.stderr)
         return 1
@@ -466,7 +476,8 @@ def main():
     try:
         print(f"evidence: {gate.evidence.name}", flush=True)
         for stage in (gate.stage_lean, gate.stage_consumer, gate.stage_debug,
-                      *((gate.stage_speed,) if check_modes.release() else ()), gate.stage_native, gate.stage_failures, gate.stage_mutations):
+                      *((gate.stage_speed,) if check_modes.release() else ()), gate.stage_native, gate.stage_failures,
+                      *((gate.stage_mutations,) if enabled else ())):
             try:
                 stage()
             except Exception as exc:  # a crashed stage is a failed stage
@@ -478,7 +489,7 @@ def main():
     if cleanup_error:
         print("manifest withheld: scratch cleanup failed", file=sys.stderr)
         return 1
-    return gate.finish()
+    return gate.finish(enabled)
 
 
 if __name__ == "__main__":

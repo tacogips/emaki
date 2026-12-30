@@ -179,7 +179,7 @@ home=$(bin/raven home)
 out=$(mktemp -d "$home/video-pass-test.XXXXXXXX")
 export RAVEN_LEAN_OUT="$out" RAVEN_LEAN_OLEAN="$out/olean" MTL_DEBUG_LAYER=1
 for proof in Clip Conservation Publication Quarantine; do
-  bin/raven lean prove "odin/video_pass/decisions/$proof.lean"
+  python -B scripts/formal_part.py "odin/video_pass/decisions/$proof.lean"
 done
 model=odin/video_pass/decisions/disposition.qnt
 export RAVEN_RUNNER=odin/video_pass/decisions/replay
@@ -292,7 +292,7 @@ run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space
 
 [tasks."verify:reader-guard"]
 description = "Verify AVFoundation cancellation, seek and playback regressions"
-run = ["python3 -B tests/clean_sources/test_clean_sources.py", "python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
+run = ["python3 -B tests/clean_sources/test_clean_sources.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks."verify:gekko-geometry"]
 description = "Keep rectangle, panel and key code in Gekko, with mutation controls"
@@ -324,8 +324,11 @@ python -B tests/gekko_text_input/check.py
 '''
 
 [tasks."verify:check-modes"]
-description = "Reject checks that compile optimized code outside the release check"
-run = "python -B tests/check_modes/check.py"
+description = "Reject private optimization modes, fault controls that ignore the shared switch, and defects of the shared job limit and time budget"
+run = [
+  "python -B tests/check_modes/check.py",
+  "python -B tests/check_modes/test_controls.py",
+]
 
 [tasks."verify:build-once"]
 depends = ["build:cli"]
@@ -335,6 +338,14 @@ run = [
   "python -B tests/build_once/test_hop_graph.py",
   "python3 -B tests/catalog-view/test_control_builds.py",
 ]
+
+[tasks."test:controls"]
+description = "Run the suite with every fault control"
+run = "ODIN_CHECK_CONTROLS=1 mise run test"
+
+[tasks."test:timed"]
+description = "Run the suite on an idle machine and fail on a task above five minutes without a reason"
+run = "python3 -B scripts/suite_times.py run"
 
 [tasks."test:release"]
 description = "Run the whole suite in the default and optimized builds before a release"
@@ -394,12 +405,9 @@ depends = ["builds:prepare"]
 run = "bin/raven verify --jobs 4"
 
 [tasks.test]
-depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free"]
-run = [
-  "mise run verify:space",
-  "mise run verify:reader-guard",
-  "python -B tests/test_catalog_timeout.py",
-]
+depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free", "verify:space", "verify:reader-guard"]
+# The catalog timeout test gives a child 0.5 seconds to start and needs a quiet machine.
+run = ["python -B tests/test_catalog_timeout.py"]
 
 [tasks."test:itf"]
 depends = ["verify:formal"]
@@ -487,7 +495,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = [
   "odin test odin/document -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$RAVEN_OUTPUT_DIR/document-test\"",
   "python odin/document/check.py guards",
-  "RAVEN_LEAN_SRC=odin/document/proofs bin/raven lean prove odin/document/proofs/Emaki/History.lean",
+  "python -B scripts/formal_part.py odin/document/proofs/Emaki/History.lean",
   "sh tests/document_oracle/check.sh",
   "sh tests/history_oracle/check.sh",
 ]
@@ -526,7 +534,7 @@ run = [
 
 [tasks."prove:mac-offsets"]
 depends = ["build:port-raven"]
-run = ["bin/raven lean prove odin/mac/proofs/Offsets.lean", "sh tests/mac_offsets_oracle/check.sh"]
+run = ["python -B scripts/formal_part.py odin/mac/proofs/Offsets.lean", "sh tests/mac_offsets_oracle/check.sh"]
 
 [tasks."test:mac"]
 depends = ["prove:mac-offsets", "verify:mac-hop"]
@@ -690,7 +698,7 @@ run = [
   "python .agents/skills/odin-package-design/scripts/deps.py odin/stream --forbid-tests-under odin",
   "odin test odin/stream -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:\"$RAVEN_OUTPUT_DIR/stream-tests\"",
   "odin run odin/stream/example -out:\"$RAVEN_OUTPUT_DIR/stream-example\"",
-  "RAVEN_LEAN_SRC=odin/stream/proofs bin/raven lean prove odin/stream/proofs/Stream.lean",
+  "python -B scripts/formal_part.py odin/stream/proofs/Stream.lean",
   "quint test odin/stream/stream.qnt --main stream --match '_run$' --backend rust",
 ]
 
@@ -1247,24 +1255,14 @@ model=odin/rich_editor/completion.qnt
 out="$RAVEN_RUN_DIR"
 quint test "$model" --match reuse_run --backend rust --seed=12345 --out-itf "$out/completion-{test}.itf.json"
 quint run "$model" --invariant=safe --backend rust --seed=12345 --max-steps=40 --max-samples=100 --n-traces=100 --out-itf "$out/completion-{seq}.itf.json"
-modes=$(python3 -B scripts/check_modes.py debug speed)
-for mode in $modes; do
-  flag=-debug
-  if [ "$mode" = speed ]; then flag=-o:speed; fi
-  odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:EMAKI_COMPLETION_DIR="$out" -out:"$out/rich-editor-$mode"
-done
-''',
-  '''
-set -eu
 model=odin/rich_editor/canvas.qnt
-out="$RAVEN_RUN_DIR"
 quint test "$model" --match '_run$' --backend rust --seed=12345 --out-itf "$out/canvas-{test}.itf.json"
 quint run "$model" --invariant=safe --backend rust --seed=12345 --max-steps=30 --max-samples=1000 --n-traces=100 --out-itf "$out/canvas-{seq}.itf.json"
 modes=$(python3 -B scripts/check_modes.py debug speed)
 for mode in $modes; do
   flag=-debug
   if [ "$mode" = speed ]; then flag=-o:speed; fi
-  odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=rich_editor.canvas_authority_replay -define:EMAKI_CANVAS_DIR="$out" -out:"$out/canvas-replay-$mode"
+  odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:EMAKI_COMPLETION_DIR="$out" -define:EMAKI_CANVAS_DIR="$out" -out:"$out/rich-editor-$mode"
   odin test tests/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/canvas-consumer-$mode"
 done
 python -B tests/rich_editor/canvas_controls.py
@@ -1465,8 +1463,8 @@ run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
 python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
-odin test odin/lasso/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/replay-tests"
-odin build odin/lasso/replay -vet -vet-packages:main -out:"$work/replay"
+bin/raven builds odin test odin/lasso/replay -vet -vet-packages:main -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+bin/raven builds odin build odin/lasso/replay -vet -vet-packages:main -o:none -out:"$work/replay"
 otool -L "$work/replay" >"$work/libraries"
 if grep -E '/(Metal|MetalKit|AppKit)\.framework/' "$work/libraries"; then
   echo "Headless lasso replay unexpectedly links a GUI framework" >&2
@@ -1797,10 +1795,10 @@ shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 d="$RAVEN_RUN_DIR"
-python3 -B scripts/test_quint_evaluator.py "$d/evaluator"
-python3 -B odin/sprite_cache/test_check.py
+python -B scripts/test_quint_evaluator.py "$d/evaluator"
+python -B odin/sprite_cache/test_check.py
 # Every stage of the package. verify:sprite-cache adds the repository tasks, this one included.
-python3 -B odin/sprite_cache/check.py package
+python -B odin/sprite_cache/check.py package
 '''
 
 # The standalone checker also runs the full suite, which depends on test:sprite-cache.
@@ -2352,8 +2350,8 @@ export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 work="$RAVEN_RUN_DIR"
 python -B .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
 
-odin test odin/lasso/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/lasso-replay-tests"
-odin build odin/lasso/replay -vet -vet-packages:main -out:"$work/lasso-replay"
+bin/raven builds odin test odin/lasso/replay -vet -vet-packages:main -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+bin/raven builds odin build odin/lasso/replay -vet -vet-packages:main -o:none -out:"$work/lasso-replay"
 mkdir "$work/lasso"
 quint test odin/lasso/session.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/lasso/{test}.itf.json"
 for scenario in immediate publish_retry missing_block mismatch last_tick deadline escape replacement invalid duplicate; do
@@ -2413,7 +2411,7 @@ python -B "$deps" odin/editor_scene --require odin/editor --require vendor/gekko
 python -B "$deps" odin/workspace_host --require odin/editable_lasso --require odin/lasso
 python -B "$deps" tests/editable_lasso --collection emaki=odin --require odin/editable_lasso --require odin/lasso --require vendor/gekko/text
 odin check odin/workspace_host -no-entry-point
-bin/raven lean prove odin/editable_lasso/proofs/Verified.lean
+python -B scripts/formal_part.py odin/editable_lasso/proofs/Verified.lean
 mkdir -p "$work/lean"
 # Compare the proved export with the production decisions. Lean is linked only into this program:
 # raven builds the library (its own build target is an empty stub), odin builds the comparison.
@@ -2768,18 +2766,23 @@ for seed in 17 41 97; do
   quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=$seed --backend rust --verbosity=1
 done
 # Mutation controls run in isolated copies. Each must fail the directed traces.
-before=$(python -B "$p/mutate.py" digest "$p")
-for m in epoch-equality pin-guard failure-propagation release-serial; do
-  python -B "$p/mutate.py" apply "$m" "$p" "$d/mut-$m"
-  odin build "$d/mut-$m/odin/viewer_blocks/replay" -vet -vet-packages:main -out:"$d/mut-$m/replay"
-  if "$d/mut-$m/replay" "$d"/*Test.itf.json; then
-    echo "mutation $m survived the replay" >&2
-    exit 1
-  fi
-  "$d/replay" "$d"/*Test.itf.json
-done
-after=$(python -B "$p/mutate.py" digest "$p")
-test "$before" = "$after"
+controls=$(python3 -B scripts/check_modes.py controls)
+python -B "$p/mutate.py" guard "$p"
+if [ -n "$controls" ]; then
+    before=$(python -B "$p/mutate.py" digest "$p")
+    for m in epoch-equality pin-guard failure-propagation release-serial; do
+      python -B "$p/mutate.py" apply "$m" "$p" "$d/mut-$m"
+      odin build "$d/mut-$m/odin/viewer_blocks/replay" -vet -vet-packages:main -out:"$d/mut-$m/replay"
+      if "$d/mut-$m/replay" "$d"/*Test.itf.json; then
+        echo "mutation $m survived the replay" >&2
+        exit 1
+      fi
+      "$d/replay" "$d"/*Test.itf.json
+    done
+    after=$(python -B "$p/mutate.py" digest "$p")
+    test "$before" = "$after"
+
+fi
 # Package boundaries: decisions and replay stay free of native, Gekko and test sources.
 python -B .agents/skills/odin-package-design/scripts/deps.py "$p" --forbid odin/document_host --forbid odin/rich_images --forbid vendor/gekko --forbid-tests-under odin
 python -B .agents/skills/odin-package-design/scripts/deps.py "$p/replay" --require odin/viewer_blocks --forbid odin/document_host --forbid vendor/gekko --forbid-tests-under odin

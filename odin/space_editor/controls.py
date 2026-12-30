@@ -28,6 +28,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+
 ROOT = Path(__file__).resolve().parents[2]
 PKG = "odin/space_editor"
 EVIDENCE: Path
@@ -130,6 +133,7 @@ def make_mirror(name):
 
 def main():
     global EVIDENCE
+    enabled = fault_controls.wanted("verify:space", [("left-inset", Path(PKG) / MUTATION[0], MUTATION[1])])
     if len(sys.argv) != 2:
         print("usage: controls.py <fresh-evidence-directory>", file=sys.stderr)
         return 2
@@ -142,11 +146,12 @@ def main():
         stage_quint_and_replay()
         stage_tamper()
         stage_vectors()
-        stage_mutations()
+        if enabled:
+            stage_mutations()
     except ControlError as exc:
         print(f"SPACE_EDITOR_CONTROLS_FAILED: {exc}", file=sys.stderr)
         return 1
-    print("SPACE_EDITOR_CONTROLS_OK")
+    print("SPACE_EDITOR_CONTROLS_OK" if enabled else "SPACE_EDITOR_CHECKS_OK")
     return 0
 
 

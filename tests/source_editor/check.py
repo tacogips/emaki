@@ -7,6 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -33,7 +34,7 @@ CONTROLS = (
 def run(tree, log, args):
     with log.open("w") as output:
         try:
-            result = subprocess.run(args, cwd=tree, stdout=output, stderr=subprocess.STDOUT,
+            result = check_jobs.run_limited(args, units=check_jobs.command_units(args), cwd=tree, stdout=output, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, timeout=check_jobs.TIMEOUT)
         except subprocess.TimeoutExpired:
             output.write(f"\nTimeout after {check_jobs.TIMEOUT}s\n")
@@ -84,6 +85,7 @@ def control(out, clean, entry):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:source-editor", [(name, PACKAGE / file, old) for name, file, old, *_ in CONTROLS])
     out = Path(sys.argv[1]).absolute()
     clean = out / "clean"
     clean_copy(clean)
@@ -93,10 +95,11 @@ def main():
         status, output = run(clean, log, [str(binary)])
         if status != 0 or f"Finished {TEST_COUNT} tests in " not in output:
             raise RuntimeError(f"Clean suite failed or did not run all tests. See {log}")
-    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
-        jobs = [pool.submit(control, out, clean, entry) for entry in CONTROLS]
-        for job in jobs:
-            job.result()
+    if enabled:
+        with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
+            jobs = [pool.submit(control, out, clean, entry) for entry in CONTROLS]
+            for job in jobs:
+                job.result()
 
 
 if __name__ == "__main__":

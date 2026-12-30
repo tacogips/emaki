@@ -29,7 +29,7 @@ import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
 COPIED = (GATE, "odin/media_playback/check.py", "bin/raven", "scripts/odin_paths.py",
-          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
+          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/formal_part.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
 # so nothing is started and each limit is only recorded.

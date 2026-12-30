@@ -7,6 +7,7 @@ import tempfile
 from evidence import GROUPS, audit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes
 import raven_home
 
 from raven_workflow import prepare_storage
@@ -30,7 +31,7 @@ with log.open("w") as out:
                 break
         else:
             out.flush()
-            audit(directory, log.read_text())
+            audit(directory, log.read_text(), release=check_modes.release(), controls=check_modes.controls())
             passed = True
     except (OSError, ValueError) as error:
         print(error, directory, file=out)

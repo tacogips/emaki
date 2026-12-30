@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 
@@ -152,7 +153,7 @@ def verify():
                 f"-out:{out}/{name}-{mode}", MTL_DEBUG_LAYER="1")
     run("odin", "build", package / "example", "-vet", "-o:" + check_modes.product(), f"-out:{out}/bento")
     check_linkage(out / "bento", ())
-    run(raven, "lean", "prove", package / "proofs/View.lean")
+    formal_part.proved(package / "proofs/View.lean")
 
 
 if __name__ == "__main__":

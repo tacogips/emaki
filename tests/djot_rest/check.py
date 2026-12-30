@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/markup_djot"))
 import compare  # noqa: E402
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -52,7 +53,7 @@ REPLAY_MUTATIONS = (
 
 
 def run(argv, log, expect=0, env=None):
-    proc = subprocess.run([str(a) for a in argv], cwd=ROOT, text=True, stdin=subprocess.DEVNULL,
+    proc = check_jobs.run_limited([str(a) for a in argv], units=check_jobs.command_units(argv), cwd=ROOT, text=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800, env=env)
     log.write_text("$ " + " ".join(map(str, argv)) + "\n" + proc.stdout + f"\nexit {proc.returncode}\n")
     if (proc.returncode == 0) != (expect == 0):
@@ -113,7 +114,7 @@ def model(out):
     jobs = [([*base, "--invariant=safe", "--max-samples=300", "--n-traces=300",
               "--out-itf", traces / "r-{seq}.itf.json"], 0, "simulate")]
     jobs += [([*base, f"--invariant={w}", "--max-samples=3000"], 1, w) for w in witnesses]
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         texts = list(pool.map(lambda j: run(j[0], out / f"{j[2]}.log", j[1]), jobs))
     for (_, _, name), text in zip(jobs[1:], texts[1:]):
         if "[violation]" not in text:
@@ -164,6 +165,7 @@ def replay_mutation(out, item, traces):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:djot-rest", [(row[0], Path("odin/markup") / row[1], row[2]) for row in (*MUTATIONS, *REPLAY_MUTATIONS)])
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True)
     compare.validate_manifest()
@@ -183,8 +185,9 @@ def main():
             job.result()
         ran = [job.result() for job in tests]
         replay(out, traces)
-        caught = [pool.submit(mutation, out, m, reference) for m in MUTATIONS]
-        caught += [pool.submit(replay_mutation, out, m, traces) for m in REPLAY_MUTATIONS]
+        caught = [pool.submit(mutation, out, m, reference) for m in MUTATIONS] if enabled else []
+        if enabled:
+            caught += [pool.submit(replay_mutation, out, m, traces) for m in REPLAY_MUTATIONS]
         names = [job.result() for job in caught]
     strict, divergent = compare.counts()
     print(f"djot rest: {strict} strict and {divergent} divergence cases in {len(MODES)} modes, {ran[0]} consumer "

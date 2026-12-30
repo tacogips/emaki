@@ -14,7 +14,13 @@ import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
+sys.path.append(str(Path(__file__).resolve().parent / "tests"))
+import fault_controls
 import check_modes  # noqa: E402
+
+from witness.check import CASES as WITNESS_CASES
+
+MUTATION_ANCHORS = [(name, "odin/widgets/state.odin", case[1]) for name, case in WITNESS_CASES.items()]
 
 MISSING = {
     "debug": "full debug-stage evidence has not been registered and validated",
@@ -34,13 +40,14 @@ REQUIRED = frozenset(("lean", "vectors", "quint", "replay", "debug",
                       "deps", "native", "mutations", "benchmark"))
 
 
-def finish(evidence, stages, failures, missing):
+def finish(evidence, stages, failures, missing, enabled=True):
     """Publish only complete, locally verifiable evidence from this run."""
     errors = list(failures)
     for name, reason in missing.items():
         print(f"FAIL: missing required stage {name}: {reason}", file=sys.stderr)
         errors.append(name)
-    if set(stages) != REQUIRED:
+    required = REQUIRED if enabled else REQUIRED - {"mutations"}
+    if set(stages) != required:
         errors.append("required stage logs are incomplete")
     paths = [value for value in stages.values() if isinstance(value, str)]
     if len(set(paths)) != len(paths):
@@ -91,7 +98,7 @@ def finish(evidence, stages, failures, missing):
             print(f"FAIL: {error}", file=sys.stderr)
         print("FAIL: verification incomplete; no manifest written", file=sys.stderr)
         return 1
-    manifest = {"complete": True, "failures": [], "skipped": [], "stages": stages,
+    manifest = {"complete": True, "failures": [], "skipped": [] if enabled else ["mutations"], "stages": stages,
                 "release": check_modes.release()}
     # A failed write must not leave a partial file at the published name.
     # The evidence directory is private to this run and starts empty.
@@ -239,6 +246,7 @@ def main():
     if not path.is_absolute() or path.is_symlink() or not path.is_dir():
         print("FAIL: evidence must be an existing absolute directory", file=sys.stderr)
         return 1
+    enabled = fault_controls.wanted("verify:widgets", MUTATION_ANCHORS)
     try:
         if any(path.iterdir()):
             print("FAIL: evidence directory must be empty", file=sys.stderr)
@@ -246,6 +254,8 @@ def main():
         failures = []
         stages = {}
         missing = dict(MISSING)
+        if not enabled:
+            del missing["mutations"]
         # Run useful package checks even when later evidence is unavailable.
         # The example exercises Metal; require validation in every mode even
         # if the invoking coordinator did not set it.
@@ -356,17 +366,18 @@ def main():
         else:
             print("FAIL: native reference validation incomplete", file=sys.stderr)
             failures.append("native")
-        controls = [base + ["python", "-B", "odin/widgets/tests/witness/check.py", str(path)]]
-        mutations_ok = run_stage("mutations", controls, path, timeout=1200)
-        if mutations_ok and "verified edge and staleRelease deltas" not in (
-                path / "mutations.log").read_text().splitlines():
-            print("FAIL: mutations: missing verified edge and staleRelease deltas", file=sys.stderr)
-            mutations_ok = False
-        if mutations_ok:
-            stages["mutations"] = "mutations.log"
-            del missing["mutations"]
-        else:
-            failures.append("mutations")
+        if enabled:
+            controls = [base + ["python", "-B", "odin/widgets/tests/witness/check.py", str(path)]]
+            mutations_ok = run_stage("mutations", controls, path, timeout=1200)
+            if mutations_ok and "verified edge and staleRelease deltas" not in (
+                    path / "mutations.log").read_text().splitlines():
+                print("FAIL: mutations: missing verified edge and staleRelease deltas", file=sys.stderr)
+                mutations_ok = False
+            if mutations_ok:
+                stages["mutations"] = "mutations.log"
+                del missing["mutations"]
+            else:
+                failures.append("mutations")
         bench_commands = [base + ["odin", "version"], base + ["sw_vers"],
                           base + ["odin", "run", "odin/widgets/tests/benchmark", "-vet",
                                   "-o:" + check_modes.product(), "-collection:emaki=odin",
@@ -386,7 +397,7 @@ def main():
             print("FAIL: stages failed: " + ", ".join(failures), file=sys.stderr)
         # Partial logs are deliberately not registered as completed stages.
         # Register each required stage only when its entire contract is checked.
-        return finish(path, stages, failures, missing)
+        return finish(path, stages, failures, missing, enabled)
     except OSError as error:
         print(f"FAIL: cannot access evidence directory or log: {error}", file=sys.stderr)
         return 1

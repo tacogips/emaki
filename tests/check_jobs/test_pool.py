@@ -57,10 +57,13 @@ def recorded(calls, kind, result):
 
 
 class Budget(unittest.TestCase):
-    def run_main(self, budget, main, patches, jobs):
+    def run_main(self, budget, main, patches, jobs, controls=True):
         calls, Pool.seen = [], []
         env = dict(os.environ, MISE_JOBS=budget)
         env.pop(check_modes.ENV, None)
+        env.pop(check_modes.CONTROLS_ENV, None)
+        if controls:
+            env[check_modes.CONTROLS_ENV] = "1"
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(concurrent.futures, "ThreadPoolExecutor", Pool), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -83,6 +86,10 @@ class Budget(unittest.TestCase):
             with self.subTest(budget), mock.patch.object(geometry, "ROOT", scratch), \
                     mock.patch.object(geometry, "scan", lambda: None):
                 self.run_main(budget, geometry.main, [(geometry, "clean", "ok"), (geometry, "mutant", "ok")], 9)
+
+    def test_geometry_default(self):
+        with mock.patch.object(geometry, "scan", lambda: None):
+            self.run_main("2", geometry.main, [(geometry, "clean", "ok")], len(geometry.TESTS), controls=False)
 
     def test_text_input(self):
         scratch = Path(tempfile.mkdtemp(prefix="check-jobs."))

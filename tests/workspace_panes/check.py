@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -49,11 +50,11 @@ MUTATIONS = [
 ]
 
 RUNNER_STARTED = "Starting test runner"
-WORKERS = 3
+WORKERS = check_jobs.workers()
 
 
 def process(argv, tree):
-    done = subprocess.run(argv, cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    done = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT)
     return done.returncode, done.stdout.decode(errors="replace")
 
@@ -76,6 +77,8 @@ def intended_failure(test, code, output):
 
 
 def main():
+    if not fault_controls.wanted("verify:workspace-panes", [row[:3] for row in MUTATIONS]):
+        return
     out = Path(sys.argv[1]).resolve()
     suites = Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -118,7 +121,7 @@ def main():
             raise AssertionError(f"{name}: {test} did not fail on its own assertion:\n{output[-4000:]}")
         print("MUTATION_REJECTED", name, test, flush=True)
 
-    with ThreadPoolExecutor(max_workers=trees.qsize()) as pool:
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         for _ in pool.map(control, MUTATIONS):
             pass
     print("WORKSPACE_PANES_CONTROLS_OK", len(MUTATIONS), flush=True)

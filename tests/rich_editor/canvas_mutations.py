@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -221,4 +222,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if fault_controls.wanted("test:rich-editor", [row[:3] for row in MUTANTS]):
+        main()

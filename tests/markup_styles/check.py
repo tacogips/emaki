@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 
 STYLES = ("tests/markup_styles", "markup_styles_test.")
@@ -60,12 +61,12 @@ class Failure(Exception):
 
 def run(tree, out, label, package, names, mode="none"):
     path, prefix = package
-    done = subprocess.run(
-        ["odin", "test", path, "-collection:emaki=odin", "-vet", f"-o:{mode}", "-define:ODIN_TEST_INLINE=true",
+    done = check_jobs.run_limited(
+        ["odin", "test", path, "-thread-count:1", "-collection:emaki=odin", "-vet", f"-o:{mode}", "-define:ODIN_TEST_INLINE=true",
          "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
          "-define:ODIN_TEST_NAMES=" + ",".join(prefix + n for n in names), f"-out:{out / label}"],
         cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, errors="replace", timeout=600, env=os.environ | {"MTL_DEBUG_LAYER": "1"})
+        text=True, errors="replace", timeout=check_jobs.TIMEOUT, env=os.environ | {"MTL_DEBUG_LAYER": "1"})
     (out / f"{label}.log").write_text(done.stdout + f"\nexit {done.returncode}\n")
     ran = re.search(rf"Finished {len(names)} tests? in", done.stdout) is not None
     return done.returncode, ran, done.stdout
@@ -106,15 +107,16 @@ def mutations(out):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:markup-styles", [row[:3] for row in MUTATIONS])
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True)
     # The controls use their own tree and prove their own baseline, so they overlap the suites.
-    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
-        jobs = [pool.submit(mutations, out)]
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
+        jobs = [pool.submit(mutations, out)] if enabled else []
         jobs += [pool.submit(suite, (out, mode, s)) for mode in reversed(check_modes.modes()) for s in SUITES]
         for job in jobs:
             job.result()
-    print(f"MARKUP_STYLES_OK {len(MUTATIONS)} mutations")
+    print("MARKUP_STYLES_OK")
 
 
 if __name__ == "__main__":

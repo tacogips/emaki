@@ -376,8 +376,9 @@ theorem gen_authorized {s s' : S} (hs : Step s s') (hg : s'.gen ≠ s.gen) :
 /-- A read-only window never advances its baseline (no persistence). -/
 theorem read_only_baseline {s s' : S} (h : Reach s) (hs : Step s s') (ro : s.editable = 0)
     (alive : s.phase ≠ 0) : s'.baseline = s.baseline := by
-  have hi := inv_reach h
-  unfold Inv at hi
+  have hi : s.saving = 1 → s.editable = 1 := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, hv, _⟩ := inv_reach h
+    exact hv
   cases hs <;> dsimp only [initS, Slot.empty] <;> omega
 
 /-- The baseline advances only by a verified save that was granted earlier. -/
@@ -435,9 +436,8 @@ theorem close_busy_progress {s : S} (hp : s.phase = 2) (h0 : 2 ≤ s.s0.st) (h1 
 /-- A dirty editable window is never closed without an explicit discard (or a failure). -/
 theorem dirty_close_needs_discard {s : S} (h : Reach s) (hp : s.phase = 2 ∨ s.phase = 3)
     (he : s.editable = 1) (hc : s.clean = 0) : s.discard = 1 ∨ s.failed = 1 := by
-  have hi := inv_reach h
-  unfold Inv at hi
-  omega
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hd⟩ := inv_reach h
+  exact hd hp he hc
 
 /-- A veto changes nothing but the veto count: the window stays live and dirty. -/
 theorem veto_keeps_live {s : S} (hp : s.phase = 1) (he : s.editable = 1) (hc : s.clean = 0) :

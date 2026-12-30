@@ -86,7 +86,7 @@ def verify(base, log, prove):
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'
     controls.mkdir()
-    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^READER_GUARD_CONTROLS_OK$')
+    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], (r'^READER_GUARD_CONTROLS_OK$' if check_modes.controls() else r'^READER_GUARD_CHECKS_OK$'))
     run(log, ['mise', 'run', 'verify:media-playback'])
     unchanged(before, snapshot(ROOT, INPUTS))
 

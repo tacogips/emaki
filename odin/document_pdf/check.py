@@ -31,6 +31,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -324,9 +325,7 @@ def proofs():
     for name in REQUIRED_THEOREMS:
         if not re.search(rf"^theorem {re.escape(name)}\b", src, re.M):
             fail(f"theorem {name} is missing from Verified.lean")
-    _, out = run(RAVEN, "lean", "prove", LEAN, label="lean prove")
-    if not out.strip() or re.search(r"sorry|\berror\b", out, re.I):
-        fail("lean prove printed nothing, or reported sorry or an error")
+    formal_part.proved(LEAN)
 
 
 def model():

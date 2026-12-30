@@ -453,12 +453,34 @@ theorem size_admit_iff (size : Int) (used perFile total : Nat) :
 /-- A supported alignment is a power of two from 1 to `maxAlign`. -/
 def alignOk (a : Nat) : Bool := (List.range 13).any (fun k => a == 2 ^ k)
 
+def alignRow (a : Nat) : Bool :=
+  (a != 0 && (a &&& (a - 1)) == 0) == alignOk a
+
+def alignRows : Nat → Bool
+  | 0 => true
+  | n + 1 => alignRow n && alignRows n
+
+theorem alignRows_all : ∀ n, alignRows n = true → ∀ a, a < n → alignRow a = true := by
+  intro n
+  induction n with
+  | zero => intro _ a h; omega
+  | succ n ih =>
+    intro h a ha
+    simp only [alignRows, Bool.and_eq_true] at h
+    by_cases e : a = n
+    · rw [e]; exact h.1
+    · exact ih h.2 a (by omega)
+
 set_option maxRecDepth 16384 in
+theorem alignRows_ok : alignRows 4097 = true := by decide +kernel
+
 /-- The Odin test `a != 0 && a <= MAX_ALIGN && a & (a - 1) == 0` accepts exactly those. -/
 theorem align_bit_trick :
     ∀ a : Fin 4097, (a.val ≠ 0 ∧ a.val &&& (a.val - 1) = 0) ↔ alignOk a.val = true := by
-  unfold alignOk
-  decide +kernel
+  intro a
+  have h := alignRows_all 4097 alignRows_ok a.val a.isLt
+  simp only [alignRow, beq_iff_eq] at h
+  rw [← h]; simp
 
 /-- The charge: `none` for a negative size, an unsupported alignment or an unrepresentable
     allocator length, otherwise `(charged, pad)`. -/

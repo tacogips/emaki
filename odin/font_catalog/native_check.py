@@ -117,7 +117,7 @@ def check_output(cell, returncode, output):
 
 def execute(args):
     try:
-        result = subprocess.run(args, text=True, errors='replace', stdin=subprocess.DEVNULL,
+        result = check_jobs.run_limited(args, units=check_jobs.command_units(args), text=True, errors='replace', stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT)
     except subprocess.TimeoutExpired as expired:
         partial = expired.output or ''

@@ -16,6 +16,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -137,7 +139,7 @@ def lean_and_vectors():
     src = (ROOT / verified).resolve()
     env = {"RAVEN_TOOL_LEAN": lean, "RAVEN_LEAN_SRC": str(src.parent), "RAVEN_LEAN_OLEAN": str(olean),
            "RAVEN_LEAN_OUT": str(lean_out), "LEAN_PATH": str(olean)}
-    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    formal_part.proved(verified)
     run(lean, f"--root={src.parent}", "-DwarningAsError=true", "-o", olean / "Verified.olean", src,
         env=env, label="lean olean")
     audit = OUT / "lean/Axioms.lean"
@@ -387,17 +389,20 @@ def mutants(directed):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:file-window", [(name, PKG / row[0], row[1]) for name, row in MUTANTS.items()])
     preflight()
     vectors = lean_and_vectors()
     odin_tests(vectors)
     acceptance()
     private_api()
     deps()
-    mutants(quint_and_replay())
-    expected = ["lean", "tests", "acceptance", "private", "deps", "replay", "mutants"]
+    directed = quint_and_replay()
+    if enabled:
+        mutants(directed)
+    expected = ["lean", "tests", "acceptance", "private", "deps", "replay"] + (["mutants"] if enabled else [])
     if PASSED != expected:
         fail(f"groups passed {PASSED}, expected {expected}")
-    log(json.dumps({"status": "complete", "passed": PASSED, "seed": SEED, "log": str(LOG),
+    log(json.dumps({"status": "complete", "passed": PASSED, "skipped": [] if enabled else ["mutants"], "seed": SEED, "log": str(LOG),
                     "commands": len(COMMANDS)}, indent=2))
 
 

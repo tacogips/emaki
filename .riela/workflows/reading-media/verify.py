@@ -8,6 +8,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import raven_home
+import check_modes
 
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
@@ -34,6 +35,10 @@ log = base / (name + "-check.log")
 command = ["mise", "exec", "--", "python", "-B", "tests/reading_media/check.py"]
 regression = ['mise', 'run', 'test:rich-images', ':::', 'test:rich-editor', ':::', 'verify:packages']
 groups = set("lean consumer debug speed native failures mutations".split())
+if not check_modes.release():
+    groups.discard("speed")
+skipped = [] if check_modes.controls() else ["mutations"]
+groups.difference_update(skipped)
 passed = False
 with log.open("w") as out:
     try:
@@ -49,7 +54,7 @@ with log.open("w") as out:
             if manifest.is_symlink() or not manifest.is_file():
                 raise ValueError("missing fresh manifest")
             report = json.loads(manifest.read_text())
-            if report["complete"] is not True or report["failures"] != [] or report["skipped"] != []:
+            if report["complete"] is not True or report["failures"] != [] or report["skipped"] != skipped:
                 raise ValueError("incomplete verification")
             stages = report["stages"]
             if not isinstance(stages, dict) or set(stages) != groups:

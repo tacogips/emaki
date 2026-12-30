@@ -168,6 +168,7 @@ replay_completions :: proc(t: ^testing.T, commands: [3]^gm.Command) {
 			    "%s step %d action %s", path, step, op) {return}
 		}
 	}
+	fmt.println("test_command_bound_completion: replayed 101 traces")
 }
 
 // A slot owes at most one painter obligation: an open frame or a submitted token.

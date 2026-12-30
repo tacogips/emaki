@@ -744,6 +744,7 @@ replay_all :: proc(t: ^testing.T, dir: string) {
 		path := fmt.bprintf(buffer[:], "%s/canvas-%d.itf.json", dir, i)
 		if !replay_trace(t, &rig, path) {return}
 	}
+	fmt.println("canvas_authority_replay: replayed 105 traces")
 }
 
 @(test)

@@ -33,6 +33,8 @@ import time
 import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
@@ -208,6 +210,17 @@ def private_env(admitted, tools, evaluator, env, root, scratch):
     return child
 
 
+NATIVE_MUTANTS = (
+    ('trim-order', 'source.odin', '"%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", fps, trim,', '"%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", trim, fps,', 'test_vfr_gap_suffix', 'real_test.odin'),
+    ('rounding', 'probe.odin', 'half := b / 2\n', 'half := u64(0)\n', 'test_probe_rate', '"5/2" gave 2'),
+)
+
+REPLAY_MUTANTS = (
+    ('short-precedence', '\tif f.eof && f.got > 0 {\n\t\treturn .Truncated\n\t}\n', '\tif f.eof && f.got > 0 && f.exit != .Running {\n\t\treturn .Truncated if f.exit == .Success else .Decode\n\t}\n', 'truncatedBeatsFailureTest', 'truncated', 'decode'),
+    ('cancellation', '\t\treturn {kind = .Cancelled, err = .Cancelled}\n', '\t\treturn {kind = .EOF}\n', 'cancelTest', 'cancelled', 'eof'),
+)
+
+
 class Gate:
     def __init__(self, run, scratch, tools, env):
         self.run = run
@@ -278,7 +291,7 @@ class Gate:
         olean = self.run / "olean"
         olean.mkdir()
         env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
-        self.step("lean-prove", [self.raven, "lean", "prove", f"{PKG}/proofs/Verified.lean"], env=env)
+        formal_part.proved(f"{PKG}/proofs/Verified.lean")
         report = self.step("lean-axioms", [self.tools["lean"], "-o", olean / "Verified.olean",
                                            f"{PKG}/proofs/Verified.lean"], env=env)
         axioms = {}
@@ -526,25 +539,15 @@ class Gate:
             run("restored", 0)
 
     def controls(self, child, fixtures, directed):
-        self.test_control(child, fixtures, "trim-order", "source.odin",
-                          '"%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", fps, trim,',
-                          '"%s,%s,setpts=PTS-STARTPTS,scale=%d:%d", trim, fps,',
-                          "test_vfr_gap_suffix", "real_test.odin")
-        self.test_control(child, fixtures, "rounding", "probe.odin",
-                          "half := b / 2\n", "half := u64(0)\n",
-                          "test_probe_rate", '"5/2" gave 2')
-        self.replay_control(child, directed, "short-precedence",
-                            "\tif f.eof && f.got > 0 {\n\t\treturn .Truncated\n\t}\n",
-                            "\tif f.eof && f.got > 0 && f.exit != .Running {\n"
-                            "\t\treturn .Truncated if f.exit == .Success else .Decode\n\t}\n",
-                            "truncatedBeatsFailureTest", "truncated", "decode")
-        self.replay_control(child, directed, "cancellation",
-                            "\t\treturn {kind = .Cancelled, err = .Cancelled}\n",
-                            "\t\treturn {kind = .EOF}\n",
-                            "cancelTest", "cancelled", "eof")
+        for row in NATIVE_MUTANTS:
+            self.test_control(child, fixtures, *row)
+        for row in REPLAY_MUTANTS:
+            self.replay_control(child, directed, *row)
 
 
 def stages(gate):
+    enabled = fault_controls.wanted("verify:ffmpeg-source", [(row[0], Path(PKG) / row[1], row[2]) for row in NATIVE_MUTANTS]
+                                    + [(row[0], Path(PKG) / "decide.odin", row[1]) for row in REPLAY_MUTANTS])
     gate.environment()
     gate.placement_regressions()
     gate.static_audit()
@@ -557,10 +560,12 @@ def stages(gate):
     gate.private_access()
     directed, sampled = gate.quint()
     gate.replay(child, directed, sampled)
-    gate.controls(child, fixtures, directed)
+    if enabled:
+        gate.controls(child, fixtures, directed)
 
 
 def main():
+    check_modes.controls()
     need(Path(__file__).resolve() == REPO / HERE / "check.py", "run from the repository root")
     env = dict(os.environ)
     try:

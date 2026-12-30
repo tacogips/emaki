@@ -18,6 +18,10 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_modes
+import controls_rule
+import fault_controls
 HELPER = "scripts/check_modes.py"
 ENV = "ODIN_CHECK_" + "RELEASE"
 SPEED = "sp" + "eed"
@@ -273,7 +277,7 @@ def helper_tests(helper):
     speed_flag = "-o:" + SPEED
 
     def run(value, *args, command=None):
-        env = {k: v for k, v in os.environ.items() if k != ENV}
+        env = {k: v for k, v in os.environ.items() if k not in (ENV, check_modes.CONTROLS_ENV)}
         if value is not None:
             env[ENV] = value
         argv = command or [sys.executable, "-B", str(helper), *args]
@@ -376,22 +380,21 @@ def evaluate(call):
             args.append(ast.literal_eval(node))
         except ValueError:
             args.append(ast.unparse(node))
-    saved = os.environ.pop(ENV, None)
+    saved = {name: os.environ.pop(name) for name in (ENV, check_modes.CONTROLS_ENV) if name in os.environ}
     try:
         default = getattr(helper, call.func.attr)(*args)
         os.environ[ENV] = "1"
         release = getattr(helper, call.func.attr)(*args)
     finally:
         os.environ.pop(ENV, None)
-        if saved is not None:
-            os.environ[ENV] = saved
+        os.environ.update(saved)
     return default, release
 
 
 def shell_eval(args):
     """Both outputs of the shell form for an argument list."""
     helper = load_helper()
-    saved = os.environ.pop(ENV, None)
+    saved = {name: os.environ.pop(name) for name in (ENV, check_modes.CONTROLS_ENV) if name in os.environ}
     out = []
     try:
         for value in (None, "1"):
@@ -403,17 +406,16 @@ def shell_eval(args):
             out.append(buffer.getvalue().strip())
     finally:
         os.environ.pop(ENV, None)
-        if saved is not None:
-            os.environ[ENV] = saved
+        os.environ.update(saved)
     return out
 
 
 def listing(root):
     rows, errors = [], []
 
-    def row(where, default, release, release_only=False):
+    def row(where, default, release, release_only=False, empty_default=False):
         rows.append(f"{where}\tdefault: {'release only' if release_only else default}\trelease: {release}")
-        if not release_only and (default in (None, "", ()) or OPTIMIZED.search(str(default))):
+        if not release_only and ((not empty_default and default in (None, "", ())) or OPTIMIZED.search(str(default))):
             errors.append(f"{where}: empty or optimized default entry")
 
     for path in files(root):
@@ -443,8 +445,18 @@ def listing(root):
                         command = line[match.start(1):].strip().removeprefix("--release-only").strip().rstrip('",')
                         row(where, "", command, True)
                     else:
-                        row(where, *shell_eval(args))
+                        row(where, *shell_eval(args), empty_default=args == ["controls"])
     return rows, errors
+
+
+CONTROLS_ANCHORS = [
+    ("append-optimized-call", "odin/list_nav/check.py", "def main(argv):"),
+    ("private-mode-tuple", "tests/justify_oracle/check.py", "check_modes.modes()"),
+    ("private-shell-list", "mise.toml", "for mode in $modes", 32),
+    ("hidden-helper-failure", "mise.toml", "for mode in $modes", 32),
+    ("helper-accepts-true", HELPER, 'value not in ("", "1")'),
+    ("helper-defaults-to-both", HELPER, "if release() else (checked,)"),
+]
 
 
 def main():
@@ -460,14 +472,17 @@ def main():
         return 2
     failures = helper_tests(ROOT / HELPER)
     paths = list(files(ROOT))
+    failures += controls_rule.scan(ROOT, controls_rule.tracked(ROOT))
     findings, markers, used = scan(ROOT, paths)
     failures += [f"{path}:{line}: {rule}; take modes from {HELPER}" for path, line, rule in sorted(findings)]
     failures += [f"allowed entry {name!r} no longer matches anything"
                  for name in [*ALLOWED_TASKS, *ALLOWED_FILES] if name not in used]
     if not paths:
         failures.append("no files were scanned")
-    control_failures, count = controls()
-    failures += control_failures
+    count = 0
+    if fault_controls.wanted("verify:check-modes", CONTROLS_ANCHORS):
+        control_failures, count = controls()
+        failures += control_failures
     for failure in failures:
         print(failure)
     print(f"check-modes: {len(paths)} files, {len(markers)} markers, {count} controls, {len(failures)} failures")

@@ -7,6 +7,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import clean_sources  # noqa: E402
@@ -127,6 +128,7 @@ def check(tree, name, cases, clean=None, failure=None):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:editable-layout", [(f"fault-{i}", f"odin/{target}.odin", old) for i, (_, target, old, *_) in enumerate(FAULTS)])
     if len(FAULTS) != CONTROLS or len({(f[1], f[2], f[3]) for f in FAULTS}) != CONTROLS:
         raise SystemExit(f"Expected {CONTROLS} unique controls")
     tree = Path(tempfile.mkdtemp(dir=(raven_home.output_dir()).resolve(), prefix="rich-controls."))
@@ -139,6 +141,8 @@ def main():
     for mode in check_modes.modes():
         clean[mode] = build_clean(tree, mode, sources)
         check(tree, "baseline-" + mode, CASES, clean[mode])
+    if not enabled:
+        return
     for i, (case, target, before, after, observation) in enumerate(FAULTS):
         path = tree / "odin" / (target + ".odin")
         if not path.resolve().is_relative_to(tree):

@@ -47,6 +47,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -665,7 +667,7 @@ def stage_lean(g, cases, cases_path):
         raise Fail(f"Verified.lean misses required theorems: {missing}")
     g.facts["lean_theorems"] = sorted(theorems)
     g.facts["verified_lean_sha256"] = digest
-    g.run("lean-prove", [raven_home.raven(), "lean", "prove", "odin/page_catalog/proofs/Verified.lean"])
+    formal_part.proved("odin/page_catalog/proofs/Verified.lean")
     run = g.evidence / "olean"
     run.mkdir()
     env = {"LEAN_PATH": str(run)}
@@ -941,6 +943,7 @@ def shrink_control(g, mutant_replay, clean_replay, trace, m):
 # ---------------------------------------------------------------------------
 
 def main(argv):
+    enabled = fault_controls.wanted("verify:page-catalog", [(m["id"], PKG / m["file"], m["old"]) for m in MUTANTS])
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--seed", type=int, default=20261216)
     parser.add_argument("--promote-regressions", action="store_true",
@@ -968,7 +971,8 @@ def main(argv):
         directed, sampled = stage_quint(g)
         summary = stage_replay(g, bins, directed, sampled)
         clean = stage_staging(g, cases, cases_path, odin_rows, bins, directed, summary)
-        stage_mutants(g, cases, cases_path, odin_rows, clean, directed)
+        if enabled:
+            stage_mutants(g, cases, cases_path, odin_rows, clean, directed)
         # Rerun the clean checks after the controls: the baseline must be unchanged.
         rows = run_compare(g, "rerun-clean-compare", bins["debug"]["compare"], cases_path, cases)
         if rows != odin_rows:

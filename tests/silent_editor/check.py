@@ -122,7 +122,7 @@ def stage_policy() -> Stage:
 
 def stage_lean() -> Stage:
     st = Stage("lean")
-    st.run([RAVEN, "lean", "prove", HERE / "Silent.lean"], timeout=600)
+    st.run([sys.executable, "-B", ROOT / "scripts/formal_part.py", HERE / "Silent.lean"], timeout=600)
     return st
 
 

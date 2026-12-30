@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -32,7 +33,7 @@ def run(argv, tree, log):
     with log.open("w") as stream:
         print("$", *argv, file=stream, flush=True)
         try:
-            proc = subprocess.run(argv, cwd=tree, stdout=stream, stderr=subprocess.STDOUT,
+            proc = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=tree, stdout=stream, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, timeout=TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             print(f"timeout after {exc.timeout} seconds", file=stream)
@@ -95,14 +96,16 @@ def mutation(out, mutant):
 
 
 def main(out):
+    enabled = fault_controls.wanted("verify:emaki-rest-markup", [row[:3] for row in MUTANTS])
     out.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         checks = [pool.submit(baseline, out, suite, mode) for mode in check_modes.modes() for suite in TESTS]
         for job in checks:
             print(job.result(), flush=True)
-        controls = [pool.submit(mutation, out, mutant) for mutant in MUTANTS]
-        for job in controls:
-            print(job.result(), flush=True)
+        if enabled:
+            controls = [pool.submit(mutation, out, mutant) for mutant in MUTANTS]
+            for job in controls:
+                print(job.result(), flush=True)
 
 
 if __name__ == "__main__":

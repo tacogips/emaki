@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -200,7 +202,7 @@ def stage_policy() -> Stage:
 
 def stage_lean() -> Stage:
     st = Stage("lean")
-    st.run([RAVEN, "lean", "prove", LEAN], timeout=900)
+    formal_part.proved(LEAN)
     text = LEAN.read_text()
     if re.search(r"\bsorry\b|^\s*axiom\b", re.sub(r"/-.*?-/", "", text, flags=re.S), re.M):
         st.fail("Lean source uses sorry or axiom")
@@ -324,7 +326,7 @@ def selection_rule_control(st: Stage, traces: Path, scratch: Path) -> None:
     st.note("control shortened endpoint rejected and restored")
 
 
-def stage_replay(traces: Path, scratch: Path) -> Stage:
+def stage_replay(traces: Path, scratch: Path, enabled=True) -> Stage:
     st = Stage("replay")
     exe = OUT / "replay"
     if st.run(odin("build", "tests/viewer_source/replay", "-vet", "-vet-packages:main", f"-out:{exe}"), timeout=900).code != 0:
@@ -338,8 +340,9 @@ def stage_replay(traces: Path, scratch: Path) -> Stage:
     if not m or int(m.group(1)) != len(paths):
         st.fail(f"expected {len(paths)} directed traces replayed")
     replay_controls(st, exe, traces)
-    entry_rule_control(st, traces, scratch)
-    selection_rule_control(st, traces, scratch)
+    if enabled:
+        entry_rule_control(st, traces, scratch)
+        selection_rule_control(st, traces, scratch)
     proj = scratch / "proj"
     proj.mkdir(parents=True, exist_ok=True)
     for name in ["odin", "vendor", "tests"]:
@@ -514,6 +517,10 @@ def stage_native() -> Stage:
 
 
 def main() -> int:
+    enabled = fault_controls.wanted("verify:viewer-source", [(name, PKG / "policy.odin", old) for name, old, _ in POLICY_MUTANTS]
+                                    + [row[:3] for row in NATIVE_MUTANTS]
+                                    + [("entry-rule", "odin/document_view/model.odin", "r := min(rel, count - 1)"),
+                                       ("selection-rule", "odin/document_view/model.odin", "|| offset > end - start {")])
     global OUT, RAVEN
     OUT = raven_home.output_dir() / "viewer-source"
     RAVEN = raven_home.raven()
@@ -528,10 +535,10 @@ def main() -> int:
             ("policy", stage_policy),
             ("lean", stage_lean),
             ("quint", lambda: stage_quint(traces)),
-            ("replay", lambda: stage_replay(traces, scratch)),
-            ("mutants", lambda: stage_mutants(scratch)),
+            ("replay", lambda: stage_replay(traces, scratch, enabled)),
+            *([("mutants", lambda: stage_mutants(scratch))] if enabled else []),
             ("native", stage_native),
-            ("native-mutants", lambda: stage_native_mutants(scratch)),
+            *([("native-mutants", lambda: stage_native_mutants(scratch))] if enabled else []),
         ):
             st = make()
             ok = st.finish()

@@ -9,6 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs
 import check_modes
 
@@ -47,7 +48,7 @@ def process(args, cwd, log):
     with log.open("w") as output:
         print(shlex.join(args), file=output, flush=True)
         try:
-            code = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+            code = check_jobs.run_limited(args, units=check_jobs.command_units(args), cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
                                   stderr=subprocess.STDOUT, timeout=check_jobs.TIMEOUT).returncode
         except subprocess.TimeoutExpired:
             code = 124
@@ -120,15 +121,17 @@ def run_control(out, mode, mutation):
 
 
 def main(out):
+    enabled = fault_controls.wanted("verify:emaki-reading", [(row[0], row[2], row[3]) for row in MUTATIONS])
     modes = check_modes.modes()
     with ThreadPoolExecutor(max_workers=check_jobs.workers()) as executor:
         suites = [executor.submit(run_suite, out, mode, suite) for mode in modes for suite in SUITES]
         for suite in suites:
             suite.result()
-        jobs = [executor.submit(run_control, out, modes[0], mutation) for mutation in MUTATIONS]
-        for job in jobs:
-            name, test, log = job.result()
-            print(f"CONTROL_REJECTED {name} {test} {log}", flush=True)
+        if enabled:
+            jobs = [executor.submit(run_control, out, modes[0], mutation) for mutation in MUTATIONS]
+            for job in jobs:
+                name, test, log = job.result()
+                print(f"CONTROL_REJECTED {name} {test} {log}", flush=True)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 
 
 def module(folder, name):
@@ -153,6 +155,7 @@ def collect(jobs):
 
 
 def main(out):
+    enabled = fault_controls.wanted("verify:last-markup", [row[:3] for row in MUTANTS] + [(row[0], Path("odin/typeset") / row[1], row[2]) for row in PAGE_MUTANTS])
     out.mkdir(parents=True)
     if sys.platform != "darwin":
         raise Failed("macOS is required")
@@ -185,9 +188,10 @@ def main(out):
                      pool.submit(floats, out, mode, flags, env, rows, digests, pinned)]
         collect(jobs)
         # Controls count only after the unmodified tree passed.
-        jobs = [pool.submit(mutation, out, m) for m in MUTANTS]
-        jobs += [pool.submit(pages.control, env, out, m, by_name, digests, pinned, stall) for m in PAGE_MUTANTS]
-        collect(jobs)
+        if enabled:
+            jobs = [pool.submit(mutation, out, m) for m in MUTANTS]
+            jobs += [pool.submit(pages.control, env, out, m, by_name, digests, pinned, stall) for m in PAGE_MUTANTS]
+            collect(jobs)
     print("ALL CHECKS PASSED", flush=True)
 
 

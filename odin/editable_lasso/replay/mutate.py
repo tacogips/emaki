@@ -14,6 +14,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts"))
+import fault_controls
+
 MUTANTS = [
     # name, old text, new text, trace, first mismatching field
     (
@@ -75,6 +78,10 @@ def build(repo: pathlib.Path, work: pathlib.Path, name: str, old: str, new: str)
 
 def main() -> None:
     repo = pathlib.Path(sys.argv[1]).resolve()
+    if not fault_controls.wanted("verify:editable-lasso", [
+        (name, "odin/editable_lasso/editable_lasso.odin", old) for name, old, *_ in MUTANTS
+    ], repo):
+        return
     work = pathlib.Path(sys.argv[2]).resolve()
     traces = {p.name[: -len(".itf.json")]: p for p in work.glob("*_run.itf.json")}
     if not traces:
@@ -97,4 +104,5 @@ def main() -> None:
     print("restored: every directed trace replays green")
 
 
-main()
+if __name__ == "__main__":
+    main()

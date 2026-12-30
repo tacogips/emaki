@@ -23,6 +23,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
@@ -329,28 +331,40 @@ def mutate_layout(label, rel, old, new):
     require_detection(label, proc)
 
 
+MUTANTS = (
+    ("size-compare", "keys.odin", "f32_bits(a.size) != f32_bits(b.size) || ", ""),
+    ("double-charge", "cache.odin", "c.nodes_charge += node.charge\n",
+           "c.nodes_charge += node.charge * 2\n"),
+    ("last-child", "cache.odin", "if parent != nil && !parent.visible && parent.pins == 0 && parent.edges == 0 {",
+           "if false && parent != nil {"),
+    ("age", "cache.odin", "epoch - last <= RECENT_AGE", "epoch - last < RECENT_AGE"),
+    ("delta-guard", "cache.odin", "charge <= available && delta <= available - charge",
+           "charge <= available"),
+    ("live-reinit", "cache.odin", "	if c.ready {\n		return .Busy\n	}\n", ""),
+    ("key-bytes-overflow", "keys.odin", "runs, ok = mul_checked(u64(len(key.runs)), u64(size_of(Run_Key)))",
+           "runs, ok = u64(len(key.runs)) * u64(size_of(Run_Key)), true"),
+)
+
+LAYOUT_EDITS = (
+    ("lattice", "cache.odin", "if known == 0 || ns.lattice_bytes[known - 1] != end {",
+                  "if known == 0 {"),
+    ("live-workspace-reinit", "plan_types.odin", "	if w.ready {\n		return .Invalid_Data\n	}\n	w^ = {}",
+                  "	w^ = {}"),
+    ("cf-release", "cache.odin", "\t\tcf_release(e.cf_text)\n", "\t\t_ = e.cf_text\n"),
+)
+
+
 def negative_controls():
-    mutate("size-compare", "keys.odin", "f32_bits(a.size) != f32_bits(b.size) || ", "")
-    mutate("double-charge", "cache.odin", "c.nodes_charge += node.charge\n",
-           "c.nodes_charge += node.charge * 2\n")
-    mutate("last-child", "cache.odin", "if parent != nil && !parent.visible && parent.pins == 0 && parent.edges == 0 {",
-           "if false && parent != nil {")
-    mutate("age", "cache.odin", "epoch - last <= RECENT_AGE", "epoch - last < RECENT_AGE")
-    mutate("delta-guard", "cache.odin", "charge <= available && delta <= available - charge",
-           "charge <= available")
-    mutate("live-reinit", "cache.odin", "	if c.ready {\n		return .Busy\n	}\n", "")
-    mutate("key-bytes-overflow", "keys.odin", "runs, ok = mul_checked(u64(len(key.runs)), u64(size_of(Run_Key)))",
-           "runs, ok = u64(len(key.runs)) * u64(size_of(Run_Key)), true")
-    # rich_layout: total-fit proposals must land on legal caret stops, and a
-    # live workspace must refuse re-initialisation.
-    mutate_layout("lattice", "cache.odin", "if known == 0 || ns.lattice_bytes[known - 1] != end {",
-                  "if known == 0 {")
-    mutate_layout("live-workspace-reinit", "plan_types.odin", "	if w.ready {\n		return .Invalid_Data\n	}\n	w^ = {}",
-                  "	w^ = {}")
-    mutate_layout("cf-release", "cache.odin", "\t\tcf_release(e.cf_text)\n", "\t\t_ = e.cf_text\n")
+    for mutant in MUTANTS:
+        mutate(*mutant)
+    for mutant in LAYOUT_EDITS:
+        mutate_layout(*mutant)
 
 
 def main():
+    enabled = fault_controls.wanted("verify:text-cache", [(name, package / file, old) for name, file, old, _ in MUTANTS]
+                                    + [(name, Path("odin/rich_layout") / file, old)
+                                       for name, file, old, _ in LAYOUT_EDITS])
     log(f"artifacts {out}")
     log(f"run dir {run_dir}")
     try:
@@ -359,11 +373,12 @@ def main():
         odin_tests()
         runner, baked = build_model_copy()
         quint(runner, baked)
-        negative_controls()
+        if enabled:
+            negative_controls()
         theorems = len(re.findall(r"^\s*theorem\s", (package / "proofs/Verified.lean").read_text(), re.M))
         if theorems == 0:
             raise SystemExit("Verified.lean contains no theorems")
-        run(raven, "lean", "prove", package / "proofs/Verified.lean")
+        formal_part.proved(package / "proofs/Verified.lean")
         log(f"lean: {theorems} theorems checked")
         log("ALL CHECKS PASSED")
     finally:

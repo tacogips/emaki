@@ -36,6 +36,8 @@ import time
 from collections import Counter
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import check_jobs  # noqa: E402
 import raven_home  # noqa: E402
 import check_modes  # noqa: E402
@@ -465,7 +467,7 @@ class Gate:
         olean = self.run / "olean"
         olean.mkdir()
         lean_env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
-        self.run_step("lean-prove", [self.raven, "lean", "prove", f"{PKG}/proofs/Verified.lean"], lean_env)
+        formal_part.proved(f"{PKG}/proofs/Verified.lean")
         # Independent elaboration with the pinned compiler: writes Verified.olean and the axiom report.
         _, text = self.run_step(
             "lean-axioms", [self.tools["lean"], "-o", olean / "Verified.olean", f"{PKG}/proofs/Verified.lean"], lean_env
@@ -654,6 +656,8 @@ class Gate:
             if mode == "none":
                 self.linkage(native, "linkage-native", ("AVFoundation", "CoreMedia", "CoreVideo"), ())
 
+    RESUME_ANCHOR = "\treturn begin_request(impl, &job, nv.position_slot, true)\n"
+
     def paused_resume_control(self):
         name = "paused-resume-control"
         iso = self.run / name
@@ -662,7 +666,7 @@ class Gate:
                             ignore=shutil.ignore_patterns("*.o"))
         source = iso / PKG / "session.odin"
         pristine = source.read_bytes()
-        old = b"\treturn begin_request(impl, &job, nv.position_slot, true)\n"
+        old = self.RESUME_ANCHOR.encode()
         new = (b"\tstart := nv.position_slot\n"
                b"\tif view.state == .Paused && nv.rate == 3 {\n"
                b"\t\tstart = u64((u128(start) * 1000 / 3) * 3 / 1000)\n"
@@ -983,12 +987,18 @@ class Gate:
 
 
 def main():
+    check_modes.controls()
     # Admit the placement before the gate allocates, logs or bootstraps anything.
     try:
         home = admit_placement(REPO, dict(os.environ))
     except PlacementError as err:
         print(f"media-playback gate refused: {err}", file=sys.stderr)
         return 1
+    enabled = fault_controls.wanted("verify:media-playback", [
+        ("paused-resume", Path(PKG) / "session.odin", Gate.RESUME_ANCHOR),
+        ("lookahead-eof", Path(PKG) / "scheduler.odin", Gate.OLD),
+        ("stale", Path(PKG) / "session.odin", Gate.STALE_OLD),
+    ], REPO)
     gate = Gate(home)
     try:
         if gate.environment():
@@ -999,13 +1009,15 @@ def main():
                 gate.odin_test("adapter", f"{PKG}/avfoundation", ADAPTER_TESTS)
             gate.dependencies()
             gate.entries()
-            gate.paused_resume_control()
+            if enabled:
+                gate.paused_resume_control()
             gate.quint()
             if getattr(gate, "directed", None):
                 gate.build_replay()
                 gate.replays()
-                gate.negative_control()
-            if gate.vectors is not None and gate.vectors.exists():
+                if enabled:
+                    gate.negative_control()
+            if enabled and gate.vectors is not None and gate.vectors.exists():
                 gate.stale_control()
     except Exception as err:  # an aborted gate never passes
         gate.fail("gate", f"unexpected {type(err).__name__}: {err}")

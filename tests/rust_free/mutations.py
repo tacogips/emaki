@@ -11,8 +11,12 @@ import check
 import recorded
 
 ROOT = check.ROOT
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_jobs
+import fault_controls
 SVG = "odin/diagram_svg"
 CASES = SVG + "/testdata/recorded"
+SVG_MUTATION_ANCHOR = "CASE3:<svg"
 TESTS = "emaki_diagram_svg.rust_unit_test_scenes_match_rust_bytes,emaki_diagram_svg.rich_scene_matches_rust_bytes"
 
 
@@ -44,17 +48,21 @@ def planted_call(tree):
 
 
 def changed_svg(tree):
-    deps = subprocess.check_output([sys.executable, "-B", ".agents/skills/odin-package-design/scripts/deps.py", SVG],
-                                   cwd=ROOT, text=True, timeout=1800)
+    result = check_jobs.run_limited(
+        [sys.executable, "-B", ".agents/skills/odin-package-design/scripts/deps.py", SVG],
+        units=max(1, check_jobs.UNITS // 2), cwd=ROOT, text=True, capture_output=True, check=True,
+        timeout=check_jobs.TIMEOUT,
+    )
+    deps = result.stdout
     for name in sorted({p for p in deps.split() if p.startswith("odin/")} | {SVG}):
         shutil.copytree(ROOT / name, tree / name, dirs_exist_ok=True)
 
     def run():
         exe = tree / "svg-tests"
-        subprocess.run(["odin", "build", str(tree / SVG), "-build-mode:test", "-vet", "-o:none",
+        check_jobs.run_limited(["odin", "build", str(tree / SVG), "-build-mode:test", "-vet", "-o:none", "-thread-count:1",
                         "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{exe}"],
                        check=True, timeout=1800)
-        return subprocess.run([exe, f"-tests:{TESTS}"], capture_output=True, text=True, timeout=1800)
+        return check_jobs.run_limited([exe, f"-tests:{TESTS}"], capture_output=True, text=True, timeout=1800)
 
     clean = run()
     assert clean.returncode == 0 and "Finished 2 tests" in clean.stdout + clean.stderr, clean
@@ -67,6 +75,9 @@ def changed_svg(tree):
 
 
 if __name__ == "__main__":
+    enabled = fault_controls.wanted("verify:rust-free", [
+        ("changed-svg", CASES + "/rust_cases.txt", SVG_MUTATION_ANCHOR),
+    ])
     with tempfile.TemporaryDirectory(prefix="rust-free-") as tmp:
         base = Path(tmp).resolve()
         def check_step(step):
@@ -74,5 +85,5 @@ if __name__ == "__main__":
             tree.mkdir()
             step(tree)
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(check_step, (damaged_records, planted_call, changed_svg)))
+        with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
+            list(pool.map(check_step, (damaged_records, planted_call, *((changed_svg,) if enabled else ()))))

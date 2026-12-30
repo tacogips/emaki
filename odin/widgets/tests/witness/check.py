@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import fault_controls
+
 ROOT = Path.cwd()
 CASES = {
     "edge": (3, "ui.add_target(&d.window, b.id, b.rect, .Ordinary, true, {})",
@@ -68,6 +71,10 @@ def check(key, step, old, new, evidence):
 
 
 if __name__ == "__main__":
+    if not fault_controls.wanted("verify:widgets", [
+        (name, "odin/widgets/state.odin", case[1]) for name, case in CASES.items()
+    ], ROOT):
+        sys.exit(0)
     for name, case in CASES.items():
         check(name, *case, Path(sys.argv[1]))
     print("verified edge and staleRelease deltas")

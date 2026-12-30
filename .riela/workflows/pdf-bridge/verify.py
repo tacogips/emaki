@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import check_modes
 import raven_home
 
 HERE = Path(__file__).resolve().parent
@@ -114,7 +115,7 @@ def verify(base, log, prove):
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'
     controls.mkdir()
-    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^PDF_BRIDGE_CONTROLS_OK$')
+    run(log, ['python', '-B', PKG+'/controls.py', str(controls)], (r'^PDF_BRIDGE_CONTROLS_OK$' if check_modes.controls() else r'^PDF_BRIDGE_CHECKS_OK$'))
     unchanged(before, snapshot(ROOT, INPUTS))
     if input_digest(ROOT, receipt_skip(HERE.name)) != digest:
         raise ValueError('verification inputs changed during the checks')

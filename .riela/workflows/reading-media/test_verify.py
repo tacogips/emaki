@@ -63,7 +63,8 @@ def main():
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                with patch("subprocess.run", run), contextlib.redirect_stdout(output):
+                with patch.dict(os.environ, {"ODIN_CHECK_RELEASE": "1"}), patch("subprocess.run", run), \
+                        contextlib.redirect_stdout(output):
                     try:
                         runpy.run_path(str(verify), run_name="__main__")
                     except SystemExit as exit_status:

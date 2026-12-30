@@ -14,6 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -135,13 +136,15 @@ def mutant(scratch, suites, row):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:stream-history", [row[:3] for row in MUTATIONS])
     scratch = Path(sys.argv[1]).resolve()
     suites = Path(sys.argv[2]).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     changed_trace(scratch, suites)
-    with ThreadPoolExecutor(check_jobs.workers()) as pool:
-        list(pool.map(lambda row: mutant(scratch, suites, row), MUTATIONS))
-    print("STREAM_HISTORY_CONTROLS_OK", len(MUTATIONS), flush=True)
+    if enabled:
+        with ThreadPoolExecutor(check_jobs.workers()) as pool:
+            list(pool.map(lambda row: mutant(scratch, suites, row), MUTATIONS))
+        print("STREAM_HISTORY_CONTROLS_OK", len(MUTATIONS), flush=True)
 
 
 if __name__ == "__main__":

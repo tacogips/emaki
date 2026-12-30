@@ -12,8 +12,8 @@ import tempfile
 from unittest.mock import patch
 
 # Written out here, not taken from the validator under test.
-DEFAULT_STAGES = "lean vectors quint replay debug deps native mutations".split()
-RELEASE_STAGES = DEFAULT_STAGES + ["speed", "benchmark"]
+DEFAULT_STAGES = "lean vectors quint replay debug deps native".split()
+RELEASE_STAGES = DEFAULT_STAGES + ["speed", "benchmark", "mutations"]
 # The release manifests are synthetic: no optimized stage runs for this test.
 RELEASE_CASES = ("release", "release_no_speed", "release_no_benchmark", "release_default")
 PASSING = ("valid", "linked", "release")
@@ -32,6 +32,7 @@ def main():
     source = Path(__file__).resolve()
     scripts = source.parents[3] / "scripts"
     sys.path.insert(0, str(scripts))
+    import check_modes
     scratch = subprocess.check_output(["python3", "-B", str(scripts / "odin_paths.py")], text=True).strip()
     with tempfile.TemporaryDirectory(dir=scratch, prefix="run.") as directory:
         root = Path(directory).resolve()
@@ -99,13 +100,13 @@ def main():
                             os.link(base / "native.log", base / "lean.log")
                         (base / "manifest.json").write_text(json.dumps({
                             "complete": True, "failures": [], "stages": stages,
-                            "skipped": ["native"] if case == "skip" else [],
+                            "skipped": ["native"] if case == "skip" else ([] if "mutations" in stages else ["mutations"]),
                         }))
                     fail_at = {"build": 1, "exit": 2, "regression": 3}.get(case)
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                environment = {"ODIN_CHECK_RELEASE": "1" if case in RELEASE_CASES else ""}
+                environment = {check_modes.ENV: "1" if case in RELEASE_CASES else "", check_modes.CONTROLS_ENV: ""}
                 with patch.dict(os.environ, environment), patch("subprocess.run", run), \
                         contextlib.redirect_stdout(output):
                     try:

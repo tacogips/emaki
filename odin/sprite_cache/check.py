@@ -23,6 +23,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
@@ -435,8 +437,8 @@ def lean_and_oracle():
     theorems = len(re.findall(r"^\s*theorem\s", code, re.M))
     if theorems == 0 or re.search(r"\bsorry\b|\badmit\b|^\s*axiom\s", code, re.M):
         raise SystemExit("Verified.lean has no theorems, a sorry or an axiom")
-    run(raven, "lean", "prove", lean)
-    log(f"lean: {theorems} theorems checked")
+    formal_part.proved(lean)
+    log(f"lean: {theorems} theorem declarations")
     vec = run("mise", "x", "--", "lean", "--run", lean).stdout
     lines = [l for l in vec.splitlines() if l.startswith(("fits ", "pix "))]
     if not any(l.startswith("fits ") for l in lines) or not any(l.startswith("pix ") for l in lines):
@@ -479,8 +481,6 @@ def scratch(label):
 def mutate(label, rel, old, new):
     test = EXPECTED[label]
     copy = scratch(label)
-    base = run("odin", "test", copy, "-vet", FAIL_BAD, ONE, f"-out:{out}/mut-{label}-base")
-    tests_run(base.stdout, f"{label} baseline")
     path = copy / rel
     text = path.read_text()
     if text.count(old) != 1:
@@ -494,13 +494,21 @@ def mutate(label, rel, old, new):
     log(f"mutation killed: {label} by {test}")
 
 
+MUTANTS = (
+    ("key-scale-y", "key.odin", "e.scale == k.scale", "e.scale.x == k.scale.x"),
+    ("pinned-victim", "cache.odin", "return cell.total != 0", "return false"),
+    ("exact-fit", "arith.odin", "return charge <= limit - retained", "return charge < limit - retained"),
+    ("release-leak", "cache.odin", "c.total_pins -= 1", "c.total_pins -= 0"),
+    ("frame-unprotected", "cache.odin", "return c.active != 0 && cell.stamp == c.active", "return false"),
+    ("no-touch-on-hit", "cache.odin", "touch(c, i)\n\t\tbump(&c.hits)", "bump(&c.hits)"),
+)
+
+
 def negative_controls():
-    mutate("key-scale-y", "key.odin", "e.scale == k.scale", "e.scale.x == k.scale.x")
-    mutate("pinned-victim", "cache.odin", "return cell.total != 0", "return false")
-    mutate("exact-fit", "arith.odin", "return charge <= limit - retained", "return charge < limit - retained")
-    mutate("release-leak", "cache.odin", "c.total_pins -= 1", "c.total_pins -= 0")
-    mutate("frame-unprotected", "cache.odin", "return c.active != 0 && cell.stamp == c.active", "return false")
-    mutate("no-touch-on-hit", "cache.odin", "touch(c, i)\n\t\tbump(&c.hits)", "bump(&c.hits)")
+    base = run("odin", "test", scratch("baseline"), "-vet", FAIL_BAD, ONE, f"-out:{out}/mut-base")
+    tests_run(base.stdout, "mutation baseline")
+    for mutant in MUTANTS:
+        mutate(*mutant)
 
 
 def main_checks():
@@ -543,6 +551,8 @@ def bench():
 
 def package_stages():
     """Everything about the package itself, without the repository tasks (test:sprite-cache)."""
+    enabled = fault_controls.wanted("test:sprite-cache",
+                                    [(name, package / file, old) for name, file, old, _ in MUTANTS])
     preflight()
     deps()
     odin_tests()
@@ -551,7 +561,8 @@ def package_stages():
     run_consumer()
     lean_and_oracle()
     quint()
-    negative_controls()
+    if enabled:
+        negative_controls()
     bench()
 
 

@@ -6,11 +6,15 @@ import shutil
 import subprocess
 import time
 
-from lifecycle import audit_scenario, audit_transitions, check_controls
+if __package__:
+    from .lifecycle import audit_scenario, audit_transitions, check_controls
+else:
+    from lifecycle import audit_scenario, audit_transitions, check_controls
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
 import raven_home
+import fault_controls
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
@@ -249,6 +253,9 @@ def corpus(folder):
     return files
 
 
+OWNER_ANCHOR = "if owner == 0 || receipt.owner != owner { return .Owner }"
+
+
 def check_owner_reuse(root, evidence, trace, run_stage):
     """Make a stale key succeed only after the same slot and generation bind again."""
     tree = evidence / "owner-reuse"
@@ -257,7 +264,7 @@ def check_owner_reuse(root, evidence, trace, run_stage):
         shutil.copytree(root / part, tree / part)
     source = tree / "odin/video_source/decisions/decisions.odin"
     clean = source.read_bytes()
-    anchor = b"if owner == 0 || receipt.owner != owner { return .Owner }"
+    anchor = OWNER_ANCHOR.encode()
     if clean.count(anchor) != 1:
         raise ValueError("missing unique receipt owner check")
     bug = (b"if receipt.owner != owner && receipt.slot < u32(len(slots)) && "
@@ -289,7 +296,7 @@ def check_owner_reuse(root, evidence, trace, run_stage):
         source.write_bytes(clean)
 
 
-def verify(evidence, run_stage, audit_quint_output):
+def verify(evidence, run_stage, audit_quint_output, enabled=True):
     root = Path(__file__).resolve().parents[4]
     package = Path(__file__).resolve().parent
     work = evidence / "command-traces"
@@ -328,7 +335,8 @@ def verify(evidence, run_stage, audit_quint_output):
     run_stage(evidence,"commands-replay",builds,results=results)
     if results != [("","",0),(f"Replayed {len(paths)} traces (commands) leaks=0 bad_frees=0\n","",0)]*len(check_modes.modes()):
         raise ValueError("invalid shared command replay")
-    check_owner_reuse(root, evidence, work / "staleTest.0.itf.json", run_stage)
+    if enabled:
+        check_owner_reuse(root, evidence, work / "staleTest.0.itf.json", run_stage)
     # First successful reverse-order poll must leave the sibling's command
     # terminal and available. Alter the expectation, never the model input.
     data = json.loads((work / "sharedTest.0.itf.json").read_bytes())
@@ -363,5 +371,9 @@ if __name__ == "__main__":
     if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to(raven_home.output_dir(checkout)):
         raise ValueError("expected evidence path under the Raven output directory")
     destination.mkdir(mode=0o700)
-    verify(destination, run_stage, audit_quint_output)
-    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, builds={','.join(check_modes.modes())}, owner reuse and lost sibling controls")
+    enabled = fault_controls.wanted("verify:video-region", [
+        ("owner-reuse", "odin/video_source/decisions/decisions.odin", OWNER_ANCHOR),
+    ], checkout)
+    verify(destination, run_stage, audit_quint_output, enabled)
+    detail = "owner reuse and lost sibling controls" if enabled else "lost sibling control"
+    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, builds={','.join(check_modes.modes())}, {detail}")

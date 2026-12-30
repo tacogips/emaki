@@ -7,6 +7,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
@@ -175,6 +176,9 @@ def negative(work, exe):
 
 
 
+PENDING_ANCHOR = "case .GPU_Error:\n\t\treturn {phase = .Vacant, retired = true}\n\tcase .Pending, .Other_Error:"
+
+
 def pending_mutation(work):
     """Prove that a pending-as-terminal bug fails at the first pending poll."""
     import difflib
@@ -186,7 +190,7 @@ def pending_mutation(work):
     shutil.copytree(ROOT/"vendor/raven/quint-odin", case/"vendor/raven/quint-odin")
     source = case / PKG / "decisions/decisions.odin"
     before = source.read_text()
-    old = "case .GPU_Error:\n\t\treturn {phase = .Vacant, retired = true}\n\tcase .Pending, .Other_Error:"
+    old = PENDING_ANCHOR
     new = old.replace(".GPU_Error:", ".GPU_Error, .Pending:").replace("case .Pending, .Other_Error:", "case .Other_Error:")
     if before.count(old) != 1:
         raise ValueError("pending site missing or ambiguous")
@@ -215,6 +219,9 @@ def pending_mutation(work):
 
 
 def verify(work):
+    enabled = fault_controls.wanted("verify:video-source", [
+        ("pending-retirement", PKG / "decisions/decisions.odin", PENDING_ANCHOR),
+    ])
     generate(work)
     paths = validate(work)
     for mode in check_modes.modes():
@@ -222,7 +229,8 @@ def verify(work):
         replay(work, "replay-"+mode, exe, paths)
         if mode == "none":
             negative(work, exe)
-    pending_mutation(work)
+    if enabled:
+        pending_mutation(work)
 
 
 if __name__ == "__main__":

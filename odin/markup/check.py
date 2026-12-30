@@ -26,6 +26,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
+import formal_part
 import raven_home
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
@@ -266,7 +268,8 @@ def lean_prove(lean_file, tag, expect=0):
 def lean_and_oracle():
     verified = PKG / "proofs/Verified.lean"
     names = theorem_names(verified)
-    _, env = lean_prove(verified, "lean")
+    formal_part.proved(verified)
+    env = lean_env((ROOT / verified).parent, OUT / "lean/olean", OUT / "lean/out")
     olean = Path(env["LEAN_PATH"])
     run(tool("lean"), f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -428,7 +431,7 @@ def quint_and_replay(vectors):
 
 
 # ---------------------------------------------------------------------------------------------
-def controls(vectors, runners, dtraces, rtraces, model):
+def controls(vectors, runners, dtraces, rtraces, model, enabled=True):
     traces = dtraces + rtraces
     # --- oracle line
     lines = vectors.read_text().splitlines()
@@ -516,6 +519,8 @@ def controls(vectors, runners, dtraces, rtraces, model):
     if len(itf_states(shrunk)) != i_tg + 1:
         fail("shrink did not keep the shortest failing prefix")
     expect_mismatch(runners["none"], shrunk, i_tg, "STATE_MISMATCH", "targets[0]")
+    if not enabled:
+        return
     # --- false theorem
     lean_dir = OUT / "controls/lean"
     lean_dir.mkdir(parents=True)
@@ -538,7 +543,7 @@ def controls(vectors, runners, dtraces, rtraces, model):
     qdir = OUT / "controls/quint"
     qdir.mkdir(parents=True)
     qsrc = (ROOT / MODEL).read_text()
-    needle = "  val safe = and {\n"
+    needle = SAFE_RULE
     if qsrc.count(needle) != 1:
         fail("cannot locate the safe invariant for the conjunction control")
     qcopy = qdir / "markup.qnt"
@@ -582,9 +587,12 @@ parse_then_%s :: proc(t: ^testing.T) {
 '''
 
 
+LEAK_CLEAN = "markup.destroy(&d)"
+
+
 def leak_control():
     base = OUT / "controls/leak"
-    for variant, body, expect in (("clean", "markup.destroy(&d)", 0), ("leaky", "_ = d", 1)):
+    for variant, body, expect in (("clean", LEAK_CLEAN, 0), ("leaky", "_ = d", 1)):
         d = base / variant
         d.mkdir(parents=True)
         (d / "leak_test.odin").write_text(LEAK_TEST % (variant, body))
@@ -640,7 +648,15 @@ def djot_differential():
         fail(f"djot differential: {error}")
 
 
+SAFE_RULE = "  val safe = and {\n"
+
+
 def main():
+    enabled = fault_controls.wanted("verify:markup", [
+        ("quint-conjunction", MODEL, SAFE_RULE),
+        ("false-theorem", PKG / "proofs/Verified.lean", "def stepWidth "),
+        ("leak", Path(__file__), LEAK_CLEAN),
+    ])
     log(f"artifacts {OUT}")
     log(f"run dir {RUN_DIR}")
     status = "FAILED"
@@ -651,7 +667,7 @@ def main():
         consumer()
         vectors = lean_and_oracle()
         runners, dtraces, rtraces, model = quint_and_replay(vectors)
-        controls(vectors, runners, dtraces, rtraces, model)
+        controls(vectors, runners, dtraces, rtraces, model, enabled)
         djot_differential()
         status = "PASSED"
     finally:

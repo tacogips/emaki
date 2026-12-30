@@ -40,6 +40,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import formal_part
+import fault_controls
 import raven_home
 import check_modes  # noqa: E402
 
@@ -250,7 +252,7 @@ def lean_and_vectors(state):
         fail(f"Verified.lean lacks required theorems {sorted(required - set(names))}")
     src = (ROOT / verified).resolve()
     env = lean_env(src.parent, OUT / "lean/olean", OUT / "lean/out")
-    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    formal_part.proved(verified)
     olean = Path(env["LEAN_PATH"])
     run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean")
@@ -301,8 +303,10 @@ def odin_tests(vectors):
     run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
     run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
     for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/tests-{mode}",
-                   env={"ELEMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
+        binary = OUT / f"tests-{mode}"
+        run("odin", "build", PKG, "-build-mode:test", "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD,
+            f"-out:{binary}", label=f"build tests {mode}")
+        proc = run(binary, env={"ELEMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
         m = re.search(r"element_host vectors: compared admit=(\d+) offset=(\d+) fifo=(\d+) restore=(\d+)", proc.stdout)
         expected = collections.Counter(line.split(" ", 1)[0] for line in vectors.read_text().splitlines())
@@ -382,9 +386,8 @@ def deps():
 
 def allocation():
     names = ",".join(f"element_host.{n}" for n in FAULT_TESTS)
-    for mode, flags in MODES:
-        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={names}",
-                   f"-out:{OUT}/fault-{mode}", label=f"fault sweeps {mode}")
+    for mode, _ in MODES:
+        proc = run(OUT / f"tests-{mode}", f"-tests:{names}", label=f"fault sweeps {mode}")
         finished(proc.stdout, f"fault sweeps -o:{mode}", len(FAULT_TESTS))
         for name in SWEEP_NAMES:
             m = re.search(rf"element_host fault sweep {name}: (\d+) allocation sites", proc.stdout)
@@ -478,7 +481,7 @@ def declared_actions():
     return set(re.findall(r"^\s*action\s+(\w+)\b", text, re.M)) - {"init", "step"}
 
 
-def quint_and_replay():
+def quint_and_replay(enabled=True):
     run(RAVEN, "quint", "check", ROOT / QNT, label="raven quint check")
     run("quint", "typecheck", ROOT / QNT, label="quint typecheck")
     text = (ROOT / QNT).read_text()
@@ -532,7 +535,8 @@ def quint_and_replay():
         if not steps or int(steps.group(1)) != dt["steps"] + rt["steps"]:
             fail(f"replay -o:{mode}: replayed step total does not match the {dt['steps'] + rt['steps']} recorded transitions")
         negative_controls(exe, directed, mode, dpaths)
-    replay_mutation(directed)
+    if enabled:
+        replay_mutation(directed)
     return directed
 
 
@@ -776,6 +780,11 @@ def mutations(vectors):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:element-host", [
+        (f"{name}-{i}", PKG / rel, old)
+        for name, (edits, *_) in mutation_table().items()
+        for i, (rel, old, _) in enumerate(edits) if old is not None
+    ] + [("replay-tombstones", PKG / "types.odin", "TOMBSTONES :: 16")])
     preflight()
     state = {}
     passed, failed = [], {}
@@ -787,12 +796,14 @@ def main():
         ("odin test", lambda: None, ("vectors",)),
         ("example", example, ()),
         ("deps", deps, ()),
-        ("quint", lambda: state.setdefault("directed", quint_and_replay()), ()),
+        ("quint", lambda: state.setdefault("directed", quint_and_replay(enabled)), ()),
         ("replay", lambda: None, ("quint",)),
         ("mutations", lambda: mutations(state["vectors"]) if state.get("vectors") else fail("no vectors (lean group failed)"), ()),
         ("host_integration", host_integration, ()),
         ("allocation", allocation, ()),
     ]
+    if not enabled:
+        plan = [row for row in plan if row[0] != "mutations"]
     if DIAGNOSE:
         try:
             artifacts()
@@ -812,11 +823,10 @@ def main():
             if not DIAGNOSE:
                 raise
             failed[name] = str(e)
-    pending =[g for g in ("lean", "vectors", "odin test", "example", "deps", "quint", "replay", "mutations",
-                           "host_integration", "allocation") if g not in passed]
+    pending = [name for name, _, _ in plan if name not in passed]
     manifest = {"status": "complete" if not pending and not failed else "incomplete",
                 "passed": [g for g in passed],
-                "pending": pending, "skipped": [], "seed": SEED, "log": str(LOG), "commands": len(COMMANDS)}
+                "pending": pending, "skipped": [] if enabled else ["mutations"], "seed": SEED, "log": str(LOG), "commands": len(COMMANDS)}
     if failed:
         manifest["failures"] = failed
     log(json.dumps(manifest, indent=2))

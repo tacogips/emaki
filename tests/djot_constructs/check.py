@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/markup_djot"))
 import compare  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -43,7 +44,7 @@ MUTATIONS = (
 
 
 def run(argv, log, expect=0):
-    proc = subprocess.run([str(a) for a in argv], cwd=ROOT, text=True, stdout=subprocess.PIPE,
+    proc = check_jobs.run_limited([str(a) for a in argv], units=check_jobs.command_units(argv), cwd=ROOT, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=600)
     log.write_text("$ " + " ".join(map(str, argv)) + "\n" + proc.stdout + f"\nexit {proc.returncode}\n")
     if proc.returncode != expect:
@@ -98,6 +99,7 @@ def mutation(out, item, reference):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:djot-constructs", [(name, Path("odin/markup") / file, old) for name, file, old, *_ in MUTATIONS])
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True)
     compare.validate_manifest()
@@ -116,7 +118,7 @@ def main():
         for job in parity:
             job.result()
         ran = [job.result() for job in tests]
-        caught = list(pool.map(lambda item: mutation(out, item, reference), MUTATIONS))
+        caught = list(pool.map(lambda item: mutation(out, item, reference), MUTATIONS if enabled else ()))
     strict, divergent = compare.counts()
     print(f"djot constructs: {strict} strict and {divergent} divergence cases in {len(MODES)} modes, "
           f"{ran[0]} consumer tests per mode, mutations caught: {', '.join(caught)}")

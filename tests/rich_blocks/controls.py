@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -47,7 +48,7 @@ ERROR = re.compile(r"\[ERROR *\] --- \[[^\]]*\] \[([^:\]]+):\d+:(\w*)\(\)\] (.*)
 
 
 def process(argv, tree):
-    done = subprocess.run(argv, cwd=tree, stdin=subprocess.DEVNULL, capture_output=True,
+    done = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=tree, stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=check_jobs.TIMEOUT)
     return done.returncode, done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace")
 
@@ -120,8 +121,11 @@ def run_mutation(out, suites, mutation):
 
 
 def run(out, suites):
+    if not fault_controls.wanted("verify:rich-blocks", [(f"{name}-{i}", path, old) for name, path, edits, *_ in MUTATIONS
+                                               for i, (old, _) in enumerate(edits)]):
+        return
     out.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         jobs = [pool.submit(run_mutation, out, suites, mutation) for mutation in MUTATIONS]
         for job in jobs:
             name, test, asserted = job.result()

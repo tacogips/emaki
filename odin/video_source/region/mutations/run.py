@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -148,7 +149,11 @@ def exercise(out, log, sources, mode, case, original):
     print("PASS", mode, case, "pristine mutant restored", file=log, flush=True)
 
 
-def run(out):
+def run(out, enabled=None):
+    if enabled is None:
+        enabled = fault_controls.wanted("verify:video-region", [
+            (name, DECISIONS / file, old) for name, (file, old, *_) in CASES.items() if file is not None
+        ])
     pristine = inputs()
     (out / "skip.qnt").write_bytes(pristine[(HERE / "skip.qnt").relative_to(ROOT)])
     with (out / "checks.log").open("x") as log:
@@ -160,12 +165,12 @@ def run(out):
             builds = check_modes.select("debug", "speed")
             runs = 0
             for mode in builds:
-                for case in CASES:
+                for case in (CASES if enabled else ("oracle",)):
                     exercise(out, log, pristine, mode, case, refusal if case == "retire" else skip)
                     runs += 1
         finally:
             require(inputs() == pristine, "checkout changed during verification")
-    print(f"PASS skip controls builds={','.join(builds)} mutations={runs} baseline={runs} restored={runs}")
+    print(f"PASS skip {"controls" if enabled else "input refusal"} builds={','.join(builds)} mutations={runs} baseline={runs} restored={runs}")
 
 
 if __name__ == "__main__":

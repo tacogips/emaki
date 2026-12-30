@@ -2,6 +2,7 @@
 
 usage: mutate.py digest SRC
        mutate.py apply NAME SRC DEST
+       mutate.py guard SRC
 
 `apply` copies the package tree to DEST/odin/viewer_blocks, links the repository vendor
 directory at DEST/vendor so relative imports still resolve, and rewrites exactly one
@@ -12,6 +13,9 @@ import hashlib
 import shutil
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 
 # name -> (file, original text, mutated text). Each original must occur exactly once.
 MUTATIONS = {
@@ -72,6 +76,12 @@ def apply(name: str, src: Path, dest: Path) -> int:
 
 
 def main(argv) -> int:
+    if len(argv) == 3 and argv[1] == "guard":
+        src = Path(argv[2]).resolve()
+        fault_controls.wanted("verify:viewer-blocks", [
+            (name, src / file, old) for name, (file, old, _) in MUTATIONS.items()
+        ])
+        return 0
     if len(argv) == 3 and argv[1] == "digest":
         print(digest(Path(argv[2])))
         return 0

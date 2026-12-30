@@ -168,8 +168,8 @@ class ControlBuilds(unittest.TestCase):
 
     def drive(self, g):
         binaries = pixel_controls.Binaries(g)
-        pixel_controls.exercise(g, ROOT, check.validate_native_output, binaries)
-        lifecycle_controls.exercise(g, ROOT, binaries)
+        pixel_controls.exercise(g, ROOT, check.validate_native_output, binaries, enabled=True)
+        lifecycle_controls.exercise(g, ROOT, binaries, enabled=True)
         check.stage_pressure(g, binaries)
 
     def test_eleven_builds_serve_every_control_and_the_pressure_group(self):

@@ -4,15 +4,27 @@ import shlex
 import sys
 
 ENV = "ODIN_CHECK_RELEASE"
+CONTROLS_ENV = "ODIN_CHECK_CONTROLS"
+
+
+def _flag(name):
+    value = os.environ.get(name, "")
+    if value not in ("", "1"):
+        print(f'{name} must be "1", empty or unset, not {value!r}', file=sys.stderr)
+        raise SystemExit(2)
+    return value == "1"
 
 
 def release():
-    """True in the release check. Unset or empty is the default; other values are an error."""
-    value = os.environ.get(ENV, "")
-    if value not in ("", "1"):
-        print(f'{ENV} must be "1", empty or unset, not {value!r}', file=sys.stderr)
-        raise SystemExit(2)
-    return value == "1"
+    """True in the release check."""
+    return _flag(ENV)
+
+
+def controls():
+    """Validate both flags before deciding whether to run fault controls."""
+    requested = _flag(CONTROLS_ENV)
+    releasing = release()
+    return requested or releasing
 
 
 def select(checked, speed):
@@ -36,12 +48,14 @@ def main(argv):
         print("release check only, not run:", shlex.join(argv[1:]), flush=True)
     elif argv == ["--product"]:
         print(product())
+    elif argv == ["controls"]:
+        print("1" if controls() else "")
     elif not argv:
         print(*modes())
     elif len(argv) == 2 and "--release-only" not in argv:
         print(*select(*argv))
     else:
-        print("usage: check_modes.py [--product | CHECKED SPEED | --release-only COMMAND...]", file=sys.stderr)
+        print("usage: check_modes.py [--product | controls | CHECKED SPEED | --release-only COMMAND...]", file=sys.stderr)
         return 2
     return 0
 

@@ -52,8 +52,7 @@ charge_for :: proc "contextless" (size: int, align: int) -> (charged: u64, pad: 
 	if size < 0 || align <= 0 {return 0, 0, false}
 	a := u64(align)
 	if a > MAX_ALIGN || a & (a - 1) != 0 {return 0, 0, false}
-	p := a
-	if p < BLOCK_HEADER {p = BLOCK_HEADER}
+	p := max(a, BLOCK_HEADER)
 	s := u64(size)
 	if !within(p, u64(max(int)), s) {return 0, 0, false}
 	return p + s, p, true

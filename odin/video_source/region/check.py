@@ -17,12 +17,14 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import formal_part
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import raven_home
 import check_jobs  # noqa: E402
+import fault_controls
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 
@@ -91,10 +93,14 @@ def audit_quint_output(output, returncode, directed=None):
         raise ValueError("invalid Quint invariant verdict")
 
 
-def audit_shared_commands(stdout, stderr, status):
+def audit_shared_commands(stdout, stderr, status, enabled=True):
     """Require the complete audited command corpus and both negative controls."""
-    expected = (f"PASS 9 directed and 200 random command traces, builds={','.join(check_modes.modes())}, "
-                "owner reuse and lost sibling controls\n")
+    detail = "owner reuse and lost sibling controls" if enabled else "lost sibling control"
+    expected = f"PASS 9 directed and 200 random command traces, builds={','.join(check_modes.modes())}, {detail}\n"
+    if not enabled:
+        notice = (f"verify:video-region: 1 fault controls left out; run them with "
+                  f"{check_modes.CONTROLS_ENV}=1 mise run verify:video-region\n")
+        expected = notice + expected
     if type(status) is not int or status != 0 or stdout != expected or stderr:
         raise ValueError("invalid shared-command audit verdict")
 
@@ -119,7 +125,7 @@ def evidence_directory(value):
     return path
 
 
-def validate_manifest(evidence, started_ns, *, candidate="manifest.json"):
+def validate_manifest(evidence, started_ns, *, candidate="manifest.json", enabled=True):
     """Validate a fresh completed manifest and its distinct regular stage logs.
 
     This does not establish that stage contents are truthful or sufficient; a
@@ -147,16 +153,17 @@ def validate_manifest(evidence, started_ns, *, candidate="manifest.json"):
         raise ValueError("manifest must be UTF-8 JSON") from exc
     if not isinstance(data, dict) or set(data) != {"complete", "failures", "skipped", "stages"}:
         raise ValueError("invalid manifest fields")
-    if data["complete"] is not True or data["failures"] != [] or data["skipped"] != []:
+    if data["complete"] is not True or data["failures"] != [] or data["skipped"] != ([] if enabled else ["mutations"]):
         raise ValueError("manifest is incomplete")
     stages = data["stages"]
-    if not isinstance(stages, dict) or set(stages) != set(REQUIRED):
+    required = set(REQUIRED) if enabled else set(REQUIRED) - {"mutations"} | {"input_refusal"}
+    if not isinstance(stages, dict) or set(stages) != required:
         raise ValueError("invalid stage inventory")
     manifest_info = manifest.stat()
     # The manifest is metadata, never a stage's independent output.  Compare
     # inode identities as well as names to reject hard links to the manifest.
     inodes = {(manifest_info.st_dev, manifest_info.st_ino)}
-    for name in REQUIRED:
+    for name in required:
         value = stages[name]
         if not isinstance(value, str) or not value:
             raise ValueError(f"invalid log path for {name}")
@@ -257,6 +264,7 @@ def lean_stage(evidence):
             re.search(r"\b(?:sorry|admit|axiom|native_decide|unsafe)\b",
                       re.sub(r"(?m)^#print axioms.*$", "", source))):
         raise ValueError("incomplete or unsafe Lean theorem inventory")
+    formal_part.proved(proof)
     name = run_stage(evidence, "lean", [
         ["lean", "--version"],
         [str(raven_home.raven()), "lean", "prove", str(proof)],
@@ -763,16 +771,22 @@ def benchmark_stage(evidence):
     return log
 
 
-def audit_mutation_runs(results, folder):
+def audit_mutation_runs(results, folder, enabled=True):
     if len(results) != 2:
         raise ValueError("missing mutation runs")
     (out, err, status), (report, diagnostics, code) = results
     if (type(status) is not int or status != 0 or out or
             not re.fullmatch(r"\.{3}\n-{70}\nRan 3 tests in [0-9]+\.[0-9]+s\n\nOK\n", err)):
         raise ValueError("mutation unit controls did not pass cleanly")
-    total = 4 * len(BUILD_NAMES)
-    expected = (f"{folder}\nPASS skip controls builds={','.join(BUILD_NAMES)} "
+    cases = ("bind", "cancel", "retire", "oracle") if enabled else ("oracle",)
+    total = len(cases) * len(BUILD_NAMES)
+    label = "controls" if enabled else "input refusal"
+    expected = (f"{folder}\nPASS skip {label} builds={','.join(BUILD_NAMES)} "
                 f"mutations={total} baseline={total} restored={total}\n")
+    if not enabled:
+        notice = (f"verify:video-region: 3 fault controls left out; run them with "
+                  f"{check_modes.CONTROLS_ENV}=1 mise run verify:video-region\n")
+        expected = expected.replace(f"{folder}\n", f"{folder}\n{notice}", 1)
     if type(code) is not int or code != 0 or diagnostics or report != expected:
         raise ValueError("invalid mutation runner verdict")
     log = folder / "checks.log"
@@ -780,7 +794,7 @@ def audit_mutation_runs(results, folder):
         raise ValueError("invalid mutation evidence path")
     markers = [line for line in log.read_text().splitlines() if line.lstrip().startswith("PASS")]
     required = [f"PASS {mode} {case} pristine mutant restored"
-                for mode in BUILD_NAMES for case in ("bind", "cancel", "retire", "oracle")]
+                for mode in BUILD_NAMES for case in cases]
     if sorted(markers) != sorted(required):
         raise ValueError("missing or duplicate mutation control")
 
@@ -826,8 +840,8 @@ def native_stage(evidence, started_ns, digest):
     return native.name
 
 
-def publish_manifest(evidence, started_ns, stages):
-    payload = {"complete": True, "failures": [], "skipped": [], "stages": stages}
+def publish_manifest(evidence, started_ns, stages, enabled=True):
+    payload = {"complete": True, "failures": [], "skipped": [] if enabled else ["mutations"], "stages": stages}
     candidate = evidence / ".manifest.pending"
     final = evidence / "manifest.json"
     if final.exists() or final.is_symlink():
@@ -836,7 +850,7 @@ def publish_manifest(evidence, started_ns, stages):
         json.dump(payload, stream, sort_keys=True)
         stream.write("\n")
     try:
-        if validate_manifest(evidence, started_ns, candidate=candidate.name) != payload:
+        if validate_manifest(evidence, started_ns, candidate=candidate.name, enabled=enabled) != payload:
             raise ValueError("changed manifest")
         candidate.rename(final)
     finally:
@@ -844,6 +858,12 @@ def publish_manifest(evidence, started_ns, stages):
 
 
 def main():
+    from commands.audit import OWNER_ANCHOR
+    from mutations.run import CASES, DECISIONS
+
+    anchors = [(name, DECISIONS / file, old) for name, (file, old, *_) in CASES.items() if file is not None]
+    anchors.append(("owner-reuse", "odin/video_source/decisions/decisions.odin", OWNER_ANCHOR))
+    enabled = fault_controls.wanted("verify:video-region", anchors)
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
         started_ns = time.time_ns()
@@ -862,21 +882,22 @@ def main():
         ]], env=quint_env, results=shared_results)
         if len(shared_results) != 1:
             raise ValueError("incomplete shared-command audit transcript")
-        audit_shared_commands(*shared_results[0])
+        audit_shared_commands(*shared_results[0], enabled)
         stages.update(command_evidence(evidence))
         mutation_results = []
-        stages["mutations"] = run_stage(evidence, "mutations", [
+        mutation_stage = "mutations" if enabled else "input_refusal"
+        stages[mutation_stage] = run_stage(evidence, mutation_stage, [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
              "--output", str(evidence / "skip-controls")],
         ], env=quint_env, results=mutation_results)
-        audit_mutation_runs(mutation_results, evidence / "skip-controls")
+        audit_mutation_runs(mutation_results, evidence / "skip-controls", enabled)
         stages["native"] = native_stage(evidence, started_ns, digest)
         if check_modes.release():
             stages["benchmark"] = benchmark_stage(evidence)
         if source_digest() != digest:
             raise ValueError("verification inputs changed during the run")
-        publish_manifest(evidence, started_ns, stages)
+        publish_manifest(evidence, started_ns, stages, enabled)
         print(f"PASS video region stages={len(stages)} source-sha256={digest}")
         return 0
     except (OSError, ValueError) as exc:

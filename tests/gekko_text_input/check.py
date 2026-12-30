@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
@@ -243,6 +244,7 @@ def mutant(out, label):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:gekko-text-input", [(label, *row[:2]) for label, row in MUTANTS.items()])
     problems, files, matches = scan(ROOT)
     if problems:
         fail("\n".join(problems))
@@ -252,7 +254,8 @@ def main():
     controls = planted(out)
     with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
         jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
-        jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
+        if enabled:
+            jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
         errors = []
         for job in concurrent.futures.as_completed(jobs):
             try:

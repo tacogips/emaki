@@ -1,6 +1,10 @@
 """Isolated negative controls for cache protection and partial GPU encoding."""
 import re
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 
 import pixel_controls as mirror
 
@@ -62,7 +66,11 @@ def check_result(text, name, diagnostics):
     return errors
 
 
-def exercise(g, root, binaries):
+def exercise(g, root, binaries, enabled=None):
+    if enabled is None:
+        enabled = fault_controls.wanted("test:pdf-window", [
+            (name, row[1], row[2]) for name, row in EDITS.items()
+        ], root)
     staged = g.evidence / "lifecycle-control"
     staged.mkdir()
     original = mirror.sources(root)
@@ -103,6 +111,8 @@ def exercise(g, root, binaries):
         clean = run(tag + "-clean", name, rel, original, cwd=root)
         if run(tag + "-base", name, rel, original) != clean:
             raise ValueError(f"staged compiler inputs differ for {tag}")
+        if not enabled:
+            continue
         changed = before.replace(old.encode(), new.encode())
         path = staged / rel
         try:

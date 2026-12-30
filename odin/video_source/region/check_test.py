@@ -1177,9 +1177,10 @@ class DirectEntryEvaluator(unittest.TestCase):
             results.extend(("", "", 0) for _ in commands)
         return stage + ".log"
 
-    def enter(self, configured, decisions):
+    def enter(self, configured, decisions, controls=True):
         environment = {key: value for key, value in os.environ.items() if key != "QUINT_HOME"}
         environment["HOME"] = str(self.cache("decoy-home/.quint").parent)
+        environment[check.check_modes.CONTROLS_ENV] = "1" if controls else ""
         if configured is not None:
             environment["QUINT_HOME"] = str(configured)
         patches = [
@@ -1237,6 +1238,19 @@ class DirectEntryEvaluator(unittest.TestCase):
         self.assertEqual(self.enter(self.cache("configured"), stubs), 0)
         self.assertEqual([stage for stage, _ in self.seen], ["shared-commands", "mutations"])
         self.private()
+
+    def test_default_keeps_the_input_refusal_stage(self):
+        stubs = [mock.patch.object(check, "decision_checks", return_value={}),
+                 mock.patch.object(check, "command_evidence", return_value={}),
+                 mock.patch.object(check, "audit_shared_commands"),
+                 mock.patch.object(check, "audit_mutation_runs"),
+                 mock.patch.object(check, "native_stage", return_value="native.log"),
+                 mock.patch.object(check, "benchmark_stage", return_value="benchmark.log"),
+                 mock.patch.object(check, "publish_manifest")]
+        with mock.patch.dict(os.environ, {check.check_modes.ENV: ""}):
+            self.assertEqual(self.enter(self.cache("configured"), stubs, controls=False), 0)
+        self.assertEqual([stage for stage, _ in self.seen], ["shared-commands", "input_refusal"])
+
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, "tests")
 import workspace_silent as silent
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -156,7 +157,7 @@ def reject_tampered_budget(binary, out, traces):
     print("CONTROL_REJECTED tampered-budget")
 
 
-def run_mutations(out, traces):
+def run_mutations(out, traces, enabled=True):
     found = sorted(p.name.removesuffix(".itf.json") for p in traces.glob("*Test.itf.json"))
     if found != TRACES:
         raise AssertionError(f"named traces differ: {found}")
@@ -175,6 +176,8 @@ def run_mutations(out, traces):
     sys.stdout.write(done.stdout)
     if done.returncode:
         raise AssertionError(f"vectors failed: {done.stderr}")
+    if not enabled:
+        return
     path = tree / CORE
     original = path.read_text()
     if original.count(UNADJUSTED) != 1:
@@ -208,9 +211,10 @@ def run_mutations(out, traces):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:code-ime", [row[:3] for row in MUTATIONS] + [("unadjusted-suffix", CORE, UNADJUSTED)])
     out, traces = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    run_mutations(out, traces)
+    run_mutations(out, traces, enabled)
     run_fixtures(out)
     run_pixels(out)
 

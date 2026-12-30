@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import check_jobs
 import check_modes
 
@@ -47,7 +48,7 @@ MUTATIONS = [
 
 def process(argv, cwd, log):
     with log.open("w") as stream:
-        result = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+        result = check_jobs.run_limited(argv, units=check_jobs.command_units(argv), cwd=cwd, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=subprocess.STDOUT,
                                 timeout=check_jobs.TIMEOUT)
     return result.returncode, log.read_text(errors="replace")
@@ -99,6 +100,8 @@ def run_control(out, suites, mode, mutation):
 
 
 def main():
+    if not fault_controls.wanted("verify:emaki-rest-panes", [(name, file, old, 2 if name == "pan-ignores-zoom" else 1) for name, file, old, *_ in MUTATIONS]):
+        return
     out = Path(sys.argv[1]).resolve()
     suites = Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)

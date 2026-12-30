@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, "tests")
 import workspace_silent as silent
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parent))
@@ -203,18 +204,20 @@ def run_mutations(out, suites):
 
 
 def main():
+    enabled = fault_controls.wanted("verify:stream-pane", [row[:3] for row in MUTATIONS])
     out = Path(sys.argv[1]).resolve()
     suites = Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     controls.run(sys.modules[__name__], out / "verdict-controls")
     BUILDS.clear()  # the controls compile nothing
     run_fixtures(out)
-    run_mutations(out, suites)
+    if enabled:
+        run_mutations(out, suites)
     wanted = ([f"stream-pane-{mode}" for mode in check_modes.modes()] +
-              [f"mutant-{name}" for name, *_ in MUTATIONS])
+              ([f"mutant-{name}" for name, *_ in MUTATIONS] if enabled else []))
     if BUILDS != wanted:
         raise AssertionError(f"builds {BUILDS}, expected {wanted}")
-    print("STREAM_PANE_BUILDS_OK", len(BUILDS), "compiles,", len(MUTATIONS), "clean baselines reused", flush=True)
+    print("STREAM_PANE_BUILDS_OK", len(BUILDS), "compiles,", (len(MUTATIONS) if enabled else 0), "clean baselines reused", flush=True)
 
 
 if __name__ == "__main__":
