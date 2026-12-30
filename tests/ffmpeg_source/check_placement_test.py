@@ -29,7 +29,7 @@ import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
 COPIED = (GATE, "odin/media_playback/check.py", "bin/raven", "scripts/odin_paths.py",
-          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/formal_part.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
+          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/formal_part.py", "scripts/lean_tools.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
 # so nothing is started and each limit is only recorded.
@@ -250,7 +250,9 @@ class Placement(unittest.TestCase):
             self.assertEqual(tools[name], str(path))
         for name in ("ffmpeg", "ffprobe"):
             self.assertEqual(tools[name], str(self.operator / name))
-        self.assertEqual(env["PATH"].split(os.pathsep)[:3], [str(p.parent) for p in self.pinned.values()])
+        self.assertEqual(env["PATH"].split(os.pathsep)[:2], [str(self.pinned[n].parent) for n in ("odin", "quint")])
+        self.assertNotIn(str(self.pinned["lean"].parent), env["PATH"].split(os.pathsep))
+        self.assertEqual(env["RAVEN_TOOL_LEAN"], str(self.pinned["lean"]))
         self.assertEqual(env["HOME"], str(scratch / "home"))
         self.assertEqual(env["QUINT_HOME"], str(scratch / "home" / ".quint"))
         self.assertEqual({env[v] for v in ("TMPDIR", "TMP", "TEMP")}, {str(scratch)})

@@ -63,7 +63,7 @@ class Placement(unittest.TestCase):
         self.home = self.base / "user home"
         (self.home / ".config").mkdir(parents=True)
         self.work = self.base / "check out" / "work tree"
-        for rel in ("bin/raven", "scripts/odin_paths.py", "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/raven_home.py"):
+        for rel in ("bin/raven", "scripts/odin_paths.py", "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/lean_tools.py", "scripts/raven_home.py"):
             (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REAL / rel, self.work / rel)
         deps = self.work / DEPS

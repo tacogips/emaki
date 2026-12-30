@@ -16,6 +16,7 @@ import fault_controls
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
+import lean_tools  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_mutations
 import verify_lifecycle  # noqa: E402
@@ -96,7 +97,7 @@ def environment(run):
         return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip())
 
     lean = resolve("where", "github:leanprover/lean4") / "bin/lean"
-    tools = [resolve("which", "odin"), resolve("which", "quint"), lean]
+    tools = [resolve("which", "odin"), resolve("which", "quint")]
     for tool in tools:
         require(tool.is_absolute() and tool.is_file(), f"missing pinned tool {tool}")
     home = run / "home"
@@ -104,8 +105,9 @@ def environment(run):
     quint_home = quint_evaluator.stage(tools[1], os.environ, home / ".quint")
     env = dict(os.environ, HOME=str(home), QUINT_HOME=str(quint_home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
-               RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
+               MISE_OFFLINE="1", MISE_TRUSTED_CONFIG_PATHS=str(ROOT), RAVEN_BUILD_ROOT=str(raven_root),
                PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))
+    lean_tools.pin(env, lean)
     env.pop("MTL_DEBUG_LAYER", None)
     return env
 
@@ -164,9 +166,9 @@ class Gate:
                                 for mode in check_modes.modes()))
         proof = "odin/video_source/proofs/Verified.lean"
         for name, command in (
-            ("version", ["lean", "--version"]),
+            ("version", [self.env["RAVEN_TOOL_LEAN"], "--version"]),
             ("prove", [str(raven_home.raven()), "lean", "prove", proof]),
-            ("axioms", ["lean", "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
+            ("axioms", [self.env["RAVEN_TOOL_LEAN"], "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
         ):
             self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")

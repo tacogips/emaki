@@ -35,14 +35,7 @@ raw_args = true
 run = "python scripts/odin-build.py"
 
 [tasks.build]
-depends = ["build:cli"]
-
-[tasks.run]
-depends = ["build:cli"]
-run = "bin/raven --help"
-
-[tasks.verify]
-depends = ["verify:formal", "build:mac"]
+depends = ["build:mac"]
 
 [tasks."test:composer"]
 description = "Exercise the portable composer in the selected build modes"
@@ -405,30 +398,9 @@ depends = ["builds:prepare"]
 run = "bin/raven verify --jobs 4"
 
 [tasks.test]
-depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "test:itf", "test:quint", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free", "verify:space", "verify:reader-guard"]
+depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "verify:lean", "model", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free", "verify:space", "verify:reader-guard"]
 # The catalog timeout test gives a child 0.5 seconds to start and needs a quiet machine.
 run = ["python -B tests/test_catalog_timeout.py"]
-
-[tasks."test:itf"]
-depends = ["verify:formal"]
-
-[tasks."test:quint"]
-depends = ["verify:formal"]
-
-[tasks.prove]
-depends = ["verify:formal"]
-
-[tasks.replay]
-depends = ["verify:formal"]
-
-[tasks.model]
-depends = ["verify:formal"]
-
-[tasks."verify:lean"]
-depends = ["build:cli"]
-description = "Check a standalone Lean proof"
-usage = 'arg "[file]" help="Lean proof file" default="odin/machine/Machine.lean"'
-run = 'bin/raven lean prove "$usage_file"'
 
 [tasks."raven:checkout"]
 description = "Initialize the pinned Raven submodule"
@@ -447,9 +419,9 @@ run = "bin/raven builds migrate"
 [tasks."build:cli"]
 depends = ["raven:checkout"]
 description = "Build bin/raven and its alias links from the pinned submodule"
-sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/raven-builds.md", "vendor/raven/support/*.odin", "vendor/raven/formal/*.odin", "vendor/raven/ir/*.odin", "vendor/raven/ir/cmd/*.odin", "vendor/raven/ir/kernel/*.odin", "vendor/raven/quint-odin/*.odin", "vendor/raven/lean-odin/Audit.lean", "vendor/raven/lean-odin/runtime.c", "vendor/raven/tests/parity_native/spec/*.odin", "scripts/build_once.py"]
+sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/raven-builds.md", "vendor/raven/support/*.odin", "vendor/raven/formal/*.odin", "vendor/raven/formal/veil_fixture.json", "vendor/raven/formal/veil_testdata/*.json", "vendor/raven/reuse/*.odin", "vendor/raven/reuse/rule/*.odin", "vendor/raven/ir/*.odin", "vendor/raven/ir/cmd/*.odin", "vendor/raven/ir/kernel/*.odin", "vendor/raven/quint-odin/*.odin", "vendor/raven/lean-odin/Audit.lean", "vendor/raven/lean-odin/runtime.c", "vendor/raven/tests/parity_native/spec/*.odin", "scripts/build_once.py"]
 outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
-run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/cli/raven-builds.md' --input 'vendor/raven/support/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input 'vendor/raven/lean-odin/Audit.lean' --input 'vendor/raven/lean-odin/runtime.c' --input 'vendor/raven/tests/parity_native/spec/*.odin' -- odin build vendor/raven/cli -o:none -out:{out}"
+run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/cli/raven-builds.md' --input 'vendor/raven/support/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/formal/veil_fixture.json' --input 'vendor/raven/formal/veil_testdata/*.json' --input 'vendor/raven/reuse/*.odin' --input 'vendor/raven/reuse/rule/*.odin' --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input 'vendor/raven/lean-odin/Audit.lean' --input 'vendor/raven/lean-odin/runtime.c' --input 'vendor/raven/tests/parity_native/spec/*.odin' -- odin build vendor/raven/cli -o:none -out:{out}"
 
 [tasks."build:ir"]
 description = "Build the IR worker raven-ir when ir/ changed (content fingerprint)"

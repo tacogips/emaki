@@ -37,9 +37,8 @@ The tap suffixes for macOS are `darwin-arm64` and `darwin-x64`. Include
 `linux-arm64` or `linux-x64` when supported and tested. Odin calls x64 `amd64`.
 Only advertise platforms backed by verified artifacts.
 
-For the starter's Lean-linked `src`, use `mise run build`. The resulting
-`.raven/app` links to `.raven/libraven.dylib` (Linux `.so`) and the pinned Lean
-runtime. Inspect transitive dependencies and runtime search paths with
+`mise run build` builds Emaki into the directory printed by `bin/raven home`.
+Inspect transitive dependencies and runtime search paths with
 `otool -L` and `otool -l` on macOS or `readelf -d` on Linux. Supply required
 libraries via declared formula dependencies or redistributable bundled libraries
 in `lib/`. Resolve bundled libraries relative to the installed executable and
@@ -64,7 +63,6 @@ of the source commit.
    GitHub release URL and SHA-256 for each branch. Restrict unsupported targets.
    Install the staged binary with `bin.install`, install required libraries,
    and add a `test do` block that runs a real command and asserts its output.
-   The starter app prints `11 -> 10` for its clamp example.
 3. Run the following against the candidate tap in a clean Homebrew environment.
    Confirm Homebrew resolves the candidate checkout and the expected version.
    Use the actual formula token if it differs from the default.

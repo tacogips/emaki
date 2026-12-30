@@ -38,6 +38,7 @@ import fault_controls
 import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
@@ -204,9 +205,10 @@ def private_env(admitted, tools, evaluator, env, root, scratch):
     shutil.copy2(evaluator, copy)
     need(executable(copy) and digest(copy) == digest(evaluator), "private evaluator copy differs")
     child["QUINT_HOME"] = str(home / ".quint")
-    pinned = [str(Path(tools[name]).parent) for name in ("odin", "quint", "lean")]
+    child["MISE_TRUSTED_CONFIG_PATHS"] = str(REPO)
+    pinned = [str(Path(tools[name]).parent) for name in ("odin", "quint")]
     child["PATH"] = os.pathsep.join([*pinned, env.get("PATH", "")])
-    child["RAVEN_TOOL_LEAN"] = tools["lean"]
+    lean_tools.pin(child, tools["lean"])
     return child
 
 
