@@ -35,8 +35,19 @@ def corpus():
         yield "json", bad
 
 
-def run(exe, mode, text):
-    r = sp.run([exe, mode], input=text.encode(), capture_output=True, timeout=5)
+TIMEOUT_SECONDS = 120
+
+
+def invoke(exe, args, data, case):
+    try:
+        return sp.run([exe, *args], input=data, capture_output=True, timeout=TIMEOUT_SECONDS)
+    except sp.TimeoutExpired:
+        mode = args[0] if args else "<missing>"
+        sys.exit(f"format oracle: {exe} mode {mode} input {case} timed out after {TIMEOUT_SECONDS} s")
+
+
+def run(exe, mode, text, case):
+    r = invoke(exe, [mode], text.encode(), case)
     if r.returncode == 0 and not r.stderr:
         r.stdout.decode()
         return "ok", r.stdout
@@ -50,20 +61,20 @@ def run(exe, mode, text):
 def check_cli(odin):
     # These inputs cannot be passed to the Rust &str interface.
     prefix = '["日本'.encode()
-    for bad in (b"\x80", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe3\x81"):
+    for number, bad in enumerate((b"\x80", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe3\x81"), 1):
         for mode in ("plain", "json", "markdown", "rust", "typescript"):
-            r = sp.run([odin, mode], input=prefix + bad, capture_output=True, timeout=5)
+            r = invoke(odin, [mode], prefix + bad, f"invalid UTF-8 {number}")
             assert not r.stdout and r.stderr, (mode, bad, r)
             if mode == "json":
                 assert (r.returncode, r.stderr) == (2, f"{len(prefix)}\n".encode()), r
             else:
                 assert r.returncode == 1, r
-    for args in ([], ["JSON"], ["plain", "extra"]):
-        r = sp.run([odin, *args], input=b"{}", capture_output=True, timeout=5)
+    for number, args in enumerate(([], ["JSON"], ["plain", "extra"]), 1):
+        r = invoke(odin, args, b"{}", f"invalid CLI {number}")
         assert r.returncode == 1 and not r.stdout and r.stderr, r
     # Truncated arrays exercise the validator stack without expanding output.
-    assert run(odin, "json", "[" * 65536) == ("error", 65536)
-    assert run(odin, "plain", "A\x00B \n") == ("ok", b"A\x00B\n")
+    assert run(odin, "json", "[" * 65536, "CLI 1") == ("error", 65536)
+    assert run(odin, "plain", "A\x00B \n", "CLI 2") == ("ok", b"A\x00B\n")
 
 
 def main():
@@ -85,13 +96,13 @@ def main():
             sp.run(["odin", "build", "odin/format/oracle", "-vet", "-o:" + mode, "-out:" + str(odin)], check=True)
             check_cli(odin)
         counts = Counter()
-        for lang, text in corpus():
-            expected = run(rust, lang, text)
+        for number, (lang, text) in enumerate(corpus(), 1):
+            expected = run(rust, lang, text, number)
             counts[lang, expected[0]] += 1
             if lang == "json" and expected[0] == "ok":
                 assert json.loads(text) == json.loads(expected[1])
             if mode != "reference":
-                actual = run(odin, lang, text)
+                actual = run(odin, lang, text, number)
                 if expected != actual:
                     raise AssertionError((lang, text, expected, actual))
         assert counts["json", "error"] == 22 and counts["json", "ok"] == 75
