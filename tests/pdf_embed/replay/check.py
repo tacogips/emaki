@@ -13,7 +13,7 @@ foreground with a timeout. Complete output goes to RAVEN_RUN_DIR/pdf-embed-repla
    driver to fail with exit 1 at the exact step with the exact field, expected and actual
    values, once with a stable diagnostic on a second run. The pristine witness is then
    byte-identical and replays cleanly again.
-4. A divergence in a seeded trace is shrunk with quint-odin/shrink.py and reported with its seed.
+4. A divergence in a seeded trace is shrunk with Raven and reported with its seed.
 
 Compilation errors, crashes, timeouts, a missing tool or a wrong diagnostic fail the check.
 """
@@ -30,7 +30,7 @@ import check_modes  # noqa: E402
 
 MODEL = Path("odin/pdf_embed/embed.qnt")
 SRC = Path("tests/pdf_embed/replay")
-SHRINK = Path("quint-odin/shrink.py")
+RAVEN = Path(".raven/raven")
 COLLECTION = "-collection:emaki=odin"
 TIMEOUT = 900
 DIRECTED_SEED = 20261221
@@ -235,7 +235,7 @@ def controls(binary, directed):
 
 def shrink_report(binary, seed, path):
     shrunk = WORK / f"shrunk-seed-{seed}.itf.json"
-    run(sys.executable, "-B", SHRINK, path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
+    run(RAVEN, "quint", "shrink", path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
     fail(f"seeded trace for seed {seed} diverged; saved {path}, shrunk to {shrunk}")
 
 
@@ -251,7 +251,7 @@ def main():
     LOG.write_text("")
     for var in ("TMPDIR", "TMP", "TEMP"):
         os.environ[var] = str(WORK / "tmp")
-    for path in (MODEL, SHRINK, SRC / "main.odin", SRC / "codec.odin", SRC / "fixture.odin"):
+    for path in (MODEL, RAVEN, SRC / "main.odin", SRC / "codec.odin", SRC / "fixture.odin"):
         if not Path(path).is_file():
             fail(f"missing required file {path}")
     audit_sources()

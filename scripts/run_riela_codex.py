@@ -68,7 +68,7 @@ def verification_bundle(bundle, cwd, job, env):
     link = cwd / '.raven'
     output = None
     if managed or link.is_symlink():
-        helper = [*python, '-B', str(project / 'vendor/raven/cli/build_paths.py'), '--project', str(cwd)]
+        helper = [*python, '-B', str(project / 'scripts/raven_build_paths.py'), '--project', str(cwd)]
         expected = Path(subprocess.check_output(helper + ['--print-path'], cwd=project, env=env, text=True, timeout=60, stdin=subprocess.DEVNULL).removesuffix('\n'))
         def check(path, dest):
             if path.is_symlink():

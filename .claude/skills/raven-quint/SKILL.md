@@ -8,8 +8,12 @@ the Odin code. When that part of the code is finished, run its model and replay
 again. The models of the other parts wait for the final `mise run test`.
 
 Write the invariant independently of the implementation. Record the operation and
-all inputs in the post-state, using op = "init" initially. Check with
-`mise exec -- raven-quint check` and `mise run model`. Add typed dispatch callbacks
+all inputs in the post-state, using op = "init" initially. Typecheck with
+`raven quint check MODEL` and verify safety with
+`raven quint verify MODEL --invariant NAME`. Check shared Veil readiness with
+`raven veil install --check`. Use `raven quint refute MODEL NAME` for reachability
+witnesses. Exit 3 means no verdict. Preserve bounded Rust simulations and report
+the engine, bounds, verdict and state count. Add typed dispatch callbacks
 in replay and compare every observable after initialization and each action.
 Never populate actual outputs from expected fields. Run `mise run replay` and
 retain the failing ITF path and seed. Use `raven-quint shrink INPUT NEW_FILE` for

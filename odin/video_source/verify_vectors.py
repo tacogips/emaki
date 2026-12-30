@@ -11,6 +11,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
+import lean_tools  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = Path("odin/video_source")
@@ -68,12 +69,17 @@ def audit(log):
     return len(got)
 
 
+def environment(work, base):
+    env = dict(base, LEAN_PATH=str(work))
+    lean = env.get("RAVEN_TOOL_LEAN") or lean_tools.from_mise(ROOT, env, check_jobs.TIMEOUT)
+    lean_tools.pin(env, lean)
+    return env
+
+
 def verify(work):
     work = work.resolve()
-    env = dict(os.environ, LEAN_PATH=str(work))
-    lean = os.environ.get("RAVEN_TOOL_LEAN")
-    prefix = Path(lean).parent.parent if lean else subprocess.check_output(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
-    env["PATH"] = str(Path(prefix) / "bin") + os.pathsep + env["PATH"]
+    env = environment(work, os.environ)
+    lean = env["RAVEN_TOOL_LEAN"]
 
     def run(name, *cmd):
         print("+", *cmd, flush=True)
@@ -96,15 +102,15 @@ def verify(work):
             result.check_returncode()
         return text
 
-    if "version 4.36.0," not in run("version", "lean", "--version"):
+    if "version 4.36.0," not in run("version", lean, "--version"):
         raise ValueError("expected Lean 4.36.0")
     proved = run("prove", ".raven/raven", "lean", "prove", PROOF)
     if "axiom audit ok:" not in proved:
         raise ValueError("Raven did not complete axiom audit")
     audit(proved)
-    n = audit(run("axioms", "lean", "-DwarningAsError=true", "-o", work/"Verified.olean", PROOF))
+    n = audit(run("axioms", lean, "-DwarningAsError=true", "-o", work/"Verified.olean", PROOF))
     print(f"Lean {n} theorems audited")
-    expected = parse(run("oracle", "lean", "-DwarningAsError=true", "--run", PKG/"proofs/Oracle.lean"))
+    expected = parse(run("oracle", lean, "-DwarningAsError=true", "--run", PKG/"proofs/Oracle.lean"))
     inputs = work / "inputs"
     inputs.write_text("".join(key + "\n" for key in expected))
     for mode in check_modes.modes():

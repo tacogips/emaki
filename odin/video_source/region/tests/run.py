@@ -8,9 +8,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-sys.path.append(str(Path(__file__).resolve().parents[4] / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 

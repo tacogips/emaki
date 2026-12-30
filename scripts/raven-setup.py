@@ -5,10 +5,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RAVEN = Path("vendor/raven")
-INITIAL_REVISION = "d7b1aadbba81e0f655adcf2fbb4299c6d8a487aa"
-LINKS = (Path("ir"), Path("quint-odin"), *(
-    Path("lean-odin") / name for name in ("Audit.lean", "audit_axioms.py", "bindings.py", "runtime.c")
-))
+INITIAL_REVISION = "4f9665878c53b43c218ea7fe034931555da28c28"
+LINKS = (Path("ir"), Path("quint-odin"), Path("lean-odin/runtime.c"))
 
 
 def git(*args, capture=False):
@@ -39,7 +37,16 @@ def setup():
     elif len(entries.splitlines()) != 1 or not entries.startswith("160000 ") or not entries.endswith(f" 0\t{RAVEN}"):
         raise ValueError(f"{RAVEN} must be a Git submodule")
 
-    git("submodule", "update", "--init", "--", str(RAVEN))
+    revision = entries.split()[1] if entries else INITIAL_REVISION
+    git_entry = ROOT / RAVEN / ".git"
+    current = git("-C", str(RAVEN), "rev-parse", "HEAD", capture=True) if git_entry.exists() else None
+    if current != revision:
+        git("submodule", "update", "--init", "--", str(RAVEN))
+    for name in ("Audit.lean", "audit_axioms.py", "bindings.py"):
+        old_link = Path("lean-odin") / name
+        path = ROOT / old_link
+        if path.is_symlink() and path.readlink() == Path("..") / RAVEN / old_link:
+            path.unlink()
     for link in LINKS:
         path = ROOT / link
         if path.is_symlink():

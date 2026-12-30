@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -45,7 +44,7 @@ run = "bin/raven-lean run"
 
 [tasks.verify]
 depends = ["build:port-raven"]
-run = ".raven/raven verify"
+run = ".raven/raven verify --starter"
 
 [tasks."test:composer"]
 description = "Exercise the portable composer in the selected build modes"
@@ -393,7 +392,7 @@ depends = ["verify:check-modes", "verify:build-once", "test:workspace-host", "te
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
-  ".raven/raven verify",
+  ".raven/raven verify --starter",
   "python -B tests/test_catalog_timeout.py",
   "python tests/build_paths.py",
   "python tests/negative.py",
@@ -427,7 +426,7 @@ run = "bin/raven-quint test"
 
 [tasks.model]
 depends = ["build:cli"]
-run = "bin/raven-quint verify specs/counter.qnt --backend tlc --invariant safe"
+run = "bin/raven quint verify specs/counter.qnt --invariant safe"
 
 [tasks."verify:lean"]
 depends = ["build:cli"]
@@ -441,20 +440,20 @@ run = "python -B scripts/raven-setup.py"
 
 [tasks."builds:prepare"]
 depends = ["raven:checkout"]
-description = "Link Raven and Apalache scratch directories to per-checkout storage"
-run = "python -IB vendor/raven/cli/build_paths.py --project ."
+description = "Prepare per-checkout Raven build storage"
+run = "python -IB scripts/raven_build_paths.py --project ."
 
 [tasks."builds:migrate"]
 depends = ["raven:checkout"]
 description = "Move existing local scratch directories to per-checkout storage while idle"
-run = "python -IB vendor/raven/cli/build_paths.py --project . --migrate"
+run = "python -IB scripts/raven_build_paths.py --project . --migrate"
 
 [tasks."build:cli"]
 depends = ["builds:prepare"]
 description = "Build bin/raven and its alias links from the pinned submodule"
-sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/run_dir.py", "vendor/raven/cli/raven-builds.md", "vendor/raven/cli/build_paths.py", "scripts/build_once.py"]
+sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/quint-odin/*.odin", "vendor/raven/ir/kernel/*.odin", "vendor/raven/ir/cmd/*.odin", "vendor/raven/ir/*.odin", "vendor/raven/formal/*.odin", "vendor/raven/support/*.odin", "vendor/raven/cli/raven-builds.md", "vendor/raven/lean-odin/Audit.lean", "vendor/raven/lean-odin/runtime.c", "vendor/raven/tests/parity_native/spec/spec.odin", "scripts/build_once.py"]
 outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
-run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}"
+run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/support/*.odin' --input vendor/raven/cli/raven-builds.md --input vendor/raven/lean-odin/Audit.lean --input vendor/raven/lean-odin/runtime.c --input vendor/raven/tests/parity_native/spec/spec.odin -- odin build vendor/raven/cli -out:{out}"
 
 [tasks."build:ir"]
 description = "Build the IR worker .raven/raven-ir when ir/ changed (content fingerprint)"
@@ -473,7 +472,7 @@ run = [
 [tasks."build:port-raven"]
 depends = ["builds:prepare"]
 description = "Build the pinned verification CLI for the Odin port"
-run = "python3 -B scripts/build_once.py --out .raven/raven --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}"
+run = "python3 -B scripts/build_once.py --out .raven/raven --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/support/*.odin' --input vendor/raven/cli/raven-builds.md --input vendor/raven/lean-odin/Audit.lean --input vendor/raven/lean-odin/runtime.c --input vendor/raven/tests/parity_native/spec/spec.odin -- odin build vendor/raven/cli -out:{out}"
 
 [tasks."verify:suite-tasks"]
 description = "Reject a task that mise run test neither reaches nor lists with a reason"

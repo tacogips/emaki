@@ -13,6 +13,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
+import lean_tools  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_lifecycle  # noqa: E402
 
@@ -31,16 +32,13 @@ REQUIRED = {
     **({"benchmark": ("odin/video_source/benchmark/",)} if check_modes.release() else {}),
 }
 
-
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-
 PKG = ROOT / "odin/video_source"
 PYTHON = [sys.executable, "-B"]
 
 
 def under_raven(path, *, direct=False):
     # A checkout can link its evidence root to per-checkout SSD storage.
-    from build_paths import active_home
+    from raven_build_paths import active_home
     base = active_home(ROOT)
     actual = path.resolve(strict=True)
     return actual.parent == base if direct else base in actual.parents
@@ -88,7 +86,7 @@ def configured_raven_root(resolver=None, env=None):
     so a stale link cannot define the policy. The checkout directory is
     <root>/<name>-<hash>; its parent is what RAVEN_BUILD_ROOT must name.
     """
-    resolver = resolver or ROOT / "vendor/raven/cli/build_paths.py"
+    resolver = resolver or ROOT / "scripts/raven_build_paths.py"
     proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
                           capture_output=True, text=True, env=env, cwd=ROOT, timeout=check_jobs.TIMEOUT)
     value = proc.stdout.strip()
@@ -103,7 +101,7 @@ def environment(run, resolver=None):
         return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip())
 
     lean = resolve("where", "github:leanprover/lean4") / "bin/lean"
-    tools = [resolve("which", "odin"), resolve("which", "quint"), lean]
+    tools = [resolve("which", "odin"), resolve("which", "quint")]
     for tool in tools:
         require(tool.is_absolute() and tool.is_file(), f"missing pinned tool {tool}")
     home = run / "home"
@@ -111,8 +109,9 @@ def environment(run, resolver=None):
     quint_home = quint_evaluator.stage(tools[1], os.environ, home / ".quint")
     env = dict(os.environ, HOME=str(home), QUINT_HOME=str(quint_home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
-               RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
+               MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
                PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))
+    lean_tools.pin(env, lean)
     env.pop("MTL_DEBUG_LAYER", None)
     return env
 
@@ -169,10 +168,11 @@ class Gate:
                               *(f"{mode} matched 11328 vectors across 8 families"
                                 for mode in check_modes.modes()))
         proof = "odin/video_source/proofs/Verified.lean"
+        lean = self.env["RAVEN_TOOL_LEAN"]
         for name, command in (
-            ("version", ["lean", "--version"]),
+            ("version", [lean, "--version"]),
             ("prove", [".raven/raven", "lean", "prove", proof]),
-            ("axioms", ["lean", "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
+            ("axioms", [lean, "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
         ):
             self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")

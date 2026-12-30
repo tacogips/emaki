@@ -40,6 +40,7 @@ def main():
         parser.error("expected an attribute name")
     attributes = ["-custom-attribute:" + ",".join(args.attribute)] if args.attribute else []
     active = root / ".raven"
+    local_resolver = root / "scripts/raven_build_paths.py"
     candidates = (root / "vendor/raven/cli/build_paths.py", root / "cli/build_paths.py")
     metadata = root / ".gitmodules"
     declared_resolvers = []
@@ -64,14 +65,14 @@ def main():
                 repository = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
                 if (path == "vendor/raven" or section == "submodule.raven"
                         or repository in ("raven", "raven.git")):
-                    if not path or not (root / path / "cli/build_paths.py").is_file():
+                    if not path or not (root / path / "cli/main.odin").is_file():
                         print(f"Raven submodule is not initialized; initialize {path or section} before continuing", file=sys.stderr)
                         return 1
                     declared_resolvers.append(root / path / "cli/build_paths.py")
         except (OSError, subprocess.CalledProcessError, ValueError) as error:
             print(f"Cannot read submodule declarations: {error}", file=sys.stderr)
             return 1
-    resolver = next((p for p in (candidates[0], *declared_resolvers, candidates[1]) if p.is_file()), None)
+    resolver = next((p for p in (local_resolver, candidates[0], *declared_resolvers, candidates[1]) if p.is_file()), None)
     if resolver:
         command = [sys.executable, "-I", "-B", str(resolver), "--project", str(root)]
 

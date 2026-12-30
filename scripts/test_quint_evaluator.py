@@ -115,6 +115,7 @@ def video_environment(fx):
     lean = fx.base / "lean" / "bin" / "lean"
     lean.parent.mkdir(parents=True)
     lean.write_bytes(b"")
+    lean.chmod(0o755)
     kept = subprocess.check_output, dict(os.environ)
     subprocess.check_output = lambda argv, **_: str(lean.parents[1] if argv[1] == "where" else fx.quint)
     module.configured_raven_root = lambda resolver=None: fx.base
@@ -181,6 +182,7 @@ def media_environment(fx):
     lean = fx.base / "lean" / "bin" / "lean"
     lean.parent.mkdir(parents=True)
     lean.write_bytes(b"")
+    lean.chmod(0o755)
     versions = {str(odin): "odin version dev-2026-12", str(fx.quint): "0.35.0", str(lean): "Lean (version 4.36.0)"}
     kept = quint_evaluator.find, quint_evaluator.shutil.copy2
     looked, rotated = [], []

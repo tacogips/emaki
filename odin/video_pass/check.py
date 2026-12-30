@@ -8,8 +8,8 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 # Resolve the configured storage root only. Inspect every supplied component
 # below it with lstat so a linked run or ancestor cannot redirect evidence.
 RAVEN = active_home(ROOT)

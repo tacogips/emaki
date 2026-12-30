@@ -7,9 +7,8 @@ import sys
 
 from benchmark.inputs import PACKAGES, SHADERS, ROOT
 
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 import check_jobs  # noqa: E402
 
 REGION = "odin/video_source/region/"

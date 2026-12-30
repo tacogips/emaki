@@ -355,8 +355,7 @@ if __name__ == "__main__":
     from check import audit_quint_output, run_stage
 
     checkout = Path(__file__).resolve().parents[4]
-    sys.path.insert(0, str(checkout / "vendor/raven/cli"))
-    from build_paths import active_home
+    from raven_build_paths import active_home
     destination = Path(sys.argv[1])
     if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to(active_home(checkout)):
         raise ValueError("expected evidence path under .raven")

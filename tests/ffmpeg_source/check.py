@@ -34,6 +34,7 @@ import tomllib
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
@@ -198,9 +199,9 @@ def private_env(admitted, tools, evaluator, env, root, scratch):
     shutil.copy2(evaluator, copy)
     need(executable(copy) and digest(copy) == digest(evaluator), "private evaluator copy differs")
     child["QUINT_HOME"] = str(home / ".quint")
-    pinned = [str(Path(tools[name]).parent) for name in ("odin", "quint", "lean")]
+    pinned = [str(Path(tools[name]).parent) for name in ("odin", "quint")]
     child["PATH"] = os.pathsep.join([*pinned, env.get("PATH", "")])
-    child["RAVEN_TOOL_LEAN"] = tools["lean"]
+    lean_tools.pin(child, tools["lean"])
     return child
 
 
@@ -450,9 +451,9 @@ class Gate:
 
     def generate(self, iso):
         manifest = f"{HERE}/replay/raven.model.json"
-        codegen = iso / "quint-odin" / "codegen.py"
-        for command in ("generate", "check"):
-            self.step(f"codegen-{command}-{iso.name}", [sys.executable, "-B", codegen, command, manifest], cwd=iso)
+        env = {"RAVEN_BUILD_ROOT": "", "XDG_CONFIG_HOME": str(iso / ".raven" / "config")}
+        for command in ("codegen", "check-codegen"):
+            self.step(f"{command}-{iso.name}", [self.raven, "quint", command, manifest], cwd=iso, env=env)
 
     def replay(self, child, directed, sampled):
         iso = self.isolate("replay")

@@ -49,6 +49,7 @@ import tempfile
 import time
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/markup_cache")
@@ -183,27 +184,12 @@ def run(*args, expect=0, cwd=None, timeout=3600, env=None, label=None, unset=())
 
 
 def tool(name):
+    if name == "lean":
+        return BASE_ENV["RAVEN_TOOL_LEAN"]
     path = shutil.which(name, path=BASE_ENV.get("PATH"))
     if path is None:
         fail(f"missing required tool: {name}")
     return path
-
-
-def pin_mise_lean():
-    """Puts the mise-pinned Lean ahead of any elan or brew shim on PATH."""
-    found = shutil.which("lean", path=BASE_ENV.get("PATH"))
-    if found and "/mise/" in found:
-        return
-    try:
-        where = subprocess.run(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, env=BASE_ENV, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return
-    prefix = Path(where.stdout.strip()) if where.returncode == 0 and where.stdout.strip() else None
-    for sub in ("bin", "."):
-        if prefix and (prefix / sub / "lean").is_file():
-            BASE_ENV["PATH"] = f"{(prefix / sub).resolve()}{os.pathsep}{BASE_ENV.get('PATH', '')}"
-            return
 
 
 # ---------------------------------------------------------------------------------------------
@@ -288,7 +274,10 @@ def odin_test(target, tag, mode_flags, names=None, expect=0, env=None, extra=())
 def stage_preflight():
     if sys.platform != "darwin":
         fail("macOS is required")
-    pin_mise_lean()
+    try:
+        lean_tools.pin(BASE_ENV, lean_tools.from_mise(ROOT, BASE_ENV, 60))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        fail(f"cannot pin Lean: {error}")
     for t in ("odin", "quint", "lean", "otool", "mise"):
         log(f"tool {t}: {tool(t)}")
     ver = run("odin", "version").stdout
@@ -302,7 +291,7 @@ def stage_preflight():
                           stderr=subprocess.STDOUT, timeout=60)
     if lean.returncode != 0 or "Lean" not in lean.stdout:
         fail(f"lean at {tool('lean')} does not run ({lean.stdout.strip()!r})")
-    run("lean", "--version")
+    run(tool("lean"), "--version")
     log(f"output {OUT}")
 
 
@@ -409,11 +398,11 @@ def stage_lean():
     names = theorem_names(verified)
     _, env = lean_prove(verified, "lean")
     olean = Path(env["LEAN_PATH"])
-    run("lean", f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
+    run(tool("lean"), f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
         env=env, label="lean olean (warnings are errors)")
     audit = OUT / "lean/Axioms.lean"
     audit.write_text("import Verified\n" + "".join(f"#print axioms {NAMESPACE}.{n}\n" for n in names))
-    out = run("lean", audit, env=env, label="lean axioms").stdout
+    out = run(tool("lean"), audit, env=env, label="lean axioms").stdout
     reports = re.findall(rf"'({re.escape(NAMESPACE)}\.[\w.']+)' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", out)
     if {r[0].removeprefix(NAMESPACE + ".") for r in reports} != set(names):
         fail("axiom report does not cover exactly the named theorems")
@@ -422,7 +411,7 @@ def stage_lean():
         if not used <= ALLOWED_AXIOMS:
             fail(f"{name} depends on {sorted(used - ALLOWED_AXIOMS)}")
     log(f"lean: {len(names)} theorems audited: {names}")
-    vec = run("lean", "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
+    vec = run(tool("lean"), "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
     lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("plan", "fold")]
     families = {l.split(" ", 1)[0] for l in lines}
     if families != {"plan", "fold"} or len(lines) != len(set(lines)):

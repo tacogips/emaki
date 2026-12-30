@@ -14,9 +14,8 @@ from inputs import digest, inventory, transcript_hashes
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-sys.path.append(str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 import check_jobs  # noqa: E402
 
 ARMS = ("Legacy", "Full", "Clip")

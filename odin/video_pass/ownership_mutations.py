@@ -6,8 +6,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 RAVEN_HOME = active_home(ROOT)
 SOURCE = ROOT / "odin/video_pass/decisions"
 # Each trace starts with step zero. The first divergence must be at the

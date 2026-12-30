@@ -62,11 +62,13 @@ git submodule update --init --recursive
 mise trust
 mise install
 mise run build:cli
+bin/raven veil install --check
 mise run test
 ```
 
-The first model check downloads Apalache and TLC through Quint. Use
-`mise run verify` for model checking, replay and native proof integration.
+Model checking uses a prepared shared Veil installation. The readiness check
+reports its status before you run the suite. Use `mise run verify` for model
+checking, replay and native proof integration.
 `mise run test` also checks failure handling. The native Raven commands under ignored bin/ are on the
 mise PATH. Prefix commands with `mise exec --` outside an activated shell.
 
@@ -157,7 +159,7 @@ outcome and prove the bound separately if the application requires it.
 
 ```text
 raven-quint check specs/counter.qnt
-raven-quint verify specs/counter.qnt --backend tlc --invariant safe
+raven quint verify specs/counter.qnt --invariant safe
 raven-quint simulate specs/counter.qnt safe 10 30 42
 raven-quint test specs/counter.qnt safe 10 30 42
 ```
@@ -173,8 +175,9 @@ names a string field of each ITF state. The first operation must be init.
 Callbacks consume inputs from the current row. The comparator checks the
 independently computed state on every row. Use q.integer for signed 64-bit
 integers including ITF #bigint. Other values are raw Odin JSON unions.
-Set RAVEN_RUNNER to select another runner package. TLC checks the model.
-Replay checks only the sampled executions of the implementation.
+Set RAVEN_RUNNER to select another runner package. Veil checks every reachable
+state of the counter model. The Rust simulator creates traces for native replay.
+Use `raven quint refute MODEL INVARIANT` for expected counterexamples.
 
 ## Lean to Odin
 

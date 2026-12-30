@@ -11,8 +11,8 @@ else
     else
         set -- python3
     fi
-    "$@" -B vendor/raven/cli/build_paths.py --project .
-    output=$("$@" -B vendor/raven/cli/build_paths.py --project . --print-home)
+    "$@" -B scripts/raven_build_paths.py --project .
+    output=$("$@" -B scripts/raven_build_paths.py --project . --print-home)
 fi
 case "$output" in
     /*) test -d "$output" ;;

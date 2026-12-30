@@ -83,13 +83,17 @@ class BuildOnce(unittest.TestCase):
         self.project = Path(holder.name).resolve()
         self.state = self.project / "state"
         for part in ("state", "tools", "scripts", ".raven", "vendor/raven/cli",
-                     "vendor/raven/ir/args"):
+                     "vendor/raven/ir/args", "vendor/raven/ir/cmd", "vendor/raven/ir/kernel",
+                     "vendor/raven/quint-odin", "vendor/raven/formal", "vendor/raven/support",
+                     "vendor/raven/lean-odin", "vendor/raven/tests/parity_native/spec"):
             (self.project / part).mkdir(parents=True, exist_ok=True)
         if (ROOT / "scripts/build_once.py").exists():
             shutil.copy(ROOT / "scripts/build_once.py", self.project / "scripts")
-        for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
-            (self.project / "vendor/raven/cli" / name).write_text("raven-v1\n")
-        (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
+        for name in ("cli/main.odin", "cli/raven-builds.md", "ir/args/args.odin",
+                     "ir/ir.odin", "ir/cmd/cmd.odin", "ir/kernel/kernel.odin", "quint-odin/itf.odin",
+                     "formal/formal.odin", "support/support.odin", "lean-odin/Audit.lean",
+                     "lean-odin/runtime.c", "tests/parity_native/spec/spec.odin"):
+            (self.project / "vendor/raven" / name).write_text("raven-v1\n")
         tool = self.project / "tools/odin"
         tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
         tool.chmod(0o755)

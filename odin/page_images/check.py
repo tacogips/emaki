@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/page_images"
@@ -142,20 +143,18 @@ class Gate:
         # every step, including `raven lean`, sees the same pinned binaries.
         # An installed elan shim can resolve in PATH without a selected toolchain.
         # Use the same compiler for Raven, the direct audit and the oracle.
-        prefix = self.capture(["mise", "where", "github:leanprover/lean4"])
-        compiler = Path(prefix) / "bin" / "lean"
-        if not prefix or not compiler.is_file():
-            self.fail("environment", "missing mise Lean compiler")
+        try:
+            compiler = lean_tools.pin(self.env, lean_tools.from_mise(REPO, self.env, 120))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.fail("environment", f"cannot pin Lean: {error}")
             return False
-        self.env["RAVEN_TOOL_LEAN"] = str(compiler)
-        self.env["PATH"] = str(compiler.parent) + os.pathsep + self.env.get("PATH", "")
         for tool in ("quint", "odin"):
             if shutil.which(tool, path=self.env.get("PATH")) is None and shutil.which("mise"):
                 found = self.capture(["mise", "which", tool])
                 if found and Path(found).exists():
                     self.env["PATH"] = str(Path(found).parent) + os.pathsep + self.env.get("PATH", "")
         odin = self.capture(["odin", "version"])
-        lean = self.capture(["lean", "--version"])
+        lean = self.capture([compiler, "--version"])
         quint = self.capture(["quint", "--version"])
         self.versions = {"odin": odin, "lean": lean, "quint": quint, "python": sys.version.split()[0]}
         ok = self.need("dev-2026-12" in odin, "environment", f"Odin dev-2026-12 required, found {odin!r}")
@@ -268,10 +267,11 @@ class Gate:
         out.mkdir()
         # Only RAVEN_LEAN_SRC is a documented raven variable (see the mise tasks); the olean
         # needed by the oracle is produced by plain `lean -o`, which is standard Lean.
+        lean = self.env["RAVEN_TOOL_LEAN"]
         lean_env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
         self.run_step("lean-prove", [RAVEN, "lean", "prove", f"{PKG}/proofs/Verified.lean"], lean_env)
         # Independent elaboration: writes Verified.olean and prints the axiom report of every theorem.
-        code, text = self.run_step("lean-axioms", ["lean", "-o", str(olean / "Verified.olean"), f"{PKG}/proofs/Verified.lean"], lean_env)
+        code, text = self.run_step("lean-axioms", [lean, "-o", str(olean / "Verified.olean"), f"{PKG}/proofs/Verified.lean"], lean_env)
         self.need((olean / "Verified.olean").exists(), name, "Verified.olean was not produced")
         reported = {}
         for m in re.finditer(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text):
@@ -286,7 +286,7 @@ class Gate:
             if line in text:
                 self.fail(name, f"lean output contains {line!r}")
         oracle = self.run / "oracle.txt"
-        code, text = self.run_step("lean-oracle", ["lean", "--run", f"{PKG}/proofs/Oracle.lean"], lean_env)
+        code, text = self.run_step("lean-oracle", [lean, "--run", f"{PKG}/proofs/Oracle.lean"], lean_env)
         if code == 0:
             body = text.split("\n", 1)[1] if "\n" in text else ""
             body = re.sub(r"\nexit status: \d+\s*$", "\n", body)

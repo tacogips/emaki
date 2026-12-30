@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/raven/cli"))
-import build_paths
-from build_paths import active_home, checkout_dir, configured_dir, prepare
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import raven_build_paths as build_paths
+from raven_build_paths import active_home, checkout_dir, configured_dir, prepare
 
 
 class BuildPaths(unittest.TestCase):
@@ -30,8 +30,8 @@ class BuildPaths(unittest.TestCase):
 
     def test_shell_oracle_home_before_and_after_bootstrap(self):
         repo = Path(__file__).resolve().parents[1]
-        (self.project / "vendor/raven/cli").mkdir(parents=True)
-        shutil.copyfile(repo / "vendor/raven/cli/build_paths.py", self.project / "vendor/raven/cli/build_paths.py")
+        (self.project / "scripts").mkdir()
+        shutil.copyfile(repo / "scripts/raven_build_paths.py", self.project / "scripts/raven_build_paths.py")
         command = ["sh", str(repo / "scripts/raven_home.sh")]
         env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root))
         for bootstrapped in (False, True):
@@ -40,7 +40,7 @@ class BuildPaths(unittest.TestCase):
                 cli = self.target / "raven"
                 cli.write_text('#!/bin/sh\n[ "$1" = home ] || exit 1\ncd .raven && pwd -P\n')
                 cli.chmod(0o700)
-                (self.project / "vendor/raven/cli/build_paths.py").unlink()
+                (self.project / "scripts/raven_build_paths.py").unlink()
             actual = subprocess.check_output(command, cwd=self.project, env=env, text=True)
             self.assertEqual(actual, f"{self.target}\n")
             self.assertTrue(self.local.is_symlink())
@@ -49,8 +49,8 @@ class BuildPaths(unittest.TestCase):
 
     def test_shell_home_uses_project_python_for_configured_cold_start(self):
         repo = Path(__file__).resolve().parents[1]
-        (self.project / "vendor/raven/cli").mkdir(parents=True)
-        shutil.copyfile(repo / "vendor/raven/cli/build_paths.py", self.project / "vendor/raven/cli/build_paths.py")
+        (self.project / "scripts").mkdir()
+        shutil.copyfile(repo / "scripts/raven_build_paths.py", self.project / "scripts/raven_build_paths.py")
         (self.project / "mise.toml").touch()
         (self.project / "raven").mkdir()
         (self.project / "raven/config.toml").write_text(f'[build]\nbuild-dir = "{self.root}"\n')
@@ -121,8 +121,7 @@ class BuildPaths(unittest.TestCase):
         self.assertTrue((checkout / "vendor/raven/cli/main.odin").is_file())
         self.assertFalse(os.path.lexists(checkout / "cli"))
         links = {"ir": "vendor/raven/ir", "quint-odin": "vendor/raven/quint-odin"}
-        links |= {f"lean-odin/{n}": f"../vendor/raven/lean-odin/{n}"
-                  for n in ("Audit.lean", "audit_axioms.py", "bindings.py", "runtime.c")}
+        links["lean-odin/runtime.c"] = "../vendor/raven/lean-odin/runtime.c"
         for link, target in links.items():
             with self.subTest(link=link):
                 self.assertEqual(os.readlink(checkout / link), target)

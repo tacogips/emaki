@@ -17,11 +17,11 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "vendor/raven/cli"))
-from build_paths import active_home
-sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from raven_build_paths import active_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
+import lean_tools  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 RAVEN = active_home(ROOT)
@@ -228,13 +228,9 @@ def require_region_tests():
 
 def lean_environment():
     """Select the pinned Lean binary, bypassing an unconfigured elan shim."""
-    prefix = subprocess.check_output(["mise", "where", "github:leanprover/lean4"],
-                                     cwd=ROOT, text=True, timeout=check_jobs.TIMEOUT).strip()
-    lean = Path(prefix) / "bin/lean"
-    if not lean.is_absolute() or not lean.is_file():
-        raise ValueError("missing pinned Lean binary")
-    return dict(os.environ, RAVEN_TOOL_LEAN=str(lean),
-                PATH=str(lean.parent) + os.pathsep + os.environ.get("PATH", ""))
+    env = dict(os.environ)
+    lean_tools.pin(env, lean_tools.from_mise(ROOT, env, check_jobs.TIMEOUT))
+    return env
 
 
 def lean_stage(evidence):
@@ -253,11 +249,13 @@ def lean_stage(evidence):
             re.search(r"\b(?:sorry|admit|axiom|native_decide|unsafe)\b",
                       re.sub(r"(?m)^#print axioms.*$", "", source))):
         raise ValueError("incomplete or unsafe Lean theorem inventory")
+    env = lean_environment()
+    lean = env["RAVEN_TOOL_LEAN"]
     name = run_stage(evidence, "lean", [
-        ["lean", "--version"],
+        [lean, "--version"],
         [".raven/raven", "lean", "prove", str(proof)],
-        ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
-    ], env=lean_environment())
+        [lean, "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
+    ], env=env)
     output = (evidence / name).read_text(encoding="utf-8")
     if "version 4.36.0," not in output or "axiom audit ok:" not in output:
         raise ValueError("Lean version or Raven axiom audit missing")
@@ -377,9 +375,11 @@ def region_vector_control(evidence):
     proof = ROOT / "odin/video_source/region/Verified.lean"
     oracle = ROOT / "odin/video_source/region/Oracle.lean"
     binaries = [evidence / ("region-vectors-" + name) for name in BUILD_NAMES]
+    env = lean_environment()
+    lean = env["RAVEN_TOOL_LEAN"]
     commands = [
-        ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
-        ["env", "LEAN_PATH=" + str(evidence), "lean", "--run", str(oracle)],
+        [lean, "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
+        ["env", "LEAN_PATH=" + str(evidence), lean, "--run", str(oracle)],
     ]
     for binary, mode in zip(binaries, check_modes.modes()):
         commands.extend([
@@ -388,7 +388,7 @@ def region_vector_control(evidence):
             [str(binary)],
         ])
     results = []
-    name = run_stage(evidence, "region-vector-control", commands, env=lean_environment(), results=results)
+    name = run_stage(evidence, "region-vector-control", commands, env=env, results=results)
     if len(results) != len(commands):
         raise ValueError("incomplete region vector results")
     producers = range(1, len(commands), 2)

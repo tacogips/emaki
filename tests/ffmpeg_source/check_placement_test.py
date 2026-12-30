@@ -28,8 +28,8 @@ sys.path.append(str(REAL / "scripts"))
 import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
-COPIED = (GATE, "odin/media_playback/check.py", "vendor/raven/cli/build_paths.py", "scripts/odin_paths.py",
-          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/quint_evaluator.py",
+COPIED = (GATE, "odin/media_playback/check.py", "scripts/raven_build_paths.py", "scripts/odin_paths.py",
+          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/quint_evaluator.py", "scripts/lean_tools.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
 # so nothing is started and each limit is only recorded.
@@ -185,7 +185,7 @@ class Placement(unittest.TestCase):
         self.evaluator = script(self.home / ".quint" / f"rust-evaluator-{RELEASE}" / "quint_evaluator",
                                 "exit 0")
 
-        proc = self.sh([sys.executable, "-I", "-B", self.work / "vendor/raven/cli/build_paths.py",
+        proc = self.sh([sys.executable, "-I", "-B", self.work / "scripts/raven_build_paths.py",
                         "--project", self.work], self.env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.raven = script(self.work / ".raven" / "raven", "exit 0")
@@ -250,7 +250,9 @@ class Placement(unittest.TestCase):
             self.assertEqual(tools[name], str(path))
         for name in ("ffmpeg", "ffprobe"):
             self.assertEqual(tools[name], str(self.operator / name))
-        self.assertEqual(env["PATH"].split(os.pathsep)[:3], [str(p.parent) for p in self.pinned.values()])
+        self.assertEqual(env["PATH"].split(os.pathsep)[:2], [str(self.pinned[n].parent) for n in ("odin", "quint")])
+        self.assertNotIn(str(self.pinned["lean"].parent), env["PATH"].split(os.pathsep))
+        self.assertEqual(env["RAVEN_TOOL_LEAN"], str(self.pinned["lean"]))
         self.assertEqual(env["HOME"], str(scratch / "home"))
         self.assertEqual(env["QUINT_HOME"], str(scratch / "home" / ".quint"))
         self.assertEqual({env[v] for v in ("TMPDIR", "TMP", "TEMP")}, {str(scratch)})
@@ -307,7 +309,7 @@ class Placement(unittest.TestCase):
 
         shutil.rmtree(slot)
         slot.symlink_to(target, target_is_directory=True)
-        stub = self.work / "vendor/raven/cli/build_paths.py"
+        stub = self.work / "scripts/raven_build_paths.py"
         stub.write_text("import sys\n"
                         f"print({str(other)!r} if sys.argv[-1] == '--print-home' else {str(target)!r})\n",
                         encoding="utf-8")
@@ -317,7 +319,7 @@ class Placement(unittest.TestCase):
 
     def test_refuses_drift_under_private_home(self):
         target = str((self.work / ".raven").resolve())
-        (self.work / "vendor/raven/cli/build_paths.py").write_text(
+        (self.work / "scripts/raven_build_paths.py").write_text(
             "import os\n"
             f"same = os.environ['HOME'] == {str(self.home)!r}\n"
             f"print({target!r} if same else {str(self.base)!r})\n", encoding="utf-8")

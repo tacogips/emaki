@@ -26,7 +26,7 @@ import check_modes  # noqa: E402
 
 MODEL = Path("odin/document_pdf/host.qnt")
 SRC = Path("tests/document_pdf/replay")
-SHRINK = Path("quint-odin/shrink.py")
+RAVEN = Path(".raven/raven")
 COLLECTION = "-collection:emaki=odin"
 TIMEOUT = 900
 DIRECTED_SEED = 20261222
@@ -297,7 +297,7 @@ def mutations(directed):
 
 def shrink_report(binary, seed, path):
     shrunk = WORK / f"shrunk-seed-{seed}.itf.json"
-    run(sys.executable, "-B", SHRINK, path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
+    run(RAVEN, "quint", "shrink", path, shrunk, "--runner", binary, label=f"shrink seed {seed}", expect=None)
     fail(f"seeded trace for seed {seed} diverged; saved {path}, shrunk to {shrunk}")
 
 
@@ -313,7 +313,7 @@ def main():
     LOG.write_text("")
     for var in ("TMPDIR", "TMP", "TEMP"):
         os.environ[var] = str(WORK / "tmp")
-    for path in (MODEL, SHRINK, SRC / "main.odin"):
+    for path in (MODEL, RAVEN, SRC / "main.odin"):
         if not Path(path).is_file():
             fail(f"missing required file {path}")
     audit_sources()

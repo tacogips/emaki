@@ -27,7 +27,4 @@ __pycache__/
 # Compatibility paths linked to the Raven submodule by raven:checkout
 /ir
 /quint-odin
-/lean-odin/Audit.lean
-/lean-odin/audit_axioms.py
-/lean-odin/bindings.py
 /lean-odin/runtime.c

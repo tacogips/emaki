@@ -400,7 +400,7 @@ def gate_lean(run):
     run.command("lean-prove", mise(run, *pinned, run.bin / "raven", "lean", "prove", "Adapter.lean"), cwd=wd, env=env)
     run.command("lean-audit", mise(run, *pinned, run.bin / "raven", "lean", "audit", "Adapter.lean"), cwd=wd, env=env)
     run.command("lean-kernel-replay",
-                mise(run, *pinned, "python3", "-B", "lean-odin/audit_axioms.py", "axioms", "Adapter.lean"),
+                mise(run, *pinned, run.bin / "raven", "lean", "audit-file", "axioms", "Adapter.lean"),
                 cwd=wd, env=env)
 
     checked = wd / "Checked.lean"

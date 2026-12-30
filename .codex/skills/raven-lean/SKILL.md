@@ -12,4 +12,7 @@ with unsigned fixed-width parameters and return type. Use
 `mise exec -- raven-lean bindings` and inspect the generated ABI diff.
 Call raven_initialize once from main before invoking exports. Exercise zero,
 boundary and maximum inputs with `mise run run`. Review assumptions at the C
-boundary separately from Lean theorems.
+boundary separately from Lean theorems. Use
+`raven lean audit-file defs FILE` for definition-only modules with the caller's
+`LEAN_PATH`. Use `raven lean audit-file axioms FILE` to replay a proof through
+the kernel with that same import path.

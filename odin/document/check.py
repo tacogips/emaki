@@ -11,7 +11,6 @@ files stay under .raven.
 
 import glob
 import os
-import socket
 import subprocess
 import sys
 
@@ -19,13 +18,6 @@ RAVEN = ".raven/raven"
 PROOFS = "odin/document/proofs"
 TRACE_DIR = ".raven/document-traces"
 SEED = "0x0123456789abcdef"
-
-
-def checker_endpoint():
-    """Avoid sharing Apalache's default port with concurrent Raven suites."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{sock.getsockname()[1]}"
 
 
 def steps():
@@ -51,9 +43,8 @@ def steps():
         (
             "quint-verify",
             lambda: [
-                "quint", "verify", "odin/document/history.qnt", "--main", "history",
-                "--invariant", "safe", "--backend", "tlc",
-                "--server-endpoint", checker_endpoint(),
+                RAVEN, "quint", "verify", "odin/document/history.qnt",
+                "--main", "history", "--invariant", "safe",
             ],
             {},
         ),
