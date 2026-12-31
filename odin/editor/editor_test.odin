@@ -826,6 +826,18 @@ run_scenario :: proc(t: ^testing.T, sc: Scenario) {
 
 		if oerr == .None && ok {
 			succeeded = true
+			// Both destinations were visited during setup. Their text, row and
+			// history capacity is still reserved for this reverse splice.
+			if sc == .Undo || sc == .Redo {
+				testing.expect_value(t, limit, 0)
+				testing.expect_value(t, fa.count, 0)
+				after := snap_of(&e)
+				testing.expect_value(t, after.text, "a漢\n🙂z" if sc == .Undo else "é\na漢\n🙂z")
+				testing.expect_value(t, after.sel, document.selection_cursor(0 if sc == .Undo else 3))
+				testing.expect_value(t, after.undo, uint(0 if sc == .Undo else 1))
+				testing.expect_value(t, after.redo, uint(1 if sc == .Undo else 0))
+				testing.expect_value(t, after.rev, before.rev + 1)
+			}
 			if sc == .Clone {
 				testing.expect_value(t, snap_of(&clone), before)
 				engine_destroy(&clone)
@@ -841,7 +853,9 @@ run_scenario :: proc(t: ^testing.T, sc: Scenario) {
 		engine_destroy(&e)
 	}
 	testing.expect(t, succeeded, "the operation never succeeded within the sweep")
-	testing.expect(t, failures > 0, "no allocation failure was exercised")
+	if sc != .Undo && sc != .Redo {
+		testing.expect(t, failures > 0, "no allocation failure was exercised")
+	}
 }
 
 @(test)

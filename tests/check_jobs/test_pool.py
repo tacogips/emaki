@@ -80,6 +80,7 @@ class Budget(unittest.TestCase):
         self.assertEqual(Pool.seen[0].jobs, jobs)
         self.assertEqual(len(calls), jobs)
         self.assertEqual(len(set(calls)), jobs, "a job ran twice")
+        return calls
 
     def test_geometry(self):
         scratch = Path(tempfile.mkdtemp(prefix="check-jobs."))
@@ -98,7 +99,12 @@ class Budget(unittest.TestCase):
             with self.subTest(budget), mock.patch.object(text_input, "ROOT", scratch), \
                     mock.patch.object(text_input, "scan", lambda root: ([], 1, 0)), \
                     mock.patch.object(text_input, "planted", lambda out: 0):
-                self.run_main(budget, text_input.main, [(text_input, "clean", "ok"), (text_input, "mutant", "ok")], 14)
+                jobs = len(text_input.TESTS) + len(text_input.MUTANTS) + 2
+                calls = self.run_main(budget, text_input.main, [(text_input, "clean", "ok"),
+                                                                (text_input, "mutant", "ok"),
+                                                                (text_input, "fixture", "ok")], jobs)
+                fixtures = [call[2:] for call in calls if call[0] == "fixture"]
+                self.assertEqual(fixtures, [("none",), ("none", "True")])
 
     def test_image_codec(self):
         for budget in ("1", "2", "8"):

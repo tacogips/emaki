@@ -10,10 +10,21 @@ import "../document"
 import ed "../editor"
 import fe "../file_editor"
 import "../recovery"
-import rh "../recovery_host"
+
+// The program owns the keeper and presentation state until window_destroy returns.
+Recovery_Hooks :: struct {
+	keeper: ^recovery.Keeper, // lifetime: owned by the program through window_destroy
+	user: rawptr, // lifetime: owned by the program through window_destroy
+	pick: proc(user: rawptr, key: recovery.Key, baseline: string, unchanged: bool,
+	           allocator: runtime.Allocator) -> (recovery.Record, bool),
+	may_close: proc(user: rawptr) -> bool,
+	end: proc(user: rawptr),
+	note: proc(user: rawptr) -> (string, bool),
+	message: proc(user: rawptr, text: string),
+}
 
 File_Recovery :: struct {
-	guard: rh.Guard,
+	hooks: Recovery_Hooks,
 	id: recovery.Owner_Id,
 	key: recovery.Key,
 	serial, seen_serial, revision, session, generation, opened: u64,
@@ -70,7 +81,7 @@ file_recovery_capture :: proc(user: rawptr, out: ^recovery.Snapshot, allocator: 
 	body := ed.engine_text(fe.session_engine(&w.session))
 	marked, from, to, readable := file_recovery_mark(w, body)
 	if !readable do return .Later
-	snapshot, ok := rh.text_snapshot(body, marked, from, to, file_recovery_generation(w), allocator)
+	snapshot, ok := recovery.text_snapshot(body, marked, from, to, file_recovery_generation(w), allocator)
 	if !ok do return .Failed
 	out^ = snapshot
 	return .Ready
@@ -79,44 +90,46 @@ file_recovery_capture :: proc(user: rawptr, out: ^recovery.Snapshot, allocator: 
 @(private)
 file_recovery_key :: proc(w: ^File_Window) -> (recovery.Key, bool) {
 	path, bound := fe.session_path(&w.session)
-	if !bound do return rh.key_for_path(rh.KIND_TEXT, "")
+	if !bound do return {"text", recovery.document_random(), true}, true
 	full := fmt.tprintf("%s/%s", string(w.root_buf[:w.root_len]), path)
-	return rh.key_for_path(rh.KIND_TEXT, full)
+	document_id, ok := recovery.document_of_path(full)
+	return {"text", document_id, false}, ok
 }
 
 file_recovery_bind :: proc(w: ^File_Window) {
 	r := &w.recovery
-	if !rh.guard_on(&r.guard) do return
+	if r.hooks.keeper == nil do return
 	key, valid := file_recovery_key(w)
 	if !valid {
-		r.guard.message = recovery.error_text(.Root)
+		file_recovery_message(r, recovery.error_text(.Root))
 		return
 	}
 	r.key = key
 	r.opened = file_recovery_generation(w)
 	r.offered = false
 	baseline := ed.engine_clean_baseline(fe.session_engine(&w.session))
-	stored, ok := rh.text_snapshot(baseline, "", 0, 0, r.opened, w.allocator)
+	stored, ok := recovery.text_snapshot(baseline, "", 0, 0, r.opened, r.hooks.keeper.allocator)
 	if !ok {
-		r.guard.message = recovery.error_text(.Memory)
+		file_recovery_message(r, recovery.error_text(.Memory))
 		return
 	}
 	file := baseline if !key.untitled else ""
-	r.id = recovery.owner_bind(&r.guard.keeper, {w, file_recovery_generation, file_recovery_capture}, key, file, stored)
+	// lifetime: the program keeps w pinned until teardown unbinds this owner.
+	r.id = recovery.owner_bind(r.hooks.keeper, {w, file_recovery_generation, file_recovery_capture}, key, file, stored)
 }
 
 @(private)
 file_recovery_discard :: proc(w: ^File_Window) {
-	recovery.owner_discard(&w.recovery.guard.keeper, w.recovery.id)
+	recovery.owner_discard(w.recovery.hooks.keeper, w.recovery.id)
 }
 
 @(private)
 file_recovery_command :: proc(w: ^File_Window, cmd: fe.Command, out: fe.Outcome, replaced: bool) {
 	r := &w.recovery
-	if !rh.guard_on(&r.guard) do return
+	if r.hooks.keeper == nil do return
 	if replaced {
 		if w.answer == .Accept do file_recovery_discard(w)
-		recovery.owner_unbind(&r.guard.keeper, r.id)
+		recovery.owner_unbind(r.hooks.keeper, r.id)
 		r.id = 0
 		file_recovery_bind(w)
 		return
@@ -130,52 +143,50 @@ file_recovery_command :: proc(w: ^File_Window, cmd: fe.Command, out: fe.Outcome,
 	}
 	if !saving || r.id == 0 do return
 	if out.kind != .Done || out.err != .None {
-		recovery.owner_retry(&r.guard.keeper, r.id)
+		recovery.owner_retry(r.hooks.keeper, r.id)
 		return
 	}
 	key, valid := file_recovery_key(w)
 	if !valid do return
 	r.key = key
 	baseline := ed.engine_clean_baseline(fe.session_engine(&w.session))
-	stored, ok := rh.text_snapshot(baseline, "", 0, 0, file_recovery_generation(w), w.allocator)
+	stored, ok := recovery.text_snapshot(baseline, "", 0, 0, file_recovery_generation(w), r.hooks.keeper.allocator)
 	if !ok {
-		r.guard.message = recovery.error_text(.Memory)
+		file_recovery_message(r, recovery.error_text(.Memory))
 		return
 	}
-	recovery.owner_saved(&r.guard.keeper, r.id, key, baseline, stored)
+	recovery.owner_saved(r.hooks.keeper, r.id, key, baseline, stored)
 }
 
 @(private)
 file_recovery_offer :: proc(w: ^File_Window) {
 	r := &w.recovery
 	r.offered = true
-	key: Maybe(recovery.Digest)
-	if !r.key.untitled {
-		key = r.key.document
-	} else {
+	if r.hooks.pick == nil do return
+	if r.key.untitled {
 		if r.untitled_offered do return
 		r.untitled_offered = true
 	}
 	e := fe.session_engine(&w.session)
 	baseline := ed.engine_clean_baseline(e)
-	row, restore := rh.pick(&r.guard, r.key.kind, key, baseline, r.opened == file_recovery_generation(w), w.allocator)
+	row, restore := r.hooks.pick(r.hooks.user, r.key, baseline, r.opened == file_recovery_generation(w), r.hooks.keeper.allocator)
 	if !restore do return
 	defer recovery.record_destroy(&row)
 	body, err := recovery.effective_text(&row, w.allocator)
 	if err != .None {
-		r.guard.message = rh.RESTORE_FAILED
+		file_recovery_message(r, "The recovery copy could not be restored.")
 		return
 	}
 	defer delete(body, w.allocator)
 	_, edit_err := ed.engine_apply_edit(e, document.Edit{0, uint(len(ed.engine_text(e))), body},
 		document.selection_cursor(uint(len(body))), .Programmatic, true)
 	if edit_err != .None {
-		r.guard.message = rh.RESTORE_FAILED
+		file_recovery_message(r, "The recovery copy could not be restored.")
 		return
 	}
 	fe.session_sync(&w.session)
 	project(w, true)
-	recovery.owner_adopt(&r.guard.keeper, r.id, &row)
+	recovery.owner_adopt(r.hooks.keeper, r.id, &row)
 }
 
 file_recovery_step :: proc(w: ^File_Window, now_ns: i64) {
@@ -188,7 +199,20 @@ file_recovery_step :: proc(w: ^File_Window, now_ns: i64) {
 	defer { r.servicing = false }
 	r.stepped, r.last_ns = true, now_ns
 	if r.id != 0 && !r.offered do file_recovery_offer(w)
-	recovery.tick(&r.guard.keeper, now_ns)
-	message, changed := rh.note(&r.guard)
-	if changed do set_status(w, message)
+	recovery.tick(r.hooks.keeper, now_ns)
+	if r.hooks.note != nil {
+		message, changed := r.hooks.note(r.hooks.user)
+		if changed do set_status(w, message)
+	}
+}
+
+@(private)
+file_recovery_message :: proc(r: ^File_Recovery, text: string) {
+	if r.hooks.message != nil do r.hooks.message(r.hooks.user, text)
+}
+
+@(private)
+file_recovery_end :: proc(w: ^File_Window) {
+	hooks := w.recovery.hooks
+	if hooks.end != nil do hooks.end(hooks.user)
 }

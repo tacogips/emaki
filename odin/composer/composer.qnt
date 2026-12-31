@@ -29,9 +29,12 @@ module composer {
   action mark(f: bool): bool = record("mark", { ...I, flag: f }, if (not(f) or st.focus) { ...st, mark: f } else st, R)
   action edit(t: int, shouldFail: bool): bool = {
     val active = st.focus and not(st.mark)
-    val error = active and shouldFail
+    // Code records a splice only if it removes or inserts bytes. Rich stages
+    // a document copy even for an empty edit. All nonempty splices here fit the budget.
+    val allocates = st.kind == 1 or t != 0 or length(st.draft) != 0
+    val error = active and allocates and shouldFail
     record("edit", { ...I, token: t, fail: shouldFail },
-      if (active and not(shouldFail)) { ...st, draft: if (t == 0) [] else [t] } else st,
+      if (active and not(error)) { ...st, draft: if (t == 0) [] else [t] } else st,
       if (error) { ...R, status: "allocation" } else R)
   }
   action submit(shouldFail: bool): bool = {
@@ -98,6 +101,12 @@ module composer {
   run finishUser = init.then(focus(true)).then(edit(1, false)).then(submit(false))
     .then(finish(0)).expect(res.matched and res.applied and safe)
     .then(finish(1)).expect(not(res.matched) and safe)
+  run editRetry = init.then(focus(true)).then(edit(0, true))
+    .expect(res.status == "ok" and st.draft == [] and safe)
+    .then(edit(1, true)).expect(res.status == "allocation" and st.draft == [] and safe)
+    .then(edit(1, false)).then(edit(0, true))
+    .expect(res.status == "allocation" and st.draft == [1] and safe)
+    .then(edit(0, false)).expect(st.draft == [] and safe)
   run cancelUnfocused = init.then(focus(true)).then(mark(true)).then(focus(false))
     .then(mark(false)).expect(not(st.mark) and safe)
 }

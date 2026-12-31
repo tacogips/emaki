@@ -1,10 +1,8 @@
 #+build darwin
 package recovery_host
 
-import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:strings"
 import "core:time"
 
 import "../recovery"
@@ -169,16 +167,7 @@ note :: proc(g: ^Guard) -> (string, bool) {
 	return fmt.bprintf(g.status[:], "%s: %s", NOT_KEPT, recovery.error_text(err)), changed
 }
 
-text_snapshot :: proc(text, marked: string, from, to: int, generation: u64, allocator: runtime.Allocator) -> (recovery.Snapshot, bool) {
-	committed, text_err := strings.clone(text, allocator)
-	if text_err != nil do return {}, false
-	mark, mark_err := strings.clone(marked, allocator)
-	if mark_err != nil {
-		delete(committed, allocator)
-		return {}, false
-	}
-	return {generation = generation, committed = committed, marked = mark, mark_from = from, mark_to = to}, true
-}
+text_snapshot :: recovery.text_snapshot
 
 key_for_path :: proc(kind, path: string) -> (recovery.Key, bool) {
 	if path == "" do return {kind, recovery.document_random(), true}, true

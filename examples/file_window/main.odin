@@ -20,6 +20,8 @@ import rh "emaki:recovery_host"
 // The package and AppKit keep the window's address, so it outlives every procedure frame.
 @(private = "file")
 launch_window: fw.File_Window
+// lifetime: AppKit callbacks borrow this guard through window_destroy.
+launch_guard: rh.Guard
 
 launch :: proc() -> bool {
 	buf: [1024]u8
@@ -30,8 +32,10 @@ launch :: proc() -> bool {
 	}
 	base: [4096]u8
 	cfg, _ := rh.user_config(base[:])
+	rh.guard_open(&launch_guard, cfg)
+	defer _ = rh.guard_close(&launch_guard)
 	w := &launch_window
-	if err := fw.window_open(w, fw.Options{root = root, argv = os.args, recovery = cfg}); err != .None {
+	if err := fw.window_open(w, fw.Options{root = root, argv = os.args, recovery = recovery_hooks(&launch_guard)}); err != .None {
 		fmt.eprintfln("file-window: cannot open the window: %v", err)
 		return false
 	}

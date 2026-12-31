@@ -61,21 +61,22 @@ prep_alloc_op :: proc(t: ^testing.T, s: ^Session, a: mem.Allocator, op: Alloc_Op
 	}
 }
 
+// Large enough to grow the warmed prompt's text buffer on insert and on paste.
+GROWING_INPUT :: "é😀0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // Perform `op` once. Returns true when the call failed with Out_Of_Memory.
 apply_alloc_op :: proc(s: ^Session, op: Alloc_Op, req: ^Request) -> bool {
 	switch op {
 	case .Insert:
-		_, err := session_insert_text(s, "é😀")
+		_, err := session_insert_text(s, GROWING_INPUT)
 		return err == .Out_Of_Memory
 	case .Paste:
-		_, err := session_paste(s, "é😀")
+		_, err := session_paste(s, GROWING_INPUT)
 		return err == .Out_Of_Memory
-	case .Backspace:
-		_, err := session_backspace(s)
-		return err == .Out_Of_Memory
-	case .Cut:
-		_, err := session_cut(s)
-		return err == .Out_Of_Memory
+	case .Backspace, .Cut:
+		panic("shrinking operations use the bounded-capacity test")
 	case .History_Up:
 		_, err := session_history_step(s, -1)
 		return err == .Out_Of_Memory
@@ -110,6 +111,32 @@ test_alloc_every_operation_is_atomic_under_failure :: proc(t: ^testing.T) {
 	defer end_track(t, &tr)
 
 	for op in Alloc_Op {
+		if op == .Backspace || op == .Cut {
+			f: Fail_Alloc
+			s: Session
+			req: Request
+			prep_alloc_op(t, &s, fail_alloc_make(&f, a), op, &req)
+			prompt := session_prompt_start(&s)
+			before := take_snap2(&s, a)
+			arm(&f, -1)
+			status: Edit_Status
+			err: Error
+			if op == .Backspace {
+				status, err = session_backspace(&s)
+			} else {
+				status, err = session_cut(&s)
+			}
+			testing.expect_value(t, f.calls, 0)
+			testing.expect_value(t, status, Edit_Status.Applied)
+			testing.expect_value(t, err, Error.None)
+			testing.expect_value(t, session_text(&s)[:prompt], before.base.text[:prompt])
+			testing.expect_value(t, session_text(&s)[prompt:], "d" if op == .Backspace else "")
+			testing.expect_value(t, session_revision(&s), before.base.revision + 1)
+			check_invariants(t, &s)
+			free_snap2(&before, a)
+			session_destroy(&s)
+			continue
+		}
 		injected := 0
 		for n in 1 ..= 48 {
 			f: Fail_Alloc

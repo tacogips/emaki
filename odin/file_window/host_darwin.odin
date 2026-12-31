@@ -11,9 +11,9 @@ import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import "../document"
+import "../recovery"
 import ed "../editor"
 import fe "../file_editor"
-import rh "../recovery_host"
 
 // The decisions a user makes. A nil callback is a failure, never consent. A picked path
 // stays valid until the next callback.
@@ -28,7 +28,7 @@ Choices :: struct {
 }
 
 Options :: struct {
-	recovery: rh.Config,
+	recovery: Recovery_Hooks,
 	root:          string, // trusted absolute directory, also the working directory
 	argv:          []string,
 	hidden:        bool, // never ordered in, decisions come only from `choices`
@@ -182,7 +182,7 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 		return .Session
 	}
 	project(w, true)
-	rh.guard_open(&w.recovery.guard, opts.recovery, allocator)
+	w.recovery.hooks = opts.recovery
 	file_recovery_bind(w)
 	if err := fe.session_startup_error(&w.session); err != .None {
 		set_status(w, fe.error_text(err))
@@ -234,8 +234,11 @@ window_destroy :: proc(w: ^File_Window) -> Destroy_Error {
 // on a partially built window and safe to repeat.
 @(private)
 teardown :: proc(w: ^File_Window) {
-	rh.end(&w.recovery.guard)
-	_ = rh.guard_close(&w.recovery.guard)
+	file_recovery_end(w)
+	if keeper := w.recovery.hooks.keeper; keeper != nil {
+		recovery.owner_unbind(keeper, w.recovery.id)
+	}
+	w.recovery.hooks = {}
 	NS.scoped_autoreleasepool()
 	if w.window != nil {
 		intrinsics.objc_send(nil, Id(w.window), "setDelegate:", Id(nil))
@@ -614,7 +617,8 @@ should_close :: proc(w: ^File_Window) -> bool {
 	if !facts.busy && !facts.marked {
 		sync_text(w)
 		w.answer = .Decline
-		if !fe.session_dirty(&w.session) && !rh.may_close(&w.recovery.guard) {return false}
+		hooks := w.recovery.hooks
+		if !fe.session_dirty(&w.session) && hooks.may_close != nil && !hooks.may_close(hooks.user) {return false}
 		w.busy = true
 		out = fe.dispatch(&w.session, fe.Cmd_Close{})
 		w.busy = false
@@ -628,7 +632,7 @@ should_close :: proc(w: ^File_Window) -> bool {
 	step := lifecycle_step(w.phase, .Close, facts)
 	if step.close {
 		if w.answer == .Accept {file_recovery_discard(w)}
-		rh.end(&w.recovery.guard)
+		file_recovery_end(w)
 	}
 	w.phase = step.phase
 	if !step.close {

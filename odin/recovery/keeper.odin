@@ -498,3 +498,15 @@ perform :: proc(k: ^Keeper, w: ^Worker_State, job: ^Job) -> (Status, Error) {
 	w.kept, w.has_kept = stamp, true
 	return .Kept, .None
 }
+
+// Makes an owned copy that the keeper can hand to its worker.
+text_snapshot :: proc(text, marked: string, from, to: int, generation: u64, allocator: runtime.Allocator) -> (Snapshot, bool) {
+	committed, text_err := strings.clone(text, allocator)
+	if text_err != nil do return {}, false
+	mark, mark_err := strings.clone(marked, allocator)
+	if mark_err != nil {
+		delete(committed, allocator)
+		return {}, false
+	}
+	return {generation = generation, committed = committed, marked = mark, mark_from = from, mark_to = to}, true
+}

@@ -41,7 +41,7 @@ fail_alloc_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		f.calls += 1
-		if f.calls == f.fail_at {
+		if f.fail_at < 0 || f.calls == f.fail_at {
 			f.failed = true
 			return nil, .Out_Of_Memory
 		}

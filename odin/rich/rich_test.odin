@@ -30,7 +30,7 @@ fail_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		fs.count += 1
-		if fs.fail_at != 0 && fs.count == fs.fail_at {
+		if fs.fail_at < 0 || fs.fail_at != 0 && fs.count == fs.fail_at {
 			return nil, .Out_Of_Memory
 		}
 	}
@@ -982,12 +982,29 @@ test_inject_append_element :: proc(t: ^testing.T) {
 	}, {.Elements})
 }
 
+// A shrinking splice fits the text and line tables and maps the store in place.
+expect_shrink_without_allocating :: proc(t: ^testing.T, edit: document.Edit, expected: string, remaining: int) {
+	fail := Fail_State{backing = context.allocator}
+	f: Fixture
+	fixture_init(t, &f, fail_allocator(&fail))
+	defer fixture_destroy(&f)
+	calls := fail.count
+	fail.fail_at = -1
+	applied, err := apply_edit(&f.s, &f.d, edit)
+	disarm(&fail)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, applied)
+	testing.expect_value(t, fail.count, calls)
+	testing.expect_value(t, document.document_text(&f.d), expected)
+	testing.expect_value(t, len(elements(&f.s)), remaining)
+	if remaining == 1 {
+		testing.expect_value(t, elements(&f.s)[0].id, u64(2))
+	}
+}
+
 @(test)
 test_inject_apply_edit :: proc(t: ^testing.T) {
-	inject(t, "apply_edit", proc(f: ^Fixture, a: runtime.Allocator) -> Error {
-		_, err := apply_edit(&f.s, &f.d, document.Edit{0, 4, "xyz"})
-		return err
-	})
+	expect_shrink_without_allocating(t, {0, 4, "xyz"}, "xyzb\ncd\uFFFC", 1)
 }
 
 @(test)
