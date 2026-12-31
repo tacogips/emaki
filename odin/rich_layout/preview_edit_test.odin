@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:math/rand"
 import "core:testing"
 import c "../rich_commands"
+import r "../rich"
 
 @(test)
 edited_source_previews_match_whole_layout :: proc(tt: ^testing.T) {
@@ -15,13 +16,15 @@ edited_source_previews_match_whole_layout :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
 	defer workspace_destroy(&work)
 	replacements := [?]string{"x", "", "😀", "\n", "界", " ", "\nx"}
-	prefix :: "preview head\n"
+	prefix :: "😀 preview head\n"
 	middle :: "words in the source\nmore source words"
-	tail :: "\npreview tail אבג\nend"
+	tail :: "\npreview tail אבג 😀\nend"
 	for seq in 0 ..< 64 {
 		commands: c.Rich_Commands
 		if !testing.expect_value(tt, c.init(&commands, prefix + middle + tail), c.Error.None) {return}
 		defer c.destroy(&commands)
+		_, span_err := r.add_span(&commands.store, {to = len("😀"), bold = {true, true}}, uint(len(c.text(&commands))))
+		if !testing.expect_value(tt, span_err, r.Error.None) {return}
 		plan: Plan
 		defer plan_destroy(&plan)
 		slots := [2]Line_Preview{{0, 24}, {len(prefix + middle) + 1, 40.5}}
@@ -54,6 +57,11 @@ edited_source_previews_match_whole_layout :: proc(tt: ^testing.T) {
 			cold: Plan
 			defer plan_destroy(&cold)
 			if !testing.expect_value(tt, build_commands(&cold, &work, &commands, options), Error.None) {return}
+			if !views_equal(tt, pending_view(&pending), view(&cold), label) {return}
+			cold_work: Workspace
+			if !testing.expect_value(tt, workspace_init(&cold_work, context.allocator), Error.None) {return}
+			defer workspace_destroy(&cold_work)
+			if !testing.expect_value(tt, build_commands(&cold, &cold_work, &commands, options), Error.None) {return}
 			if !views_equal(tt, pending_view(&pending), view(&cold), label) {return}
 			a, b := &pending.data.measures, &cold.data.measures
 			if !testing.expectf(tt, same(a.boxes[:], b.boxes[:]) && same(a.edit.starts[:], b.edit.starts[:]) &&

@@ -11,19 +11,6 @@ import dec "../decor"
 import h "../highlight"
 import r "../rich"
 
-edit_glyphs_equal :: proc(left, right: []Glyph, lhs, rhs: View) -> bool {
-	if len(left) != len(right) {return false}
-	for a, i in left {
-		b := right[i]
-		if a.face >= uint(len(lhs.faces)) || b.face >= uint(len(rhs.faces)) ||
-		   lhs.faces[a.face] != rhs.faces[b.face] || lhs.details[a.face] != rhs.details[b.face] ||
-		   lhs.face_ascents[a.face] != rhs.face_ascents[b.face] {return false}
-		b.face = a.face
-		if a != b {return false}
-	}
-	return true
-}
-
 @(test)
 edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 	state := rand.create(182831)
@@ -42,6 +29,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 		"alpha\n\tleft\tmiddle\nend",
 		"big words here\nsmall words there",
 		"color behind\nplain below",
+		"😀 bold\nplain 😀",
 	}
 	workspace: Workspace
 	if !testing.expect_value(tt, workspace_init(&workspace, context.allocator), Error.None) {return}
@@ -77,6 +65,10 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 		}
 		if fixture == 6 || fixture == 9 {
 			_, err := r.add_span(&commands.store, {from = 11, to = 15, font_size = {true, 24}}, uint(len(body)))
+			if !testing.expect_value(tt, err, r.Error.None) {return}
+		}
+		if fixture == 11 {
+			_, err := r.add_span(&commands.store, {from = 11, to = 11 + len("😀"), bold = {true, true}}, uint(len(body)))
 			if !testing.expect_value(tt, err, r.Error.None) {return}
 		}
 		if fixture == 5 {
@@ -119,7 +111,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 			}
 			if !testing.expect_value(tt, stage_err, Error.None) {return}
 			label := fmt.tprintf("sequence %d step %d", seq, step)
-			if !views_equal(tt, pending_view(&pending), view(&oracle), label, faces_by_value = true) {return}
+			if !views_equal(tt, pending_view(&pending), view(&oracle), label) {return}
 			m, n := &pending.data.measures, &oracle.data.measures
 			if !testing.expectf(tt, same(m.edit.starts[:], n.edit.starts[:]) && same(m.rows[:], n.rows[:]) &&
 				same(m.stops[:], n.stops[:]) && same(m.lines[:], n.lines[:]) && same(m.bounds[:], n.bounds[:]), "%s: measurements differ", label) {return}
@@ -135,7 +127,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 				invalidate(&oracle)
 				if !testing.expect_value(tt, stage_refreshed_commands(&a, &edited, edited.revision, &workspace, &commands, options), Error.None) ||
 				   !testing.expect_value(tt, stage_refreshed_commands(&b, &oracle, oracle.revision, &oracle_work, &commands, options), Error.None) {return}
-				if !views_equal(tt, pending_view(&a), pending_view(&b), label, faces_by_value = true) {return}
+				if !views_equal(tt, pending_view(&a), pending_view(&b), label) {return}
 			}
 		}
 	}
@@ -329,7 +321,7 @@ edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
 				o: Plan
 				defer plan_destroy(&o)
 				if !testing.expect_value(tt, build_commands(&o, &ow, &commands, options), Error.None) {return}
-				if !views_equal(tt, view(&edited), view(&o), label, faces_by_value = true) {return}
+				if !views_equal(tt, view(&edited), view(&o), label) {return}
 				if !testing.expectf(tt, same(edited.data.measures.edit.starts[:], o.data.measures.edit.starts[:]), "%s: starts differ after refresh", label) {return}
 			}
 			text := c.text(&commands)
@@ -365,7 +357,7 @@ edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
 				continue
 			}
 			if !testing.expectf(tt, stage_err == .None, "%s: stage %v", label, stage_err) {return}
-			if !views_equal(tt, pending_view(&pending), view(&oracle), label, faces_by_value = true) {return}
+			if !views_equal(tt, pending_view(&pending), view(&oracle), label) {return}
 			m, n := &pending.data.measures, &oracle.data.measures
 			if !testing.expectf(tt, same(m.edit.starts[:], n.edit.starts[:]) && same(m.rows[:], n.rows[:]) &&
 				same(m.stops[:], n.stops[:]) && same(m.lines[:], n.lines[:]) && same(m.bounds[:], n.bounds[:]), "%s: measurements differ", label) {return}

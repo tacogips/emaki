@@ -43,7 +43,7 @@ edit_window :: proc(owner: ^Plan_Data, data: Content, options: Options) -> (Edit
 	e := &m.edit
 	old, new := owner.text, data.text
 	before, after := owner.view.inputs, options.inputs
-	if !m.complete || !e.enabled || e.ambiguous_origin || !edit_scope(data) || len(m.lines) == 0 ||
+	if !m.complete || !e.enabled || !edit_scope(data) || len(m.lines) == 0 ||
 	   before.viewport != after.viewport || before.wrap != after.wrap ||
 	   before.wrap_width != after.wrap_width || before.font_key != after.font_key ||
 	   before.fold_version != after.fold_version || e.font != options.font || e.cursor != options.cursor ||
