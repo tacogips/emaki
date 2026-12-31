@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_diagram_window
 
+import rh "../recovery_host"
+
 // Demand-driven drawing, the completion slot protocol, the service timer and the Gekko
 // init, draw and close hooks.
 //
@@ -442,11 +444,16 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	update_title(h)
+	if !rh.guard_start(&h.recovery.guard, diagram_recovery_tick, h) {
+		message, _ := rh.note(&h.recovery.guard)
+		set_status(h, message)
+	}
 	return true
 }
 
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
+	rh.end(&h.recovery.guard)
 	NS.scoped_autoreleasepool()
 	host_watch_stop(h) // admission first, then the timer, then everything it can reach
 	consumer_release(h)
@@ -455,6 +462,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
     }
 	lc_close(&h.lc)
 	window.timer_invalidate(&h.timer)
+	rh.guard_stop(&h.recovery.guard)
 	drain_for_close(h)
 	if lc_drain(&h.lc) {
 		host_destroy_render(h)

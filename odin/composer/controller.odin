@@ -39,6 +39,7 @@ Controller :: struct {
  mark_from, mark_to: uint,
  preedit_selection: document.Selection,
  marked: bool,
+ mark_serial: u64,
 }
 
 controller_init :: proc(c: ^Controller, config: Config, allocator := context.allocator, map_allocator: runtime.Allocator = {}) -> editor.Error {
@@ -228,6 +229,7 @@ controller_cancel_preedit :: proc(c: ^Controller) {
  c.preedit = nil
  c.preview = nil
  c.marked = false
+ c.mark_serial += 1
 }
 
 // The range is in committed UTF-8 bytes; missing ranges reuse the existing
@@ -262,6 +264,7 @@ controller_set_marked :: proc(c: ^Controller, text: string, relative: document.S
  c.mark_from, c.mark_to = from, to
  c.preedit_selection = document.Selection{anchor = from + relative.anchor, head = from + relative.head}
  c.marked = true
+ c.mark_serial += 1
  return .None
 }
 controller_commit_preedit :: proc(c: ^Controller) -> (bool, Edit_Error) {
@@ -319,4 +322,32 @@ controller_submit :: proc(c: ^Controller) -> (Submit_Result, Submitted, Edit_Err
  entry, found := stream.stream_entry_by_id(&c.history, id)
  assert(found)
  return .Submitted, Submitted{id, entry.content}, .None
+}
+
+// The draft and mark borrow the controller until its next mutation. The range is
+// relative to the committed draft and is independent of view focus.
+Recovery_View :: struct {
+ committed, marked: string,
+ from, to: uint,
+ revision, mark_serial: u64,
+}
+
+controller_recovery :: proc(c: ^Controller) -> Recovery_View {
+ if c == nil || !c.ready || c.mode != .Code { return {} }
+ value := Recovery_View{committed = controller_draft(c),
+  revision = editor.engine_revision(&c.engines[c.engine_index]), mark_serial = c.mark_serial}
+ if c.marked {
+  value.marked = string(c.preedit)
+  value.from, value.to = c.mark_from, c.mark_to
+ }
+ return value
+}
+
+controller_restore :: proc(c: ^Controller, text: string) -> (bool, Edit_Error) {
+ if c == nil || !c.ready || c.mode != .Code || c.marked { return false, .Invalid_Data }
+ engine := &c.engines[c.engine_index]
+ ok, err := editor.engine_apply_edit(engine,
+  document.Edit{0, uint(len(editor.engine_text(engine))), text},
+  document.selection_cursor(uint(len(text))), .Programmatic, true)
+ return ok, editor_error(err)
 }

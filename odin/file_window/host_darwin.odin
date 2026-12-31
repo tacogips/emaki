@@ -13,6 +13,7 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import "../document"
 import ed "../editor"
 import fe "../file_editor"
+import rh "../recovery_host"
 
 // The decisions a user makes. A nil callback is a failure, never consent. A picked path
 // stays valid until the next callback.
@@ -27,6 +28,7 @@ Choices :: struct {
 }
 
 Options :: struct {
+	recovery: rh.Config,
 	root:          string, // trusted absolute directory, also the working directory
 	argv:          []string,
 	hidden:        bool, // never ordered in, decisions come only from `choices`
@@ -53,6 +55,7 @@ Destroy_Error :: enum u8 {
 // and AppKit callbacks keep its address, so the storage must stay alive until window_destroy
 // returns .None. A process-lifetime variable satisfies this on every return path.
 File_Window :: struct {
+	recovery: File_Recovery,
 	session:             fe.Session,
 	ctx:                 runtime.Context,
 	choices:             Choices,
@@ -179,6 +182,8 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 		return .Session
 	}
 	project(w, true)
+	rh.guard_open(&w.recovery.guard, opts.recovery, allocator)
+	file_recovery_bind(w)
 	if err := fe.session_startup_error(&w.session); err != .None {
 		set_status(w, fe.error_text(err))
 	} else {
@@ -229,6 +234,8 @@ window_destroy :: proc(w: ^File_Window) -> Destroy_Error {
 // on a partially built window and safe to repeat.
 @(private)
 teardown :: proc(w: ^File_Window) {
+	rh.end(&w.recovery.guard)
+	_ = rh.guard_close(&w.recovery.guard)
 	NS.scoped_autoreleasepool()
 	if w.window != nil {
 		intrinsics.objc_send(nil, Id(w.window), "setDelegate:", Id(nil))
@@ -516,6 +523,7 @@ storage_edited_imp :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr, mask: NS.UIn
 	// The projection of the engine's text is not an edit of the control.
 	if w := owner_of(self); w != nil && !w.projecting && mask & EDITED_CHARACTERS != 0 {
 		pending_note(&w.edit, int(range.location), int(range.length), int(delta))
+		w.recovery.serial += 1
 	}
 }
 
@@ -578,11 +586,14 @@ run_command :: proc(w: ^File_Window, cmd: fe.Command) -> (out: fe.Outcome, ran: 
 	defer w.depth -= 1
 	sync_text(w)
 	generation := fe.session_generation(&w.session)
+	w.answer = .Decline
 	w.busy = true
 	out = fe.dispatch(&w.session, cmd)
 	w.busy = false
 	w.last = out
-	project(w, fe.session_generation(&w.session) != generation)
+	replaced := fe.session_generation(&w.session) != generation
+	project(w, replaced)
+	file_recovery_command(w, cmd, out, replaced)
 	show_outcome(w, out)
 	return out, true
 }
@@ -603,6 +614,7 @@ should_close :: proc(w: ^File_Window) -> bool {
 	if !facts.busy && !facts.marked {
 		sync_text(w)
 		w.answer = .Decline
+		if !fe.session_dirty(&w.session) && !rh.may_close(&w.recovery.guard) {return false}
 		w.busy = true
 		out = fe.dispatch(&w.session, fe.Cmd_Close{})
 		w.busy = false
@@ -614,6 +626,10 @@ should_close :: proc(w: ^File_Window) -> bool {
 	facts.baseline = ed.engine_clean_baseline(e)
 	facts.answer = w.answer
 	step := lifecycle_step(w.phase, .Close, facts)
+	if step.close {
+		if w.answer == .Accept {file_recovery_discard(w)}
+		rh.end(&w.recovery.guard)
+	}
 	w.phase = step.phase
 	if !step.close {
 		w.vetoes += 1
@@ -706,6 +722,51 @@ current_index :: proc(w: ^File_Window, e: ^ed.Engine, shown: string) -> bool {
 }
 
 @(private)
+Control_Span :: struct {
+	from, to, old_units, new_units: int,
+	text: string,
+}
+
+// Converts only the pending control edit. The text and mark are left unchanged.
+@(private)
+pending_control_span :: proc(w: ^File_Window, str: Id, units: int, shown: string) -> (Control_Span, Sync_Result) {
+	start, old_units, new_units := w.edit.start, w.edit.old_units, w.edit.new_units
+	if start < 0 || old_units < 0 || new_units < 0 || start > min(units, w.index.units) ||
+	   new_units > units - start || old_units > w.index.units - start ||
+	   w.index.units - old_units != units - new_units {
+		return {}, .Unknown
+	}
+	// Both ends move to scalar boundaries.
+	if splits_pair(str, start, units) {
+		start, old_units, new_units = start - 1, old_units + 1, new_units + 1
+	}
+	if splits_pair(str, start + new_units, units) {
+		old_units, new_units = old_units + 1, new_units + 1
+	}
+	if start < 0 || start + old_units > w.index.units {
+		return {}, .Unknown
+	}
+	from, from_ok := index_lookup(&w.index, shown, start, &w.work)
+	to, to_ok := from, from_ok
+	if old_units != 0 {
+		to, to_ok = index_lookup(&w.index, shown, start + old_units, &w.work)
+	}
+	if !from_ok || !to_ok {
+		return {}, .Unknown
+	}
+	changed_str := intrinsics.objc_send(Id, str, "substringWithRange:", NS._NSRange{NS.UInteger(start), NS.UInteger(new_units)})
+	span, ok := ns_bytes(changed_str)
+	if !ok {
+		return {}, .Rejected
+	}
+	w.work.converted_bytes += len(span)
+	if len(shown) - (to - from) > fe.MAX_FILE_BYTES - (3 if w.bom else 0) - len(span) {
+		return {}, .Rejected
+	}
+	return {from, to, old_units, new_units, span}, .Applied
+}
+
+@(private)
 sync_range :: proc(w: ^File_Window, str: Id, control_units: NS.UInteger) -> Sync_Result {
 	if u64(control_units) > u64(fe.MAX_FILE_BYTES) {
 		return .Rejected
@@ -721,38 +782,11 @@ sync_range :: proc(w: ^File_Window, str: Id, control_units: NS.UInteger) -> Sync
 			return .Unknown
 		}
 	} else {
-		start, old_units, new_units := w.edit.start, w.edit.old_units, w.edit.new_units
-		if start + new_units > units || start + old_units > w.index.units || w.index.units - old_units + new_units != units {
-			return .Unknown
-		}
-		// Both ends move to scalar boundaries.
-		if splits_pair(str, start, units) {
-			start, old_units, new_units = start - 1, old_units + 1, new_units + 1
-		}
-		if splits_pair(str, start + new_units, units) {
-			old_units, new_units = old_units + 1, new_units + 1
-		}
-		if start < 0 || start + old_units > w.index.units {
-			return .Unknown
-		}
+		edit, status := pending_control_span(w, str, units, ed.engine_text(e)[prefix:])
+		if status != .Applied {return status}
+		from, to, span := edit.from, edit.to, edit.text
+		old_units, new_units := edit.old_units, edit.new_units
 		shown := ed.engine_text(e)[prefix:]
-		from, from_ok := index_lookup(&w.index, shown, start, &w.work)
-		to, to_ok := from, from_ok
-		if old_units != 0 {
-			to, to_ok = index_lookup(&w.index, shown, start + old_units, &w.work)
-		}
-		if !from_ok || !to_ok {
-			return .Unknown
-		}
-		changed_str := intrinsics.objc_send(Id, str, "substringWithRange:", NS._NSRange{NS.UInteger(start), NS.UInteger(new_units)})
-		span, ok := ns_bytes(changed_str)
-		if !ok {
-			return .Rejected
-		}
-		w.work.converted_bytes += len(span)
-		if len(shown) - (to - from) > fe.MAX_FILE_BYTES - prefix - len(span) {
-			return .Rejected
-		}
 		w.work.compared_bytes += to - from + len(span)
 		head, tail, insert, changed := change_between(shown[from:to], span)
 		if changed && !apply_control_edit(e, prefix + from + int(head), prefix + from + int(tail), insert) {

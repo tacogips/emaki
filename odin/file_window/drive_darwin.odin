@@ -7,6 +7,8 @@ package file_window
 
 import "base:intrinsics"
 import "core:strings"
+import "core:time"
+import rh "../recovery_host"
 import NS "core:sys/darwin/Foundation"
 
 // Ordinals of the File items. Quit is in the application menu.
@@ -28,7 +30,7 @@ window_pump :: proc(w: ^File_Window, wait: bool) {
 	app := Id(w.app)
 	date: Id
 	if wait {
-		date = intrinsics.objc_send(Id, class_id("NSDate"), "dateWithTimeIntervalSinceNow:", f64(0.25))
+		date = intrinsics.objc_send(Id, class_id("NSDate"), "dateWithTimeIntervalSinceNow:", f64(0.20 if rh.guard_on(&w.recovery.guard) else 0.25))
 	} else {
 		date = intrinsics.objc_send(Id, class_id("NSDate"), "distantPast")
 	}
@@ -39,6 +41,7 @@ window_pump :: proc(w: ^File_Window, wait: bool) {
 		intrinsics.objc_send(nil, app, "sendEvent:", event)
 	}
 	intrinsics.objc_send(nil, app, "updateWindows")
+	if rh.guard_on(&w.recovery.guard) {file_recovery_step(w, time.tick_now()._nsec)}
 }
 
 // window_run pumps events until an approved close. The caller then destroys the window.
@@ -47,6 +50,7 @@ window_run :: proc(w: ^File_Window) {
 		window_pump(w, true)
 		free_all(context.temp_allocator)
 	}
+	rh.end(&w.recovery.guard)
 }
 
 @(private)

@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_drawing_window
 
+import rh "../recovery_host"
+
 // Entry point of the native drawing window.
 //
 //   drawing-window [--read-only] [--file FILE]
@@ -132,7 +134,13 @@ run_app :: proc(args: []string) -> int {
 	h.kind = kind_of(cli)
 	h.read_only = cli.read_only
 	h.fs.dirfd = -1
+	if !is_smoke(h) && !h.read_only {
+		base: [4096]u8
+		cfg, _ := rh.user_config(base[:])
+		rh.guard_open(&h.recovery.guard, cfg, h.allocator)
+	}
 	status := run_host(h, cli)
+	if !drawing_recovery_close(h) {h.leaked = true}
 	if h.leaked {
 		fmt.eprintln("drawing-window: GPU work did not drain; keeping host memory alive")
 		return 1
@@ -163,6 +171,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		return 1
 	}
 
+	drawing_recovery_bind(h)
 	config := window.Config {
 		title    = WINDOW_TITLE,
 		width    = WINDOW_WIDTH,
@@ -182,6 +191,8 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		close_request = host_close_request,
 	}
 	result := window.run(config, hooks, h)
+	rh.end(&h.recovery.guard)
+	if !drawing_recovery_close(h) {h.leaked = true}
 
 	status := 0
 	if !window.result_ok(result) {

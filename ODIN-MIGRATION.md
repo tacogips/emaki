@@ -420,3 +420,10 @@ clip use one instanced strip within the constant upload limit. A clip
 change begins a new run. See [the measurements](odin/rich_paint/optimization-results.md)
 and run `mise run verify:paint-pixels` for independent baseline and
 candidate builds. These measurements compare two Odin implementations.
+
+
+### Unsaved work recovery
+
+The standalone Code editor, file window, drawing and diagram editors, and the workspace Code, Rich and Stream panes use the same snapshot store. Recovery runs only in editable interactive entry points or with an injected test directory. Close hooks flush before releasing the editor and its composition. The file window preserves its existing unsaved-close decision.
+
+The recovery task is part of the test suite. The migration remains open for the workspace Draw and Diagram panes, inline diagram label drafts, the Rich example and Source Editor, and the shown-window dialog check. [Design and acceptance matrix](docs/migration/emaki-recovery.md)

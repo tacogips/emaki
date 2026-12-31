@@ -128,6 +128,8 @@ service_text_client :: proc(ws: ^Workspace) {
 			ime.discard_marked_text(rawptr(ws.app.native.view))
 		}
 	}
+	recovery_apply(ws)
+	if ws.ime_pending_detach {return}
 	if !ws.published || ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
 	b := box_of_key(ws,dec.focus(&ws.st))
 	if b == nil || !b.focused || text_pinned(b) {return}

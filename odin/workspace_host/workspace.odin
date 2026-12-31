@@ -14,6 +14,7 @@ import "core:strings"
 import strip "../strip"
 import re "../rich_editor"
 import rt "../rich_tools"
+import rh "../recovery_host"
 import carousel "../strip_controller"
 import sw "../strip_window"
 import hl "../highlight"
@@ -117,6 +118,8 @@ Observer :: struct {
 }
 
 Config :: struct {
+	recovery: rh.Config,
+	code_path: string,
 	// Optional immutable Markdown PDF grants, borrowed through destroy.
 	// With no provider Document and Rich retain literal seed text.
 	embeds: eh.Provider,
@@ -213,6 +216,7 @@ Staged_Click :: struct {
 }
 
 Workspace :: struct {
+	recovery: Workspace_Recovery,
 	book: Book,
 	scans: Book,
 	click: Staged_Click,
@@ -416,6 +420,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		ws.boxes[ws.nboxes] = box
 		ws.nboxes += 1
 	}
+	workspace_recovery_bind(ws)
 	completed = true
 	return .None
 }
@@ -488,6 +493,7 @@ destroy :: proc(ws: ^Workspace) -> Error {
 			return .Busy
 		}
 	}
+	if !workspace_recovery_destroy(ws) {return .Busy}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil {
 			when STARTUP_FIXTURE {ws.startup.local[b.spec_index] += 1}
@@ -515,6 +521,7 @@ close :: proc(ws: ^Workspace) {
 	if ws == nil || !ws.modal_ok || ws.closed {
 		return
 	}
+	rh.end(&ws.recovery.guard)
 	middle_stop(ws)
 	ws.closed = true
 	ws.ime_pending_detach = true

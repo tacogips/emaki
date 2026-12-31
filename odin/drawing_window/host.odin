@@ -92,6 +92,7 @@ Host_Slot :: struct {
 }
 
 Host :: struct {
+	recovery: Drawing_Recovery,
 	ctx:               runtime.Context,
 	allocator:         runtime.Allocator,
 	kind:              Kind,
@@ -473,7 +474,7 @@ host_after :: proc(h: ^Host, before: Probe, res: g.Result) {
 	clean_now := h.lc.clean
 	clean_set := false
 	if (changed || cam_changed) && h.lc.editable {
-		clean_now = !doc_dirty(&h.doc)
+		clean_now = !host_dirty(h)
 		clean_set = true
 	}
 	if lc_changed(&h.lc, gen_now, true, clean_now, clean_set) {
@@ -987,6 +988,7 @@ host_cancel_if_captured :: proc(h: ^Host) {
 // transaction: authority, encode, independent verification, preallocated next baseline,
 // guarded atomic replacement, and only then the new baseline.
 host_save :: proc(h: ^Host) {
+	drawing_recovery_retry(h)
 	if !host_enter(h) {
 		return
 	}
@@ -1051,7 +1053,8 @@ host_save :: proc(h: ^Host) {
 		h.doc.raw = next_raw
 		c.encoded_destroy(&h.doc.canon)
 		h.doc.canon = next_canon
-		lc_save_end(&h.lc, .Verified, !doc_dirty(&h.doc))
+		lc_save_end(&h.lc, .Verified, !host_dirty(h))
+		drawing_recovery_saved(h)
 		set_status_nested(h, "saved")
 	case .Post_Rename:
 		delete(next_raw, h.allocator)
@@ -1061,12 +1064,12 @@ host_save :: proc(h: ^Host) {
 	case .External_Change, .Parent, .Unsupported_Metadata:
 		delete(next_raw, h.allocator)
 		c.encoded_destroy(&next_canon)
-		lc_save_end(&h.lc, .Conflict, !doc_dirty(&h.doc))
+		lc_save_end(&h.lc, .Conflict, !host_dirty(h))
 		set_status_nested(h, out.detail)
 	case .Usage, .Not_Found, .Symlink, .Not_Regular, .Too_Large, .Invalid_UTF8, .Incomplete, .Unstable, .Io, .Disabled, .No_Destination, .Allocation:
 		delete(next_raw, h.allocator)
 		c.encoded_destroy(&next_canon)
-		lc_save_end(&h.lc, .Pre_Rename, !doc_dirty(&h.doc))
+		lc_save_end(&h.lc, .Pre_Rename, !host_dirty(h))
 		set_status_nested(h, out.detail)
 	}
 }
@@ -1126,6 +1129,7 @@ host_run_decision :: proc(h: ^Host) {
 	case .Cancel:
 		set_status(h, "")
 	case .Discard:
+		drawing_recovery_discard(h)
 		if lc_request_close(&h.lc, true) == .Closed {
 			host_request_close(h)
 		}

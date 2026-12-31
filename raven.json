@@ -1,6 +1,7 @@
 {
   "version": 1,
   "models": {
+    "odin/recovery/recovery.qnt": {"runs": "Test$"},
     "odin/draw_gate/gate.qnt": {"runs": "Test$"},
     "odin/document/history.qnt": {
       "verify": [
@@ -38,6 +39,7 @@
     "odin/viewer_blocks/lease.qnt": [{}, {"seed": 17, "samples": 1000}, {"seed": 41, "samples": 1000}, {"seed": 97, "samples": 1000}]
   },
   "replays": {
+    "odin/recovery/replay": {"inputs": []},
     "odin/draw_gate/replay": {"inputs": []},
     "odin/bento_view/replay": {"inputs": []},
     "odin/chart_view/metal_notes/replay": {"inputs": []},

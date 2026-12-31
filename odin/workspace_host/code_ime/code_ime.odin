@@ -312,3 +312,19 @@ scalar_start :: proc(s: string, i: int) -> bool {
 discard :: proc(e: ^ed.Engine) {
 	if e.ready {ed.engine_destroy(e)}
 }
+
+// Borrowed unfinished preview replacement in the committed engine's byte coordinates.
+unsettled :: proc(b: ^Binding) -> (mark: string, from, to: int, ok: bool) {
+ if !composing(b) || b.engine == nil {return "", 0, 0, false}
+ view := ime.session_read(&b.session)
+ base, live := ed.engine_text(b.engine), view.text
+ lo, hi := view.mark_lo, view.mark_hi
+ if lo >= 0 && hi >= lo && hi <= len(live) {
+  end := len(base) - (len(live) - hi)
+  if lo <= end && end <= len(base) && base[:lo] == live[:lo] && base[end:] == live[hi:] {
+   return live[lo:hi], lo, end, true
+  }
+ }
+ a, z, text := replacement(base, live)
+ return text, int(a), int(z), true
+}

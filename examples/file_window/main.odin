@@ -15,6 +15,7 @@ import "core:os"
 import editor "emaki:editor"
 import fe "emaki:file_editor"
 import fw "emaki:file_window"
+import rh "emaki:recovery_host"
 
 // The package and AppKit keep the window's address, so it outlives every procedure frame.
 @(private = "file")
@@ -27,8 +28,10 @@ launch :: proc() -> bool {
 		fmt.eprintln("file-window: cannot resolve the working directory")
 		return false
 	}
+	base: [4096]u8
+	cfg, _ := rh.user_config(base[:])
 	w := &launch_window
-	if err := fw.window_open(w, fw.Options{root = root, argv = os.args}); err != .None {
+	if err := fw.window_open(w, fw.Options{root = root, argv = os.args, recovery = cfg}); err != .None {
 		fmt.eprintfln("file-window: cannot open the window: %v", err)
 		return false
 	}
@@ -39,6 +42,9 @@ launch :: proc() -> bool {
 }
 
 main :: proc() {
+	if len(os.args) == 4 && os.args[1] == "--recovery-check" {
+		os.exit(0 if run_recovery_check(os.args[2], os.args[3]) else 1)
+	}
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)

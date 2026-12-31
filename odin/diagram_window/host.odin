@@ -94,6 +94,7 @@ Host_Slot :: struct {
 }
 
 Host :: struct {
+	recovery: Diagram_Recovery,
 	ctx:            runtime.Context,
 	allocator:      runtime.Allocator,
 	mode:           Mode,
@@ -646,7 +647,7 @@ host_after :: proc(h: ^Host, before: Probe) {
 	}
 	clean := h.lc.clean
 	if gen_changed {
-		clean = canon_equal(h)
+		clean = host_recovery_clean(h)
 	}
 	if lc_changed(&h.lc, after.gen, dsc, clean) {
 		host_request_display(h)
@@ -1060,6 +1061,7 @@ host_cycle_shape :: proc(h: ^Host, delta: int) {
 
 // Explicit Cmd+S. Never called from close and never from draw.
 host_save :: proc(h: ^Host) {
+	diagram_recovery_retry(h)
 	if !host_enter(h) {
 		return
 	}
@@ -1104,6 +1106,7 @@ host_save :: proc(h: ^Host) {
 		h.disk = next_disk
 		h.canon = next_canon
 		lc_save_end(&h.lc, .Verified, true)
+		diagram_recovery_saved(h)
 		set_save_failure(h, "")
 		set_status(h, "saved")
 	case .Post_Rename:

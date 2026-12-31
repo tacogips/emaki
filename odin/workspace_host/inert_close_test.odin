@@ -15,6 +15,7 @@ import NS "core:sys/darwin/Foundation"
 import win "../../vendor/gekko/window"
 import strip "../strip"
 import sw "../strip_window"
+import rh "../recovery_host"
 
 @(private = "file")
 CASE_ENV :: "EMAKI_INERT_CLOSE_CASE"
@@ -104,6 +105,12 @@ inert_close_child :: proc(t: ^testing.T) {
 	probe_policy = 0 if name == "reject" else 2
 	testing.expect_value(t, observe_inert(&ws, &w, close_native, .Draw), name != "reject")
 	probe_policy = win.UNATTENDED_POLICY_ACCESSORY
+	if name == "recovery" {
+		root := os.get_env("RAVEN_RUN_DIR", context.temp_allocator)
+		rh.guard_open(&ws.recovery.guard, {base = root, below = "timer-check"})
+		if !testing.expect(t, rh.guard_start(&ws.recovery.guard, workspace_recovery_tick, &ws)) {return}
+		if !testing.expect(t, rh.guard_held(&ws.recovery.guard)) {return}
+	}
 	// A latched reading ends the process here, before any release.
 	workspace_close(&w, &app, close_native, .Requested)
 	inert_verdict(&ws, {.Init, .Service, .Draw, .Close})

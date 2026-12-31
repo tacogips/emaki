@@ -12,6 +12,7 @@ import sc "../sprite_cache"
 import win "../../vendor/gekko/window"
 import dec "./decision"
 import va "../view_access"
+import rh "../recovery_host"
 
 attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 	if !ws.modal_ok || ws.closed || ws.attached {return .Invalid}
@@ -46,7 +47,11 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 	when STARTUP_FIXTURE {ws.startup.inits += 1}
 	// Observe the real process and window before setup can succeed or fail.
 	inert := observe_inert(ws,w,native,.Init)
-	return sw.native_init(w,user,native,renderer) && stock_idle(app) && inert
+	if !sw.native_init(w,user,native,renderer) || !stock_idle(app) || !inert {return false}
+	if !ws.silent && !ws.unattended || ws.cfg.recovery.below != "Emaki/recovery" {
+		_ = rh.guard_start(&ws.recovery.guard, workspace_recovery_tick, ws)
+	}
+	return true
 }
 
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
@@ -296,6 +301,7 @@ close_fatal :: proc(reason: string) -> ! {
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	rh.end(&ws.recovery.guard)
 	// Sample before any release, accounting or fault injection can run.
 	_ = observe_inert(ws,w,native,.Close)
 	if w == nil || w.phase != .Draining || !w.stopped || w.callbacks || w.loop_active ||
@@ -330,6 +336,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             a.kind == 7 && a.key == p.key && a.token == p.token && a.interval == p.interval)
 	}
 	schedule_stop(&ws.schedule)
+	rh.guard_stop(&ws.recovery.guard)
 	sw.host_close(&app.host)
 	when TEARDOWN_FIXTURE {
 		observe_step(p,7,!app.host.busy && !app.host.child_cap.active && !ws.boxes[0].doc_drag &&
@@ -391,7 +398,7 @@ strip_config :: proc() -> sw.Host_Config {
 // After init, only the native close hook may unwind strip storage. Before
 // init there can be no native resources or registered child callbacks.
 session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
-	if !stock_idle(app) || ws.schedule != (Schedule{}) || va.is_open(&ws.access) {return false}
+	if !stock_idle(app) || ws.schedule != (Schedule{}) || rh.guard_held(&ws.recovery.guard) || va.is_open(&ws.access) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
 	   app.timer != {} || app.wake != nil || app.wake_block != nil ||
@@ -439,7 +446,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.silent,ws.unattended = opts.smoke,cfg.unattended
 	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
-	                   draw=workspace_draw,close=workspace_close}
+	                   draw=workspace_draw,close=workspace_close,close_request=workspace_recovery_close_request}
 	if cfg.unattended {hooks.unattended_service = workspace_service}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	when TEARDOWN_FIXTURE {
@@ -463,6 +470,8 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	// Outside every tick now: a close issued by a tick left its timer owned.
 	// An empty owner is not asked: Gekko refuses that too off the main thread.
 	collect_timer(&ws.schedule)
+	if !ws.init_entered {rh.end(&ws.recovery.guard)}
+	if !workspace_recovery_destroy(ws) {app.leaked = true}
 	if app.timer != {} && win.timer_release(&app.timer) != .None {app.leaked = true}
 	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
 	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),

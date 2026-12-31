@@ -1,4 +1,5 @@
 {
+  "odin/recovery/recovery.qnt": {"min_runs": 8, "replay": "odin/recovery/replay", "runs": ["raceTest", "lockTest", "killedTest", "liveHiddenTest", "silentEndTest", "shownFailureTest", "saveDropsTest", "restoreWritesNothingTest"]},
   "odin/draw_gate/gate.qnt": {
     "replay": "odin/draw_gate/replay",
     "runs": ["backoffTest", "extraDemandTest", "goodClearsTest", "asksOnceTest", "waitAsksAgainTest"],

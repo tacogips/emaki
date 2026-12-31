@@ -2,6 +2,7 @@
 package main
 
 import "core:fmt"
+import rh "emaki:recovery_host"
 import demo "./demo"
 import pdf "emaki:pdf_source"
 import "core:os"
@@ -114,7 +115,18 @@ run :: proc(args: []string) -> int {
 	ws: host.Workspace
 	// The smoke run is a scripted driver and keeps the plain Rich pane.
 	cfg := consumer_config(opts.focus,opts.video,&doc,scan_pages)
-	if opts.mode != .Smoke {cfg = interactive_config(opts.focus,opts.video,&doc,scan_pages)}
+	recovery_path_buf: [4096]u8
+	code_path_storage: string
+	defer delete(code_path_storage)
+	if opts.mode == .Interactive {
+		cfg = interactive_config(opts.focus,opts.video,&doc,scan_pages)
+		cfg.recovery, _ = rh.user_config(recovery_path_buf[:])
+		cfg.code_path = opts.path
+		if opts.path != "" && opts.path[0] != '/' {
+			full, ok := movie_absolute(opts.path)
+			if ok {code_path_storage, cfg.code_path = full, full}
+		}
+	}
 	cfg.user = &smoke
 	echo: Echo
 	echo_init(&echo,&ws)

@@ -20,6 +20,7 @@ import "../editor"
 import "../editor_scene"
 import hop "../hop"
 import "../metalview"
+import rh "../recovery_host"
 import "../vim"
 import vs "../vim_status"
 import gm "../../vendor/gekko/gpu"
@@ -107,6 +108,7 @@ Host :: struct {
 	diag_len:        int,
 	up:              Ups,
 	io_calls:        int, // file and pasteboard operations performed (zero in smoke)
+	recovery: Code_Recovery,
 	// document source
 	path:            string, // owned, "" for scratch and smoke
 	fs:              File_State,
@@ -428,13 +430,19 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		}
 	}
 	refresh_dirty(h)
+	if !rh.guard_start(&h.recovery.guard, code_recovery_tick, h) {
+		message, _ := rh.note(&h.recovery.guard)
+		set_status(h, message)
+	}
 	return true
 }
 
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
+	rh.end(&h.recovery.guard)
 	NS.scoped_autoreleasepool()
 	window.timer_invalidate(&h.timer)
+	rh.guard_stop(&h.recovery.guard)
 	if hop_ready(h) {
 		hr.cancel(&h.hop) // quiet: no title or damage work while closing
 	}

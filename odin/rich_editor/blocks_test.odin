@@ -1208,3 +1208,33 @@ format_of_selection :: proc(t: ^testing.T) {
 	rc.set_selection(&f.p.cmds, {6, 12})
 	testing.expect_value(t, format(&f.p), Format{align = .Left})
 }
+
+@(test)
+recovery_snapshot_includes_edited_canvases :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 9, title = "Kept"}}) {return}
+	defer teardown(t, &f)
+	before, ok := saved_json(t, &f)
+	if !ok {return}
+	stroke(t, &f, 0, {10, 10}, {40, 20})
+	saved, saved_ok := saved_json(t, &f)
+	if !testing.expect(t, saved_ok && saved != before) {return}
+
+	snap: rc.Persistence_Snapshot
+	_, _, _, snapshot_err := recovery_snapshot(&f.p, &snap, context.allocator)
+	if !testing.expect_value(t, snapshot_err, Error.None) {return}
+	defer rc.snapshot_destroy(&snap)
+	stroke(t, &f, 0, {10, 50}, {40, 60})
+
+	out: codec.Encoded
+	defer codec.encoded_destroy(&out)
+	if !testing.expect_value(t, rc.snapshot_encode(&snap, &out, context.allocator).code, codec.Error.None) {return}
+	testing.expect_value(t, codec.json(&out), saved)
+	env: codec.Doc_Envelope
+	defer codec.destroy(&env)
+	if !testing.expect_value(t, codec.decode(&env, codec.json(&out)).code, codec.Error.None) {return}
+	wire := codec.view(&env)
+	if !testing.expect_value(t, len(wire.canvases), 1) {return}
+	testing.expect_value(t, len(d.shapes(&wire.canvases[0])), 1)
+}

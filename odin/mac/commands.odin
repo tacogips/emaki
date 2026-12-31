@@ -376,6 +376,7 @@ do_paste :: proc(h: ^Host) {
 }
 
 do_save :: proc(h: ^Host) -> bool {
+	code_recovery_retry(h)
 	if h.mode == .Smoke {
 		set_status(h, "save disabled in smoke")
 		return true
@@ -408,6 +409,7 @@ do_save :: proc(h: ^Host) -> bool {
 		set_status(h, "saved, but the baseline could not be updated; reopen the file")
 		return true
 	}
+	code_recovery_saved(h, cur)
 	h.dirty_valid = false
 	refresh_dirty(h)
 	set_status(h, "saved")

@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_diagram_window
 
+import rh "../recovery_host"
+
 // Entry point of the native diagram window.
 //
 //   diagram-window [--read-only] [--] PATH   open one existing JSONL diagram
@@ -184,7 +186,13 @@ run_app :: proc(args: []string) -> int {
 	h.journey.scratch = cli.path
 	h.read_only = cli.read_only
 	h.fs.dirfd = -1
+	if h.mode == .Edit && !h.read_only {
+		base: [4096]u8
+		cfg, _ := rh.user_config(base[:])
+		rh.guard_open(&h.recovery.guard, cfg, h.allocator)
+	}
 	status := run_host(h, cli)
+	if !diagram_recovery_close(h) {h.leaked = true}
 	if h.leaked {
 		fmt.eprintln("diagram-window: GPU work did not drain; keeping host memory alive")
 		return 1
@@ -237,6 +245,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		return 1
 	}
 
+	diagram_recovery_bind(h)
 	config := host_window_config(h.mode)
 	hooks := window.Hooks {
 		init    = host_init,
@@ -248,6 +257,7 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		draw    = host_draw,
         disposition = journey_disposition,
 		close   = host_close,
+		close_request = diagram_recovery_close_request,
 	}
 	if h.mode == .Journey && !journey_witness_install() {
 		fmt.eprintln("diagram-window: cannot install focus witness")
@@ -255,6 +265,8 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		return 1
 	}
 	result := window.run(config, hooks, h)
+	rh.end(&h.recovery.guard)
+	if !diagram_recovery_close(h) {h.leaked = true}
 	if h.mode == .Journey {journey_witness_remove()}
     defer for &image in h.journey.images {
         if image.bgra != nil {delete(image.bgra, h.allocator)}
