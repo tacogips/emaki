@@ -9,6 +9,9 @@ package typeset
 // working directory is never changed.
 
 import "base:runtime"
+import "core:strings"
+import "core:sync"
+import "core:time"
 import spawn_attrs "../../vendor/gekko/spawn_attrs"
 
 foreign import libc "system:System"
@@ -59,9 +62,9 @@ foreign libc {
 	@(link_name = "write")
 	c_write :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
 	@(link_name = LSTAT_SYMBOL)
-	c_lstat :: proc(path: cstring, buf: rawptr) -> i32 ---
+	c_lstat :: proc(path: cstring, buf: ^Stat) -> i32 ---
 	@(link_name = FSTAT_SYMBOL)
-	c_fstat :: proc(fd: i32, buf: rawptr) -> i32 ---
+	c_fstat :: proc(fd: i32, buf: ^Stat) -> i32 ---
 	@(link_name = OPENDIR_SYMBOL)
 	c_opendir :: proc(path: cstring) -> rawptr ---
 	@(link_name = READDIR_SYMBOL)
@@ -72,6 +75,14 @@ foreign libc {
 	c_waitpid :: proc(pid: i32, status: ^i32, options: i32) -> i32 ---
 	@(link_name = "killpg")
 	c_killpg :: proc(pgrp: i32, sig: i32) -> i32 ---
+	@(link_name = "kill")
+	c_kill :: proc(pid, sig: i32) -> i32 ---
+	@(link_name = "pipe")
+	c_pipe :: proc(fds: ^[2]i32) -> i32 ---
+	@(link_name = "fcntl")
+	c_fcntl :: proc(fd, cmd: i32, #c_vararg args: ..any) -> i32 ---
+	@(link_name = "posix_spawn_file_actions_adddup2")
+	c_fa_adddup2 :: proc(fa: ^rawptr, from, to: i32) -> i32 ---
 	@(link_name = "__error")
 	c_errno :: proc() -> ^i32 ---
 	@(link_name = "getpid")
@@ -88,27 +99,20 @@ foreign libc {
 	c_fa_addchdir :: proc(fa: ^rawptr, path: cstring) -> i32 ---
 }
 
-@(private = "file")
 O_RDONLY :: i32(0x0000)
 @(private = "file")
 O_WRONLY :: i32(0x0001)
-@(private = "file")
 O_NONBLOCK :: i32(0x0004)
 @(private = "file")
 O_CREAT :: i32(0x0200)
 @(private = "file")
 O_EXCL :: i32(0x0800)
-@(private = "file")
 O_NOFOLLOW :: i32(0x0100)
-@(private = "file")
 O_CLOEXEC :: i32(0x01000000)
-@(private = "file")
 S_IFMT :: u16(0o170000)
-@(private = "file")
 S_IFREG :: u16(0o100000)
 @(private = "file")
 S_IFDIR :: u16(0o040000)
-@(private = "file")
 EINTR :: i32(4)
 @(private = "file")
 EEXIST :: i32(17)
@@ -122,7 +126,6 @@ ELOOP :: i32(62)
 EOPNOTSUPP :: i32(102)
 @(private = "file")
 SIGKILL :: i32(9)
-@(private = "file")
 WNOHANG :: i32(1)
 
 PATH_CAP :: 1024
@@ -141,10 +144,9 @@ cpath :: proc(buf: ^[PATH_CAP]u8, s: string) -> (c: cstring, ok: bool) {
 	return cstring(raw_data(buf[:])), true
 }
 
-@(private = "file")
 close_fd :: proc(fd: i32) {
-	c_close(fd)
-	bump(&g_stats.fds_closed)
+	// Count only a confirmed close, so a failure surfaces in stats_balanced.
+	if c_close(fd) == 0 do bump(&g_stats.fds_closed)
 }
 
 pid_for_names :: proc() -> u32 {
@@ -161,21 +163,30 @@ fs_mkdir :: proc(path: string) -> (ok: bool, exists: bool) {
 	return false, c_errno()^ == EEXIST
 }
 
-@(private = "file")
-Stat :: struct {
-	mode:  u16,
-	nlink: u16,
-	size:  u64,
+// Layout of the Darwin 64-bit-inode stat ABI used by both syscall symbols.
+Stat_Time :: struct {
+	seconds, nanoseconds: i64,
 }
 
-@(private = "file")
-decode_stat :: proc(raw: ^[256]u8) -> Stat {
-	return Stat {
-		mode = u16(raw[4]) | u16(raw[5]) << 8,
-		nlink = u16(raw[6]) | u16(raw[7]) << 8,
-		size = u64(raw[96]) | u64(raw[97]) << 8 | u64(raw[98]) << 16 | u64(raw[99]) << 24 | u64(raw[100]) << 32 | u64(raw[101]) << 40 | u64(raw[102]) << 48 | u64(raw[103]) << 56,
-	}
+Stat :: struct {
+	device: i32,
+	mode, nlink: u16,
+	inode: u64,
+	uid, gid: u32,
+	rdev: i32,
+	accessed, modified, changed, created: Stat_Time,
+	size: u64,
+	blocks: i64,
+	block_size: i32,
+	flags, generation: u32,
+	spare: i32,
+	reserved: [2]i64,
 }
+
+#assert(size_of(Stat) == 144)
+#assert(offset_of(Stat, modified) == 48)
+#assert(offset_of(Stat, changed) == 64)
+#assert(offset_of(Stat, size) == 96)
 
 // Creates a new regular file with mode 0600, never following a link.
 fs_write_new :: proc(path: string, data: []u8) -> bool {
@@ -245,11 +256,10 @@ fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator, faults :
 	}
 	bump(&g_stats.fds_opened)
 	defer close_fd(fd)
-	raw: [256]u8
-	if faults.step == .Stat || c_fstat(fd, &raw) != 0 {
+	st: Stat
+	if faults.step == .Stat || c_fstat(fd, &st) != 0 {
 		return nil, .Transient
 	}
-	st := decode_stat(&raw)
 	if faults.links_set {
 		st.nlink = faults.links
 	}
@@ -360,7 +370,7 @@ fs_list :: proc(path: string, l: ^Dir_List, faults := Io_Faults{}) {
 		if (namlen == 1 && name[0] == '.') || (namlen == 2 && name[0] == '.' && name[1] == '.') {
 			continue
 		}
-		if faults.list_after != "" && string(name) != faults.list_after {
+		if faults.list_after != "" && !strings.has_prefix(string(name), faults.list_after) {
 			continue
 		}
 		if l.count >= LIST_CAP || namlen > NAME_CAP {
@@ -397,17 +407,16 @@ fs_inspect :: proc(path: string, faults := Io_Faults{}) -> (kind: Entry_Kind, nl
 	if !pok {
 		return .Missing, 0, 0, false
 	}
-	raw: [256]u8
+	st: Stat
 	rc: i32 = -1
 	if faults.lstat {
 		c_errno()^ = EIO
 	} else {
-		rc = c_lstat(c, &raw)
+		rc = c_lstat(c, &st)
 	}
 	if rc != 0 {
 		return .Missing, 0, 0, c_errno()^ == ENOENT
 	}
-	st := decode_stat(&raw)
 	switch st.mode & S_IFMT {
 	case S_IFREG:
 		return .Regular, int(st.nlink), st.size, true
@@ -501,6 +510,7 @@ join_into :: proc(buf: ^[PATH_CAP]u8, dir, name: string) -> string {
 
 Child :: struct {
 	pid:   i32,
+	life:  i32, // parent-owned write end, -1 when absent
 	owned: bool, // true from spawn until the single successful reap
 	reaped: bool, // the wait for this pid confirmed it, not merely that ownership ended
 	wait:      Wait_Proc, // nil for waitpid
@@ -526,13 +536,13 @@ Spawn_Seam :: struct {
 
 // Direct launch. argv[0] is the executable path itself. env holds KEY=VALUE.
 // Standard error goes to the new private file err_path, or nowhere.
-proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "", lifeline := false) -> (child: Child = Child{life = -1}, ok: bool) {
 	seam := Spawn_Seam{spawn_attrs.attrs_init, spawn_attrs.attrs_borrow, spawn_attrs.attrs_destroy, c_spawn}
-	return proc_spawn_with(seam, exe, argv, env, cwd, a, err_path)
+	return proc_spawn_with(seam, exe, argv, env, cwd, a, err_path, lifeline)
 }
 
 @(private)
-proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
+proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "", lifeline := false) -> (child: Child = Child{life = -1}, ok: bool) {
 	exe_b, cwd_b, err_b: [PATH_CAP]u8
 	exe_c := cpath(&exe_b, exe) or_return
 	cwd_c := cpath(&cwd_b, cwd) or_return
@@ -553,23 +563,23 @@ proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd:
 	}
 	text, terr := make([]u8, total, a)
 	if terr != nil {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	defer delete(text, a)
 	ptrs, perr := make([]cstring, len(argv) + len(env) + 2, a)
 	if perr != nil {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	defer delete(ptrs, a)
 	off := 0
 	argc := 0
 	for s in argv {
 		if len(s) == 0 {
-			return {}, false
+			return Child{life = -1}, false
 		}
 		for i in 0 ..< len(s) {
 			if s[i] == 0 {
-				return {}, false
+				return Child{life = -1}, false
 			}
 			text[off + i] = s[i]
 		}
@@ -583,7 +593,7 @@ proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd:
 	for s in env {
 		for i in 0 ..< len(s) {
 			if s[i] == 0 {
-				return {}, false
+				return Child{life = -1}, false
 			}
 			text[off + i] = s[i]
 		}
@@ -596,12 +606,12 @@ proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd:
 
 	fa: rawptr
 	if c_fa_init(&fa) != 0 {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	defer c_fa_destroy(&fa)
 	attrs: spawn_attrs.Attrs // stays at this address until the launch returns
 	if seam.init(&attrs, spawn_attrs.DEFAULT_CONFIG) != {} {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	// A destroy failure says nothing about a spawned child: its PID is still returned.
 	defer _ = seam.destroy(&attrs)
@@ -609,18 +619,42 @@ proc_spawn_with :: proc(seam: Spawn_Seam, exe: string, argv, env: []string, cwd:
 	   c_fa_addopen(&fa, 1, "/dev/null", O_WRONLY, 0) != 0 ||
 	   c_fa_addopen(&fa, 2, err_c, err_flags, 0o600) != 0 ||
 	   c_fa_addchdir(&fa, cwd_c) != 0 {
-		return {}, false
+		return Child{life = -1}, false
+	}
+	life_read, life_write: i32 = -1, -1
+	defer if life_read >= 0 { close_fd(life_read) }
+	defer if life_write >= 0 { close_fd(life_write) }
+	if lifeline {
+		pipe_fds: [2]i32
+		if c_pipe(&pipe_fds) != 0 do return Child{life = -1}, false
+		bump(&g_stats.fds_opened)
+		bump(&g_stats.fds_opened)
+		defer close_fd(pipe_fds[0])
+		life_write = pipe_fds[1]
+		F_SETFD :: 2
+		FD_CLOEXEC :: i32(1)
+		F_DUPFD_CLOEXEC :: 67
+		if c_fcntl(life_write, F_SETFD, FD_CLOEXEC) < 0 ||
+		   c_fcntl(pipe_fds[0], F_SETFD, FD_CLOEXEC) < 0 {
+			return Child{life = -1}, false
+		}
+		life_read = c_fcntl(pipe_fds[0], F_DUPFD_CLOEXEC, i32(10))
+		if life_read < 0 do return Child{life = -1}, false
+		bump(&g_stats.fds_opened)
+		if c_fa_adddup2(&fa, life_read, 3) != 0 do return Child{life = -1}, false
 	}
 	attr, berr := seam.borrow(&attrs)
 	if berr != {} {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	pid: i32
 	if seam.launch(&pid, exe_c, &fa, attr, raw_data(ptrs[:argc + 1]), raw_data(ptrs[argc + 1:envc + 1])) != 0 {
-		return {}, false
+		return Child{life = -1}, false
 	}
 	bump(&g_stats.launches)
-	return Child{pid = pid, owned = true}, true
+	endpoint := life_write
+	life_write = -1
+	return Child{pid = pid, owned = true, life = endpoint}, true
 }
 
 // waitpid and its errno, or the child's test double.
@@ -636,58 +670,96 @@ wait_child :: proc(c: ^Child, status: ^i32, options: i32) -> (rc: i32, err: i32)
 	return
 }
 
-// Non blocking status. The first terminal answer reaps and clears ownership,
-// so a second call can never wait on a recycled pid.
-proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
-	if !c.owned {
-		return .Failed, 0
-	}
-	status: i32
-	for {
-		rc, err := wait_child(c, &status, WNOHANG)
-		if rc == 0 {
-			return .Running, 0
-		}
-		if rc == c.pid {
-			c.owned, c.reaped = false, true
-			bump(&g_stats.reaped)
-			sig := int(status & 0x7f)
-			if sig == 0 {
-				return .Exited, int((status >> 8) & 0xff)
-			}
-			return .Signaled, sig
-		}
-		if rc < 0 && err == EINTR {
-			continue
-		}
-		c.owned = false // not ours to wait for any more
-		return .Failed, 0
+// Release the parent's write end once. This also tells the watcher to exit.
+proc_close_life :: proc(c: ^Child) {
+	if c.life >= 0 {
+		close_fd(c.life)
+		c.life = -1
 	}
 }
 
-// Kills a still owned child's group and reaps it exactly once. A child that
-// is no longer owned is never signaled. True only when the wait for this pid
-// confirmed it, now or earlier: lost ownership is not a reap.
-proc_kill_reap :: proc(c: ^Child) -> bool {
-	if !c.owned || c.pid <= 1 {
-		return c.reaped
+ECHILD :: i32(10)
+REAP_WAIT_MS :: 2000
+
+proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
+	if !c.owned do return .Failed, 0
+	status: i32
+	rc, err := wait_child(c, &status, WNOHANG)
+	if rc == 0 || (rc < 0 && err == EINTR) do return .Running, 0
+	if rc == c.pid {
+		c.owned, c.reaped = false, true
+		proc_close_life(c)
+		bump(&g_stats.reaped)
+		sig := int(status & 0x7f)
+		if sig == 0 do return .Exited, int((status >> 8) & 0xff)
+		return .Signaled, sig
 	}
+	if err == ECHILD {
+		c.owned = false
+		proc_close_life(c)
+	}
+	return .Failed, 0
+}
+
+// Only an owned PID is signalled. The wait is bounded even if interrupted.
+proc_kill_reap :: proc(c: ^Child) -> bool {
+	if !c.owned || c.pid <= 1 do return c.reaped
+	c_kill(c.pid, SIGKILL)
 	c_killpg(c.pid, SIGKILL)
 	bump(&g_stats.killed)
-	status: i32
-	for {
-		rc, err := wait_child(c, &status, 0)
-		if rc == c.pid {
-			c.owned, c.reaped = false, true
-			bump(&g_stats.reaped)
-			return true
+	start := time.tick_now()
+	for polls := 0; ; polls += 1 {
+		state, _ := proc_poll(c)
+		if c.reaped do return true
+		if !c.owned do return false
+		if state == .Failed || time.tick_since(start) >= REAP_WAIT_MS * time.Millisecond {
+			unresolved_add(c.pid)
+			c.owned = false
+			proc_close_life(c)
+			return false
 		}
-		if rc < 0 && err == EINTR {
-			continue
+		remaining := REAP_WAIT_MS * time.Millisecond - time.tick_since(start)
+		if remaining > 0 {
+			time.sleep(min(remaining, time.Millisecond if polls < 20 else 5 * time.Millisecond))
 		}
-		c.owned = false
-		return false
 	}
+}
+
+@(private = "file")
+unresolved_lock: sync.Mutex
+@(private = "file")
+unresolved: [16]i32
+
+@(private = "file")
+unresolved_add :: proc(pid: i32) {
+	sync.mutex_lock(&unresolved_lock)
+	defer sync.mutex_unlock(&unresolved_lock)
+	for &slot in unresolved {
+		if slot == 0 {
+			slot = pid
+			return
+		}
+	}
+}
+
+unresolved_sweep :: proc() -> int {
+	sync.mutex_lock(&unresolved_lock)
+	defer sync.mutex_unlock(&unresolved_lock)
+	left := 0
+	for &pid in unresolved {
+		if pid == 0 do continue
+		status: i32
+		rc := c_waitpid(pid, &status, WNOHANG)
+		if rc == pid {
+			bump(&g_stats.reaped)
+			pid = 0
+		} else if rc < 0 && c_errno()^ == ECHILD {
+			pid = 0
+		} else {
+			left += 1
+		}
+	}
+	return left
 }
 
 // The path of an existing file with every link resolved, in buf.
@@ -714,14 +786,12 @@ fs_link :: proc(target, path: string) -> bool {
 }
 
 // struct rusage_info_v2 of <sys/resource.h>: the UUID and eighteen counters.
-@(private = "file")
 RUsage_V2 :: struct {
 	uuid:     [16]u8,
 	counters: [18]u64,
 }
 #assert(size_of(RUsage_V2) == 160)
 
-@(private = "file")
 RUSAGE_INFO_V2 :: i32(2)
 @(private = "file")
 PHYS_FOOTPRINT :: 7

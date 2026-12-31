@@ -273,8 +273,8 @@ headless `vendor/gekko/spawn_attrs` package. The dependency direction is
 the compiler. Its public surface is `Config`, `render`, `render_cached`,
 `Image`, `decode_image`, `image_destroy`, `Stats` and the publication machine
 (`Flight`, `flight_step`). Everything else is package private. The compiler is
-a separately pinned Typst 0.15.1 supplied by absolute path and run directly in
-a private scratch tree. There is no operating system sandbox. Read
+a Typst 0.15.1 compiler supplied by absolute path and run under the macOS sandbox profile in
+a private scratch tree. The host can require the recorded compiler pin and supply a session stop history and document budget. Read
 `odin/typeset/design.md` for the contract and its recorded gaps.
 
 `mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the

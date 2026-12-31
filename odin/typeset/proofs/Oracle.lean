@@ -19,6 +19,9 @@ import Verified
     ordinal AUTO PREV NUMBER R    R is the ordinal or x
     usable CONTENT GUTTER R       R is the width or x
     wrap WIDTH AVAIL R            R is the line count or x
+    pageset PAGES TOTALS R
+    rerun OLD ALLOWED R
+    allow DEADLINE LIMIT SPENT R  R is the effective deadline
 -/
 
 open Emaki.Typeset
@@ -137,8 +140,28 @@ def wrapVectors : List String :=
   [wrapV 0 0, wrapV 1 0, wrapV 0 332, wrapV 1 332, wrapV 332 332, wrapV 333 332, wrapV 664 332, wrapV 665 332,
    wrapV M 1, wrapV M 2, wrapV M M, wrapV (M - 1) M, wrapV 1 M, wrapV M 0]
 
+def pagesetV (files : List (Nat × Nat)) : String :=
+  let total := (files.headD (0, 0)).2
+  s!"pageset {csv (files.map Prod.fst)} {csv (files.map Prod.snd)} {b2 (pageSet files total)}"
+
+def rerunV (old new : Nat) : String := s!"rerun {old} {new} {b2 (rerun old new)}"
+
+def allowV (deadline limit spent : Nat) : String :=
+  s!"allow {deadline} {limit} {spent} {allowance deadline limit spent}"
+
+def guardVectors : List String :=
+  [pagesetV [], pagesetV [(1, 1)], pagesetV [(1, 2)], pagesetV [(2, 2), (1, 2)],
+   pagesetV [(1, 2), (1, 2)], pagesetV [(2, 2), (1, 1)], pagesetV [(0, 1)],
+   pagesetV [(1, 0)], pagesetV [(2, 1)], pagesetV [(1, M)], pagesetV [(M, 1)],
+   pagesetV ((List.range 32).map (fun p => (p + 1, 32))),
+   pagesetV ((List.range 33).map (fun p => (p + 1, 33))),
+   rerunV 0 0, rerunV 0 1, rerunV 1 1, rerunV 1 2, rerunV 1 3, rerunV 50 100,
+   rerunV 50 101, rerunV M M, rerunV MI M, rerunV (MI + 1) M, rerunV MI (M - 1),
+   allowV 0 0 0, allowV 1 0 0, allowV 0 1 0, allowV 10 20 10, allowV 10 20 11,
+   allowV 10 20 20, allowV 10 20 21, allowV M M M, allowV M M 0, allowV M M 1, allowV M M (M - 1)]
+
 def main : IO Unit := do
   for l in fitsVectors ++ mulVectors ++ scaleVectors ++ dimsVectors ++ rawVectors ++ allocVectors ++
       axisVectors ++ fixedVectors ++ pageVectors ++ foldVectors ++ ordinalVectors ++ usableVectors ++
-      wrapVectors do
+      wrapVectors ++ guardVectors do
     IO.println l

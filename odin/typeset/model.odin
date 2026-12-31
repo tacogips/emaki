@@ -96,6 +96,7 @@ Flight :: struct {
 	lost:      int, // children whose wait could not be confirmed
 	attempts:  int,
 	totals:    Totals,
+	total:     u64,
 }
 
 flight_step :: proc "contextless" (s: Flight, a: Action) -> (n: Flight, enabled: bool) {
@@ -167,7 +168,8 @@ flight_step :: proc "contextless" (s: Flight, a: Action) -> (n: Flight, enabled:
 			return s, false
 		}
 		n.phase = .Validated
-		if !s.bad && a.ok && s.totals.pages >= 1 {
+		if !s.bad && a.ok && s.totals.pages >= 1 && a.n == s.totals.pages {
+			n.total = a.n
 			n.verdict = .Pages
 		} else {
 			if !s.bad {
@@ -183,7 +185,7 @@ flight_step :: proc "contextless" (s: Flight, a: Action) -> (n: Flight, enabled:
 		if a.ok {
 			n.scratch = false
 		} else {
-			n.verdict, n.totals = .Temporary, {}
+			n.verdict, n.totals, n.total = .Temporary, {}, 0
 		}
 	case .Publish:
 		if s.phase != .Cleaned || s.verdict != .Pages || s.owned || s.scratch || s.totals.pages < 1 {

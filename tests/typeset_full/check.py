@@ -59,7 +59,7 @@ MUTANTS = (
     ("root-job", "run.odin", '"--root", doc,', '"--root", jobdir,', "the_root_holds_only_the_document"),
     ("no-memory", "run.odin", "if bytes > memory_limit {", "if false && bytes > memory_limit {",
      "a_doubling_array_is_stopped_by_the_memory_limit"),
-    ("pages-32", "confine.odin", 'PAGE_RANGE :: "1-33"', 'PAGE_RANGE :: "1-32"',
+    ("many-pages", "collect.odin", "too_many ||= total > MAX_PAGES", "too_many ||= false",
      "page_and_pixel_limits_decide_long_documents"),
     ("no-output-limit", "run.odin", "if total > limit {", "if false && total > limit {",
      "output_beyond_its_limit_stops_the_job"),
@@ -161,7 +161,7 @@ class Env:
         argv += ["-p", self.profile, self.typst, "compile", "--root", job / "doc", "--package-path", job / "pkg",
                  "--package-cache-path", job / "pkgcache", "--ignore-system-fonts", "--font-path", job / "fonts",
                  "--creation-timestamp", "0", "--diagnostic-format", "short", "--format", "png", "--ppi", "144",
-                 "--pages", "1-33", "-j", "1", "main.typ", f"{job}/out/page-{{p}}.png"]
+                 "--pages", "1-32", "-j", "1", "main.typ", f"{job}/out/page-{{p}}-of-{{t}}.png"]
         child = {"HOME": str(job), "TMPDIR": str(job), "LC_ALL": "C", "NO_COLOR": "1",
                  "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
                  "ALL_PROXY": "http://127.0.0.1:9"}

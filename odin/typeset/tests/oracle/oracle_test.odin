@@ -278,13 +278,31 @@ typeset_oracle :: proc(t: ^testing.T) {
 			if gok != present || (present && got != want) {
 				bad += 1
 			}
+		case "pageset":
+			if len(f) != 4 {
+				bad += 1
+				continue
+			}
+			pages, p_ok := oracle_list(f[1])
+			defer delete(pages)
+			totals, t_ok := oracle_list(f[2])
+			defer delete(totals)
+			_, admitted := page_set(pages[:], totals[:])
+			if !p_ok || !t_ok || admitted != (last == "1") do bad += 1
+		case "rerun":
+			a, ok := oracle_args(f, 2)
+			if !ok || rerun_admitted(a[0], a[1]) != (last == "1") do bad += 1
+		case "allow":
+			a, ok := oracle_args(f, 3)
+			expected, good := oracle_u64(last)
+			if !ok || !good || allowance(a[0], a[1], a[2]) != expected do bad += 1
 		case:
 			bad += 1
 		}
 	}
 	testing.expect_value(t, bad, 0)
-	testing.expect_value(t, len(counts), 13)
-	for family in ([]string{"fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold", "ordinal", "usable", "wrap"}) {
+	testing.expect_value(t, len(counts), 16)
+	for family in ([]string{"fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold", "ordinal", "usable", "wrap", "pageset", "rerun", "allow"}) {
 		testing.expect(t, counts[family] >= 10, "enough vectors of each family")
 	}
 	total := 0
