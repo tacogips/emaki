@@ -117,14 +117,16 @@ missing_range :: proc "contextless" () -> NS._NSRange {return {NS.UInteger(ime.N
 
 client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	ws := (^Workspace)(app.cfg.user)
-	if ws.closed || ws.failed || app.host.busy {return false}
+	if ws.closed || ws.failed || app.host.busy || dec.blocked(&ws.st) {return false}
 	key := win.Key{kind=.Down,key_code=intrinsics.objc_send(u16,obj,"keyCode"),
 	               modifiers=win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags")),
 	               is_repeat=intrinsics.objc_send(bool,obj,"isARepeat")}
 	if .Command not_in key.modifiers {return false}
+	clear_save_note(ws)
 	now := sw.now_ms(app)
-	if focus_digit(key) > 0 {return focus_command(ws,key,now)}
 	letter := sw.layout_shortcut(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"))
+	ev := sw.Key_In{code=key.key_code,mods=sw.mods_of_window(key.modifiers),is_repeat=key.is_repeat,shortcut=letter}
+	if focus_digit(key) > 0 {return focus_command(ws,key,now)}
 	if composing(ws) {
 		if letter == 'z' && .Shift not_in key.modifiers {
 			if b := ws.text_client.owner; b != nil && !text_pinned(b) {
@@ -143,11 +145,11 @@ client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 			}
 			return true
 		}
-		if letter != 'v' {return false}
+		if letter != 'v' {return save_chord(key, ev) && save_refused(ws)}
 		if !settle_mark(ws) {return true}
 	}
-	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),
-	                              is_repeat=key.is_repeat,shortcut=letter},now)
+	handled := sw.host_key(&app.host, ev, now)
+	return handled || (save_chord(key, ev) && save_refused(ws))
 }
 
 client_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
@@ -174,6 +176,8 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	app := (^sw.App)(w.user)
 	if event == nil || !client_authorized(app,self,sel,event) || app.host.busy {return}
 	obj := (^NS.Object)(event)
+	ws := (^Workspace)(app.cfg.user)
+	clear_save_note(ws)
 	mods := win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags"))
 	b := client_owner(w,self)
 	// Losing permission rolls a Code composition back before ordinary routing.
@@ -193,7 +197,6 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		}
 		chars := false
 		if b == nil {
-			ws := (^Workspace)(app.cfg.user)
 			focused := box_of_key(ws,dec.focus(&ws.st))
 			// A stale native binding never falls back to direct typing.
 			if focused != nil && (focused.kind == .Rich || (focused.kind == .Code || focused.kind == .Stream) && focused.session_attached) {return}

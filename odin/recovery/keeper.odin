@@ -269,6 +269,19 @@ state :: proc(k: ^Keeper, i: int) -> (Status, Error, u64) {
 	return o.status, o.err, o.generation
 }
 
+// Replacement is safe only when the current generation is stored or in a record.
+may_replace :: proc "contextless" (status: Status, captured, current: u64) -> bool {
+	return captured == current && (status == .Clean || status == .Kept)
+}
+
+owner_settled :: proc(k: ^Keeper, id: Owner_Id) -> bool {
+	i, ok := index_of(k, id)
+	if !ok do return false
+	o := &k.owners[i]
+	status, _, captured := state(k, i)
+	return may_replace(status, captured, o.owner.generation(o.owner.user))
+}
+
 owner_retry :: proc(k: ^Keeper, id: Owner_Id) {
 	i, ok := index_of(k, id)
 	if ok { k.owners[i].tried = false }

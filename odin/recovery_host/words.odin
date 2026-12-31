@@ -13,6 +13,7 @@ KIND_DRAWING :: "drawing"
 
 DAMAGED :: "A recovery copy could not be read."
 DEFERRED :: "A recovery copy will be offered the next time you open this document."
+WAITING :: "The recovery copy opens as soon as the current input is finished."
 RESTORE_FAILED :: "The recovery copy could not be restored."
 NOT_KEPT :: "Recovery copy not kept"
 

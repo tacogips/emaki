@@ -3,8 +3,7 @@ package emaki_diagram_window
 
 import "base:runtime"
 
-import edit "../diagram_edit"
-import codec "../diagram_io"
+import dr "../diagram_recovery"
 import "../recovery"
 import rh "../recovery_host"
 import window "../../vendor/gekko/window"
@@ -13,36 +12,27 @@ Diagram_Recovery :: struct {
 	guard: rh.Guard,
 	id: recovery.Owner_Id,
 	key: recovery.Key,
-	bytes: codec.Serialize_Result,
-	encoded, opened: u64,
+	stamp: dr.Stamp,
+	generation, opened: u64,
 	offered: bool,
 }
 
 @(private)
 diagram_recovery_generation :: proc(user: rawptr) -> u64 {
-	return edit.generation(&(^Host)(user).sess)
+	h := (^Host)(user)
+	r := &h.recovery
+	stamp := dr.stamp(&h.ctrl, &h.sess)
+	if stamp != r.stamp {
+		r.generation += 1
+		r.stamp = stamp
+	}
+	return r.generation
 }
 
 @(private)
 diagram_recovery_capture :: proc(user: rawptr, out: ^recovery.Snapshot, allocator: runtime.Allocator) -> recovery.Capture {
 	h := (^Host)(user)
-	r := &h.recovery
-	generation := diagram_recovery_generation(h)
-	if !r.bytes.ok || r.encoded != generation do return .Failed
-	copied, ok := rh.text_snapshot(r.bytes.text, "", 0, 0, generation, allocator)
-	if !ok do return .Failed
-	out^ = copied
-	return .Ready
-}
-
-host_recovery_clean :: proc(h: ^Host) -> bool {
-	r := &h.recovery
-	if !rh.guard_on(&r.guard) do return canon_equal(h)
-	codec.serialize_result_destroy(&r.bytes)
-	snap := edit.snapshot(&h.sess)
-	codec.serialize_doc_jsonl(snap.doc, &r.bytes, h.allocator)
-	r.encoded = snap.generation
-	return r.bytes.ok && r.bytes.text == h.canon
+	return dr.snapshot(&h.ctrl, &h.sess, diagram_recovery_generation(h), out, allocator)
 }
 
 diagram_recovery_bind :: proc(h: ^Host) {
@@ -73,6 +63,7 @@ diagram_recovery_saved :: proc(h: ^Host) {
 		return
 	}
 	recovery.owner_saved(&r.guard.keeper, r.id, r.key, h.disk, stored)
+	if h.ctrl.draft.active do r.stamp = {}
 }
 
 diagram_recovery_retry :: proc(h: ^Host) {
@@ -80,9 +71,7 @@ diagram_recovery_retry :: proc(h: ^Host) {
 }
 
 diagram_recovery_close :: proc(h: ^Host) -> bool {
-	if !rh.guard_close(&h.recovery.guard) do return false
-	codec.serialize_result_destroy(&h.recovery.bytes)
-	return true
+	return rh.guard_close(&h.recovery.guard)
 }
 
 diagram_recovery_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
@@ -93,15 +82,8 @@ diagram_recovery_close_request :: proc(w: ^window.Window, user: rawptr, request:
 @(private)
 diagram_restore :: proc(h: ^Host, row: ^recovery.Record) -> bool {
 	if row.marked != "" do return false
-	parsed: codec.Parse_Result
-	defer codec.parse_result_destroy(&parsed)
-	codec.parse_doc_jsonl(row.committed, &parsed, h.allocator)
-	if !parsed.ok do return false
-	snapshot := edit.snapshot(&h.sess)
-	report: edit.Compat_Report
-	if !edit.catalog_validate_doc(&parsed.doc.doc, snapshot.catalog, h.allocator, &report) do return false
 	before := probe_of(h)
-	if edit.replace_document(&h.sess, &parsed.doc.doc) != .Ok do return false
+	if !dr.restore(&h.sess, row.committed, h.allocator) do return false
 	host_after(h, before)
 	return true
 }

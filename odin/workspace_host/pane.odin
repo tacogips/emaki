@@ -446,6 +446,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 		_ = doc_host.dispatch(&b.doc_host, doc_host.Focus(active))
 	}
 	if active {
+		if b.ws.save_note != key do clear_save_note(b.ws)
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
 			_ = cn.embedded_set_focus(&b.stream.adapter, true)
@@ -755,7 +756,11 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		ok = book_toolbar(b,c) && ok
 		if b.chrome.w >= 270 {hint = ""}
 		}
-		if len(hint) > 0 && ch.w > 200 {
+		save_note := b.ws.save_note == b.ws.dec_keys[b.spec_index] && pl.focused
+		if save_note {
+			hint, color = NOT_SAVED, [4]f32{0.26,0.08,0.05,1}
+		}
+		if len(hint) > 0 && (ch.w > 200 || save_note) {
 			_, _ = sw.canvas_text(c, hint, hint_at, b.chrome.y, b.chrome.h, 11, color)
 		}
 		c.clip = saved_clip

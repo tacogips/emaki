@@ -36,7 +36,7 @@ SUITES = {
         "workspace_mark_ranges", "workspace_restore_without_taking_focus", "workspace_recovery_releases_timer",
     )),
     "rich": ("odin/rich_editor", "rich_editor", ("recovery_snapshot_includes_edited_canvases",)),
-    "replay": ("odin/recovery/replay", "main", ("replay_reports_wrong_body",)),
+    "replay": ("odin/recovery/replay", "main", ("replay_reports_wrong_body", "replay_reports_wrong_want")),
     "file": ("examples/file_window", "", ()),
 }
 

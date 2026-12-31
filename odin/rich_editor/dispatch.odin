@@ -39,6 +39,25 @@ observe :: proc(p: ^Panel) -> Observed {
 	}
 }
 
+// Equal stamps mean equal committed content and marked text since the last look.
+Content_Stamp :: struct {
+	revision, preview, serial, document, edits: u64,
+	active: bool,
+}
+
+content_stamp :: proc(p: ^Panel) -> Content_Stamp {
+	s := Content_Stamp{
+		revision = rc.revision(&p.cmds),
+		preview = rc.revision(&p.preview) if p.comp.active else 0,
+		serial = p.serial,
+		active = p.comp.active,
+	}
+	if p.blocks != nil {
+		s.document, s.edits = p.blocks.document, p.blocks.edits
+	}
+	return s
+}
+
 // input_open: text input is accepted by a focused panel or inside the scoped grant of an
 // unattended driver callback. The grant is never focus and is cleared on every exit.
 @(private)

@@ -31,16 +31,16 @@ draft_capture :: proc(user: rawptr, out: ^Snapshot, allocator: runtime.Allocator
 
 @(test)
 keeper_continuous_typing :: proc(t: ^testing.T) {
-	for count in ([2]int{1, 3}) {
+	for count in ([3]int{1, 3, 5}) {
 		root, ok := test_root(t)
 		if !ok do return
 		defer os.remove_all(root)
-		drafts: [3]Draft
+		drafts: [5]Draft
 		keeper: Keeper
 		if !testing.expect_value(t, keeper_open(&keeper, root, "recovery"), Error.None) do return
 		defer keeper_close(&keeper)
 		keeper.single_capture = true
-		variants: [3][201]u64
+		variants: [5][201]u64
 		for &d in drafts[:count] {
 			key := Key{"text", document_random(), true}
 			_ = owner_bind(&keeper, {&d, draft_gen, draft_capture}, key, "", {})
@@ -58,9 +58,10 @@ keeper_continuous_typing :: proc(t: ^testing.T) {
 			for i in 0..<count {
 				status, e, gen := state(&keeper, i)
 				if status == .Kept && e == .None do variants[i][now] = gen
-				// Allow 500 ms of the 650 ms disk budget. The wait above makes worker
-				// completion deterministic, and this reports it at the modeled time.
-				visible := variants[i][max(0, now - 10)]
+				// Model 500 ms of disk time for up to three owners and 200 ms
+				// of the five-owner budget. The worker wait makes completion deterministic.
+				disk_ticks := 4 if count == 5 else 10
+				visible := variants[i][max(0, now - disk_ticks)]
 				testing.expectf(t, u64(now) - visible <= 40,
 					"generation %d at tick %d is older than two seconds", visible, now)
 			}

@@ -5,24 +5,28 @@ module recovery {
   type Proc = {
     live: bool, lease: int, buf: int, stored: int, done: int,
     ref: int, stamp: int, phase: str, job: int, target: int, failed: bool,
+    want: int, wantBody: int, wantStamp: int, // a chosen Restore that still waits; 0: none
   }
   type State = {
     recs: int -> Row, procs: int -> Proc, lock: int,
     nextBody: int, nextLease: int, nextName: int, nextStamp: int,
     owed: Set[int], foreign: bool, badOffer: bool, silentEnd: bool,
+    overwritten: bool, // a Restore replaced work that no record held
   }
   pure val LOCKED = true
+  pure val WAITS = true
   pure val P = Set(1, 2)
   pure val fresh: Proc = {
     live: true, lease: 0, buf: 0, stored: 0, done: 0,
     ref: 0, stamp: 0, phase: "idle", job: 0, target: 0, failed: false,
+    want: 0, wantBody: 0, wantStamp: 0,
   }
   pure val empty: State = {
     // A program that was killed left record 1. Lease 0 is held by nobody.
     recs: Map(1 -> { body: 1, lease: 0, stamp: 1 }),
     procs: Map(1 -> { ...fresh, lease: 1 }, 2 -> { ...fresh, lease: 2 }), lock: 0,
     nextBody: 2, nextLease: 3, nextName: 2, nextStamp: 2,
-    owed: Set(1), foreign: false, badOffer: false, silentEnd: false,
+    owed: Set(1), foreign: false, badOffer: false, silentEnd: false, overwritten: false,
   }
   var st: State
   var op: str
@@ -107,6 +111,22 @@ module recovery {
     { val r = st.recs.get(name)
       update("restore", p, name, { ...withProc(st, p, { ...me(p), buf: r.body, ref: name, stamp: r.stamp }),
         badOffer: st.badOffer or held(st, r.lease) }) } }
+  // The user chose Restore while this program has work of its own. The row is already read.
+  // Nothing is asked again: apply runs as soon as that work is stored or gone.
+  action choose(p: int, name: int): bool = all {
+    me(p).live, st.lock == 0, me(p).want == 0,
+    st.recs.keys().contains(name), not(held(st, st.recs.get(name).lease)),
+    { val r = st.recs.get(name)
+      update("choose", p, name, withProc(st, p, { ...me(p), want: name, wantBody: r.body, wantStamp: r.stamp })) } }
+  def settled(p: int): bool = not(me(p).failed) and (not(dirty(me(p))) or me(p).done == me(p).buf)
+  def canApply(p: int): bool = all {
+    me(p).live, me(p).phase == "idle", me(p).want != 0, not(WAITS) or settled(p) }
+  action apply(p: int): bool = all {
+    canApply(p),
+    { val q = me(p)
+      update("apply", p, 0, { ...withProc(st, p, { ...q, buf: q.wantBody, ref: q.want, stamp: q.wantStamp,
+          done: 0, want: 0, wantBody: 0, wantStamp: 0 }),
+        overwritten: st.overwritten or (dirty(q) and not(bodies(st).contains(q.buf))) }) } }
   action dismiss(p: int, name: int): bool = all {
     me(p).live, st.lock == 0, st.recs.keys().contains(name), not(held(st, st.recs.get(name).lease)),
     update("dismiss", p, name, without(st, name)) }
@@ -114,7 +134,8 @@ module recovery {
     nondet p = P.oneOf()
     nondet name = Set(1, 2, 3, 4).oneOf()
     any { edit(p), edit(p), compare(p), publish(p), refuse(p), save(p), discard(p),
-          crash(p), finish(p), start(p), restore(p, name), dismiss(p, name) }
+          crash(p), finish(p), start(p), restore(p, name), dismiss(p, name),
+          choose(p, name), apply(p) }
   }
 
   val safe = all {
@@ -122,9 +143,11 @@ module recovery {
     not(st.foreign),                // nobody replaces a record that another program changed
     not(st.badOffer),
     not(st.silentEnd),
+    not(st.overwritten),
     P.forall(p => me(p).phase == "compared" implies st.lock == p),
   }
   val noRestore = P.forall(p => me(p).ref == 0 or me(p).done != 0)
+  val noWait = P.forall(p => me(p).want == 0 or settled(p))
   val noSecondName = st.recs.keys().size() < 2
 
   // Both programs restored record 1, then both type.
@@ -141,4 +164,18 @@ module recovery {
     .expect(bodies(st) == Set(1) and safe)
   run restoreWritesNothingTest = init.then(restore(2, 1))
     .expect(st.recs.get(1) == { body: 1, lease: 0, stamp: 1 } and me(2).stored == 0 and safe)
+
+  // Program 1 already has work of its own when the user chooses Restore.
+  run chosen = init.then(edit(1)).then(choose(1, 1))
+  run waitTest = chosen.then(all { assert(not(canApply(1))), compare(1) }).then(all { assert(not(canApply(1))), publish(1) })
+    .then(apply(1)).expect(me(1).buf == 1 and me(1).ref == 1 and me(1).want == 0 and bodies(st) == Set(1, 2) and safe)
+  run waitFailedTest = chosen.then(compare(1)).then(refuse(1)).then(all { assert(not(canApply(1))), compare(1) })
+    .then(publish(1)).then(apply(1)).expect(me(1).buf == 1 and bodies(st) == Set(1, 2) and safe)
+  run waitKilledTest = chosen.then(crash(1)).then(start(1)).then(restore(1, 1))
+    .expect(me(1).buf == 1 and st.recs.get(1) == { body: 1, lease: 0, stamp: 1 } and safe)
+  run waitEndedTest = chosen.then(compare(1)).then(publish(1)).then(finish(1))
+    .expect(bodies(st) == Set(1, 2) and st.recs.get(1).lease == 0 and safe)
+  run waitRaceTest = init.then(choose(1, 1)).then(choose(2, 1)).then(apply(1)).then(edit(1)).then(compare(1)).then(publish(1))
+    .then(apply(2)).then(edit(2)).then(compare(2)).then(publish(2))
+    .expect(bodies(st) == Set(2, 3) and st.recs.get(1).body == 2 and safe)
 }

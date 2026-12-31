@@ -255,6 +255,7 @@ Draft :: struct {
 	active:       bool,
 	key:          Key,
 	serial:       u64,
+	edits:        u64,
 	id:           string, // owned
 	slot:         string, // owned; empty for connectors
 	is_connector: bool,

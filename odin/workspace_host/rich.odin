@@ -125,10 +125,18 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	// One insertion for the pane lifetime. Undo removes it and redo restores it.
 	if b.video != nil && !b.video_inserted && len(b.ws.cfg.video) > 0 {
 		b.video_inserted = true
+		baseline: ^Recovery_Pane // lifetime: this pane's workspace owns the recovery slots
+		for &p in b.ws.recovery.panes[:b.ws.recovery.count] {
+			if p.index == b.spec_index && workspace_generation(&p) == p.opened {
+				baseline = &p
+				break
+			}
+		}
 		if !video_insert(b, vp) {
 			pane_note(b, "video insertion refused")
 			return false
 		}
+		if baseline != nil do recovery_movie_baseline(baseline)
 	}
 	return true
 }

@@ -1,5 +1,5 @@
 {
-  "odin/recovery/recovery.qnt": {"min_runs": 8, "replay": "odin/recovery/replay", "runs": ["raceTest", "lockTest", "killedTest", "liveHiddenTest", "silentEndTest", "shownFailureTest", "saveDropsTest", "restoreWritesNothingTest"]},
+  "odin/recovery/recovery.qnt": {"min_runs": 13, "replay": "odin/recovery/replay", "runs": ["raceTest", "lockTest", "killedTest", "liveHiddenTest", "silentEndTest", "shownFailureTest", "saveDropsTest", "restoreWritesNothingTest", "waitTest", "waitFailedTest", "waitKilledTest", "waitEndedTest", "waitRaceTest"]},
   "odin/caret_follow/follow.qnt": {
     "replay": "odin/caret_follow/replay",
     "runs": ["scrollTest", "callbackTest", "unansweredTest", "unmarkedTest", "againTest", "backTest"],

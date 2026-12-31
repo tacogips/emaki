@@ -8,6 +8,7 @@ import "core:strings"
 import "../composer"
 import cn "../composer/native"
 import "../document"
+import dr "../diagram_recovery"
 import "../editor"
 import "../recovery"
 import rh "../recovery_host"
@@ -17,6 +18,13 @@ import re "../rich_editor"
 import sw "../strip_window"
 import win "../../vendor/gekko/window"
 import "./code_ime"
+import graph "./diagram_pane"
+
+@(private)
+Text_Stamp :: struct {revision, projection: u64}
+
+@(private)
+Pane_Stamp :: union {Text_Stamp, re.Content_Stamp, Draw_Stamp, dr.Stamp}
 
 @(private)
 Recovery_Pane :: struct {
@@ -24,14 +32,15 @@ Recovery_Pane :: struct {
 	index: int,
 	key: recovery.Key,
 	id: recovery.Owner_Id,
-	generation, revision, projection, opened: u64,
+	generation, opened: u64,
+	stamp: Pane_Stamp,
 	pending: recovery.Record,
 }
 
 @(private)
 Workspace_Recovery :: struct {
 	guard: rh.Guard,
-	panes: [3]Recovery_Pane,
+	panes: [5]Recovery_Pane,
 	count: int,
 	offered: bool,
 }
@@ -48,19 +57,23 @@ workspace_generation :: proc(user: rawptr) -> u64 {
 	p := (^Recovery_Pane)(user)
 	b := recovery_box(p)
 	if b == nil do return p.generation
-	revision, projection: u64
+	stamp: Pane_Stamp
 	#partial switch b.kind {
 	case .Code:
-		revision, projection = editor.engine_revision(&b.eng), b.ime.projection
+		stamp = Text_Stamp{editor.engine_revision(&b.eng), b.ime.projection}
 	case .Rich:
-		revision = b.panel.generation
+		stamp = re.content_stamp(&b.panel)
 	case .Stream:
 		view := composer.controller_recovery(&b.stream.controller)
-		revision, projection = view.revision, view.mark_serial
+		stamp = Text_Stamp{view.revision, view.mark_serial}
+	case .Draw:
+		stamp = draw_stamp(b)
+	case .Diagram:
+		stamp = dr.stamp(&b.graph.ctrl, &b.graph.session)
 	}
-	if revision != p.revision || projection != p.projection {
+	if stamp != p.stamp {
 		p.generation += 1
-		p.revision, p.projection = revision, projection
+		p.stamp = stamp
 	}
 	return p.generation
 }
@@ -101,6 +114,10 @@ workspace_capture :: proc(user: rawptr, out: ^recovery.Snapshot, allocator: runt
 		snapshot, ok := rh.text_snapshot(view.committed, view.marked, int(view.from), int(view.to), gen, allocator)
 		if !ok do return .Failed
 		out^ = snapshot
+	case .Draw:
+		return draw_capture(b, gen, out, allocator)
+	case .Diagram:
+		return dr.snapshot(&b.graph.ctrl, &b.graph.session, gen, out, allocator)
 	case .Rich:
 		if !b.panel_ready do return .Later
 		data, alloc_err := new(rc.Persistence_Snapshot, allocator)
@@ -139,6 +156,10 @@ workspace_recovery_bind :: proc(ws: ^Workspace) {
 			kind = rh.KIND_RICH
 		case .Stream:
 			kind = rh.KIND_STREAM
+		case .Draw:
+			kind = rh.KIND_DRAWING
+		case .Diagram:
+			kind = rh.KIND_DIAGRAM
 		case:
 			continue
 		}
@@ -177,7 +198,7 @@ workspace_recovery_close_request :: proc(w: ^win.Window, user: rawptr, request: 
 @(private)
 recovery_offer_untitled :: proc(ws: ^Workspace) {
 	r := &ws.recovery
-	sets: [3]recovery.Found
+	sets: [5]recovery.Found
 	defer for &f in sets do recovery.found_destroy(&f)
 	count, damaged := 0, 0
 	for &p, i in r.panes[:r.count] {
@@ -196,17 +217,31 @@ recovery_offer_untitled :: proc(ws: ^Workspace) {
 		#partial switch answer {
 		case .Restore:
 			if len(f.records) == 0 do continue
-			if workspace_generation(&p) != p.opened {
-				r.guard.message = rh.DEFERRED
-				continue
-			}
 			p.pending = f.records[0]
 			f.records[0] = {}
-			ws.ime_pending_detach = true
 		case .Discard:
 			for &record in f.records do _ = recovery.drop_record(&r.guard.keeper, &record)
 		}
 	}
+}
+
+@(private)
+recovery_offer_named :: proc(ws: ^Workspace) {
+	r := &ws.recovery
+	for &p in r.panes[:r.count] {
+		if p.key.untitled || recovery_box(&p) == nil do continue
+		row, restore := rh.pick(&r.guard, p.key.kind, p.key.document, ws.specs[p.index].code_text, true, ws.allocator)
+		if restore do p.pending = row
+	}
+}
+
+@(private)
+recovery_ready :: proc(ws: ^Workspace, p: ^Recovery_Pane) -> bool {
+	b := recovery_box(p)
+	if b == nil || composing(ws) || ws.st.held != 0 || b.gesture.route != .None do return false
+	if b.kind == .Diagram && graph.drafting(&b.graph) do return false
+	if (b.kind == .Code || b.kind == .Stream || b.kind == .Rich) && text_pinned(b) do return false
+	return recovery.owner_settled(&ws.recovery.guard.keeper, p.id)
 }
 
 workspace_recovery_tick :: proc(user: rawptr, now_ns: i64) {
@@ -215,18 +250,24 @@ workspace_recovery_tick :: proc(user: rawptr, now_ns: i64) {
 	if ws.closed || ws.failed do return
 	if !r.offered && ws.app != nil && win.deliverable(ws.app.win) {
 		r.offered = true
-		for &p in r.panes[:r.count] {
-			if p.key.untitled do continue
-			b := recovery_box(&p)
-			if b == nil do continue
-			row, restore := rh.pick(&r.guard, p.key.kind, p.key.document, ws.specs[p.index].code_text,
-				workspace_generation(&p) == p.opened, ws.allocator)
-			if restore {
-				p.pending = row
-				ws.ime_pending_detach = true
-			}
-		}
+		recovery_offer_named(ws)
 		recovery_offer_untitled(ws)
+	}
+	waiting := false
+	for &p in r.panes[:r.count] {
+		if p.pending.ref.len == 0 do continue
+		if recovery_box(&p) == nil {
+			recovery.record_destroy(&p.pending)
+		} else if recovery_ready(ws, &p) {
+			ws.ime_pending_detach = true
+		} else {
+			waiting = true
+		}
+	}
+	if waiting && r.guard.message != rh.RESTORE_FAILED {
+		r.guard.message = rh.WAITING
+	} else if !waiting && r.guard.message == rh.WAITING {
+		r.guard.message = ""
 	}
 	if ws.ime_pending_detach do service_text_client(ws)
 	recovery.tick(&r.guard.keeper, now_ns)
@@ -236,6 +277,18 @@ workspace_recovery_tick :: proc(user: rawptr, now_ns: i64) {
 		if message != "" do title = fmt.tprintf("%s — %s", title, message)
 		_ = win.set_title(ws.app.native, title)
 	}
+}
+
+// An automatic movie belongs to the opening baseline if no work preceded it.
+@(private)
+recovery_movie_baseline :: proc(p: ^Recovery_Pane) {
+	stored: recovery.Snapshot
+	if workspace_capture(p, &stored, p.ws.allocator) != .Ready {
+		p.ws.recovery.guard.message = recovery.error_text(.Memory)
+		return
+	}
+	recovery.owner_saved(&p.ws.recovery.guard.keeper, p.id, p.key, "", stored)
+	p.opened = stored.generation
 }
 
 @(private)
@@ -267,15 +320,21 @@ recovery_apply :: proc(ws: ^Workspace) {
 			recovery.record_destroy(r)
 			continue
 		}
+		if !recovery_ready(ws, &p) do continue
 		ok := false
-		if b.kind == .Rich {
+		#partial switch b.kind {
+		case .Draw:
+			ok = draw_restore(b, r)
+		case .Diagram:
+			ok = r.marked == "" && dr.restore(&b.graph.session, r.committed, b.allocator)
+		case .Rich:
 			err := restore_rich(b, r)
 			if err == .Busy {
 				ws.ime_pending_detach = true
 				continue
 			}
 			ok = err == .None
-		} else {
+		case .Code, .Stream:
 			if b.kind == .Stream && b.stream.adapter.busy {
 				ws.ime_pending_detach = true
 				continue

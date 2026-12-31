@@ -48,7 +48,7 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 	// Observe the real process and window before setup can succeed or fail.
 	inert := observe_inert(ws,w,native,.Init)
 	if !sw.native_init(w,user,native,renderer) || !stock_idle(app) || !inert {return false}
-	if !ws.silent && !ws.unattended || ws.cfg.recovery.below != "Emaki/recovery" {
+	if !ws.silent && !ws.unattended || ws.cfg.recovery.below != rh.USER_BELOW {
 		_ = rh.guard_start(&ws.recovery.guard, workspace_recovery_tick, ws)
 	}
 	return true
@@ -282,6 +282,32 @@ workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 	                            ended=sw.scroll_terminal(e.phase,e.momentum_phase)},sw.now_ms(app))
 }
 
+NOT_SAVED :: "Not saved: this window does not write files"
+
+@(private)
+save_refused :: proc(ws: ^Workspace) -> bool {
+	key := dec.focus(&ws.st)
+	if key == 0 do return false
+	ws.save_note = key
+	if ws.app != nil do sw.host_damage(&ws.app.host)
+	return true
+}
+
+@(private)
+clear_save_note :: proc(ws: ^Workspace) {
+	if ws.save_note == 0 do return
+	ws.save_note = 0
+	if ws.app != nil do sw.host_damage(&ws.app.host)
+}
+
+@(private)
+save_chord :: proc(key: win.Key, ev: sw.Key_In) -> bool {
+	mods := key.modifiers - {.Caps_Lock}
+	if key.kind != .Down || (mods != {.Command} && mods != {.Command, .Shift}) do return false
+	letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+	return letter == 's' || letter == 'S'
+}
+
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
@@ -292,15 +318,18 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	service_space(ws)
 	defer service_space(ws)
 	defer drain_pointer(ws,sw.now_ms(app))
+	if key.kind == .Down do clear_save_note(ws)
+	ev := sw.event_key(key)
 	if .Command in key.modifiers {
-		if composing(ws) {return false}
+		if composing(ws) {return save_chord(key, ev) && save_refused(ws)}
 		if focus_digit(key) != 0 {
 			handled := focus_command(ws, key, sw.now_ms(app))
 			return handled
 		}
 	}
 	if key.kind != .Down {return false}
-	return sw.host_key(&app.host,sw.event_key(key),sw.now_ms(app))
+	handled := sw.host_key(&app.host, ev, sw.now_ms(app))
+	return handled || (save_chord(key, ev) && save_refused(ws))
 }
 
 // Returning from this hook authorizes immediate release of the view and
