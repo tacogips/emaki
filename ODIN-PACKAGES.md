@@ -124,6 +124,10 @@ Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
 for the active renderer. Layered callers manage encoding and retirement.
 `verify:source-editor` checks its production import closure and behavior.
 
+`view_access` owns one Gekko accessibility bridge and its painted control regions
+for a window. Hosts keep it at a stable address and close it before releasing
+the view. The Rich toolbar supplies button nodes and handles queued presses.
+
 Use gputest in test harnesses, benchmarks and replay tools. Import
 `vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
 `mise run verify:paint-pixels` to compare the single-draw and instanced

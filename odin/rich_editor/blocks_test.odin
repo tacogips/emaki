@@ -1192,3 +1192,19 @@ editable_save_oracle_refuses_incomplete_temporary_data :: proc(t: ^testing.T) {
 		if step == .Reference {testing.expectf(t, distinct_lines >= 4, "%d reference sites", distinct_lines)}
 	}
 }
+
+@(test)
+format_of_selection :: proc(t: ^testing.T) {
+	f: Fixture
+	testing.expect_value(t, format(&f.p), Format{})
+	if !fixture_init(t, &f, "first\nsecond", 1, true) {return}
+	defer fixture_destroy(t, &f)
+	testing.expect_value(t, format(&f.p), Format{align = .Left})
+	rc.set_selection(&f.p.cmds, {0, 5})
+	testing.expect(t, edit(&f.p, {kind = .Toggle_Style, style = .Bold}).changed)
+	testing.expect(t, edit(&f.p, {kind = .Toggle_Style, style = .Strike}).changed)
+	testing.expect(t, edit(&f.p, {kind = .Align, align = .Center}).changed)
+	testing.expect_value(t, format(&f.p), Format{styles = {.Bold, .Strike}, align = .Center})
+	rc.set_selection(&f.p.cmds, {6, 12})
+	testing.expect_value(t, format(&f.p), Format{align = .Left})
+}

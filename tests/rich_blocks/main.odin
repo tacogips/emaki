@@ -21,6 +21,8 @@ import sw "emaki:strip_window"
 import host "emaki:workspace_host"
 import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
+import va "emaki:view_access"
+import widgets "emaki:widgets"
 
 RICH :: 0
 CODE :: 1
@@ -37,6 +39,9 @@ Probe :: struct {
 	history:      int,
 	want:         int, // expected text owner box, -1 for none
 	failed, finished: bool,
+	// lifetime: the fixture holds these retains until close returns.
+	buttons: [rt.ACTIONS]^NS.Object,
+	frames: int,
 }
 
 probe: Probe
@@ -124,6 +129,62 @@ install :: proc(cls: NS.Class) -> bool {
 		ObjC.sel_registerName("interpretKeyEvents:"), auto_cast interpret, "v@:@"))
 }
 
+text_of :: proc(o: ^NS.Object) -> string {
+	return string(intrinsics.objc_send(cstring, o, "UTF8String")) if o != nil else ""
+}
+children :: proc(o: ^NS.Object) -> ^NS.Object {return intrinsics.objc_send(^NS.Object, o, "accessibilityChildren")}
+count :: proc(a: ^NS.Object) -> int {return int(intrinsics.objc_send(uint, a, "count"))}
+item :: proc(a: ^NS.Object, i: int) -> ^NS.Object {return intrinsics.objc_send(^NS.Object, a, "objectAtIndex:", uint(i))}
+attr :: proc(o: ^NS.Object, $sel: string) -> string {return text_of(intrinsics.objc_send(^NS.Object, o, sel))}
+group :: proc() -> ^NS.Object {
+	list := children(view())
+	for i in 0 ..< count(list) {
+		if attr(item(list, i), "accessibilityLabel") == "Formatting toolbar" {return item(list, i)}
+	}
+	return nil
+}
+button :: proc(label: string) -> ^NS.Object {
+	g := group()
+	if g == nil {return nil}
+	list := children(g)
+	for i in 0 ..< count(list) {
+		if attr(item(list, i), "accessibilityLabel") == label {return item(list, i)}
+	}
+	return nil
+}
+flag :: proc(o: ^NS.Object, $sel: string) -> bool {return intrinsics.objc_send(bool, o, sel)}
+LABELS :: [rt.ACTIONS]string{"Bold", "Italic", "Underline", "Strikethrough", "Align left",
+	"Align center", "Align right", "Insert image", "Insert video", "Insert drawing"}
+
+frame :: proc(o: ^NS.Object) -> NS.Rect {
+	return intrinsics.objc_send(NS.Rect, o, "accessibilityFrame")
+}
+
+check_elements :: proc() {
+	list := children(view())
+	g := group()
+	if !expect(count(list) == 1 && g != nil && attr(g, "accessibilityRole") == "AXGroup") {return}
+	buttons := children(g)
+	if !expect(count(buttons) == len(LABELS)) {return}
+	wn := (^NS.Object)(probe.app.native.window)
+	content := intrinsics.objc_send(NS.Rect, wn, "contentRectForFrameRect:", intrinsics.objc_send(NS.Rect, wn, "frame"))
+	tools := rt.state(&box(RICH).kit.tools)
+	for label, i in LABELS {
+		o := item(buttons, i)
+		expect(attr(o, "accessibilityLabel") == label && attr(o, "accessibilityRole") == "AXButton")
+		expect(flag(o, "isAccessibilityEnabled"))
+		b, ok := widgets.box(tools, i)
+		expect(ok)
+		r := b.rect
+		expect(frame(o) == (NS.Rect{
+			{content.origin.x + NS.Float(r.left), content.origin.y + content.size.height - NS.Float(r.top + r.height)},
+			{NS.Float(r.width), NS.Float(r.height)},
+		}))
+		o->retain()
+		probe.buttons[i] = o
+	}
+}
+
 // --- scenarios --------------------------------------------------------------
 
 settled :: proc(ws: ^host.Workspace, app: ^sw.App) -> bool {
@@ -207,6 +268,73 @@ advance :: proc() -> bool {
 		expect(!box(RICH).session_attached)
 		focus_pane(RICH)
 	case 5:
+		scenario("toolbar_elements")
+		check_elements()
+	case 6:
+		scenario("toolbar_press")
+		_ = re.dispatch(&box(RICH).panel, {kind = .Key, key = "a", mods = {.Command}})
+		probe.history = history()
+		bold := probe.buttons[0]
+		expect(!flag(bold, "isAccessibilitySelected"))
+		expect(flag(bold, "accessibilityPerformPress"))
+		expect(history() == probe.history && va.pending(&probe.ws.access))
+	case 7:
+		if !await(!va.pending(&probe.ws.access) && flag(probe.buttons[0], "isAccessibilitySelected")) {return true}
+		expect(history() == probe.history + 1)
+		expect(button("Bold") == probe.buttons[0] && ime.bound_session(view()) == &box(RICH).bridge.session)
+		scenario("toolbar_marked_text")
+		mark("か")
+		expect(has_mark())
+	case 8:
+		if !await(!probe.ws.access_dirty && !flag(button("Bold"), "isAccessibilityEnabled")) {return true}
+		list := children(group())
+		expect(count(list) == len(LABELS))
+		for i in 0 ..< count(list) {
+			o := item(list, i)
+			expect(!flag(o, "isAccessibilityEnabled") && !flag(o, "accessibilityPerformPress"))
+		}
+		expect(has_mark() && ime.bound_session(view()) == &box(RICH).bridge.session)
+		insert("漢")
+		expect(!has_mark() && strings.contains(body(), "漢"))
+	case 9:
+		if !await(!probe.ws.access_dirty && flag(button("Bold"), "isAccessibilityEnabled")) {return true}
+		list := children(group())
+		expect(count(list) == len(LABELS))
+		for i in 0 ..< count(list) {
+			expect(flag(item(list, i), "isAccessibilityEnabled"))
+		}
+		scenario("toolbar_quiet")
+		sw.host_damage(&probe.app.host)
+	case 10:
+		if !await(!probe.ws.access_dirty) {return true}
+		list := children(group())
+		if expect(count(list) == len(LABELS)) {
+			for o, i in probe.buttons {expect(item(list, i) == o)}
+		}
+		probe.frames += 1
+		if probe.frames < 10 {
+			probe.step -= 1
+			sw.host_damage(&probe.app.host)
+		}
+	case 11:
+		scenario("toolbar_hidden")
+		focus_pane(CODE)
+	case 12:
+		if !await(!probe.ws.access_dirty) {return true}
+		expect(group() == nil && !flag(probe.buttons[0], "accessibilityPerformPress"))
+		focus_pane(RICH)
+	case 13:
+		if !await(!probe.ws.access_dirty) {return true}
+		expect(count(children(group())) == len(LABELS))
+		scenario("toolbar_resized")
+		intrinsics.objc_send(nil, (^NS.Object)(probe.app.native.window), "setContentSize:", NS.Size{400, 600})
+	case 14:
+		if !await(probe.ws.metrics.width == 400 && !probe.ws.access_dirty) {return true}
+		last, bold := button("Insert drawing"), button("Bold")
+		if expect(last != nil && bold != nil) {
+			expect(frame(bold).origin.y - frame(last).origin.y == 28)
+		}
+	case 15:
 		mark("か")
 		expect(has_mark())
 		scenario("close_while_composing")
@@ -238,7 +366,7 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 }
 
 verdict :: proc(ws: ^host.Workspace, app: ^sw.App, r: win.Result) -> bool {
-	expect(ws.text_client.owner == nil && !ws.ime_registered)
+	expect(ws.text_client.owner == nil && !ws.ime_registered && !va.is_open(&ws.access))
 	expect(r.gpu.submitted == r.gpu.finished && r.gpu.failed == 0)
 	return true
 }
@@ -246,8 +374,8 @@ verdict :: proc(ws: ^host.Workspace, app: ^sw.App, r: win.Result) -> bool {
 main :: proc() {
 	probe.want = RICH
 	specs := [?]host.Pane_Spec{
-		{kind=.Rich, title="Rich", rich_text="Field notes", width=strip.proportion(1, 2)},
-		{kind=.Code, title="Code", code_text="fn", width=strip.proportion(1, 2)},
+		{kind=.Rich, title="Rich", rich_text="Field notes", width=strip.proportion(1, 1)},
+		{kind=.Code, title="Code", code_text="fn", width=strip.proportion(1, 1)},
 	}
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
@@ -261,6 +389,7 @@ main :: proc() {
 	if host.init(&ws, cfg, specs[:], mem.tracking_allocator(&track)) != .None {os.exit(1)}
 	r, ok := host.run_window(&ws, {title="Emaki rich blocks", width=1200, height=600, smoke=true,
 		smoke_installer=install, tick=tick, verdict=verdict, inert_required={.Init, .Service, .Draw, .Close}})
+	for o in probe.buttons {if o != nil {o->release()}}
 	clean := host.destroy(&ws)
 	leaks := len(track.allocation_map)
 	for _, leak in track.allocation_map {fmt.eprintfln("RICH_BLOCKS_LEAK %d bytes at %v", leak.size, leak.location)}

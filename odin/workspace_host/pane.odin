@@ -366,6 +366,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	book_visibility(b, tier != .Offscreen)
 	b.tier = tier
 	b.has_tier = true
+	b.ws.access_dirty = true
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
 		for slot,i in b.slots {if !slot.active {embed_drop(b,i)}}

@@ -3,6 +3,7 @@ package emaki_workspace_host
 
 import watch "../diagram_watch"
 import eh "../element_host"
+import va "../view_access"
 
 // Central workspace assembly: five core panes in one live Gekko strip window.
 // The portable routing/lease decisions live in ./decision; this package owns
@@ -254,6 +255,8 @@ Workspace :: struct {
 
 	// A Reader selection not yet inserted into the Rich pane, owned.
 	quote: string,
+	access: va.Access,
+	access_dirty: bool,
 
 	// Rich IME state.
 	ime_pending_detach: bool,
@@ -709,6 +712,7 @@ frame_end :: proc(ws: ^Workspace) {
 		}
 	}
 	ws.published, ws.published_generation, ws.published_metrics = true,h.hits_gen,ws.metrics
+	if !h.anim {ws.access_dirty = true}
 }
 
 // current_metrics returns the last validated window metrics, if any.

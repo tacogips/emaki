@@ -11,6 +11,7 @@ import sw "../strip_window"
 import sc "../sprite_cache"
 import win "../../vendor/gekko/window"
 import dec "./decision"
+import va "../view_access"
 
 attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 	if !ws.modal_ok || ws.closed || ws.attached {return .Invalid}
@@ -51,6 +52,7 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 	ws := (^Workspace)(user)
 	when STARTUP_FIXTURE {ws.startup.setups += 1}
+	access_open(ws, app)
 	err := attach(ws,app,sw.now_ms(app))
 	if err != .None {
 		// native_init performs the actual stop on setup refusal.
@@ -336,6 +338,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	when STARTUP_FIXTURE {
 		probe := ws.startup
 		probe.closes += 1
+		probe.access_seen = va.is_open(&ws.access)
 		probe.entry = sw.extra_input_registered(app) && app.up_tp && app.win == w && app.renderer != nil && app.native.view == native.view &&
 		              native.view != nil && ime.bound_session(rawptr(native.view)) == nil
 	}
@@ -355,6 +358,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		sw.drain_for_close(app)
 		if !video_shutdown(ws) {close_fatal("video still live")}
 	}
+	if !va.close(&ws.access) {close_fatal("accessibility still attached")}
 	sw.native_close(w,user,native,reason)
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
 	if app.leaked {close_fatal("strip destruction refused")}
@@ -382,7 +386,7 @@ strip_config :: proc() -> sw.Host_Config {
 // After init, only the native close hook may unwind strip storage. Before
 // init there can be no native resources or registered child callbacks.
 session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
-	if !stock_idle(app) || ws.schedule != (Schedule{}) {return false}
+	if !stock_idle(app) || ws.schedule != (Schedule{}) || va.is_open(&ws.access) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
 	   app.timer != {} || app.wake != nil || app.wake_block != nil ||
@@ -495,7 +499,7 @@ when STARTUP_FIXTURE {
 		fake: win.Fake,
 		inits, setups, accepted, closes, fallbacks, sessions_freed, released_live: int,
 		permissions, local: [MAX_PANES]int,
-		entry, exit, returned: bool,
+		entry, exit, returned, access_seen: bool,
 	}
 
 	Startup_State :: ^Startup_Probe

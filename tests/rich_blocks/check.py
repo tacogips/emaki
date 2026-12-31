@@ -16,7 +16,11 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import controls  # noqa: E402
 
 PHASES = ("Init", "Service", "Draw", "Close")
-SCENARIOS = ["compose", "chord_and_return", "chooser_key", "blur_unbinds", "close_while_composing"]
+SCENARIOS = [
+    "compose", "chord_and_return", "chooser_key", "blur_unbinds",
+    "toolbar_elements", "toolbar_press", "toolbar_marked_text", "toolbar_quiet",
+    "toolbar_hidden", "toolbar_resized", "close_while_composing",
+]
 
 
 def run_fixtures(out):

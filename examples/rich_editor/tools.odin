@@ -4,8 +4,7 @@ package main
 // The toolbar above the editor, the pictures and drawings of the document and the file
 // sheet. All of it runs on the main thread.
 //
-// The buttons get no native accessibility elements: Gekko's accessibility bridge
-// subclasses the view, after which Gekko's ime no longer finds the text client.
+// The window exposes the painted buttons through a Gekko accessibility region.
 
 import "core:fmt"
 import "core:os"
@@ -17,6 +16,7 @@ import rm "../../odin/rich_media"
 import rt "../../odin/rich_tools"
 import sheet "../../odin/rich_tools/sheet"
 import widgets "../../odin/widgets"
+import va "../../odin/view_access"
 import paint "../../odin/widgets/paint"
 import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
@@ -38,6 +38,8 @@ Toolbar :: struct {
 	scale:   int,
 	movies:  wv.Mount,
 	movie_frame: u64,
+	access: va.Access,
+	access_dirty: bool,
 }
 
 measure :: proc(_: rawptr, label: string) -> widgets.Metric {
@@ -74,7 +76,12 @@ open :: proc(user: rawptr, p: ^editor.Panel, w: ^window.Window, r: ^gm.Renderer)
 	bar.sheet = {user = bar, number = window_number}
 	if !rt.open(&bar.tools, p, sheet.chooser(&bar.sheet), measure, nil, context.allocator) {return false}
 	if decor.palette_init_default(&bar.palette) != .None {return false}
-	return paint.init(&bar.view, r, context.allocator) == .None
+	if paint.init(&bar.view, r, context.allocator) != .None {return false}
+	// lifetime: Toolbar owns the callback data until chrome closes.
+	if !va.open(&bar.access, w, access_wake, bar, context.allocator) {
+		fmt.eprintln("rich editor: the toolbar has no accessibility elements")
+	}
+	return true
 }
 
 @(private = "file")
@@ -122,6 +129,7 @@ encode :: proc(user: rawptr, cmd: ^gm.Command, pass: ^gm.Pass, pixels: [2]int, l
 		return false
 	}
 	bar.ticket = ticket
+	bar.access_dirty = true
 	return true
 }
 
@@ -160,6 +168,10 @@ key :: proc(user: rawptr, name: string, mods: window.Modifiers, repeat: bool) ->
 service :: proc(user: rawptr) -> editor.Result {
 	bar := (^Toolbar)(user)
 	r := rt.service(&bar.tools)
+	if !r.changed && !r.redraw && r.err == .None {
+		if _, id, ok := va.next(&bar.access); ok && layout(bar) {r = rt.press_node(&bar.tools, id)}
+	}
+	access_sync(bar)
 	if editor.service_blocks(bar.tools.panel) {r.redraw = true}
 	if wv.service(&bar.movies) {r.redraw = true}
 	if wv.wake(&bar.movies) {r.redraw = true}
@@ -169,6 +181,7 @@ service :: proc(user: rawptr) -> editor.Result {
 @(private = "file")
 pending :: proc(user: rawptr) -> bool {
 	bar := (^Toolbar)(user)
+	if va.is_open(&bar.access) && (bar.access_dirty || va.pending(&bar.access)) {return true}
 	return rt.pending(&bar.tools) || editor.blocks_pending(bar.tools.panel) || wv.needs_service(&bar.movies)
 }
 
@@ -176,6 +189,10 @@ pending :: proc(user: rawptr) -> bool {
 @(private = "file")
 close :: proc(user: rawptr) {
 	bar := (^Toolbar)(user)
+	if !va.close(&bar.access) {
+		fmt.eprintln("Accessibility still attached while closing the editor")
+		os.exit(1)
+	}
 	if !wv.close_wait(&bar.movies) {
 		fmt.eprintln("Video playback could not drain while closing the editor")
 		os.exit(1)
@@ -217,4 +234,16 @@ movie_append :: proc(user: rawptr, renderer: ^gm.Renderer, cmd: ^gm.Command, tar
 movie_retired :: proc(user: rawptr, submitted, success: bool) {
 	bar := (^Toolbar)(user)
 	wv.retire(&bar.movies, 0, bar.movie_frame, submitted, success)
+}
+
+@(private = "file")
+access_wake :: proc(user: rawptr) {window.request_display((^Toolbar)(user).window)}
+
+@(private = "file")
+access_sync :: proc(bar: ^Toolbar) {
+	if !bar.access_dirty || !va.is_open(&bar.access) {return}
+	bar.access_dirty = false
+	nodes: [rt.ACTIONS]va.Node
+	n := rt.nodes(&bar.tools, &nodes) if layout(bar) else 0
+	_ = va.sync(&bar.access, 0, rt.TOOLBAR_NAME, {0, 0, bar.logical.x, toolbar_height(bar, bar.logical.x)}, nodes[:n])
 }

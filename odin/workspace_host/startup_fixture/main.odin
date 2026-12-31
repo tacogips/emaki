@@ -7,6 +7,7 @@ import pdf "emaki:pdf_source"
 import demo "../consumer/demo"
 import host "emaki:workspace_host"
 import strip "emaki:strip"
+import va "emaki:view_access"
 import win "../../../vendor/gekko/window"
 
 main :: proc() {
@@ -27,6 +28,8 @@ exercise :: proc(partial,reader: bool) -> bool {
 	}
 	ws: host.Workspace
 	cfg: host.Config
+	// Both partial and reader run the native setup-refusal path.
+	if partial {cfg.rich_editing = true}
 	doc: pdf.Source
 	if reader {
 		src,e,res := demo.open()
@@ -45,7 +48,7 @@ exercise :: proc(partial,reader: bool) -> bool {
 	// recording backend never creates a native window to observe.
 	if partial {options.inert_required = {.Init,.Close}}
 	report,ok := host.run_window(&ws,options)
-	stopped := !ws.book.live && !ws.book.gpu.ready && ws.book.pages.self == nil && ws.closed && ws.st.stopped && !ws.attached && ws.app == nil
+	stopped := !va.is_open(&ws.access) && !ws.book.live && !ws.book.gpu.ready && ws.book.pages.self == nil && ws.closed && ws.st.stopped && !ws.attached && ws.app == nil
 	freed := host.destroy(&ws)
 	fmt.eprintfln("startup failure=%v setup_error=%v init=%d setup=%d accepted=%d close=%d fallback=%d session_free=%d live_release=%d permission=%v local=%v entry=%v exit=%v returned=%v stopped=%v cleanup=%v",
 		report.window_failure,report.first_err,probe.inits,probe.setups,probe.accepted,probe.closes,probe.fallbacks,
@@ -60,7 +63,7 @@ exercise :: proc(partial,reader: bool) -> bool {
 		}
 		return report.window_failure == .Init_Rejected && report.first_err == .Component && report.released == expected &&
 		       probe.inits == 1 && probe.setups == 1 && probe.accepted == expected && probe.closes == 1 &&
-		       probe.fallbacks == 0 && probe.entry && probe.exit && probe.released_live == 1 &&
+		       probe.fallbacks == 0 && probe.access_seen && probe.entry && probe.exit && probe.released_live == 1 &&
 		       probe.permissions == perm && probe.local == local
 	}
 	acquired,released: [win.Slot]int

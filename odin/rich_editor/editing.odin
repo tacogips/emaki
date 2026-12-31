@@ -99,3 +99,17 @@ label_media :: proc(p: ^Panel, label: string, enc: ^gm.Encoder, req: ^rp.Media_D
 	if p == nil || !p.ready || p.blocks == nil {return false}
 	return draw_label(p.blocks, label, enc, req)
 }
+
+Format :: struct {
+	styles: bit_set[rc.Inline_Style],
+	align:  rich.Block_Align,
+}
+
+format :: proc(p: ^Panel) -> (f: Format) {
+	if p == nil || !p.ready {return}
+	for style in rc.Inline_Style {
+		if rc.style_on(&p.cmds, style) {f.styles += {style}}
+	}
+	f.align = rc.head_align(&p.cmds)
+	return
+}

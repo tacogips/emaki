@@ -46,3 +46,5 @@ Keep the test window focused. The driver uses the actual first responder to
 insert Japanese text and an emoji, select all, apply bold and submit. It closes
 the window and checks the single saved file in a new panel. The test only
 targets the example's own key window and fails if it cannot obtain focus.
+
+VoiceOver can read and press the buttons in the Formatting toolbar while the editor keeps text focus.
