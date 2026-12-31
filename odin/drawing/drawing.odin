@@ -143,6 +143,7 @@ Store :: struct {
 	edit_count: int,
 	cursor:     int, // edits before it are applied
 	next_id:    u64,
+	revision:   u64,
 	ready:      bool,
 }
 
@@ -761,6 +762,10 @@ next_shape_id :: proc "contextless" (c: ^Canvas_Doc) -> u64 {
 	return c.store.next_id
 }
 
+revision :: proc "contextless" (c: ^Canvas_Doc) -> u64 {
+	return c.store.revision
+}
+
 history_depths :: proc "contextless" (c: ^Canvas_Doc) -> (undo_count, redo_count: int) {
 	return c.store.cursor, c.store.edit_count - c.store.cursor
 }
@@ -821,6 +826,7 @@ add_shape :: proc(c: ^Canvas_Doc, kind: Shape_Kind, fill: Opt(Rgba)) -> (id: u64
 	s.edits[s.cursor] = Edit{kind = .Add, index = idx}
 	s.cursor += 1
 	s.edit_count = s.cursor
+	s.revision += 1
 	s.next_id += 1
 	return id, .None
 }
@@ -846,6 +852,7 @@ delete_shape :: proc(c: ^Canvas_Doc, id: u64) -> (changed: bool, err: Error) {
 	s.edits[s.cursor] = Edit{kind = .Delete, holds = true, index = idx, shape = shape}
 	s.cursor += 1
 	s.edit_count = s.cursor
+	s.revision += 1
 	if c.selected_id.present && c.selected_id.value == id {
 		c.selected_id = {}
 	}
@@ -867,6 +874,7 @@ clear :: proc(c: ^Canvas_Doc) -> (changed: bool, err: Error) {
 	s.count = 0
 	s.cursor += 1
 	s.edit_count = s.cursor
+	s.revision += 1
 	c.selected_id = {}
 	return true, .None
 }
@@ -896,6 +904,7 @@ undo :: proc(c: ^Canvas_Doc) -> bool {
 		swap_list(s, e)
 	}
 	s.cursor = next
+	s.revision += 1
 	return true
 }
 
@@ -918,5 +927,6 @@ redo :: proc(c: ^Canvas_Doc) -> bool {
 		swap_list(s, e)
 	}
 	s.cursor = next
+	s.revision += 1
 	return true
 }

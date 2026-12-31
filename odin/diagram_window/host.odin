@@ -647,7 +647,7 @@ host_after :: proc(h: ^Host, before: Probe) {
 	}
 	clean := h.lc.clean
 	if gen_changed {
-		clean = host_recovery_clean(h)
+		clean = canon_equal(h)
 	}
 	if lc_changed(&h.lc, after.gen, dsc, clean) {
 		host_request_display(h)

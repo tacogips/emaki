@@ -17,6 +17,7 @@ Row :: struct {body, lease, stamp: int}
 Proc :: struct {
 	live, failed: bool,
 	lease, buf, stored, done, ref, stamp, job, target: int,
+	want, want_body, want_stamp: int,
 	compared: bool,
 }
 Expected :: struct {
@@ -24,12 +25,12 @@ Expected :: struct {
 	rows: [8]Row,
 	owed: [8]bool,
 	lock, next_body, next_lease, next_name, next_stamp: int,
-	foreign_change, bad_offer, silent_end: bool,
+	foreign_change, bad_offer, silent_end, overwritten: bool,
 }
 Process :: struct {
 	state: Proc,
 	store: r.Store,
-	ref: r.Ref,
+	ref, wanted: r.Ref,
 	publication: r.Publication,
 }
 State :: struct {
@@ -43,7 +44,7 @@ State :: struct {
 	lock: int,
 	key: r.Key,
 	owed: [8]bool,
-	foreign_change, bad_offer, silent_end: bool,
+	foreign_change, bad_offer, silent_end, overwritten: bool,
 	observer: r.Store,
 }
 
@@ -67,6 +68,7 @@ decode_expected :: proc(row: q.Record, allocator: mem.Allocator) -> (e: Expected
 	e.next_stamp = number(st, "nextStamp") or_return
 	e.foreign_change = q.expect_bool(q.field_value(st, "foreign")) or_return
 	e.bad_offer = q.expect_bool(q.field_value(st, "badOffer")) or_return
+	e.overwritten = q.expect_bool(q.field_value(st, "overwritten")) or_return
 	e.silent_end = q.expect_bool(q.field_value(st, "silentEnd")) or_return
 
 	rows := q.expect_map(q.field_value(st, "recs")) or_return
@@ -94,6 +96,9 @@ decode_expected :: proc(row: q.Record, allocator: mem.Allocator) -> (e: Expected
 		p.stamp = number(rec, "stamp") or_return
 		p.job = number(rec, "job") or_return
 		p.target = number(rec, "target") or_return
+		p.want = number(rec, "want") or_return
+		p.want_body = number(rec, "wantBody") or_return
+		p.want_stamp = number(rec, "wantStamp") or_return
 		phase := q.expect_string(q.field_value(rec, "phase")) or_return
 		p.compared = phase == "compared"
 	}
@@ -248,11 +253,11 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	case "start":
 		if st.live || s.lock != 0 || s.next_lease > 6 do return false
 		if r.open(&p.store, s.root, "records") != .None do return false
-		p.ref = {}
+		p.ref, p.wanted = {}, {}
 		st^ = {live = true, lease = s.next_lease}
 		s.leases[s.next_lease] = p.store.lease
 		s.next_lease += 1
-	case "restore", "dismiss":
+	case "restore", "dismiss", "choose":
 		if !st.live || s.lock != 0 || a.arg < 1 || a.arg >= s.next_name do return false
 		found, err := r.find(&p.store, s.key.kind, s.key.document, r.RECORDS_MAX)
 		if err != .None do return false
@@ -265,6 +270,10 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 				ref := row.ref
 				if r.drop(&p.store, &ref) != .None do return false
 				s.owed[body] = false
+			} else if a.op == "choose" {
+				if st.want != 0 do return false
+				st.want, st.want_body, st.want_stamp = a.arg, body, stamp_index(s, row.ref.stamp)
+				p.wanted = row.ref
 			} else {
 				if st.compared || st.ref != 0 || st.buf != st.stored do return false
 				st.buf, st.ref, st.stamp = body, a.arg, stamp_index(s, row.ref.stamp)
@@ -273,6 +282,24 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			return true
 		}
 		return false
+	case "apply":
+		if !st.live || st.want == 0 do return false
+		status := r.Status.Pending
+		if !st.compared {
+			if st.failed { status = .Failed }
+			else if st.buf == st.stored { status = .Clean }
+			else if st.done == st.buf { status = .Kept }
+		}
+		captured := u64(st.buf == st.stored || st.buf == st.done)
+		if !r.may_replace(status, captured, 1) do return false
+		if st.buf != st.stored {
+			kept := false
+			for i in 1..<s.next_name do kept ||= record_body(s, s.names[i]) == st.buf
+			s.overwritten ||= !kept
+		}
+		st.buf, st.ref, st.stamp = st.want_body, st.want, st.want_stamp
+		st.done, st.want, st.want_body, st.want_stamp = 0, 0, 0, 0
+		p.ref, p.wanted = p.wanted, {}
 	case:
 		return false
 	}
@@ -338,6 +365,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "st.foreign", e.foreign_change, s.foreign_change) && ok
 	ok = q.check_field(diffs, "st.badOffer", e.bad_offer, s.bad_offer) && ok
 	ok = q.check_field(diffs, "st.silentEnd", e.silent_end, s.silent_end) && ok
+	ok = q.check_field(diffs, "st.overwritten", e.overwritten, s.overwritten) && ok
 
 	if s.lock == 0 {
 		found, err := r.find(&s.observer, s.key.kind, s.key.document, r.RECORDS_MAX)

@@ -108,6 +108,7 @@ Blocks :: struct {
 	error:     Error, // last failed synchronization
 	canvases:  [dynamic]^Canvas_Block,
 	changes:   u64,
+	edits:     u64,
 	gesture:   Canvas_Gesture,
 	images:    ri.Set,
 	sources:   [dynamic]Image_Entry,

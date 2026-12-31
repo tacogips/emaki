@@ -56,7 +56,7 @@ Consequences:
 
 - The main thread only copies. Encoding, hashing and writing run on one worker thread.
 - Rich copies its store and text on the main thread and encodes on the worker.
-- Drawing and diagram already produce their complete bytes on the main thread after every change, for the dirty check (`doc_dirty`, `odin/drawing_window/host.odin:476`; `canon_equal`, `odin/diagram_window/host.odin:649`). Recovery keeps those bytes and copies them. It never encodes on the main thread.
+- Drawing and diagram already produce their complete bytes on the main thread after every change, for the dirty check (`doc_dirty`, `odin/drawing_window/host.odin:476`; `canon_equal`, `odin/diagram_window/host.odin:649`). The drawing window copies those bytes. The diagram hosts clone the working document, including the open label, for encoding on the worker.
 - `file_window` must not convert the whole control during a composition. Section 7.4 converts only the changed range.
 - That existing dirty check stalls a frame for a large document. It is older than this slice and stays open (section 12).
 
@@ -96,7 +96,7 @@ Dialogs come from `vendor/gekko/dialogs`. `choose` returns `Unavailable` while a
 | S1 | A failure of recovery never ends the program and never blocks an edit or a save |
 | M1 | Messages, file names and logs contain no text, title, file name or path of the user |
 
-K1 follows from numbers: a snapshot at most every 750 ms per owner, a tick every 200 ms, at most three owners and at least one snapshot per tick. The worst wait is 750 + 3 x 200 = 1,350 ms. 650 ms remain for encoding, hashing and writing.
+K1 follows from numbers: a snapshot at most every 750 ms per owner, a tick every 200 ms, at most five owners and at least one snapshot per tick. The worst wait is 750 + 5 x 200 = 1,750 ms. 250 ms remain for encoding, hashing and writing.
 
 ## 4. Packages
 
@@ -115,7 +115,7 @@ odin/recovery_host   timer, questions, place   recovery + vendor/gekko/{window,d
 
 ### 5.1 The directory
 
-`<base>/<below>`; the hosts use `$HOME/Library/Application Support` and `Emaki/recovery`.
+`<base>/<below>`; the hosts use the resolved `$HOME` and `Library/Application Support/Emaki/recovery`. Missing directories below home are created with mode 0700.
 
 | Name | Content |
 |---|---|
@@ -374,10 +374,12 @@ text_snapshot :: proc(text, marked: string, from, to: int, generation: u64, allo
 | Code editor program | text; path or untitled | `engine_revision`, composing flag, mark range | engine text with `[rb.base, rb.end)` replaced by `rb.orig` while composing | engine mark within the rollback span | `engine_clean_baseline` |
 | `file_window` | text; root + `/` + `session_path`, or untitled | `session_generation`, `engine_revision`, a new counter of `storage_edited_imp` | engine text, with its BOM | the control's characters that are not yet in the engine, section 7.4 | `engine_clean_baseline` |
 | Drawing | drawing; path or untitled for the demo | new `h.recovery_gen`, raised by every dirty check | the bytes made by the dirty check | none | `h.doc.canon` |
-| Diagram | diagram; path | `edit.generation(&h.sess)` | the text made by the dirty check | none | `h.canon` |
+| Diagram | diagram; path | document generation and open label stamp | owned document with the typed label, encoded on the worker | none | `h.canon` |
 | Workspace Code | text; path when opened from FILE, else untitled | `engine_revision(&b.eng)`, `b.ime.projection` | text of `b.eng` | the session's marked bytes, with the replaced range of `b.eng`, section 7.4 | the seed |
-| Workspace Rich | rich; untitled | `p.generation` | `p.cmds` and the changed canvases of `p.blocks`, copied, encoded on the worker | `p.preview` text of `p.comp.ins`; replaces `p.comp.orig` in the text of `p.cmds` | encoding of the panel after init |
+| Workspace Rich | rich; untitled | `content_stamp` | `p.cmds` and the changed canvases of `p.blocks`, copied, encoded on the worker | `p.preview` text of `p.comp.ins`; replaces `p.comp.orig` in the text of `p.cmds` | encoding of the panel after init |
 | Workspace Stream | stream; untitled | new `controller_recovery` counters, section 7.4 | `controller_draft` | `c.preedit`; replaces `[c.mark_from, c.mark_to)` | empty |
+| Workspace Draw | drawing; untitled | drawing revision and camera | owned canvas, encoded on the worker | none | opening canvas |
+| Workspace Diagram | diagram; untitled | document generation and open label stamp | owned document with the typed label, encoded on the worker | none | opening diagram |
 
 Notes:
 
@@ -475,9 +477,7 @@ This differs from the review's proposal to derive the range from the text before
 
 ### 7.5 Restore in the workspace
 
-Restore puts the bodies in `ws.recovery.pending[kind]` and sets `ws.ime_pending_detach`. `service_text_client` already detaches the current owner. Directly after that detach and before it attaches the next owner, it calls the new `recovery_apply(ws)`. That is the only place where a pane's document is replaced. If the detach is refused for now, the bodies stay pending and the next service turn tries again.
-
-At most one pane has the focus, and one notice can restore three panes. So no step may depend on focus and none may take it.
+The workspace keeps each selected recovery record until the pane can be replaced safely. Restore waits for any active input and for the keeper to confirm that the pane's current content is stored or in a recovery record. The host detaches the text client only when a Restore can run. After detaching, it checks readiness again before replacing the document. Restore can cover all five panes without taking focus. See [the workspace recovery follow-up](emaki-recovery-gaps.md).
 
 - **Code**: `engine_apply_edit` on `b.eng`, which has no focus gate. The next `code_attach` or `code_resync` brings the input session up to date.
 - **Stream**: add to `odin/composer/controller.odin`:
@@ -511,7 +511,7 @@ After each success damage the host with `sw.host_damage`, set `ws.access_dirty` 
 
 **Lean: none.** There is no arithmetic beyond three additions of constants. K1 is a sum in section 3 and a test with a fake clock.
 
-**Quint: `odin/recovery/recovery.qnt`.** It covers two programs, one shared document, generations, compare and publish under the lock, refused publication, save, Discard, crash, controlled end, start, Restore and Discard of an offer. The start state contains the record of a killed program, so both programs can restore it. `owed` is the set of bodies that were reported as kept and not yet superseded.
+**Quint: `odin/recovery/recovery.qnt`.** The workspace follow-up adds five waiting Restore scenarios and replays the production replacement rule. It brings the total to 13 scenarios. It covers two programs, one shared document, generations, compare and publish under the lock, refused publication, save, Discard, crash, controlled end, start, Restore and Discard of an offer. The start state contains the record of a killed program, so both programs can restore it. `owed` is the set of bodies that were reported as kept and not yet superseded.
 
 What it must establish: P1, P2, P3, K2 and R1 of section 3, with the scenarios below. What it leaves out: time, bytes, several documents, disk limits and the worker's queue. Those have ordinary tests.
 
@@ -709,7 +709,8 @@ Duplicated code:
 
 ## 12. Left open
 
-- The workspace's Draw and Diagram panes, and a diagram label that is still being typed.
+The [workspace recovery follow-up](emaki-recovery-gaps.md) covers Draw, Diagram, and labels still being typed.
+
 - `examples/rich_editor` and `odin/source_editor`.
 - Bukko's change to this package.
 - K1 above 16 MiB, and for large drawings in an unoptimized build (1.3 s to encode 1.4 MiB).
@@ -726,7 +727,7 @@ All directories are private and temporary. No test uses `$HOME`, shows a window 
 | # | Test | Expected |
 |---|---|---|
 | A1 | For each owner a child process types `"aé日\n"` and is killed with `SIGKILL` 2 s later | One record. Committed bytes `61 C3 A9 E6 97 A5 0A`, for structured owners the text found by an independent JSON reader in `check.py`. The next open offers exactly this |
-| A2 | Fake clock, one edit every 50 ms for 10 s, one and three owners | At every point the newest published generation is at most 2,000 ms old. More than one record is never present per owner |
+| A2 | Fake clock, one edit every 50 ms for 10 s, one, three and five owners | At every point the newest published generation is at most 2,000 ms old. More than one record is never present per owner |
 | A3 | Injected host failure in each host; `close_fatal` in the workspace by a child process | Exit code as today (70 for the workspace), record with the last typed character |
 | A4 | Text removed completely in a file with content | Record with `committed = 0`. Restore gives an empty, changed document |
 | A5 | Two processes hold the same ref; both pass a barrier before `publish_begin` | Both report kept, two records, both bodies present. Repeated 200 times |
@@ -834,7 +835,7 @@ At design review, Odin implementation had yet to start. The conversion times in 
 
 ## 17. Implementation evidence
 
-The shared Darwin store and worker are in `odin/recovery`. All seven owners listed in section 7 feed the store. `verify:recovery` builds the native test programs and drives them without showing a window. `verify:formal` discovers the model and its native replay through `raven.json`.
+The shared Darwin store and worker are in `odin/recovery`. The original seven owners and the two workspace canvas panes listed in section 7 feed the store. `verify:recovery` builds the native test programs and drives them without showing a window. `verify:formal` discovers the model and its native replay through `raven.json`.
 
 - The focused store tests passed, including the hostile umask, link checks, allocation failures and corruption checks. Two processes published distinct bodies from the same stale reference in all 200 rounds.
 - SIGKILL after two seconds and the forced close paths preserved the expected content from all seven owners. The workspace fatal close returned 70. The hidden file-window cases also covered BOM and emoji positions, an empty record, a committed save and Restore after a change on disk.

@@ -74,6 +74,7 @@ workspace_restore_without_taking_focus :: proc(t: ^testing.T) {
 		defer destroy(&ws)
 		for b, i in ws.boxes[:ws.nboxes] do b.focused = i == focus
 		composer.controller_set_focus(&ws.boxes[2].stream.controller, focus == 2)
+		if !testing.expect_value(t, recovery.flush(&ws.recovery.guard.keeper, 5_000_000_000), recovery.Error.None) do return
 		for &p in ws.recovery.panes[:ws.recovery.count] {
 			p.pending.ref.len = 37
 			p.pending.committed = "aé日\n"

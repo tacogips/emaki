@@ -8,6 +8,7 @@ import check_modes
 
 CONTROL_FILES = {
     "tests/recovery/check.py": "verify:recovery",
+    "tests/recovery_gaps/check.py": "verify:recovery-gaps",
     "tests/code_undo/check.py": "verify:code-undo",
     "odin/diagram_watch/check.py": "verify:diagram-watch",
     "odin/document_host/check.py": "verify:document-host",

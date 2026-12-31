@@ -249,9 +249,15 @@ code_modal :: proc(b: ^Pane_Box, name: string, ctrl: bool) -> bool {
 		fail(b.ws,.Component)
 		return true
 	}
-	if d.ex == .Format {
+	#partial switch d.ex {
+	case .Format:
 		_ = code_format(b)
 		return true
+	case .Save:
+		return save_refused(b.ws)
+	case .Read_Only, .Unsupported:
+		b.format_note_len = copy(b.format_note[:], vr.dispatch_message(&d))
+		b.format_rev = ed.engine_revision(&b.eng)
 	}
 	return d.consumed
 }

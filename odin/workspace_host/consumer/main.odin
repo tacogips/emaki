@@ -24,6 +24,7 @@ run :: proc(args: []string) -> int {
 	opts, valid := opt.parse(args)
 	if !valid {
 		fmt.eprintln("usage: workspace [--focus TITLE] [--vim] [--wrap] [--video PATH] [--images DIR] [--library PATH]... [--smoke | --offscreen] [--] [FILE]")
+		fmt.eprintln("FILE is read once. The workspace never writes it.")
 		return 2
 	}
 	// A relative movie name joins the working directory without cleaning, so that

@@ -3,6 +3,7 @@ package recovery_host
 
 import "core:fmt"
 import "core:os"
+import "core:sys/posix"
 import "core:time"
 
 import "../recovery"
@@ -39,14 +40,19 @@ Guard :: struct {
 }
 Step :: proc(user: rawptr, now_ns: i64)
 
+USER_BELOW :: "Library/Application Support/Emaki/recovery"
+
+// The resolved base borrows the caller's buffer until guard_open copies it.
 user_config :: proc(buf: []u8) -> (Config, bool) {
-	suffix :: "/Library/Application Support"
-	if len(buf) <= len(suffix) do return {}, false
-	home := os.get_env(buf[:len(buf) - len(suffix)], "HOME")
-	if home == "" do return {below = "Emaki/recovery"}, false
-	n := len(home)
-	copy(buf[n:], suffix)
-	return {base = string(buf[:n + len(suffix)]), below = "Emaki/recovery"}, true
+	failed := Config{below = USER_BELOW}
+	if len(buf) < posix.PATH_MAX do return failed, false
+	input: [posix.PATH_MAX]u8
+	home := os.get_env(input[:len(input)-1], "HOME")
+	if home == "" || home[0] != '/' do return failed, false
+	input[len(home)] = 0
+	resolved := posix.realpath(cstring(raw_data(input[:])), raw_data(buf))
+	if resolved == nil do return failed, false
+	return {base = string(resolved), below = USER_BELOW}, true
 }
 
 guard_open :: proc(g: ^Guard, config: Config, allocator := context.allocator) {

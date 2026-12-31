@@ -4,6 +4,11 @@ This example connects the editable Emaki panel to a Gekko window. It uses
 AppKit text input, Core Text layout and Metal drawing. Start from the repository
 root with the submodules initialized and an existing writable output directory.
 
+**This example keeps no recovery copy.** Closing the window, a crash or a
+forced end loses everything since the last saved copy. The code editor, the
+file window, the drawing and diagram windows, and the workspace keep recovery
+copies.
+
 ```sh
 mise run example:rich-editor
 mkdir -p .raven/editor-documents
@@ -25,7 +30,7 @@ after installing the tools. A movie that cannot open shows the reason in its
 slot.
 
 Press ⌘Return to save a new copy. The terminal prints its path. Finish any
-active IME composition first. **Closing the window discards unsaved edits.**
+active IME composition first.
 To reopen, pass the printed file path as the second argument.
 
 ```sh
@@ -35,8 +40,7 @@ To reopen, pass the printed file path as the second argument.
 Replace the example filename with the saved name. Each save writes a private
 staging file in the output directory, flushes it and links it to a fresh name
 on the same filesystem. This requires hard link support. The command never
-overwrites the input. It uses synchronous I/O and does not provide autosave
-or crash recovery. Use a trusted, stable local directory.
+overwrites the input. It uses synchronous I/O. Use a trusted, stable local directory.
 
 ## Verification
 
