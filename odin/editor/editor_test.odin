@@ -12,6 +12,7 @@ import "core:log"
 import "core:strings"
 import "core:testing"
 import "../document"
+import "../document/edit_texts"
 import "../heightmap"
 
 // ---- helpers --------------------------------------------------------------
@@ -203,8 +204,10 @@ multiline_replacement_history_ownership :: proc(t: ^testing.T) {
 	testing.expect_value(t, r, document.Range{1, 6})
 	testing.expect_value(t, engine_revision(&e), u64(1))
 
-	entry, ok := document.history_undo_at(&e.history, 0)
-	testing.expect(t, ok)
+	entries, ok := edit_texts.stack(&e.history, engine_text(&e), true)
+	defer edit_texts.destroy(entries)
+	if !testing.expect(t, ok && len(entries) == 1) do return
+	entry := entries[0]
 	testing.expect_value(t, entry.before_doc, "a漢\n🙂z")
 	testing.expect_value(t, entry.after_doc, "aé\nQ\nz")
 	testing.expect_value(t, entry.before_sel, sel(9, 1))
@@ -897,20 +900,19 @@ failure_injection_init :: proc(t: ^testing.T) {
 // ---- history entries that would be evicted at once ------------------------
 
 @(private = "file")
-expect_history_equal :: proc(t: ^testing.T, got, want: ^document.History, loc := #caller_location) {
-	testing.expect_value(t, document.history_undo_depth(got), document.history_undo_depth(want), loc = loc)
-	testing.expect_value(t, document.history_redo_depth(got), document.history_redo_depth(want), loc = loc)
+expect_history_equal :: proc(t: ^testing.T, got: ^document.Edit_History, live: string, want: ^document.History, loc := #caller_location) {
 	testing.expect_value(t, document.history_total_bytes(got), document.history_total_bytes(want), loc = loc)
 	testing.expect_value(t, document.history_reduced(got), document.history_reduced(want), loc = loc)
-	for i in 0 ..< document.history_undo_depth(want) {
-		g, ok := document.history_undo_at(got, i)
-		w, _ := document.history_undo_at(want, i)
-		testing.expect(t, ok && g == w, loc = loc)
-	}
-	for i in 0 ..< document.history_redo_depth(want) {
-		g, ok := document.history_redo_at(got, i)
-		w, _ := document.history_redo_at(want, i)
-		testing.expect(t, ok && g == w, loc = loc)
+	for undo in ([2]bool{true, false}) {
+		entries, ok := edit_texts.stack(got, live, undo)
+		defer edit_texts.destroy(entries)
+		depth := document.history_undo_depth(want) if undo else document.history_redo_depth(want)
+		if !testing.expect(t, ok && uint(len(entries)) == depth, loc = loc) do continue
+		at := document.history_undo_at if undo else document.history_redo_at
+		for g, i in entries {
+			w, found := at(want, uint(i))
+			testing.expect(t, found && g == w, loc = loc)
+		}
 	}
 }
 
@@ -931,7 +933,7 @@ edit_requests_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, ali
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		if r.watch {
 			switch loc.procedure {
-			case "document_build_edit", "build_line_starts":
+			case "document_room_stage":
 				r.staging += 1
 			case:
 				r.history += 1
@@ -975,14 +977,23 @@ edits_past_the_history_budget_copy_no_snapshots :: proc(t: ^testing.T) {
 			before := strings.clone(engine_text(&e), context.temp_allocator)
 			after := strings.concatenate({"yz", before}, context.temp_allocator)
 			entry: document.History_Entry
-			testing.expect_value(t, document.entry_init(&entry, before, after, sel(0, 0), sel(2, 2)), document.Error.None)
+			testing.expect_value(t, document.entry_init_with_bytes(&entry, before, after, sel(0, 0), sel(2, 2), 130), document.Error.None)
 			charge := entry.bytes
-			budgets := [4]uint{0, 300, charge - 1, charge}
+			budgets := [4]uint{0, charge - 2, charge - 1, charge}
 			budget := budgets[step]
 			history.budget = budget
 			reference: document.History
-			testing.expect_value(t, document.history_clone(&reference, history), document.Error.None)
+			document.history_init(&reference, budget)
 			defer document.history_destroy(&reference)
+			older, valid := edit_texts.stack(history, before, true)
+			defer edit_texts.destroy(older)
+			if !testing.expect(t, valid) do return
+			for view in older {
+				copy_entry: document.History_Entry
+				testing.expect_value(t, document.entry_init_with_bytes(&copy_entry, view.before_doc, view.after_doc, view.before_sel, view.after_sel, view.bytes), document.Error.None)
+				testing.expect_value(t, document.history_push(&reference, &copy_entry), document.Error.None)
+				document.entry_destroy(&copy_entry)
+			}
 			testing.expect_value(t, document.history_push(&reference, &entry), document.Error.None)
 
 			document.history_snapshot_bytes = 0
@@ -994,12 +1005,12 @@ edits_past_the_history_budget_copy_no_snapshots :: proc(t: ^testing.T) {
 			testing.expect_value(t, engine_text(&e), after)
 			testing.expect_value(t, engine_selection(&e), sel(2, 2))
 			testing.expect_value(t, engine_revision(&e), revision + 1)
-			testing.expect_value(t, requests.staging, 2)
-			copied := 0 if charge > budget else len(before) + len(after)
+			testing.expect_value(t, requests.staging, 1 if !with_redo else 0)
+			copied := 0 if charge > budget else 2
 			testing.expectf(t, document.history_snapshot_bytes == copied, "budget %d charge %d: %d snapshot bytes, want %d", budget, charge, document.history_snapshot_bytes, copied)
 			testing.expectf(t, (requests.history > 0) == (charge <= budget), "budget %d charge %d redo %v: %d history requests", budget, charge, with_redo, requests.history)
 			log.infof("budget %d charge %d redo %v: staging %d history %d copied %d", budget, charge, with_redo, requests.staging, requests.history, document.history_snapshot_bytes)
-			expect_history_equal(t, history, &reference)
+			expect_history_equal(t, history, engine_text(&e), &reference)
 		}
 	}
 }

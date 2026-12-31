@@ -11,7 +11,9 @@ module code_ime {
     revoked: bool, closed: bool, locked: bool, rowFrom: int, rowTo: int,
     committed: List[int], baseAnchor: int, baseHead: int,
     shown: List[int], anchor: int, head: int, markLo: int, markHi: int,
-    undoStack: List[Entry], redoStack: List[Entry], effects: int, refused: bool,
+    undoStack: List[Entry], redoStack: List[Entry],
+    previewUndo: List[Entry], previewRedo: List[Entry],
+    effects: int, refused: bool,
     budget: int
   }
   type Input = {
@@ -96,9 +98,19 @@ module code_ime {
     s.with("shown", s.committed).with("anchor", s.baseAnchor).with("head", s.baseHead)
       .with("markLo", -1).with("markHi", -1).with("effects", s.effects + 1)
 
-  // Undo entries are charged 128 bytes plus both documents. The newest ones that fit stay.
-  pure def charge(before: List[int], after: List[int]): int =
-    128 + bytesTo(before, before.length()) + bytesTo(after, after.length())
+  // Undo entries are charged 128 bytes plus the removed and the inserted bytes of their one
+  // replacement. A settlement follows a recorded state directly, so it bridges nothing.
+  pure def changedBytes(before: List[int], after: List[int]): int = {
+    val least = lesser(before.length(), after.length())
+    val shared = 0.to(least).fold(0, (m, k) =>
+      if (k > m and before.slice(0, k) == after.slice(0, k)) k else m)
+    val ending = 0.to(least - shared).fold(0, (m, k) =>
+      if (k > m and before.slice(before.length() - k, before.length())
+          == after.slice(after.length() - k, after.length())) k else m)
+    bytesTo(before, before.length() - ending) - bytesTo(before, shared)
+      + bytesTo(after, after.length() - ending) - bytesTo(after, shared)
+  }
+  pure def charge(before: List[int], after: List[int]): int = 128 + changedBytes(before, after)
   pure def trimmed(stack: List[Entry], budget: int): List[Entry] =
     range(0, stack.length()).foldl({ kept: [], left: budget, open: true }, (acc, i) => {
       val e = stack[stack.length() - 1 - i]
@@ -106,6 +118,17 @@ module code_ime {
       if (acc.open and cost <= acc.left) { kept: [e].concat(acc.kept), left: acc.left - cost, open: true }
       else acc.with("open", false)
     }).kept
+
+  // Pending bytes are charged only on the candidate which displays the mark.
+  // The oldest undo entries are evicted before any redo entry.
+  pure def previewHistory(s: State, bytes: List[int]): State =
+    if (bytes == s.committed) s.with("previewUndo", s.undoStack).with("previewRedo", s.redoStack)
+    else {
+      val left = s.budget - 24 - changedBytes(s.committed, bytes)
+      val redoCost = s.redoStack.foldl(0, (n, e) => n + charge(e.before, e.after))
+      s.with("previewUndo", trimmed(s.undoStack, left - redoCost))
+        .with("previewRedo", trimmed(s.redoStack, left))
+    }
 
   // A change whose own entry does not fit cannot be undone: nothing moves.
   pure def settle(s: State, bytes: List[int], lo: int, hi: int): State =
@@ -147,7 +170,7 @@ module code_ime {
     else {
       val bytes = splice(s.shown, t.lo, t.hi, text)
       if (text.length() == 0) settle(s, bytes, t.lo, t.lo)
-      else s.with("shown", bytes).with("anchor", t.lo + r.lo).with("head", t.lo + r.hi)
+      else previewHistory(s, bytes).with("shown", bytes).with("anchor", t.lo + r.lo).with("head", t.lo + r.hi)
         .with("markLo", t.lo).with("markHi", t.lo + text.length())
         .with("effects", s.effects + 1).with("refused", false)
     }
@@ -186,7 +209,7 @@ module code_ime {
     revoked: false, closed: false, locked: false, rowFrom: 0, rowTo: 9,
     committed: seed, baseAnchor: 4, baseHead: 2,
     shown: seed, anchor: 4, head: 2, markLo: -1, markHi: -1,
-    undoStack: [], redoStack: [], effects: 0, refused: false, budget: 33554432
+    undoStack: [], redoStack: [], previewUndo: [], previewRedo: [], effects: 0, refused: false, budget: 33554432
   }
 
   action init = all {
@@ -286,7 +309,7 @@ module code_ime {
     nondet len = 0.to(3).oneOf()
     nondet relLoc = (-1).to(3).oneOf()
     nondet relLen = 0.to(2).oneOf()
-    nondet budget = Set(0, 150, 300, 33554432).oneOf()
+    nondet budget = Set(0, 132, 270, 33554432).oneOf()
     nondet rowStart = 0.to(16).oneOf()
     nondet rowWidth = 0.to(12).oneOf()
     any {
@@ -401,11 +424,16 @@ module code_ime {
     .then(setBudget(33554432)).then(cancelText)
     .expect(st.shown == seed and st.markLo == -1 and st.undoStack.length() == 0 and st.effects == 2)
 
-  // The second entry costs 158 bytes: it stays and the first, older one is evicted.
+  // The second entry costs 134 bytes: it stays and the first, older one is evicted.
   run budgetEvictTest = init.then(beginScope).then(insertText(3, -1, 0))
-    .then(markText(1, -1, 0, -1, 0)).then(setBudget(158)).then(unmarkText)
+    .then(markText(1, -1, 0, -1, 0)).then(setBudget(134)).then(unmarkText)
     .expect(not(st.refused) and st.undoStack.length() == 1
       and st.undoStack[0].before == [65, 128512, 28450, 23383, 90])
+
+  run previewBudgetTest = init.then(beginScope).then(insertText(3, -1, 0))
+    .then(setBudget(137)).then(markText(1, -1, 0, -1, 0))
+    .expect(st.undoStack.length() == 1 and st.previewUndo.length() == 0 and st.markLo >= 0)
+    .then(cancelText).expect(st.undoStack.length() == 1 and st.markLo == -1)
 
   // Marking the text that is already there settles without an entry, at any budget.
   run budgetEqualTest = init.then(beginScope).then(markText(5, 1, 4, -1, 0))

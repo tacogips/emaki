@@ -147,7 +147,7 @@ def code_ime(scratch, tamper=None):
     module = load("code_ime")
     if tamper:
         module.build_runner = tamper(module.build_runner)
-    sources = sorted({m[1] for m in module.MUTATIONS} | {module.CORE})
+    sources = sorted({m[1] for m in module.MUTATIONS} | {module.CORE, module.SPLICE})
     out, traces = scratch / "ime", scratch / "ime-traces"
     out.mkdir()
     write_traces(traces, module.TRACES, [{"st": {"budget": {"#bigint": "0"}}}] * 4)

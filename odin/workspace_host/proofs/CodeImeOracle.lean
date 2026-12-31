@@ -46,14 +46,14 @@ def settleVectors : List String := Id.run do
   let mut out : List String := []
   for (older, before, after) in scenarios do
     let older_entry := (bytes seed, bytes "A😀xZ")
-    let newest := charge (bytes before).length (bytes after).length
-    let earlier := cost List.length older_entry
+    let newest := charge (changed (bytes before) (bytes after))
+    let earlier := cost changed older_entry
     for budget in [0, newest - 1, newest, newest + earlier - 1, newest + earlier] do
       let start : Budgeted (List Nat) :=
         { committed := bytes before, preview := some (bytes after),
           undo := if older then [older_entry] else [], redo := [], effects := 0 }
-      let done := settleIn budget List.length start
-      let retried := settleIn large List.length done
+      let done := settleIn budget changed start
+      let retried := settleIn large changed done
       let refused := if done.preview.isSome then 1 else 0
       out := out ++ [s!"settle {if older then 1 else 0} {budget} {hex (bytes before)} {hex (bytes after)} {refused} {done.undo.length} {done.effects} {retried.undo.length} {start.undo.length}"]
   return out

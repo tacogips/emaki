@@ -16,8 +16,8 @@ the referenced suites.
 - [x] `crates/emaki-core/src/charts/tooltip.rs` → [Odin](odin/charts/) · [tests](tests/charts_oracle/) · [review](odin/charts/review.md)
 - [x] `crates/emaki-core/src/decor.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
 - [x] `crates/emaki-core/src/diff.rs` → [Odin](odin/diff/) · [tests](tests/diff_oracle/) · [review](odin/diff/review.md)
-- [x] `crates/emaki-core/src/doc.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
-- [x] `crates/emaki-core/src/editor.rs` → [engine](odin/editor/editor.odin) · [integration tests](tests/editor_integration/) · [engine review](odin/editor/review.md) · [styles review](odin/editor/style_docs/review.md) · [Vim review](odin/editor/vim_review.md)
+- [x] `crates/emaki-core/src/doc.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md) The contiguous buffer and line index are spliced in place after staging growth. [Undo and splice verification](docs/migration/emaki-undo-by-edit.md)
+- [x] `crates/emaki-core/src/editor.rs` → [engine](odin/editor/editor.odin) · [integration tests](tests/editor_integration/) · [engine review](odin/editor/review.md) · [styles review](odin/editor/style_docs/review.md) · [Vim review](odin/editor/vim_review.md) Code history restores recorded text and selections by replaying edits and bridges. Changed-line wrap publication remains open. [Undo and splice migration](docs/migration/emaki-undo-by-edit.md)
   - `mise run test:editor-integration` covers UTF-8 edits, selection, read-only events, history, dirty state, IME composition, viewport changes and scene integration. The [transition tests](odin/editor/transition_test.odin) also check allocation failure and revision overflow.
   - The [style tests](odin/editor/styles_review_test.odin) cover decoration remapping and palette ownership. The [Vim tests](odin/editor/vim_binding_test.odin) exercise modal input, caret shape, blur and shared history. Run `mise run test:editor-styles` and `mise run test:vim-binding` for the corresponding Lean audits and Quint replays.
   - This row covers the headless engine. AppKit event dispatch and the code editor view have separate entries below.
@@ -28,7 +28,7 @@ the referenced suites.
 - [x] `crates/emaki-core/src/highlight/markdown.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
 - [x] `crates/emaki-core/src/highlight/rust.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
 - [x] `crates/emaki-core/src/highlight/typescript.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
-- [x] `crates/emaki-core/src/history.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
+- [x] `crates/emaki-core/src/history.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md) Code entries charge for changed bytes and bridge steps. Large unrecorded replacements can evict retained Code entries. [Edit history proof](odin/document/proofs/Emaki/EditHistory.lean)
 - [x] `crates/emaki-core/src/hop.rs` → [Odin](odin/hop/) · [tests](tests/hop_oracle/) · [review](odin/hop/review-r2.md)
   - The explicit `.Rust` policy in [session.odin](odin/hop/session/session.odin) takes any valid alphabet of two or more scalars. Custom alphabets are tested in [rust_test.odin](odin/hop/rust_test.odin) and compared with stored answers by [main.odin](tests/hop_oracle/main.odin). `.Bounded` stays the default. These changes await the `verify:emcore-parity` run and review.
 - [x] `crates/emaki-core/src/justify.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)

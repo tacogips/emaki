@@ -18,7 +18,7 @@ structure HistoryEntry where
   afterDoc  : List Char
   beforeSel : Selection
   afterSel  : Selection
-  bytes     : Nat
+  bytes     : Nat  -- Snapshot or edit charge supplied by the caller.
   deriving Repr, DecidableEq
 
 /-- Sum of retained bytes in a stack of history entries. -/

@@ -7,6 +7,7 @@ import tomllib
 import check_modes
 
 CONTROL_FILES = {
+    "tests/code_undo/check.py": "verify:code-undo",
     "odin/diagram_watch/check.py": "verify:diagram-watch",
     "odin/document_host/check.py": "verify:document-host",
     "odin/document_view/check.py": "verify:document-view",

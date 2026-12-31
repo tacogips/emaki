@@ -1,19 +1,19 @@
 // Bounded, implementation-independent model of the document History.
 //
 // Entries are catalog keys 0..5. The literal UTF-8 charges below are written
-// here by hand (128 + len(before) + len(after) of the replay catalog); the Odin
+// here by hand (128 + len(removed) + len(inserted) of the replay catalog); the Odin
 // replay builds normal entries from its own catalog and computes costs itself,
 // so a wrong charge on either side shows up as a state mismatch.
 //
 //   key  before -> after      bytes  charge
 //   0    "a" -> "b"           1+1    130
-//   1    "a" -> "ab"          1+2    131
-//   2    "ab" -> "abc"        2+3    133
+//   1    "a" -> "ab"          0+1    129
+//   2    "ab" -> "abc"        0+1    129
 //   3    "漢" -> "😀"          3+4    135
 //   4    "" -> 138 ASCII      0+138  266
 //   5    "b" -> "c"           1+1    130   (second distinct equal-cost entry)
 //
-// Budgets are {0, 130, 260, 265}. Any three entries cost at least 390 > 265, so
+// Budgets are {0, 130, 260, 265}. Any three entries cost at least 387 > 265, so
 // no state retains more than two entries in total. A push can transiently hold
 // three, and a fold of three trim steps removes every excess entry.
 //
@@ -24,7 +24,7 @@
 module history {
   type Trim = { d: List[int], u: List[int], r: bool }
 
-  pure val CHARGE: List[int] = [130, 131, 133, 135, 266, 130]
+  pure val CHARGE: List[int] = [130, 129, 129, 135, 266, 130]
   pure val BUDGETS: Set[int] = Set(0, 130, 260, 265)
   pure val KEYS: Set[int] = 0.to(5)
 

@@ -36,13 +36,14 @@ SCENARIOS = {
 TRACES = [
     "abaTest", "budgetCancelTest", "budgetEqualTest", "budgetEvictTest", "budgetRetryTest",
     "busyCloseTest", "cancelTest", "closeAfterHandoffTest", "emptyMarkTest",
-    "handoffTest", "invalidTest", "japaneseTest", "lockOnlyTest", "lockedTest", "replaceTest",
-    "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest", "rowSettleTest",
+    "handoffTest", "invalidTest", "japaneseTest", "lockOnlyTest", "lockedTest", "previewBudgetTest",
+    "replaceTest", "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest", "rowSettleTest",
     "scopeCaptureTest",
 ]
 # Offscreen pixel tests of the painted underline, run from the shipped consumer.
 PIXEL_TESTS = ["main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x"]
 CORE = "odin/workspace_host/code_ime/code_ime.odin"
+SPLICE = "odin/document/splice.odin"
 # name, file, original, replacement, trace, first diverging field
 MUTATIONS = [
     ("owner-recheck", CORE,
@@ -70,8 +71,8 @@ MUTATIONS = [
     ("refusal-publishes", CORE, "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\treturn false\n",
      "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\tb.projection += 1\n\t\treturn false\n",
      "budgetRetryTest", "effects"),
-    ("unrecorded-accept", CORE, "if settle && !recorded(c, base, proposed.text) {return false, .None}",
-     "if false && !recorded(c, base, proposed.text) {return false, .None}", "budgetRetryTest", "refused"),
+    ("unrecorded-accept", CORE, "if settle && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}",
+     "if false && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}", "budgetRetryTest", "refused"),
     ("budget-floor", "odin/workspace_host/code_ime_replay/main.odin",
      "budget = uint(budget)\n", "budget = uint(max(budget, 1))\n", "budgetRetryTest", "budget"),
 ]
@@ -178,7 +179,7 @@ def run_mutations(out, traces, enabled=True):
         raise AssertionError(f"vectors failed: {done.stderr}")
     if not enabled:
         return
-    path = tree / CORE
+    path = tree / SPLICE
     original = path.read_text()
     if original.count(UNADJUSTED) != 1:
         raise AssertionError("unadjusted-suffix: expected one match")
@@ -211,7 +212,7 @@ def run_mutations(out, traces, enabled=True):
 
 
 def main():
-    enabled = fault_controls.wanted("verify:code-ime", [row[:3] for row in MUTATIONS] + [("unadjusted-suffix", CORE, UNADJUSTED)])
+    enabled = fault_controls.wanted("verify:code-ime", [row[:3] for row in MUTATIONS] + [("unadjusted-suffix", SPLICE, UNADJUSTED)])
     out, traces = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_mutations(out, traces, enabled)

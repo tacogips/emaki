@@ -2,13 +2,13 @@
 // binding and Hop label placement. Only the input record drives the editor.
 package main
 
+import "../../document/edit_texts"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import ce ".."
 import ci "../../code_input"
-import dc "../../document"
 import ed "../../editor"
 import hp "../../hop/session"
 import code_ime "../../workspace_host/code_ime"
@@ -149,14 +149,14 @@ encode :: proc(value: json.Value) -> string {
 
 // One live stack, oldest first and back = next, against the model's list: both texts and
 // both endpoints of both cursors of every entry.
-same_stack :: proc(h: ^dc.History, undo: bool, value: json.Value) -> bool {
+same_stack :: proc(e: ^ed.Engine, undo: bool, value: json.Value) -> bool {
 	want, ok := value.(json.Array)
-	depth := dc.history_undo_depth(h) if undo else dc.history_redo_depth(h)
-	if !ok || uint(len(want)) != depth {return false}
+	entries, valid := edit_texts.stack(ed.engine_history(e), ed.engine_text(e), undo)
+	defer edit_texts.destroy(entries)
+	if !ok || !valid || len(want) != len(entries) {return false}
 	for item, i in want {
 		entry := item.(q.Row) or_return
-		at := dc.history_undo_at if undo else dc.history_redo_at
-		got := at(h, uint(i)) or_return
+		got := entries[i]
 		if got.before_doc != encode(entry["before"]) || got.after_doc != encode(entry["after"]) {return false}
 		before, after := number(entry, "beforeHead"), number(entry, "afterHead")
 		if int(got.before_sel.anchor) != before || int(got.before_sel.head) != before {return false}
@@ -173,8 +173,8 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	if ed.engine_text(e) != encode(want["doc"]) {return "doc"}
 	language := ed.engine_language(e)
 	if number(want, "lang") != (0 if language == .PlainText else 1 if language == .Json else -1) {return "lang"}
-	if !same_stack(ed.engine_history(e), true, want["undoStack"]) {return "undo"}
-	if !same_stack(ed.engine_history(e), false, want["redoStack"]) {return "redo"}
+	if !same_stack(e, true, want["undoStack"]) {return "undo"}
+	if !same_stack(e, false, want["redoStack"]) {return "redo"}
 	sel := ed.engine_selection(e)
 	head := number(want, "head")
 	if int(sel.anchor) != head || int(sel.head) != head {return "selection"}

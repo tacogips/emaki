@@ -22,10 +22,10 @@ package main
 // session and the observed lists use context.allocator, which run_cli wraps in a tracking
 // allocator. cleanup releases everything on every exit path.
 
+import "../../document/edit_texts"
 import "core:mem"
 import "core:os"
 import "core:strings"
-import "../../document"
 import "../../editor"
 import "../../vim"
 import ime "../../../vendor/gekko/ime"
@@ -279,21 +279,18 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> S_V {
 	o.n = len(text)
 	o.cur = int(editor.engine_selection(&s.eng).head)
 	h := editor.engine_history(&s.eng)
-	// Only the live entries: eviction leaves dead slots in the raw arrays. Index 0 is the oldest.
-	undo_depth := int(document.history_undo_depth(h))
-	us := make([dynamic]int, 0, undo_depth, allocator)
-	for i := undo_depth - 1; i >= 0; i -= 1 { // newest first = next undo
-		e, _ := document.history_undo_at(h, uint(i))
-		append(&us, len(e.before_doc))
-	}
-	redo_depth := int(document.history_redo_depth(h))
-	rs := make([dynamic]int, 0, redo_depth, allocator)
-	for i := redo_depth - 1; i >= 0; i -= 1 { // newest first = next redo
-		e, _ := document.history_redo_at(h, uint(i))
-		append(&rs, len(e.after_doc))
-	}
-	o.us = us[:]
-	o.rs = rs[:]
+	// Only the live entries, newest first.
+	undo, undo_ok := edit_texts.stack(h, text, true, allocator)
+	defer edit_texts.destroy(undo, allocator)
+	redo, redo_ok := edit_texts.stack(h, text, false, allocator)
+	defer edit_texts.destroy(redo, allocator)
+	us := make([dynamic]int, 0, len(undo), allocator)
+	rs := make([dynamic]int, 0, len(redo), allocator)
+	if !undo_ok do append(&us, -1)
+	if !redo_ok do append(&rs, -1)
+	for i := len(undo) - 1; i >= 0; i -= 1 do append(&us, len(undo[i].before_doc))
+	for i := len(redo) - 1; i >= 0; i -= 1 do append(&rs, len(redo[i].after_doc))
+	o.us, o.rs = us[:], rs[:]
 	if snap, present := editor.engine_vim_snapshot(&s.eng); present {
 		o.mode = mode_code(snap.mode)
 		o.pr = snap.has_prompt
