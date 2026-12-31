@@ -6,6 +6,8 @@ package main
 // since only pixels show whether the caret was drawn without a responder.
 
 import "base:intrinsics"
+import "base:runtime"
+import ObjC "core:sys/darwin/ObjectiveC"
 import "core:math"
 import "core:strings"
 import NS "core:sys/darwin/Foundation"
@@ -49,6 +51,56 @@ mark_range :: proc(a: ^native.Adapter, value: string, replace: NS._NSRange) -> b
 	return true
 }
 
+// The scripted press uses a local context and answers the discard with late text.
+rich_context, rich_context_view: rawptr
+rich_discards: int
+rich_real_context: proc "c" (rawptr, NS.SEL) -> rawptr
+
+rich_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
+	if self == rich_context_view {return rich_context}
+	return rich_real_context(self, sel)
+}
+
+rich_discard :: proc "c" (_: rawptr, _: NS.SEL) {
+	context = runtime.default_context()
+	rich_discards += 1
+	late := ns_string("遅")
+	if late == nil {return}
+	defer intrinsics.objc_send(nil, late, "release")
+	intrinsics.objc_send(nil, (^NS.Object)(rich_context_view), "insertText:replacementRange:", late,
+		NS._NSRange{NS.UInteger(ime.NOT_FOUND), 0})
+}
+
+layout_install :: proc(cls: NS.Class) -> bool {
+	if !native.install_text_client(cls) {return false}
+	sel := ObjC.sel_registerName("inputContext")
+	real := ObjC.class_getMethodImplementation(cls, sel)
+	if real == nil {return false}
+	rich_real_context = cast(type_of(rich_real_context))rawptr(real)
+	return ObjC.class_addMethod(cls, sel, auto_cast rich_input_context, "@@:")
+}
+
+rich_press_mark :: proc(a: ^native.Adapter, x, y: f64) -> bool {
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiJourneyInputContext", 0)
+	if cls == nil {return false}
+	if !ObjC.class_addMethod(cls, ObjC.sel_registerName("discardMarkedText"), auto_cast rich_discard, "v@:") {
+		ObjC.objc_disposeClassPair(cls)
+		return false
+	}
+	ObjC.objc_registerClassPair(cls)
+	raw := intrinsics.objc_send(^NS.Object, (^NS.Object)(cls), "alloc")
+	if raw == nil {return false}
+	fake := intrinsics.objc_send(^NS.Object, raw, "init")
+	if fake == nil {return false}
+	// lifetime: this call owns fake and borrows the attached view through the press.
+	rich_context, rich_context_view, rich_discards = rawptr(fake), rawptr(a.native.view), 0
+	defer {
+		rich_context, rich_context_view = nil, nil
+		fake->release()
+	}
+	return win.send_synthetic_mouse(a.window, .Down, x, y) && rich_discards == 1
+}
+
 rich_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	a, c := &j.adapter, &j.controller
 	view := (^NS.Object)(a.native.view)
@@ -77,15 +129,17 @@ rich_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	// Each emoji is four bytes and two UTF-16 units.
 	if composer.controller_selection(c) != document.selection_cursor(first * 2) {return false}
 
-	// Marked text answers from the preview and a press never moves the cursor.
+	// Marked text answers from the preview. A press commits before placing the cursor.
 	if !replace_draft(c, "😀Xz") || !mark_range(a, "😀", NS._NSRange{2, 1}) {return false}
 	if !composer.controller_marked(c) || composer.controller_preview(c) != "😀😀z" || composer.controller_draft(c) != "😀Xz" {return false}
 	mx, my, mh, marked_actual := ime_rect_at(a, 4)
 	if mh <= 0 || mx <= 6 || abs(my - top) > 0.01 || uint(marked_actual.location) != 4 {return false}
 	if index_at(a, mx + 0.25, my + mh / 2) != 4 {return false}
-	before := composer.controller_selection(c)
-	if !win.send_synthetic_mouse(a.window, .Down, a.editor_x + 0.25, top + row / 2) {return false}
-	if !composer.controller_marked(c) || composer.controller_selection(c) != before {return false}
+	if !rich_press_mark(a, a.editor_x + 0.25, top + row / 2) {return false}
+	if composer.controller_marked(c) || composer.controller_draft(c) != "😀😀z" ||
+	   composer.controller_selection(c) != document.selection_cursor(0) {return false}
+	if ok, err := composer.controller_undo(c); !ok || err != .None || composer.controller_draft(c) != "😀Xz" {return false}
+	if !mark_range(a, "😀", NS._NSRange{2, 1}) {return false}
 	intrinsics.objc_send(nil, view, "cancelOperation:", rawptr(nil))
 	if composer.controller_marked(c) || composer.controller_draft(c) != "😀Xz" {return false}
 	if !mark_range(a, "😀", NS._NSRange{2, 1}) {return false}

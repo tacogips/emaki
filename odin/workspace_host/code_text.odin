@@ -53,6 +53,14 @@ code_rollback :: proc(b: ^Pane_Box) -> bool {
 	return true
 }
 
+code_settle :: proc(b: ^Pane_Box) -> bool {
+	if !code_composing(b) {return true}
+	before := b.ime.projection
+	if code_ime.settle(&b.ime) != .None {return false}
+	if code_projected(b,before) {code_refresh_view(b)}
+	return true
+}
+
 // Hop and modal commands consume event characters. A writable Code pane leaves
 // printable input to AppKit interpretation.
 code_wants_chars :: proc(b: ^Pane_Box) -> bool {
@@ -110,7 +118,7 @@ code_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
 	ws := b.ws
 	code_ime.revoke(&b.ime)
-	if !code_rollback(b) {return false}
+	if !code_settle(b) && !(b.dead && code_rollback(b)) {return false}
 	view: rawptr
 	if ws.app != nil {view = rawptr(ws.app.native.view)}
 	session := &b.ime.session

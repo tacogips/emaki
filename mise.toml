@@ -318,7 +318,7 @@ python -B tests/gekko_geometry/check.py
 '''
 
 [tasks."verify:gekko-text-input"]
-description = "Keep text client plumbing in Gekko and the candidate window next to the marked text"
+description = "Verify Gekko composition settlement, text-client boundaries and candidate geometry"
 depends = ["build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = "bin/raven builds run -- sh -e -c"

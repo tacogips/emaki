@@ -725,7 +725,20 @@ bridge_unmark :: proc(b: ^Bridge) -> (ime.Error, Result) {
 	if e := begin_native(b, .Unmark, ime.MISSING, ime.MISSING, ""); e != .None {
 		return e, {}
 	}
+	// Settle the owner before the session publishes its end. A refusal keeps both marks.
+	if ime.has_marked_text(&b.session) {
+		if b.session.busy != 0 {return .Busy, end_native(b)}
+		r := dispatch(b.panel, Event{kind = .Unmark}, b.clipboard)
+		merge_result(&b.acc, r)
+		if r.err != .None {
+			err: ime.Error = .Rejected
+			if r.err == .Allocation {err = .Allocation}
+			return err, end_native(b)
+		}
+	}
+	b.quiet = true
 	err := ime.unmark(&b.session)
+	b.quiet = false
 	return err, end_native(b)
 }
 

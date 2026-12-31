@@ -523,6 +523,9 @@ close :: proc(ws: ^Workspace) {
 	if ws == nil || !ws.modal_ok || ws.closed {
 		return
 	}
+	// A failed host asks to close once, so a refused commit may not hold it open.
+	forced := ws.failed || (ws.app != nil && ws.app.host.failed)
+	if owner := ws.text_client.owner; owner != nil && !text_pinned(owner) && !settle_mark(ws) && !forced {return}
 	rh.end(&ws.recovery.guard)
 	middle_stop(ws)
 	ws.closed = true
@@ -634,6 +637,7 @@ focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
 	if !ok {
 		return .Stale
 	}
+	if owner := ws.text_client.owner; owner != nil && owner != b && !text_pinned(owner) && !settle_mark(ws) {return .Busy}
 	if st := sw.host_command(h, strip.cmd_focus_column(loc.column), now); st != .Ok {
 		return .Component
 	}

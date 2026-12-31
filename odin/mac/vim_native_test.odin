@@ -136,7 +136,7 @@ test_native_vim_key_ownership :: proc(t: ^testing.T) {
 		testing.fail_now(t, "cannot initialize the native editing view")
 	}
 	defer metalview.destroy(&h.view)
-	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
+	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator, true)
 	if host_start_text(h) != .None {
 		testing.fail_now(t, "host_start_text failed")
 	}

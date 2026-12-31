@@ -185,15 +185,26 @@ workspace_strip_frame :: proc(w: ^win.Window, ws: ^Workspace, app: ^sw.App, fram
 	return false,-1
 }
 
+workspace_close_request :: proc(w: ^win.Window, user: rawptr, request: win.Close_Request) -> win.Close_Answer {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	if owner := ws.text_client.owner; owner != nil && !text_pinned(owner) && !settle_mark(ws) {return .Refuse}
+	return workspace_recovery_close_request(w, user, request)
+}
+
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
+	owner := ws.text_client.owner
+	if !active && owner != nil && pane_composing(owner) {
+		if w != nil && !w.native_state.focus.key {owner.ime_held = true} else if !settle_mark(ws) {owner.ime_held = true}
+	}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	if !active {middle_stop(ws); ws.pinch_owner = .None}
 	if ws.st.stopped || ws.closed || ws.failed {return}
 	defer service_ensure(ws)
 	sw.host_focus(&app.host,active,sw.now_ms(app))
+	if active && holding_mark(owner) && (owner.focused || settle_mark(ws)) {owner.ime_held = false}
 	service_text_client(ws)
 }
 
@@ -246,6 +257,7 @@ workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	p := sw.Pointer_In{button=.Left,pos={e.x,e.y},mods=sw.mods_of_window(e.modifiers),click_count=u32(max(e.click_count,0))}
 	switch e.kind {
 	case .Down:
+		if !settle_mark(ws) {return}
 		if app.host.next_token == 0 || app.host.next_token == max(u64) {fail(ws,.Limit);return}
 		p.phase,p.token = .Down,app.host.next_token
 		app.host.next_token += 1
@@ -454,7 +466,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.silent,ws.unattended = opts.smoke,cfg.unattended
 	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
-	                   draw=workspace_draw,disposition=workspace_disposition,close=workspace_close,close_request=workspace_recovery_close_request}
+	                   draw=workspace_draw,disposition=workspace_disposition,close=workspace_close,close_request=workspace_close_request}
 	if cfg.unattended {hooks.unattended_service = workspace_service}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	when TEARDOWN_FIXTURE {

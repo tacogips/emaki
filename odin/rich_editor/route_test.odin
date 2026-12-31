@@ -68,7 +68,7 @@ routed_late_text_after_blur :: proc(tt: ^testing.T) {
 	win_select(&r, 3, 3)
 	c := (^AK.TextInputClient)(r.view)
 	c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
-	win_set_focus(&r, false)
+	host_focus(nil, r.h, false)
 	c->insertText(NS.id(win_str("遅")), win_nf())
 	testing.expect_value(tt, panel_text(&r.f), "abcかな")
 }
@@ -84,7 +84,7 @@ routed_discard_reentry :: proc(tt: ^testing.T) {
 	c := (^AK.TextInputClient)(r.view)
 	c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
 	fake.armed = true
-	win_set_focus(&r, false)
+	host_focus(nil, r.h, false)
 	fake.armed = false
 	testing.expect(tt, fake.calls == 1, "called once")
 	testing.expect_value(tt, panel_text(&r.f), "abcかな")
@@ -187,7 +187,7 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 @(test)
 routed_host_ends :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	for action in ([?]string{"blur", "close", "undo", "paste", "click", "input method"}) {
+	for action in ([?]string{"blur", "key loss", "refused press", "close", "undo", "paste", "click", "input method"}) {
 		r: Win_Rig
 		if !win_rig_init(t, &r, "abc") {return}
 		defer win_rig_destroy(t, &r)
@@ -199,7 +199,25 @@ routed_host_ends :: proc(t: ^testing.T) {
 		c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
 		testing.expect(t, bool(c->hasMarkedText()))
 		switch action {
-		case "blur": win_set_focus(&r, false)
+		case "blur": host_focus(nil, r.h, false)
+		case "key loss":
+			w: window.Window
+			host_focus(&w, r.h, false)
+			testing.expect(t, bool(c->hasMarkedText()) && fake.calls == 0, "key loss keeps the mark")
+			w.native_state.focus.key = true
+			host_focus(&w, r.h, true)
+			host_pointer(nil, r.h, {kind=.Down, x=PANEL_X + 30, y=PANEL_Y + 10})
+		case "refused press":
+			before := state(&r.f.p)
+			backing := r.f.p.allocator
+			// lifetime: the stack-owned proxy is installed only for this synchronous press.
+			refusing := Fail_State{backing=backing, fail_at=1}
+			r.f.p.allocator = fail_allocator(&refusing)
+			host_pointer(nil, r.h, {kind=.Down, x=PANEL_X + 30, y=PANEL_Y + 10})
+			r.f.p.allocator = backing
+			testing.expect(t, bool(c->hasMarkedText()) && !r.h.failed && fake.calls == 0, "refused press keeps the mark")
+			testing.expect_value(t, state(&r.f.p).content.selection, before.content.selection)
+			host_pointer(nil, r.h, {kind=.Down, x=PANEL_X + 30, y=PANEL_Y + 10})
 		case "close": host_close(nil, r.h, r.h.native, .Requested)
 		case "undo": intrinsics.objc_send(nil, (^NS.Object)(r.view), "undo:", rawptr(nil))
 		case "paste":
@@ -210,7 +228,10 @@ routed_host_ends :: proc(t: ^testing.T) {
 		}
 		want := 0 if action == "input method" else 1
 		testing.expectf(t, fake.calls == want && !bool(c->hasMarkedText()), "%s: got %d discards, expected %d and an ended mark", action, fake.calls, want)
-		testing.expect(t, !strings.contains(panel_text(&r.f), "遅"))
+		expected := "abcかな"
+		if action == "undo" || action == "input method" {expected = "abc"}
+		if action == "paste" {expected = "abcかなX"}
+		testing.expect_value(t, panel_text(&r.f), expected)
 	}
 }
 
@@ -236,7 +257,7 @@ routed_hidden_clip :: proc(t: ^testing.T) {
 	testing.expect_value(t, c->markedRange(), win_range(3, 2))
 	_, err := prepare_locked(&r.f.p, nil, {}, {})
 	testing.expect_value(t, err, Error.Invalid) // no panel or caret can be prepared
-	win_set_focus(&r, false)
+	host_focus(nil, r.h, false)
 	testing.expect(t, fake.calls == 1 && !bool(c->hasMarkedText()), "blur while hidden ends the mark once")
 }
 

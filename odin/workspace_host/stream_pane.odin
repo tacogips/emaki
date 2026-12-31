@@ -50,15 +50,14 @@ stream_on_submitted :: proc(user: rawptr, event: composer.Submitted) {
 }
 
 // Release everything the pane holds. False while a text delivery still pins the
-// session or cleanup failed. An unfinished stream entry belongs to the controller
-// and is freed with it.
+// session or cleanup failed. Teardown tries to commit the unfinished entry.
 stream_retire :: proc(b: ^Pane_Box) -> bool {
 	s := b.stream
 	if s == nil {return true}
 	if text_pinned(b) {return false}
 	s.servicing = false
 	if s.open {
-		_ = cn.embedded_cancel(&s.adapter)
+		if !cn.embedded_commit(&s.adapter) {_ = cn.embedded_cancel(&s.adapter)}
 		if b.session_attached && !stream_detach_session(b) {return false}
 		if !cn.embedded_close(&s.adapter) {return false}
 		s.open = false
@@ -76,7 +75,7 @@ stream_destroy_box :: proc(b: ^Pane_Box) -> bool {
 
 stream_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
-	_ = cn.embedded_cancel(&b.stream.adapter)
+	if !cn.embedded_commit(&b.stream.adapter) {return false}
 	return detach_session(b, &b.stream.adapter.session)
 }
 
@@ -147,11 +146,11 @@ stream_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
 	a := &s.adapter
+	if ev.phase == .Down && !settle_pane_mark(b) {return {handled=true}}
 	if reply, routed := stream_history_pointer(b, ev); routed {return reply}
 	switch ev.phase {
 	case .Down:
 		if !stream_layout(b) {return {}}
-		_ = cn.embedded_cancel(a)
 		_ = cn.embedded_place(a, ev.window.x, ev.window.y, .Shift in ev.mods)
 		s.drag = true
 		return {handled = true, damage = true, capture = .Acquire}
@@ -384,7 +383,7 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	case .Unmark:
 		outcome = cn.embedded_unmark(a)
 	case .Cancel:
-		changed = cn.embedded_cancel(a)
+		changed = cn.embedded_cancel(a, false)
 	case .Command:
 		if cn.history_vim_live(a) {return}
 		name := ime.selector_name(m.selector)

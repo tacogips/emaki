@@ -393,21 +393,34 @@ check_marked_shortcuts :: proc() {
 	mark("かな")
 	submits := probe.submits
 	_ = equivalent(0, "a")
-	_ = equivalent(6, "z")
-	_ = equivalent(9, "v")
 	_ = equivalent(36, "\r")
 	expect(has_mark() && draft() == "A" && marked() == nsrange(1, 2) && probe.submits == submits)
+	_ = equivalent(6, "z")
+	expect(!has_mark() && draft() == "A" && selected() == nsrange(1, 0) && discard_probe.calls == 1)
+	mark("かな")
+	_ = equivalent(9, "v")
+	expect(!has_mark() && draft() == "AかなP" && discard_probe.calls == 2)
+	set_draft("A")
+	discard_probe.calls = 0
+	mark("かな")
 	probe.reaction = .Idle
 	interpreted := probe.interpreted
 	key(53, "\x1b")
 	expect(probe.interpreted == interpreted+1 && has_mark() && draft() == "A" && discard_probe.calls == 0)
 	cancel()
 	expect(!has_mark() && discard_probe.calls == 0)
+	// lifetime: the Stream controller owns the engine through this press and has not submitted.
+	e := composer.controller_code_engine(controller())
+	if !expect(e != nil) {return}
 	mark("かな")
 	b := box(STREAM)
 	at := [2]f64{b.body.x + INSET + 1, b.body.y + b.body.h * 0.75}
+	ed.engine_set_read_only(e, true)
+	refused := host.component_pointer(b, sw.Pointer_Event{phase=.Down, button=.Left, window=at})
+	expect(refused.handled && has_mark() && draft() == "A" && discard_probe.calls == 0)
+	ed.engine_set_read_only(e, false)
 	reply := host.component_pointer(b, sw.Pointer_Event{phase = .Down, button = .Left, window = at})
-	expect(reply.handled && !has_mark() && discard_probe.calls == 1 && draft() == "A")
+	expect(reply.handled && !has_mark() && discard_probe.calls == 1 && draft() == "Aかな")
 	_ = host.component_pointer(b, sw.Pointer_Event{phase = .Up, button = .Left, window = at})
 }
 
@@ -529,29 +542,29 @@ advance_full :: proc() -> bool {
 	case 3:
 		discard_probe.armed = false
 		expect(discard_probe.calls == 1 && code_text() == "fn")
-		expect(draft() == "kept" && !composer.controller_marked(controller()))
+		expect(draft() == "keptか" && !composer.controller_marked(controller()))
 		check_code()
 		focus_pane(STREAM)
 	case 4:
 		before := strings.clone(code_text(), context.temp_allocator)
 		insert("S")
-		expect(draft() == "keptS" && code_text() == before)
+		expect(draft() == "keptかS" && code_text() == before)
 		scenario("blur_during_conversion")
 		probe.conversion = .Blur_Cycle
 		converted := probe.converted
 		insert_object(converting_object(), missing())
-		expect(probe.converted > converted && draft() == "keptS")
+		expect(probe.converted > converted && draft() == "keptかS")
 	case 5:
 		scenario("draft_kept")
 		focus_pane(DRAW)
 	case 6:
-		expect(ime.bound_session(view()) == nil && draft() == "keptS")
+		expect(ime.bound_session(view()) == nil && draft() == "keptかS")
 		insert("D")
-		expect(draft() == "keptS")
+		expect(draft() == "keptかS")
 		focus_pane(STREAM)
 	case 7:
 		insert("!")
-		expect(draft() == "keptS!")
+		expect(draft() == "keptかS!")
 		probe.finished = true
 		win.request_close(probe.app.win)
 		return false
@@ -624,7 +637,7 @@ main :: proc() {
 	cfg := host.Config{
 		requested_title = "Stream",
 		observer = {stream_submitted = submitted, stream_service = service},
-		clipboard = re.Clipboard{},
+		clipboard = re.Clipboard{read=proc(_: rawptr) -> (string, bool, bool) {return "P", true, true}},
 	}
 	if host.init(&ws, cfg, specs[:], mem.tracking_allocator(&track)) != .None {os.exit(1)}
 	key := ws.dec_keys[STREAM]

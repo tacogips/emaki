@@ -73,14 +73,12 @@ host_start_text :: proc(h: ^Host) -> ime.Error {
 
 // ---- route -------------------------------------------------------------------------------
 
-// Whether native text may change the document right now. Always true with Vim off. With
-// Vim on: the window is active, the scene focus is on the editor, the session is alive and
-// the live controller allows text input. Rechecked on every text callback.
+// Input belongs to the active editor or to the marked document held through key loss.
+// Vim also requires the live controller to permit text input.
 text_permitted :: proc(h: ^Host, s: ^msync.Sync) -> bool {
-	if !editor.engine_vim_enabled(&h.eng) {
-		return true
-	}
-	return h.active && h.view.adapter.focused && !s.dead && !h.failed && editor.engine_allows_text_input(&h.eng)
+	held := h.mark_held && msync.composing(s)
+	if !editor.engine_vim_enabled(&h.eng) {return h.active || held}
+	return (held || h.active && h.view.adapter.focused) && !s.dead && !h.failed && editor.engine_allows_text_input(&h.eng)
 }
 
 @(private = "file")
@@ -115,11 +113,12 @@ route_permit :: proc(user: rawptr, kind: ime.Message_Kind) -> bool {
 	if !hop_text_gate(h) {
 		return false // an unsolicited callback while Hop owns input: no bytes applied
 	}
-	if (kind == .Insert || kind == .Mark) && !text_permitted(h, s) {
+	if kind == .Insert || kind == .Mark {
+		if text_permitted(h, s) {return true}
 		h.vim_blocked += 1 // stale, late or unsolicited text while the controller forbids it
 		return false
 	}
-	return h.active // an inactive window takes no text, so nothing lands after a blur
+	return h.active || h.mark_held && msync.composing(s)
 }
 
 @(private = "file")

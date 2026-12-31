@@ -69,6 +69,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	if was_focused && !focus {
 		sel_before := rc.selection(owner(p))
 		r.err = merge(r.err, lose_focus(p, &r))
+		if r.err != .None && p.comp.active {p.focused = true}
 		if rc.selection(&p.cmds) != sel_before {
 			r.selection_changed = true // directed endpoints only
 		}
@@ -100,14 +101,19 @@ snapshot_of :: proc(p: ^Panel) -> Snapshot {
 // Focus loss: release capture, forget the preferred column and end composition by unmarking.
 @(private)
 lose_focus :: proc(p: ^Panel, r: ^Result) -> Error {
-	p.dragging = false
-	p.has_pref = false
-	blocks_cancel(p)
+	cancel_gestures(p)
 	r.input_changed = true
 	if p.comp.active {
 		return accept_composition(p, r, true)
 	}
 	return .None
+}
+
+// End transient pointer state without changing the text or composition.
+cancel_gestures :: proc(p: ^Panel) {
+	p.dragging = false
+	p.has_pref = false
+	blocks_cancel(p)
 }
 
 @(private)

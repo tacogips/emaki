@@ -107,7 +107,7 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
 		clip    = gm.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h},
 		metrics = m,
-		focused = pl.focused,
+		focused = pl.focused || holding_mark(b),
 	}
 	// A new strip generation alone does not invalidate the editor viewport.
 	// layout still checks for content changes after an edit.
@@ -318,7 +318,7 @@ rich_cleanup_failure :: proc(b: ^Pane_Box) -> bool {
 }
 
 rich_detach_session :: proc(b: ^Pane_Box) -> bool {
-	if text_pinned(b) {return false}
+	if text_pinned(b) || !settle_pane_mark(b) {return false}
 	return detach_session(b, &b.bridge.session)
 }
 
@@ -346,7 +346,7 @@ detach_session :: proc(b: ^Pane_Box, session: ^ime.Session) -> bool {
 
 rich_retire :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
-	if b.bridge_up && (b.panel.comp.active || ime.has_marked_text(&b.bridge.session)) {
+	if !settle_pane_mark(b) && b.bridge_up {
 		err, result := rich_editor.bridge_cancel(&b.bridge)
 		if err == .Busy || result.err == .Busy {return false}
 		if err != .None || result.err != .None {return rich_cleanup_failure(b)}

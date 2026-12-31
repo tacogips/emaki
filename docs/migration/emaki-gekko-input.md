@@ -4,6 +4,66 @@ Slice `emaki-gekko-input`. Base `628ff3c0`, `vendor/gekko` at `bc9a6131`. The Ge
 `vendor/gekko/docs/migration/gekko-ime-answers.md`; the list of edits is the Emaki table in
 `gekko-implementation.md` of the notes folder.
 
+## Required composition behavior after the Apple comparison
+
+The 2027-01-01 comparison in `apple.md` supersedes the click and focus behavior in
+the original implementation below. It needs no change in Gekko. Where a later section
+contradicts this one, this section holds.
+
+| Event | Editor action | Discards |
+| --- | --- | --- |
+| Press in the text or elsewhere in the same view | Commit the preview at its original position as one undo step, then handle the press using the resulting text and layout. | 1 |
+| Window loses key status | Preserve the mark through deactivation and reactivation. | 0 |
+| Focus moves to another pane or view in the same window | Commit the preview as one undo step before transferring focus. | 1 |
+| Command-Z | Cancel only the preview. Restore the caret to the start of the mark and preserve the committed text and its undo history. | 1 |
+| Paste, close, quit, or host replacement | Commit the preview before the operation. A recovery snapshot can still include live marked text. | 1 for the commit |
+| Escape | Preserve each editor's existing Escape handling and the distinction between host and input-method endings. | 1 for a host end, 0 for an input-method end |
+
+If a host commit fails, keep the mark and refuse the triggering action.
+
+### How a host tells the two focus losses apart
+
+`window.Hooks.focus(false)` reports effective focus, but Gekko updates
+`w.native_state.focus` before it calls the hook. Inside the hook, `focus.key == false` means that
+the window is no longer the key window. `focus.key == true` means that another responder of the
+same window took the focus. A missing window counts as a transfer, because committing loses nothing.
+
+- **Key loss with a mark.** The editor holds the composition: mark, session, binding and the
+  editor's own focus stay. Only gestures end. While it is held, the session still answers queries
+  and takes input method messages for this mark. Without a mark, an inactive editor refuses text as before.
+- **Transfer.** The editor commits first. AppKit has already chosen the new responder, so a refused
+  commit cannot stop it. The mark is then held in the document and committed at the next occasion.
+  No Emaki editor window has a second text responder today.
+- **Pane change in the workspace.** All panes share one native view, so Emaki decides. It commits
+  before it asks the strip to change the focus. A refused commit refuses the press or the focus command.
+
+### Host ends
+
+Each editor has two operations. *Commit* keeps the previewed text as one undo step. *Cancel* drops
+only the preview, for Escape where the host handles it and for Command-Z. Command-Z then collapses the caret at the
+start of the mark. Both report one end. A commit whose text equals the replaced text succeeds
+without an undo step.
+
+A close request commits first and is refused if the commit fails. Teardown that cannot be refused
+tries the commit too. Only if that fails does it cancel, and the recovery copy taken before keeps the
+marked text.
+
+A failed host asks for its close only once (`strip_window.host_fail`). That close cannot be refused:
+`close` still tries the commit and then proceeds. A refusal applies only while workspace and host are sound.
+In the Rich window only `.Allocation` is held back while a mark is live. `.Native` and `.Overflow` still
+end the window, because no retry repairs them.
+
+A press in the Stream history is a press in the same view and commits. Scrolling the history keeps the mark.
+A commit at teardown replaces the Rich text, so its old allocation is freed at that moment. The pane box and
+the committed text live on until the frame lease ends.
+
+### Terminal
+
+The terminal is not one of these editors. Paste, undo and a press leave its mark alive and send no
+discard, so nothing is lost. Key loss holds the mark. A transfer or a close cancels it with one
+discard. The reason: a prompt line may go to the shell only through the user's Return, and marked
+text is input that the user has not yet accepted into that line.
+
 Two files in the notes folder come from a private copy of this checkout and are evidence, not a
 finished change:
 
@@ -87,7 +147,7 @@ Code to Rich, which gives one discard with the prototype.
   `ime.discard_marked_text`.
 - **I9.** Only a run without `smoke` asks for activation, and it asks through `Config.activate`.
 
-### Which action ends a composition
+### Which action ended a composition in the original implementation
 
 The brief asks for one discard per action. That holds where the action ends the composition. Some
 panes leave these keys to the input method by design, and then I2 applies.
@@ -262,14 +322,17 @@ binding. Mark kept pointers with `// lifetime:`.
 
 - **Lean.** Add `splice_preview` and its lemmas from `Splice.lean` to `odin/composer/Composer.lean`, in the
   namespace `Composer`. The range arithmetic warrants it. `verify:formal` already covers that file.
-- **Quint.** Nothing new. Gekko's model owns the count of discards. `composer.qnt` keeps the mark as a
-  Boolean, and no transition between its states changes.
+- **Quint.** `code_ime.qnt` gains the press, the loss and return of key status and Command-Z while
+  marked. Handoff commits instead of restoring. A ghost value records marked text that a press, a focus change or
+  a window change dropped, and `safe` refuses it. Gekko's model owns the count of discards. `composer.qnt` keeps the
+  mark as a Boolean and does not change.
 
 ## Acceptance tests
 
 All use a fake input context, no shown window and no sound. The fake counts calls and answers each
 discard with a late insertion of `遅`. Every expected value below comes from the table of
-[actions](#which-action-ends-a-composition) or from plain string replacement, not from the code.
+required behavior at the top or from plain string replacement, not from the code. Rows below that expect a dropped preview after a
+press, blur or close state the superseded rule.
 
 | Test | Expectation |
 | --- | --- |
@@ -405,6 +468,9 @@ the other suites did not. No mise task, `typecheck.py`, optimized build or mutat
 
 ## Gekko gaps
 
+- Wish, not a blocker: `window.Hooks.focus` could pass the reason of a loss, so that hosts need not
+  read `w.native_state.focus.key`. A responder change while the window is not key sends no hook. The held mark
+  then stays until the next focus or press. Nothing is lost.
 - A direct native Unmark refusal can be recorded in `session.last`. The pinned Gekko
   Unmark handler leaves a refused live mark for the owner to settle, while Insert and
   Mark refusals use Gekko's rollback path.
@@ -435,3 +501,11 @@ The file window keeps its conditional policy request. Workspace activation comes
 `verify:gekko-text-input` remains in the main suite and checks the composer proof's
 coverage alongside the routed tests and mutation controls. Shown-window activation
 and a real Japanese input method remain hand checks.
+
+The composition correction now commits before presses, paste, pane transfers and close.
+The original rows above describe the earlier migration and are superseded by the
+event table at the top. Code and Stream offscreen fixtures, both Composer journeys,
+and routed Rich, Mac and terminal tests exercised the corrected paths. The Code
+model and Odin replay passed. An exhaustive model-check verdict remains open.
+The broader workspace smoke run stops before the Rich IME portion at Code column
+action 14 on both the base and this checkout.

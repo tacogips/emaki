@@ -402,7 +402,7 @@ run_layout :: proc(mode: composer.Mode) -> int {
 	result := win.run(win.Config{
 		title = "Composer panes", width = WINDOW_W, height = WINDOW_H,
 		nonactivating = true, capture_drawable = true,
-		key_mode = .Text_Client, installer = native.install_text_client,
+		key_mode = .Text_Client, installer = layout_install,
 	}, hooks, &j.adapter)
 	if !win.result_ok(result) || result.gpu.failed != 0 || j.phase != .Done {
 		fmt.eprintfln("composer-journey: equal panes incomplete at %v %v", j.phase, result.failure)

@@ -473,6 +473,7 @@ host_focus :: proc(h: ^Host, active: bool) {
 		case .Hop:
 			tv.view_hop_cancel(&h.view)
 		case .Composing:
+			// Only Return can submit the prompt. Unaccepted input ends on transfer.
 			tv.view_proj_cancel(&h.view)
 		}
 	}

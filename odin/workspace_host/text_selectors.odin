@@ -11,6 +11,8 @@ import sw "../strip_window"
 import dec "./decision"
 import "./code_ime"
 import ed "../editor"
+import cn "../composer/native"
+import re "../rich_editor"
 
 QUERY_FIXTURE :: #config(WORKSPACE_QUERY_FIXTURE, false)
 
@@ -115,7 +117,7 @@ missing_range :: proc "contextless" () -> NS._NSRange {return {NS.UInteger(ime.N
 
 client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	ws := (^Workspace)(app.cfg.user)
-	if composing(ws) || ws.closed || ws.failed || app.host.busy {return false}
+	if ws.closed || ws.failed || app.host.busy {return false}
 	key := win.Key{kind=.Down,key_code=intrinsics.objc_send(u16,obj,"keyCode"),
 	               modifiers=win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags")),
 	               is_repeat=intrinsics.objc_send(bool,obj,"isARepeat")}
@@ -123,6 +125,27 @@ client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	now := sw.now_ms(app)
 	if focus_digit(key) > 0 {return focus_command(ws,key,now)}
 	letter := sw.layout_shortcut(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"))
+	if composing(ws) {
+		if letter == 'z' && .Shift not_in key.modifiers {
+			if b := ws.text_client.owner; b != nil && !text_pinned(b) {
+				#partial switch b.kind {
+				case .Code:
+					before := b.ime.projection
+					_ = code_ime.undo_mark(&b.ime)
+					if code_projected(b, before) {code_refresh_view(b)}
+				case .Rich:
+					_ = re.dispatch(&b.panel, {kind=.Key, key="z", mods={.Command}})
+					_ = re.bridge_sync(&b.bridge)
+					sw.host_damage(&app.host)
+				case .Stream:
+					cn.embedded_undo_mark(&b.stream.adapter)
+				}
+			}
+			return true
+		}
+		if letter != 'v' {return false}
+		if !settle_mark(ws) {return true}
+	}
 	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),
 	                              is_repeat=key.is_repeat,shortcut=letter},now)
 }

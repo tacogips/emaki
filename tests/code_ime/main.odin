@@ -390,8 +390,12 @@ check_keys :: proc() {
 	before := snapshot()
 	visible := strings.clone(shown(), context.temp_allocator)
 	_ = equivalent(0, "a")
-	_ = equivalent(6, "z")
 	expect(shown() == visible && text() == before.text && selection() == before.sel && composing())
+	_ = equivalent(6, "z")
+	expect(!has_mark() && text() == SEED && selection() == {5, 5} &&
+	       undo_depth() == before.undo)
+	reset()
+	mark("かな")
 	probe.reaction, interpreted = .Idle, probe.interpreted
 	key(51, "\x7f")
 	expect(probe.interpreted == interpreted+1 && shown() == visible && composing())
@@ -588,9 +592,10 @@ interpret :: proc "c" (self: rawptr, _: NS.SEL, events: rawptr) {
 		mark("か")
 		expect(composing() && b.ime.session.pins > 0)
 		host.workspace_focus(w, probe.app, false)
+		expect(has_mark() && shown() == "A😀かZ" && text() == SEED)
+		mark("か")
 		host.workspace_focus(w, probe.app, true)
-		expect(ime.bound_session(self) == &b.ime.session)
-		check_nested()
+		expect(ime.bound_session(self) == &b.ime.session && composing())
 	case .To_Rich:
 		mark("か")
 		expect(composing())
@@ -751,13 +756,26 @@ advance :: proc() -> bool {
 		cancel()
 		expect(discard_probe.calls == 0 && !has_mark() && text() == SEED)
 		mark("かな")
-		_ = equivalent(9, "v")
 		_ = equivalent(6, "z")
-		expect(has_mark() && discard_probe.calls == 0 && text() == SEED)
+		expect(!has_mark() && discard_probe.calls == 1 && text() == SEED && selection() == {5, 5})
+		reset()
+		mark("かな")
+		_ = equivalent(9, "v")
+		expect(!has_mark() && discard_probe.calls == 2 && text() == "A😀かなPZ")
+		reset()
+		discard_probe.calls = 0
+		mark("かな")
 		at := [2]f64{b.body.x + GUTTER + 1, b.body.y + 1}
+		depth := undo_depth()
+		budget := b.eng.history.budget
+		b.eng.history.budget = 0
+		refused := host.component_pointer(b, sw.Pointer_Event{phase=.Down, button=.Left, window=at})
+		expect(refused.handled && has_mark() && discard_probe.calls == 0 && text() == SEED && undo_depth() == depth)
+		b.eng.history.budget = budget
 		_ = host.component_pointer(b, sw.Pointer_Event{phase = .Down, button = .Left, window = at})
 		_ = host.component_pointer(b, sw.Pointer_Event{phase = .Up, button = .Left, window = at})
-		expect(!has_mark() && discard_probe.calls == 1 && text() == SEED)
+		expect(!has_mark() && discard_probe.calls == 1 && text() == "A😀かなZ" && undo_depth() == depth + 1)
+		undo()
 		discard_probe.calls = 0
 		reset()
 		mark("かな")
@@ -767,7 +785,7 @@ advance :: proc() -> bool {
 	case 2:
 		discard_probe.armed = false
 		expect(discard_probe.calls == 1 && rich_text() == RICH_SEED)
-		expect(!composing() && text() == SEED && selection() == {8, 5} && old_scope_refused())
+		expect(!composing() && text() == "A😀かなZ" && selection() == {11, 11} && old_scope_refused())
 		before := snapshot()
 		insert("R")
 		expect(strings.contains(rich_text(), "R") && unchanged(before) && old_scope_refused())
@@ -775,6 +793,7 @@ advance :: proc() -> bool {
 	case 3:
 		expect(b.ime.publication > probe.old_publication && old_scope_refused())
 		rich := strings.clone(rich_text(), context.temp_allocator)
+		reset()
 		insert("C")
 		expect(text() == "A\U0001F600CZ" && rich_text() == rich)
 		scenario("rich_code_rich")
@@ -787,9 +806,13 @@ advance :: proc() -> bool {
 		cancel()
 		expect(discard_probe.calls == 0 && !has_mark() && rich_text() == rich)
 		mark("かな")
-		_ = equivalent(9, "v")
 		_ = equivalent(6, "z")
-		expect(has_mark() && discard_probe.calls == 0)
+		expect(!has_mark() && discard_probe.calls == 1 && rich_text() == rich)
+		mark("かな")
+		_ = equivalent(9, "v")
+		expect(!has_mark() && discard_probe.calls == 2 && strings.contains(rich_text(), "かなP"))
+		discard_probe.calls = 0
+		mark("かな")
 		rb := box(RICH)
 		at := [2]f64{rb.body.x + GUTTER + 1, rb.body.y + 4}
 		_ = host.component_pointer(rb, sw.Pointer_Event{phase = .Down, button = .Left, window = at})
@@ -827,10 +850,14 @@ advance :: proc() -> bool {
 		probe.old_publication = b.ime.publication
 		probe.reaction = .Blur_Cycle
 		key(12, "q")
-		expect(text() == SEED && shown() == SEED && !composing() && !probe.ws.st.panes[CODE].ime_pinned)
+		expect(text() == SEED && shown() == "A😀かZ" && composing() && !probe.ws.st.panes[CODE].ime_pinned)
+		depth := undo_depth()
+		unmark()
+		expect(text() == "A😀かZ" && !composing() && undo_depth() == depth + 1)
 		probe.want = CODE
 	case 9:
-		expect(b.ime.publication > probe.old_publication && old_scope_refused())
+		expect(b.ime.publication == probe.old_publication)
+		reset()
 		insert("n")
 		expect(text() == "A\U0001F600nZ")
 		scenario("focus_during_interpretation")
@@ -839,18 +866,18 @@ advance :: proc() -> bool {
 		probe.reaction = .To_Rich
 		rich := strings.clone(rich_text(), context.temp_allocator)
 		key(12, "q")
-		expect(text() == SEED && !composing() && rich_text() == rich)
+		expect(text() == "A😀かZ" && !composing() && rich_text() == rich)
 		probe.want = RICH
 	case 10:
 		expect(old_scope_refused())
 		insert("T")
-		expect(strings.contains(rich_text(), "T") && text() == SEED)
+		expect(strings.contains(rich_text(), "T") && text() == "A😀かZ")
 		scenario("focus_during_rich_conversion")
 		rich := strings.clone(rich_text(), context.temp_allocator)
 		converted := probe.converted
 		probe.conversion = .Focus_Code
 		insert_object(converting_object(), missing())
-		expect(probe.converted > converted && rich_text() == rich && text() == SEED)
+		expect(probe.converted > converted && rich_text() == rich && text() == "A😀かZ")
 		probe.want = CODE
 	case 11:
 		scenario("blur_during_code_conversion")
@@ -884,7 +911,7 @@ advance :: proc() -> bool {
 	case 15:
 		discard_probe.armed = false
 		expect(discard_probe.calls == 1)
-		expect(!composing() && text() == SEED && !strings.contains(rich_text(), "late") && !strings.contains(rich_text(), "かな"))
+		expect(!composing() && text() == "A😀かなZ" && !strings.contains(rich_text(), "late"))
 		focus_pane(CODE)
 	case 16:
 		scenario("conversion_failure")
@@ -899,6 +926,7 @@ advance :: proc() -> bool {
 		expect(text() == "A\U0001F600nZ")
 	case 17:
 		scenario("close_during_interpretation")
+		discard_probe.armed, discard_probe.calls = true, 0
 		reset()
 		probe.reaction = .Close
 		key(12, "q")
@@ -940,6 +968,7 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 // selector can be sent. Stopped queries are asserted before teardown.
 verdict :: proc(ws: ^host.Workspace, app: ^sw.App, r: win.Result) -> bool {
 	expect(ws.text_client.owner == nil && !ws.ime_registered)
+	if probe.mode == "full" {expect(discard_probe.calls == 1)}
 	return true
 }
 
@@ -954,7 +983,8 @@ main :: proc() {
 	}
 	ws: host.Workspace
 	title := "Code" if probe.mode == "full" else "Sketch"
-	if host.init(&ws, {requested_title=title}, specs[:]) != .None {os.exit(1)}
+	clip := re.Clipboard{read=proc(_: rawptr) -> (string, bool, bool) {return "P", true, true}}
+	if host.init(&ws, {requested_title=title, clipboard=clip}, specs[:]) != .None {os.exit(1)}
 	r, ok := host.run_window(&ws, {title="Emaki code IME", width=1200, height=600, smoke=true,
 		smoke_installer=install, tick=tick, verdict=verdict, inert_required={.Init, .Service, .Draw, .Close}})
 	if discard_probe.object != nil {discard_probe.object->release()}

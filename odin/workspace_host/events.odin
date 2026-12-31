@@ -149,7 +149,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		switch b.kind {
 		case .Code:
 			// An edit from outside interpretation never lands on a mark.
-			if !code_rollback(b) {return {handled=true}}
+			if !code_settle(b) {return {handled=true}}
 			return code_key(b,ev)
 		case .Document: return document_key(b,ev)
 		case .Rich:
@@ -167,7 +167,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if b.kind == .Draw || b.kind == .Diagram {return canvas_text(b,ev.text)}
 		if b.kind == .Document {return document_text(b,ev.text)}
 		if b.kind == .Code {
-			if !code_rollback(b) {return {handled=true}}
+			if !code_settle(b) {return {handled=true}}
 			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
 			out := ce.dispatch_text(code_host_refs(b),ev.text)
 			if out.err != .None {fail(ws,.Component)}
@@ -222,6 +222,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods,ev.window)
 	case .Rich:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
+		if ev.phase == .Down && !settle_pane_mark(b) {return {handled=true}}
 		reply = rich_pointer(b,ev.phase,local,ev.mods)
 	case .Draw, .Diagram: reply = canvas_pointer(b,ev)
 	case .Reader, .Catalog, .Scans: reply = book_pointer(b, ev)
@@ -230,7 +231,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
 		// Independent selection cancels the composition before it moves.
-		if ev.phase == .Down && !code_rollback(b) {return {handled=true}}
+		if ev.phase == .Down && !code_settle(b) {return {handled=true}}
 		switch ev.phase {
 		case .Down: scene.adapter_pointer_down(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
 		case .Move: scene.adapter_pointer_move(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)

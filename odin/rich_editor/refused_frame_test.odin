@@ -7,6 +7,7 @@ import NS "core:sys/darwin/Foundation"
 import gm "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
 import window "../../vendor/gekko/window"
+import rc "../rich_commands"
 import rp "../rich_paint"
 
 Refused_Rig :: struct {
@@ -152,9 +153,30 @@ viewport_error_outside_draw_keeps_the_window :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, dispatch(h.panel, {kind = .Mark, text = "に"}).err, Error.None) {return}
 	if !testing.expect(t, marked_range(h.panel).present) {return}
 	fault.fail_at = fault.count + 1
+	r.win.native_state.focus.key = true
 	host_focus(&r.win, h, false)
 	testing.expect_value(t, h.configure_err, Error.Allocation)
 	testing.expect(t, !h.failed && !r.win.stopped && h.gate.refused && r.win.frame_deferral == .None)
-	testing.expect_value(t, panel_text(&r.owed.doc), initial)
+	testing.expect(t, marked_range(h.panel).present && h.panel.focused)
+	testing.expect_value(t, rc.text(&h.panel.cmds), initial)
 	testing.expect(t, refusal_draw(t, &r) && !h.gate.refused)
+	testing.expect(t, !marked_range(h.panel).present && !h.panel.focused)
+	testing.expect_value(t, rc.text(&h.panel.cmds), "に第一章")
+}
+
+@(test)
+marked_host_only_defers_allocation_error :: proc(t: ^testing.T) {
+	for use_native in ([2]bool{false, true}) {
+		panel: Panel
+		panel.comp.active = true
+		// lifetime: the enclosing test owns panel through both result calls.
+		h := Host{panel = &panel, unattended = true}
+		apply := proc(h: ^Host, r: Result, use_native: bool) {
+			if use_native {after_native(h, r)} else {settle(h, r)}
+		}
+		apply(&h, {err = .Allocation}, use_native)
+		testing.expect(t, !h.failed && panel.comp.active, "allocation refusal keeps the mark")
+		apply(&h, {err = .Native}, use_native)
+		testing.expect(t, h.failed && h.err == .Native, "a live mark must not hide a native error")
+	}
 }

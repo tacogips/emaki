@@ -34,11 +34,13 @@ SCENARIOS = {
     "never": ["never_attached"],
 }
 TRACES = [
-    "abaTest", "budgetCancelTest", "budgetEqualTest", "budgetEvictTest", "budgetRetryTest",
-    "busyCloseTest", "cancelTest", "closeAfterHandoffTest", "emptyMarkTest",
-    "handoffTest", "invalidTest", "japaneseTest", "lockOnlyTest", "lockedTest", "previewBudgetTest",
-    "replaceTest", "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest", "rowSettleTest",
-    "scopeCaptureTest",
+    "abaTest", "budgetCancelTest", "budgetEqualTest", "budgetEvictTest",
+    "budgetRetryTest", "busyCloseTest", "cancelTest", "closeAfterHandoffTest",
+    "emptyMarkTest", "handoffTest", "invalidTest", "japaneseTest",
+    "keyRoundTripTest", "lockOnlyTest", "lockedTest", "pressTest",
+    "previewBudgetTest", "refusedHandoffTest", "refusedPressTest", "replaceTest",
+    "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest",
+    "rowSettleTest", "scopeCaptureTest", "undoMarkedTest",
 ]
 # Offscreen pixel tests of the painted underline, run from the shipped consumer.
 PIXEL_TESTS = ["main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x"]
@@ -46,6 +48,9 @@ CORE = "odin/workspace_host/code_ime/code_ime.odin"
 SPLICE = "odin/document/splice.odin"
 # name, file, original, replacement, trace, first diverging field
 MUTATIONS = [
+    ("press-rolls-back", CORE,
+     "return refusal_of(b, ime.unmark(&b.session))\n}\n\nundo_mark",
+     "return refusal_of(b, rollback(b))\n}\n\nundo_mark", "pressTest", "shown"),
     ("owner-recheck", CORE,
      "return b.attached && !b.revoked && s.publication == b.publication",
      "return b.attached && !b.revoked", "handoffTest", "refused"),

@@ -93,12 +93,12 @@ embedded_layout :: proc(a: ^Adapter, x, y, w, h: f64) -> bool {
  return true
 }
 
-// Losing focus discards an unfinished mark and nothing else.
+// Losing focus commits the draft before releasing focus.
 embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if !embedded_ready(a) {return false}
+ if !focused && !commit_mark(a) {return false}
  if !focused {history_vim_blur(a)}
  composer.controller_set_focus(a.controller, focused)
- if !focused {_ = end_mark(a)}
  repaint(a)
  return true
 }
@@ -431,8 +431,24 @@ embedded_unmark :: proc(a: ^Adapter) -> Edit_Outcome {
  return edit_outcome(a, ok, e)
 }
 
-embedded_cancel :: proc(a: ^Adapter) -> bool {
- if a == nil || a.controller == nil || a.busy || !end_mark(a) {return false}
+embedded_commit :: proc(a: ^Adapter) -> bool {
+ if !embedded_ready(a) || !commit_mark(a) {return false}
+ repaint(a)
+ return true
+}
+
+embedded_undo_mark :: proc(a: ^Adapter) {
+ if !embedded_ready(a) || !composer.controller_marked(a.controller) {return}
+ at := a.controller.mark_from
+ _ = cancel_mark(a)
+ composer.controller_set_selection(a.controller, document.selection_cursor(at))
+ repaint(a)
+}
+
+// The input method already knows about its own cancellation.
+embedded_cancel :: proc(a: ^Adapter, host := true) -> bool {
+ if a == nil || a.controller == nil || a.busy || !composer.controller_marked(a.controller) {return false}
+ if host {_ = cancel_mark(a)} else {composer.controller_cancel_preedit(a.controller)}
  repaint(a)
  return true
 }

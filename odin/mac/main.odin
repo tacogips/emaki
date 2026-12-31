@@ -219,6 +219,11 @@ host_load :: proc(h: ^Host, cli: Cli) -> bool {
 	return true
 }
 
+host_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
+	if !finish_mark((^Host)(user)) {return .Refuse}
+	return code_recovery_close_request(w, user, request)
+}
+
 // Runs the blocking window loop over a loaded host and releases what host_load built.
 run_window :: proc(h: ^Host, cli: Cli) -> int {
 	config := window.Config {
@@ -238,7 +243,7 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 		draw    = host_draw,
 		disposition = host_disposition,
 		close   = host_close,
-		close_request = code_recovery_close_request,
+		close_request = host_close_request,
 	}
 
 	result := window.run(config, hooks, h)

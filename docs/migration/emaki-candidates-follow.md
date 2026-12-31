@@ -1,4 +1,4 @@
-# The candidate window follows the marked text
+# Reporting changes to marked-text geometry
 
 Slice `emaki-candidates-follow`, base `608c3108`, designed 2026-12-31. Line numbers are those of the base.
 
@@ -50,9 +50,14 @@ A scratch copy of the `tests/stream_pane` fixture, with a counting input context
 ## 2. User journey
 
 1. The user composes Japanese text in any Emaki view and opens the candidate window.
-2. They scroll, resize or move the window, change its scale, slide the pane, or an edit above moves the line. After the frame that shows the text in its new place, the candidate window is next to it.
-3. They scroll the marked text out of sight. The candidate window stays at the nearest edge of the pane.
-4. They scroll back. The candidate window returns to the text. The composition was never changed.
+2. They scroll, resize or move the window, change its scale, slide the pane, or an edit above moves the line. When the reported marked-text rectangle changes, Emaki tells the input context to invalidate its character coordinates.
+3. They scroll the marked text out of sight. A geometry query reports the nearest visible pane edge when one is available.
+4. They scroll back. A geometry query reports the visible marked text again. The composition stays active.
+
+In the 2027-01-01 comparison recorded in `apple.md` for `emaki-gekko-input`,
+macOS left the open Japanese candidate list stationary in both Apple's NSTextView
+and Emaki Code during scrolling, window moves and resizing. Both runs observed
+zero movement in both applications.
 
 ## 3. Invariants
 
@@ -428,7 +433,7 @@ Read at commit `44d50b4b`, without a change there.
 - A pane that is completely outside the window has no visible edge. The query is refused and the candidate window stays where it was.
 - Input method support for Diagram and Draw labels.
 - Bukko's own hosts.
-- The real candidate window. Hidden tests prove the call and the rectangle, not what the input method does with them. A third hand run must repeat the scroll in Code, Rich, Stream and the terminal, move the window, and try the accent popup of a held key, which uses the rectangle without marked text.
+- The hidden tests cover the invalidation and rectangle. The Japanese comparison covers Code and NSTextView. Rich, Stream, the terminal and the accent popup of a held key remain unmeasured in that comparison.
 
 ## 14. Implementation instructions
 

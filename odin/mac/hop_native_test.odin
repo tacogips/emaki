@@ -16,7 +16,6 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
-import "core:strings"
 import "core:testing"
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
@@ -155,7 +154,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 	if !hop_init(h) {
 		testing.fail_now(t, "hop_init failed")
 	}
-	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
+	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator, true)
 	if host_start_text(h) != .None {
 		testing.fail_now(t, "host_start_text failed")
 	}
@@ -1861,7 +1860,7 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 routed_host_ends :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	cls := hop_test_class(t)
-	for action in ([?]string{"blur", "click", "paste", "undo", "close", "input method"}) {
+	for action in ([?]string{"blur", "key loss", "refused press", "click", "paste", "undo", "close", "input method"}) {
 		f, ok := fixture_make(t, cls, false, "abc\n")
 		if !ok {return}
 		defer fixture_destroy(f)
@@ -1878,17 +1877,45 @@ routed_host_ends :: proc(t: ^testing.T) {
 		case "blur":
 			h.mode = .Edit
 			host_focus(nil, h, false)
+		case "key loss":
+			w: window.Window
+			host_focus(&w, h, false)
+			testing.expect(t, bool(c->hasMarkedText()) && fake.calls == 0, "key loss keeps the mark")
+			send_mark(f.view, "か", 1)
+			testing.expect_value(t, editor.engine_text(&h.eng), "かabc\n")
+			send_mark(f.view, "かな", 2)
+			w.native_state.focus.key = true
+			host_focus(&w, h, true)
+			testing.expect(t, finish_mark(h))
+		case "refused press":
+			budget := h.eng.history.budget
+			h.eng.history.budget = 0
+			h.mode = .Edit
+			host_pointer(nil, h, {kind=.Down, x=100, y=100})
+			testing.expect(t, bool(c->hasMarkedText()) && !h.failed && fake.calls == 0, "refused press keeps the mark")
+			h.eng.history.budget = budget
+			testing.expect(t, finish_mark(h))
 		case "click":
 			h.mode = .Edit
 			host_pointer(nil, h, {kind = .Down, x = 100, y = 100})
-		case "paste": intrinsics.objc_send(nil, (^NS.Object)(f.view), "paste:", rawptr(nil))
+		case "paste":
+			h.test_paste = proc(allocator: runtime.Allocator) -> ([]u8, bool) {
+				value, err := make([]u8, 1, allocator)
+				if err != nil {return nil, false}
+				value[0] = 'P'
+				return value, true
+			}
+			intrinsics.objc_send(nil, (^NS.Object)(f.view), "paste:", rawptr(nil))
 		case "undo": intrinsics.objc_send(nil, (^NS.Object)(f.view), "undo:", rawptr(nil))
 		case "close": host_close(nil, h, h.native, .Requested)
 		case "input method": c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
 		}
 		want := 0 if action == "input method" else 1
 		testing.expectf(t, fake.calls == want && !bool(c->hasMarkedText()), "%s: got %d discards, expected %d and an ended mark", action, fake.calls, want)
-		testing.expect(t, !strings.contains(editor.engine_text(&h.eng), "遅"))
+		expected := "abc\n" if action == "undo" || action == "input method" else "かなabc\n"
+		if action == "paste" {expected = "かなPabc\n"}
+		testing.expect_value(t, editor.engine_text(&h.eng), expected)
+		if action == "undo" {testing.expect_value(t, document.history_redo_depth(&h.eng.history), uint(0))}
 		testing.expect_value(t, h.io_calls, 0)
 	}
 }

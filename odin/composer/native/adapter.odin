@@ -9,6 +9,7 @@ import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
 import ime "../../../vendor/gekko/ime"
 import composer ".."
+import document "../../document"
 import stream "../../stream"
 import rich_commands "../../rich_commands"
 import sh "../../stream_history"
@@ -129,7 +130,7 @@ set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
   granted = acquire_responder(a.native)
  }
  // A refused grant is not a blur: the preedit stays.
- if focused {composer.controller_set_focus(a.controller, granted)} else {blur(a)}
+ if focused {composer.controller_set_focus(a.controller, granted)} else if !blur(a) {return false}
  repaint(a)
  return !focused || granted
 }
@@ -142,6 +143,7 @@ detach :: proc(a: ^Adapter) -> bool {
  if a.session.pins != 0 {a.detach_pending = true; return false}
  if a.busy || a.session.busy != 0 {return false}
  a.busy = true
+ if !commit_mark(a) {a.busy = false; return false}
  view := rawptr(a.native.view)
  if ime.detach(view) != .None {a.busy = false; return false}
  composer.controller_cancel_preedit(a.controller)
@@ -156,14 +158,13 @@ detach :: proc(a: ^Adapter) -> bool {
  return true
 }
 
-// Losing focus ends the preedit first, then the input method's composition while
-// this pane refuses text.
 @(private)
-blur :: proc(a: ^Adapter) {
+blur :: proc(a: ^Adapter) -> bool {
+ if !commit_mark(a) {return false}
  history_cancel(a)
  history_vim_blur(a)
  composer.controller_set_focus(a.controller, false)
- _ = end_mark(a)
+ return true
 }
 
 // Gekko reads session.last after the delivery to learn that the document refused the text.
@@ -173,13 +174,26 @@ deliver_outcome :: proc(a: ^Adapter, outcome: Edit_Outcome) -> bool {
  return outcome == .Applied
 }
 
-// Drops an open preedit for the host and tells the input method, whose own document
-// the session does not hold.
+// The composer's document lives outside the Gekko session.
 @(private)
-end_mark :: proc(a: ^Adapter) -> bool {
+report_mark_end :: proc(a: ^Adapter) {
+ ime.composition_ended(&a.session)
+}
+
+@(private)
+commit_mark :: proc(a: ^Adapter) -> bool {
+ if !composer.controller_marked(a.controller) {return true}
+ ok, err := composer.controller_commit_preedit(a.controller)
+ if !ok || err != .None {return false}
+ report_mark_end(a)
+ return true
+}
+
+@(private)
+cancel_mark :: proc(a: ^Adapter) -> bool {
  if !composer.controller_marked(a.controller) {return false}
  composer.controller_cancel_preedit(a.controller)
- ime.composition_ended(&a.session)
+ report_mark_end(a)
  return true
 }
 
@@ -299,7 +313,15 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {history_leave(a); _, _, _ = submit(a); return true}
  if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
  if code == win.KEY_Z {
-  if end_mark(a) {repaint(a); return true}
+  if composer.controller_marked(a.controller) {
+   at := a.controller.mark_from
+   _ = cancel_mark(a)
+   if flags & SHIFT_MASK == 0 {
+    composer.controller_set_selection(a.controller, document.selection_cursor(at))
+   }
+   repaint(a)
+   return true
+  }
   history_leave(a)
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
@@ -387,7 +409,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
   }
   return .Consumed
  }
- if code == win.KEY_ESCAPE {_ = end_mark(a); repaint(a); return .Consumed}
+ if code == win.KEY_ESCAPE {_ = cancel_mark(a); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
  if !composer.controller_marked(a.controller) && (code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
@@ -442,7 +464,7 @@ route_settled :: proc(user: rawptr) {
  event := a.pending_event
  a.pending_event = nil
  if a.detach_pending {
-  detach(a)
+  if !detach(a) {a.detach_pending = false}
   return
  }
  if event != nil {commit_dropped_key(a, event)}

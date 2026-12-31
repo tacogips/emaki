@@ -304,6 +304,7 @@ route_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: wi
  a := (^Adapter)(user)
  if a == nil || a.controller == nil {return}
  NS.scoped_autoreleasepool()
+ if !commit_mark(a) {_ = cancel_mark(a)}
  render_close(a)
 }
 

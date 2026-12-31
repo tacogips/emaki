@@ -111,6 +111,7 @@ Host :: struct {
 	diag_len:        int,
 	up:              Ups,
 	io_calls:        int, // file and pasteboard operations performed (zero in smoke)
+	test_paste: proc(allocator: runtime.Allocator) -> ([]u8, bool),
 	recovery: Code_Recovery,
 	// document source
 	path:            string, // owned, "" for scratch and smoke
@@ -151,6 +152,7 @@ Host :: struct {
 	key_open:        bool, // this in_key is the text route's and ends when the delivery settles
 	blur_deferred:   bool,
 	focus_deferred:  bool, // window deactivation reported inside a delivery: cleanup runs after it
+	mark_held: bool,
 	vim_seg:         [VIM_SEG_MAX]u8,
 	vim_seg_len:     int,
 	vim_blocked:     int, // text callbacks and text selectors refused by the permission gate
@@ -393,7 +395,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	if !hop_init(h) {
 		return false
 	}
-	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
+	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator, true)
 	h.up += {.Sync}
 	if serr := host_start_text(h); serr != .None {
 		fail(h, "text session init failed: %v", serr)
@@ -430,8 +432,9 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
-	rh.end(&h.recovery.guard)
 	NS.scoped_autoreleasepool()
+	if !finish_mark(h) && !h.sync.dead {_, _ = msync.native_cancel(&h.sync)}
+	rh.end(&h.recovery.guard)
 	window.timer_invalidate(&h.timer)
 	rh.guard_stop(&h.recovery.guard)
 	h.follow = {}
@@ -510,6 +513,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
+	h.mark_held = !active && w != nil && !w.native_state.focus.key && msync.composing(&h.sync)
 	if !active {
 		hop_cancel(h)
 		h.hop_own.valid = false
@@ -539,9 +543,7 @@ focus_lost :: proc(h: ^Host) {
 		return
 	}
 	hop_cancel(h)
-	if msync.composing(&h.sync) {
-		vim_end_mark(h)
-	}
+	if !h.mark_held && !vim_end_mark(h) {h.mark_held = true}
 	metalview.deactivate(&h.view)
 	vim_blur(h)
 }
@@ -580,6 +582,7 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		h.smoke.pointer_events += 1
 	}
 	p := ui.Point{fx, fy}
+	if e.kind == .Down && !vim_end_mark(h) {return}
 	hop_cancel(h) // an accepted press, drag or release cancels before the original action, once
 	// Picks must see geometry for the current metrics (a resize publishes no prepare).
 	if !ensure_ready(h) {
@@ -595,9 +598,6 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	err: metalview.Error
 	switch e.kind {
 	case .Down:
-		if msync.composing(&h.sync) && !vim_end_mark(h) { // a press finishes the mark first
-			return
-		}
 		res, err = metalview.pointer_down(&h.view, p, .Shift in e.modifiers)
 	case .Drag:
 		res, err = metalview.pointer_move(&h.view, p)

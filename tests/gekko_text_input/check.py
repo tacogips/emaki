@@ -63,6 +63,8 @@ ALLOWED = {
         (1, "test consumer that observes pointer navigation"),
     ("convert", "odin/composer/journey/layout.odin", "convertRectFromScreen"):
         (1, "journey measures where the candidate rectangle landed"),
+    ("context", "odin/composer/journey/rich.odin", "discardMarkedText"):
+        (1, "the offscreen Composer journey counts host ends and returns late input"),
     ("convert", "odin/composer/journey/rich.odin", "convertPointToScreen"):
         (1, "journey asks for the character under a screen point"),
     ("selectors", "odin/file_window/host_darwin.odin", "copy: cut: paste: selectAll:"):
@@ -177,7 +179,7 @@ TESTS = {
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect", "follow_scroll_and_edge",
         "routed_host_ends", "routed_input_method_ends", "routed_marked_replacement",
-        "routed_refusal_ends_once", "routed_deferred_detach")),
+        "routed_refusal_ends_once", "routed_refused_press", "routed_deferred_detach")),
     "odin/terminal/app": ("main", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_command_closes", "routed_discard_on_close",
@@ -193,6 +195,16 @@ TESTS = {
 }
 # label: (file, old, new, package, failing test, text its failure must contain)
 MUTANTS = {
+    "composer-press-cancels": (
+        "odin/composer/native/routing.odin", " if !commit_mark(a) {return}", " _ = cancel_mark(a)",
+        "odin/composer/native", "routed_host_ends", "Code click: draft"),
+    "rich-key-loss-transfers": (
+        "odin/rich_editor/window.odin", "!active && w != nil && !w.native_state.focus.key && h.panel.comp.active",
+        "false", "odin/rich_editor", "routed_host_ends", "key loss keeps the mark"),
+    "mac-refused-press-drops-mark": (
+        "odin/mac/host.odin", "if e.kind == .Down && !vim_end_mark(h) {return}",
+        "if e.kind == .Down && !vim_end_mark(h) {_, _ = msync.native_cancel(&h.sync); return}",
+        "odin/mac", "routed_host_ends", "refused press keeps the mark"),
     "follow-every-frame": (
         "odin/caret_follow/follow.odin", "\t\tif f.valid && f.seen == at {return false}\n", "",
         "odin/caret_follow", "step_table", "only a new marked rectangle is told"),
@@ -246,7 +258,7 @@ MUTANTS = {
         "odin/document_host/native/client.odin", "if c.pending && !client_detach(c) {", "if c.pending {",
         "odin/document_host/native", "document_client_adapter_rejects_edits_and_reads_host_state", "View_Bound"),
     "late-text-vim-off": (
-        "odin/mac/native.odin", "return h.active // an inactive window", "return true // an inactive window",
+        "odin/mac/native.odin", "return h.active || held", "return true",
         "odin/mac", "routed_late_text_after_blur", "遅"),
     "command-in-permit": (
         "odin/terminal/app/native.odin", "case .Query, .Command:\n\t\treturn true",

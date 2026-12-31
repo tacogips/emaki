@@ -215,7 +215,7 @@ vim_blur :: proc(h: ^Host) {
 		h.blur_deferred = true
 		return
 	}
-	vim_end_mark(h) // no-op when the caller already ended the mark
+	if !h.mark_held {vim_end_mark(h)}
 	editor.engine_on_blur(&h.eng)
 	metalview.cancel_capture(&h.view)
 	vim_refresh_status(h)

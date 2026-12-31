@@ -38,7 +38,7 @@ fake: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
 	calls, invalidations: int,
-	escape_probe: bool,
+	escape_probe, pending_mark: bool,
 	escape_interprets: int,
 }
 @(private = "file")
@@ -142,12 +142,12 @@ on_submitted :: proc(user: rawptr, _: composer.Submitted) {
 }
 
 @(private = "file")
-open :: proc(t: ^testing.T, f: ^Fixture, mode := composer.Mode.Code) {
+open :: proc(t: ^testing.T, f: ^Fixture, mode := composer.Mode.Code, allocator := context.allocator) {
 	cls := view_class(t)
 	fake = {}
 	cfg := composer.config_default()
 	cfg.mode = mode
-	testing.expect_value(t, composer.controller_init(&f.c, cfg), .None)
+	testing.expect_value(t, composer.controller_init(&f.c, cfg, allocator), .None)
 	f.view = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(cls), "alloc")), "initWithFrame:", NS.Rect{{0, 0}, {400, 300}})
 	raw := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
 	f.window = intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {400, 300}}, NS.UInteger(0), NS.UInteger(2), bool(false))
@@ -194,9 +194,9 @@ routed_late_text_after_blur :: proc(t: ^testing.T) {
 	send_insert(f.view, "ab")
 	send_mark(f.view, "かな")
 	testing.expect(t, composer.controller_marked(&f.c))
-	route_focus(&f.w, &f.a, false)
+	route_focus(nil, &f.a, false)
 	send_insert(f.view, "遅")
-	testing.expect_value(t, draft(&f), "ab")
+	testing.expect_value(t, draft(&f), "abかな")
 }
 
 @(test)
@@ -208,10 +208,10 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	send_insert(f.view, "ab")
 	send_mark(f.view, "かな")
 	fake.armed = true
-	route_focus(&f.w, &f.a, false)
+	route_focus(nil, &f.a, false)
 	fake.armed = false
 	testing.expect(t, fake.calls == 1, "called once")
-	testing.expectf(t, draft(&f) == "ab" && !strings.contains(draft(&f), "遅"), "遅 reached the draft: %q", draft(&f))
+	testing.expectf(t, draft(&f) == "abかな" && !strings.contains(draft(&f), "遅"), "遅 reached the draft: %q", draft(&f))
 }
 
 @(test)
@@ -337,31 +337,76 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 @(test)
 routed_host_ends :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	for action in ([?]string{"blur", "escape", "close", "undo", "redo", "click"}) {
+	for mode in ([?]composer.Mode{.Code, .Rich}) {
+		for action in ([?]string{"blur", "key loss", "escape", "close", "undo", "redo", "click", "outside"}) {
+			f: Fixture
+			open(t, &f, mode)
+			defer close(t, &f)
+			send_insert(f.view, "ab")
+			send_mark(f.view, "かな")
+			testing.expect(t, composer.controller_marked(&f.c))
+			fake.armed = true
+			switch action {
+			case "blur":
+				f.w.native_state.focus.key = true
+				route_focus(&f.w, &f.a, false)
+			case "key loss":
+				route_focus(&f.w, &f.a, false)
+				testing.expect(t, composer.controller_marked(&f.c) && fake.calls == 0)
+				f.w.native_state.focus.key = true
+				route_focus(&f.w, &f.a, true)
+				route_pointer(&f.w, &f.a, {kind = .Down, x = 60, y = 200})
+			case "outside":
+				route_pointer(&f.w, &f.a, {kind = .Down, x = -1, y = -1})
+			case "escape":
+				fake.escape_probe = true
+				intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", key_down("\x1b", u16(win.KEY_ESCAPE), 0, false))
+				testing.expect_value(t, fake.escape_interprets, 0)
+			case "close": testing.expect(t, detach(&f.a))
+			case "undo", "redo":
+				flags := COMMAND
+				if action == "redo" {flags |= 1 << 17}
+				testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", key_down("z", u16(win.KEY_Z), flags, false)))
+			case "click":
+				testing.expect_value(t, route_pick(&f.a, 60, 200), EQUAL_EDITOR_TARGET)
+				route_pointer(&f.w, &f.a, {kind = .Down, x = 60, y = 200})
+			}
+			testing.expectf(t, fake.calls == 1, "%s: called once, got %d", action, fake.calls)
+			committed := action == "blur" || action == "key loss" || action == "close" || action == "click" || action == "outside"
+			want := "abかな" if committed else "ab"
+			testing.expectf(t, !composer.controller_marked(&f.c) && draft(&f) == want, "%v %s: draft %q", mode, action, draft(&f))
+			if committed {
+				composer.controller_set_focus(&f.c, true)
+				undone, err := composer.controller_undo(&f.c)
+				testing.expect(t, undone && err == .None)
+				testing.expect_value(t, draft(&f), "ab")
+			}
+		}
+	}
+}
+
+@(test)
+routed_refused_press :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for mode in ([?]composer.Mode{.Code, .Rich}) {
+		// lifetime: the fixture releases its controller before the allocator state goes out of scope.
+		refusing := History_Test_Allocator{backing=context.allocator}
 		f: Fixture
-		open(t, &f)
+		open(t, &f, mode, runtime.Allocator{procedure=history_test_allocate, data=&refusing})
 		defer close(t, &f)
 		send_insert(f.view, "ab")
 		send_mark(f.view, "かな")
-		testing.expect(t, composer.controller_marked(&f.c))
 		fake.armed = true
-		switch action {
-		case "blur": route_focus(&f.w, &f.a, false)
-		case "escape":
-			fake.escape_probe = true
-			intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", key_down("\x1b", u16(win.KEY_ESCAPE), 0, false))
-			testing.expect_value(t, fake.escape_interprets, 0)
-		case "close": testing.expect(t, detach(&f.a))
-		case "undo", "redo":
-			flags := COMMAND
-			if action == "redo" {flags |= 1 << 17}
-			testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", key_down("z", u16(win.KEY_Z), flags, false)))
-		case "click":
-			testing.expect_value(t, route_pick(&f.a, 60, 200), EQUAL_EDITOR_TARGET)
-			route_pointer(&f.w, &f.a, {kind = .Down, x = 60, y = 200})
-		}
-		testing.expectf(t, fake.calls == 1, "%s: called once, got %d", action, fake.calls)
-		testing.expectf(t, !composer.controller_marked(&f.c) && draft(&f) == "ab", "%s: draft %q", action, draft(&f))
+		before := composer.controller_selection(&f.c)
+		refusing.fail = true
+		route_pointer(&f.w, &f.a, {kind=.Down, x=60, y=200})
+		refusing.fail = false
+		testing.expect(t, fake.calls == 0 && composer.controller_marked(&f.c) && draft(&f) == "abかな",
+			"refused press keeps the mark")
+		testing.expect_value(t, composer.controller_selection(&f.c), before)
+		testing.expect_value(t, composer.controller_draft(&f.c), "ab")
+		route_pointer(&f.w, &f.a, {kind=.Down, x=60, y=200})
+		testing.expect(t, fake.calls == 1 && !composer.controller_marked(&f.c) && draft(&f) == "abかな")
 	}
 }
 
@@ -443,14 +488,16 @@ routed_deferred_detach :: proc(t: ^testing.T) {
 	f.a.session.route.deliver = proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		a := (^Adapter)(user)
 		if m.kind == .Mark && !detach(a) && a.detach_pending {
+			view, ok := embedded_snapshot(a)
+			fake.pending_mark = ok && view.has_mark
 			return .Handled
 		}
 		return route_deliver(user, m)
 	}
 	send_mark(f.view, "Z")
 	testing.expect(t, ime.bound_session(f.view) == nil, "deferred detach unbinds the view")
-	testing.expect(t, fake.calls == 1, "deferred detach reports the mark once")
-	testing.expect_value(t, composer.controller_draft(&f.c), "ab")
+	testing.expect(t, fake.pending_mark && fake.calls == 1, "deferred detach reports the mark once")
+	testing.expect_value(t, composer.controller_draft(&f.c), "abxy")
 }
 
 }

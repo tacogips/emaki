@@ -39,7 +39,7 @@ Binding :: struct {
 	publication: u64,
 	base_revision: u64,
 	projection: u64, // counts published changes, including equal revisions
-	attached, revoked: bool,
+	attached, revoked, settling: bool,
 	inited: bool,
 	fault: ed.Error, // why the last staging was refused
 	owner: rawptr,
@@ -91,7 +91,7 @@ publish :: proc(b: ^Binding) {
 	b.attached, b.revoked = true, false
 }
 
-// Admission ends at once. Cancellation and detach wait for pins to drain.
+// Admission ends at once. Settlement and detach wait for pins to drain.
 revoke :: proc(b: ^Binding) {
 	if b.attached {b.revoked = true}
 }
@@ -159,7 +159,27 @@ cancel :: proc(b: ^Binding, s: Scope) -> Refusal {
 	return refusal_of(b, rollback(b))
 }
 
-// Owner loss and permission loss need no scope. Restoring allocates nothing.
+// Settle even after admission was revoked, once the owner has drained its pins.
+settle :: proc(b: ^Binding) -> Refusal {
+	if !composing(b) {return .None}
+	if !ed.engine_allows_text_input(b.engine) {return .Read_Only}
+	if pinned(b) || b.settling {return .Busy}
+	b.fault = .None
+	b.settling = true
+	defer b.settling = false
+	return refusal_of(b, ime.unmark(&b.session))
+}
+
+undo_mark :: proc(b: ^Binding) -> Refusal {
+	_, from, _, marked := unsettled(b)
+	if !marked {return .None}
+	if err := rollback(b); err != .None {return refusal_of(b, err)}
+	ed.engine_set_selection(b.engine, document.selection_cursor(uint(from)))
+	_, err := sync(b)
+	return refusal_of(b, err)
+}
+
+// Permission loss and explicit host cancellation need no scope.
 rollback :: proc(b: ^Binding) -> ime.Error {
 	if !composing(b) {return .None}
 	return ime.cancel(&b.session)
@@ -205,7 +225,7 @@ accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> 
 		b.stage = .Restore
 		return true
 	}
-	if b.revoked || !ed.engine_allows_text_input(b.engine) {return false}
+	if (b.revoked && !(b.settling && kind == .Unmark)) || !ed.engine_allows_text_input(b.engine) {return false}
 	if b.preview.ready && ed.engine_revision(b.engine) != b.base_revision {return false}
 	preview := kind == .Mark && proposed.has_mark
 	if err := ed.engine_clone_projection(&b.candidate, b.engine, b.allocator, b.map_allocator); err != .None {

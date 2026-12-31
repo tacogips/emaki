@@ -114,6 +114,7 @@ Host :: struct {
 	slots:        [SLOT_COUNT]Host_Slot,
 	timer:        window.Service_Timer, // the Host must not move until it is released
 	busy:         bool,
+	held_mark:    bool,
 	in_handler:   bool, // a Reading_Handler invocation is on the stack (see invoke_reading_key)
 	failed:       bool,
 	leaked:       bool,
@@ -194,7 +195,10 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		quiesce = host_quiesce,
 		close   = host_close,
 	}
-	if read_key == nil && run == nil {hooks.disposition = host_disposition}
+	if read_key == nil && run == nil {
+		hooks.disposition = host_disposition
+		if !cfg.unattended {hooks.close_request = host_close_request}
+	}
 	if cfg.unattended {
 		hooks.unattended_service = host_unattended_service
 	}
@@ -357,7 +361,7 @@ display_due :: proc(h: ^Host, fresh, demand: bool) -> bool {
 @(private)
 after_native :: proc(h: ^Host, r: Result) {
 	defer timer_ensure(h)
-	fail_on(h, r.err)
+	if !(r.err == .Allocation && h.panel.comp.active) {fail_on(h, r.err)}
 	if h.win != nil && display_due(h, r.redraw, r.changed || r.selection_changed || r.input_changed) {
 		window.request_display(h.win)
 	}
@@ -367,7 +371,7 @@ after_native :: proc(h: ^Host, r: Result) {
 @(private)
 settle :: proc(h: ^Host, r: Result, fatal := true) {
 	defer timer_ensure(h)
-	if fatal {fail_on(h, r.err)}
+	if fatal && !(r.err == .Allocation && h.panel.comp.active) {fail_on(h, r.err)}
 	if r.changed || r.selection_changed || r.input_changed {
 		if .Session in h.up && !h.bridge.in_delivery {
 			if bridge_sync(&h.bridge) != .None {
@@ -391,7 +395,7 @@ resample :: proc(h: ^Host) {
 		return
 	}
 	vp := h.client.viewport(h.client.user, h.metrics, h.active)
-	vp.focused = h.read_key == nil && vp.focused && h.active // effective focus needs an active window and a grant
+	vp.focused = h.held_mark && h.panel.comp.active || (h.read_key == nil && vp.focused && h.active)
 	r := configure(h.panel, vp, h.panel.style)
 	h.configure_err = r.err
 	if h.session != nil && r.err != .None && !h.failed {
@@ -562,6 +566,8 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
+	h.held_mark = !active && w != nil && !w.native_state.focus.key && h.panel.comp.active
+	if h.held_mark {cancel_gestures(h.panel)}
 	if h.in_handler {
 		// Reentrant focus from inside the reading handler: never
 		// resample mid-handler. A finite run latches interruption
@@ -617,7 +623,10 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		return
 	}
 	resample(h)
-	if ev.kind == .Down {settle(h, dispatch(h.panel, {kind = .Middle_Cancel}))}
+	if ev.kind == .Down {
+		if !host_commit_mark(h) {return}
+		settle(h, dispatch(h.panel, {kind = .Middle_Cancel}))
+	}
 	if h.chrome.pointer != nil {
 		if owned, taken := h.chrome.pointer(h.chrome.user, ev); owned {
 			settle(h, taken)
@@ -958,10 +967,23 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return true
 }
 
+@(private)
+host_commit_mark :: proc(h: ^Host) -> bool {
+	if h.panel == nil || !h.panel.comp.active {return true}
+	err, r := bridge_unmark(&h.bridge)
+	return err == .None && r.err == .None && !h.panel.comp.active
+}
+
+@(private)
+host_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
+	return .Allow if host_commit_mark((^Host)(user)) else .Refuse
+}
+
 host_quiesce :: proc(user: rawptr, reason: window.Reason) {
 	h := (^Host)(user)
 	if h.quiesced {return}
 	h.quiesced = true
+	_ = host_commit_mark(h)
 	host_disable_driver(h, .Quiesce) // before input is cancelled or layers are frozen
 	window.timer_invalidate(&h.timer)
 	// The event loop has unwound. Stop producers without releasing any

@@ -131,7 +131,7 @@ pane_permit :: proc(b: ^Pane_Box, kind: ime.Message_Kind) -> bool {
 	if !client_admits(app, view, kind) || client_owner(w, view) != b || app.host.busy || dec.blocked(&b.ws.st) {
 		return false
 	}
-	if !b.ws.st.panes[b.spec_index].ime_pinned {
+	if !holding_mark(b) && !b.ws.st.panes[b.spec_index].ime_pinned {
 		_ = dec.apply(&b.ws.st, .imeBegin, b.ws.dec_keys[b.spec_index], 1, 0, 0)
 		if !b.ws.st.panes[b.spec_index].ime_pinned {return false}
 		c.scope.pinned = b

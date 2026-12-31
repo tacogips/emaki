@@ -25,7 +25,7 @@ Run :: struct {
 	panes: [2]dec.Pane,
 	state: dec.State,
 	scope: code_ime.Scope,
-	refused: bool,
+	refused, key: bool,
 	row_from, row_to: uint, // the observed row in document bytes
 }
 
@@ -58,7 +58,15 @@ request :: proc(row: q.Row) -> (text: string, rel, repl: ime.Range) {
 pinned :: proc(s: ^Run) -> bool {return s.panes[0].ime_pinned}
 
 drain :: proc(s: ^Run) -> bool {
-	if code_ime.rollback(&s.binding) != .None {return false}
+	if code_ime.settle(&s.binding) != .None {
+		s.refused = true
+		if dec.live(&s.state, CODE_KEY) {
+			_ = dec.apply(&s.state, .select, CODE_KEY, 0, 0, 0)
+			s.binding.revoked = false
+			return true
+		}
+		if code_ime.rollback(&s.binding) != .None {return false}
+	}
 	code_ime.released(&s.binding)
 	return true
 }
@@ -82,6 +90,7 @@ show_row :: proc(s: ^Run, row: q.Row) -> bool {
 
 start :: proc(s: ^Run, row: q.Row) -> bool {
 	observed_row(s, row)
+	s.key = true
 	if ed.engine_init(&s.engine, SEED, ed.config_default()) != .None {return false}
 	ed.engine_set_selection(&s.engine, {8, 5})
 	if code_ime.init(&s.binding, &s.engine, nil, {}, context.allocator) != .None {return false}
@@ -128,6 +137,19 @@ cancel_text :: proc(s: ^Run, row: q.Row) -> bool {
 	return true
 }
 
+press_text :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.settle(&s.binding) != .None
+	return true
+}
+
+undo_marked :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.undo_mark(&s.binding) != .None
+	return true
+}
+
+window_lost :: proc(s: ^Run, row: q.Row) -> bool {s.key = false; return true}
+window_back :: proc(s: ^Run, row: q.Row) -> bool {s.key = true; return true}
+
 history_edit :: proc(s: ^Run, undo: bool) -> bool {
 	s.refused = false
 	applied: bool
@@ -164,6 +186,10 @@ rebind :: proc(s: ^Run, row: q.Row) -> bool {
 
 close_code :: proc(s: ^Run, row: q.Row) -> bool {
 	s.refused = false
+	if !pinned(s) && code_ime.settle(&s.binding) != .None {
+		s.refused = true
+		return true
+	}
 	_ = dec.apply(&s.state, .close, CODE_KEY, 0, 0, 0)
 	return revoke(s)
 }
@@ -244,6 +270,8 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	// The committed engine's undo budget; a missing or negative expectation never matches.
 	budget := number(want, "budget")
 	if budget < 0 || uint(budget) != ed.engine_history(&s.engine).budget {return "budget"}
+	if want["key"].(bool) != s.key {return "key"}
+	if row["lost"].(bool) {return "lost"}
 	if want["refused"].(bool) != s.refused {return "refused"}
 	if u64(number(want, "focusKey")) != dec.focus(&s.state) || want["bound"].(bool) != s.binding.attached ||
 	   u64(number(want, "publication")) != s.binding.publication || want["pinned"].(bool) != pinned(s) ||
@@ -296,6 +324,8 @@ main :: proc() {
 	m.actions["handoff"], m.actions["returnFocus"], m.actions["rebind"] = handoff, return_focus, rebind
 	m.actions["closeCode"], m.actions["toggleLock"] = close_code, toggle_lock
 	m.actions["showRow"] = show_row
+	m.actions["pressText"], m.actions["undoMarked"] = press_text, undo_marked
+	m.actions["windowLost"], m.actions["windowBack"] = window_lost, window_back
 	m.actions["setBudget"] = set_budget
 	for file in os.args[1:] {
 		s: Run

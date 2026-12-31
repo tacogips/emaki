@@ -343,6 +343,12 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 			p.has_pref = false
 		case "z":
 			r.handled = true
+			if !shift && p.comp.active {
+				at := p.comp.orig.from
+				cancel_preview(p, r)
+				rc.set_selection(&p.cmds, document.selection_cursor(at))
+				return
+			}
 			if !resolve_composition(p, r) {return}
 			applied: bool
 			err: rc.Error

@@ -273,6 +273,12 @@ controller_set_marked :: proc(c: ^Controller, text: string, relative: document.S
 }
 controller_commit_preedit :: proc(c: ^Controller) -> (bool, Edit_Error) {
  if !c.marked || !c.focused { return false, .None }
+ if string(c.preedit) == controller_draft(c)[c.mark_from:c.mark_to] {
+  selection := c.preedit_selection
+  controller_cancel_preedit(c)
+  controller_set_selection(c, selection)
+  return true, .None
+ }
  ok, err := controller_replace(c, document.Edit{c.mark_from, c.mark_to, string(c.preedit)}, c.preedit_selection)
  if err == .None && ok { controller_cancel_preedit(c) }
  return ok, err

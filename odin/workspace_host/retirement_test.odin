@@ -63,7 +63,10 @@ registered_release_orders :: proc(t: ^testing.T) {
 		b.bridge.in_delivery = false
 		service_text_client(&ws)
 		if !frame_first {
-			testing.expect(t,f.content_frees == 0 && f.box_frees == 0)
+			// The commit replaced the watched text once. Watch its successor.
+			testing.expect(t,f.content_frees == 1 && f.box_frees == 0)
+			testing.expect_value(t,re.state(&b.panel).content.text,"に文")
+			f.content, f.content_frees = raw_data(re.state(&b.panel).content.text), 0
 			testing.expect(t,ws.destroys == 0 && !b.bridge_up && !b.panel.comp.active && b.lease_debt == 1)
 			ticket_finish(b,slot)
 		}

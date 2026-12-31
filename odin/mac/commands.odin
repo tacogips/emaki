@@ -160,7 +160,7 @@ finish_mark :: proc(h: ^Host) -> bool {
 	}
 	_, ok := msync.native_unmark(&h.sync)
 	if !ok || msync.composing(&h.sync) || h.sync.dead {
-		fail(h, "could not finish the composition")
+		if h.sync.dead {fail(h, "could not finish the composition")} else {diag(h, "could not finish the composition")}
 		return false
 	}
 	return true
@@ -225,6 +225,14 @@ run_command :: proc(h: ^Host, req: Cmd_Req, from_selector := false) -> bool {
 
 	if req.cmd == .Save {
 		return do_save(h)
+	}
+	if req.cmd == .Undo && msync.composing(&h.sync) {
+		mark, _ := editor.engine_composition(&h.eng)
+		if _, ok := msync.native_cancel(&h.sync); ok {
+			editor.engine_set_selection(&h.eng, document.selection_cursor(mark.from))
+			_ = after_engine_change(h, true)
+		}
+		return true
 	}
 	if !finish_mark(h) {
 		return true
@@ -340,17 +348,23 @@ do_copy :: proc(h: ^Host) -> bool {
 }
 
 do_paste :: proc(h: ^Host) {
-	if h.mode == .Smoke {
+	read := pasteboard_read
+	when ODIN_TEST {
+		if h.test_paste != nil {
+			read = proc(h: ^Host) -> ([]u8, bool) {return h.test_paste(h.allocator)}
+		}
+	}
+	if h.mode == .Smoke && read == pasteboard_read {
 		set_status(h, "clipboard disabled in smoke")
 		return
 	}
-	data, ok := pasteboard_read(h)
+	data, ok := read(h)
 	if !ok {
 		set_status(h, "nothing to paste")
 		return
 	}
 	defer delete(data, h.allocator)
-	h.io_calls += 1
+	if read == pasteboard_read {h.io_calls += 1}
 	// Preserve clipboard bytes, including CRLF. The pasteboard buffer is
 	// the only owner and replace_selection borrows it for this call.
 	if len(data) == 0 {

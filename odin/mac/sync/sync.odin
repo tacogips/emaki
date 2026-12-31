@@ -111,6 +111,8 @@ Stats :: struct {
 
 Sync :: struct {
 	allocator: runtime.Allocator,
+	isolate_preview: bool,
+	base_engine: editor.Engine, // committed engine owned until the composition ends
 	eng:       ^editor.Engine,
 	sess:      ^ime.Session,
 	owner:     rawptr, // opaque host pointer (hooks recover the host through it)
@@ -187,9 +189,11 @@ init :: proc(
 	owner: rawptr = nil,
 	notify: Notify = nil,
 	allocator := context.allocator,
+	isolate_preview := false,
 ) {
 	s^ = {}
 	s.allocator = allocator
+	s.isolate_preview = isolate_preview
 	s.eng = eng
 	s.sess = sess
 	s.owner = owner
@@ -208,7 +212,9 @@ start :: proc(s: ^Sync, hooks: ime.Hooks) -> ime.Error {
 	doc := editor.engine_text(s.eng)
 	h := hooks
 	h.changed = changed
-	err := ime.session_init(s.sess, doc[p.base:p.base + p.length], p.sel_lo, p.sel_hi, h, s, s.allocator)
+	options: ime.Options
+	if s.isolate_preview {options.accept = accept_settlement}
+	err := ime.session_init_with_options(s.sess, doc[p.base:p.base + p.length], p.sel_lo, p.sel_hi, h, s, options, s.allocator)
 	if err == .None {
 		s.proj = p
 	}
@@ -236,6 +242,7 @@ destroy :: proc(s: ^Sync) {
 	}
 	drop_rollback(s)
 	drop_stage(s)
+	editor.engine_destroy(&s.base_engine)
 	s^ = {}
 }
 
@@ -306,6 +313,7 @@ repair :: proc(s: ^Sync) {
 	s.suppress += 1
 	cerr := ime.cancel(s.sess)
 	s.suppress -= 1
+	if s.base_engine.ready {publish_base(s)}
 	drop_rollback(s)
 	drop_stage(s)
 	editor.engine_set_composition(s.eng, {}, false)
@@ -333,6 +341,12 @@ stage_original :: proc(s: ^Sync) -> Native_Error {
 	buf, aerr := make([]u8, n, s.allocator)
 	if aerr != nil {
 		return .Allocation
+	}
+	if s.isolate_preview {
+		if err := editor.engine_clone(&s.base_engine, s.eng, s.eng.allocator); err != .None {
+			delete(buf, s.allocator)
+			return .Allocation
+		}
 	}
 	copy(buf, doc[p.base:p.span_end])
 	sel := s.eng.selection
@@ -469,6 +483,7 @@ end_native :: proc(s: ^Sync) -> bool {
 	if s.dead {
 		ok = false
 	}
+	if !composing(s) {editor.engine_destroy(&s.base_engine)}
 	s.in_native = false
 	if s.notify != nil && (s.edited || s.meta) {
 		s.notify(s.owner, .Edited if s.edited else .Composition)
@@ -478,6 +493,52 @@ end_native :: proc(s: ^Sync) -> bool {
 
 // ---------------------------------------------------------------------------
 // The session's changed hook
+
+// The unmark/insert is still vetoable here. All fallible work is done before
+// Gekko ends the mark and reports it to the input context.
+@(private)
+accept_settlement :: proc(user: rawptr, kind: ime.Change_Kind, old, next: ime.View) -> bool {
+	s := (^Sync)(user)
+	if !s.rb.active || !s.base_engine.ready || (kind != .Unmark && kind != .Commit && !(kind == .Mark && !next.has_mark)) {
+		return true
+	}
+	if !editor.engine_allows_text_input(s.eng) {return false}
+	base := &s.base_engine
+	original := editor.engine_text(base)
+	start := s.rb.base
+	finish := start + len(s.rb.orig)
+	from, to, text := document.text_replacement(original[start:finish], next.text)
+	caret := document.Selection{uint(start + next.sel_lo), uint(start + next.sel_hi)}
+	base.revision = s.eng.revision
+	base.scroll_top = s.eng.scroll_top
+	base.history.budget = s.eng.history.budget
+	if from == to && len(text) == 0 {
+		editor.engine_set_selection(base, caret)
+		return true
+	}
+	removed, inserted := to - from, uint(len(text))
+	budget := base.history.budget
+	if budget < document.ENTRY_OVERHEAD || removed > budget - document.ENTRY_OVERHEAD ||
+	   inserted > budget - document.ENTRY_OVERHEAD - removed {return false}
+	ok, err := editor.engine_apply_edit(base, {uint(start) + from, uint(start) + to, text}, caret, .Input_Type, true)
+	return ok && err == .None
+}
+
+@(private)
+publish_base :: proc(s: ^Sync) {
+	preview := s.eng^
+	// The renderer saw the preview's revision and row mapping. Publish a full
+	// invalidation when returning to the committed engine's storage.
+	rev := preview.revision
+	if rev < max(u64) {rev += 1}
+	s.base_engine.transition = {kind=.Reset, old_revision=preview.revision, new_revision=rev}
+	s.base_engine.revision = rev
+	s.eng^ = s.base_engine
+	s.base_engine = {}
+	editor.engine_destroy(&preview)
+	s.meta = true
+	s.proj.valid = false
+}
 
 // Publishes one engine transition for one accepted session mutation. Cannot veto, never
 // resets, selects, cancels or detaches the session (repairs wait for end_native).
@@ -493,6 +554,16 @@ changed :: proc(user: rawptr, kind: ime.Change_Kind, old, new: ime.View) {
 	}
 	s.in_hook = true
 	defer s.in_hook = false
+	if s.rb.active && s.base_engine.ready && !new.has_mark {
+		if kind == .Cancel {
+			s.base_engine.revision = s.eng.revision
+			s.base_engine.read_only = s.eng.read_only
+		}
+		publish_base(s)
+		s.edited = true
+		drop_rollback(s)
+		return
+	}
 	switch kind {
 	case .Mark, .Commit:
 		apply_text(s, kind, old, new)

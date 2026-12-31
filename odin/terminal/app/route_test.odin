@@ -211,7 +211,12 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	defer close(t, &f)
 	send_mark(f.view, "かな")
 	fake.armed = true
-	host_focus(&f.h, false)
+	w: window.Window
+	f.h.smoke.focus_from_window = true
+	h_focus(&w, &f.h, false)
+	testing.expect(t, fake.calls == 0 && f.h.view.proj.composing, "key loss keeps the prompt mark")
+	w.native_state.focus.key = true
+	h_focus(&w, &f.h, false)
 	fake.armed = false
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, input(&f), "echo hi")

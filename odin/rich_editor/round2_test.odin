@@ -130,8 +130,8 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 		fs := Fail_State{backing = context.allocator}
 		f: Fixture
 		if !fixture_init(tt, &f, "abc", allocator = fail_allocator(&fs)) {return}
-		// A failed acceptance must restore a cuttable range, so an erroneous
-		// fall-through into copy_selection is visible on the clipboard.
+		// A cut over a selected range must leave both the clipboard and the preview
+		// alone when the preview cannot be committed.
 		set_sel(&f, 0 if which == .Cut || which == .Strike else 3, 3)
 		click: rl.Point // the glyph of 'a', measured while the layout is current
 		if which == .Down {
@@ -176,12 +176,8 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 		}
 		switch which {
 		case .Undo:
-			// An undo that did not run must report an error, not pretend success.
-			if r.err == .None {
-				testing.expectf(tt, state(&f.p).history.redo == 1, "n=%d: undo reported success without running", n)
-			} else {
-				testing.expectf(tt, state(&f.p).history.redo == 0, "n=%d: failed acceptance still ran the undo", n)
-			}
+			testing.expectf(tt, r.err == .None && text == "abc" && state(&f.p).history.redo == 0 &&
+				!marked_range(&f.p).present, "n=%d: undo must cancel only the live mark", n)
 		case .Paste:
 			// The paste is never applied at the pre-composition selection after a lost composition.
 			testing.expectf(tt, text != "abcXY", "n=%d: paste applied after a failed acceptance", n)
@@ -193,7 +189,7 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 			testing.expectf(tt, clip.writes == 0, "n=%d: unexpected clipboard write", n)
 			testing.expectf(tt, len(rc.spans(&f.p.cmds)) == 0, "n=%d: formatted a restored selection", n)
 			if r.err != .None {
-				testing.expectf(tt, text == "abc" && a == 0 && hd == 3, "n=%d: selection not restored %q [%d,%d]", n, text, a, hd)
+				testing.expectf(tt, rc.text(&f.p.cmds) == "abc" && text == "かな" && a == 6 && hd == 6, "n=%d: preview changed %q [%d,%d]", n, text, a, hd)
 			} else {
 				testing.expectf(tt, text == "かな" && a == 6 && hd == 6, "n=%d: commit %q [%d,%d]", n, text, a, hd)
 			}
@@ -207,11 +203,15 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 				testing.expectf(tt, f.p.dragging, "n=%d: a clean down captures the pointer", n)
 			}
 		}
-		testing.expectf(tt, !marked_range(&f.p).present, "n=%d: no composition survives", n)
+		if marked_range(&f.p).present {
+			testing.expectf(tt, r.err != .None && rc.text(&f.p.cmds) == "abc", "n=%d: only a refused settlement keeps the mark", n)
+			retry := dispatch(&f.p, Event{kind=.Unmark})
+			testing.expectf(tt, retry.err == .None && !marked_range(&f.p).present, "n=%d: retry commits", n)
+		}
 		delete(clip.written)
 		fixture_destroy(tt, &f)
 	}
-	testing.expect(tt, saw_failure, "the sweep must reach the acceptance copy")
+	testing.expect_value(tt, saw_failure, which != .Undo)
 	testing.expect(tt, saw_success, "the sweep must also cover a successful acceptance")
 }
 

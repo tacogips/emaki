@@ -111,6 +111,7 @@ Pane_Box :: struct {
 	tier:           sw.Tier,
 	has_tier:       bool,
 	focused:        bool,
+	ime_held:       bool,
 	placement:      sw.Placement,
 	has_placement:  bool,
 	chrome:         dec.Rect,
@@ -374,10 +375,14 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		if b.ws.st.authorization.key != key {
 			pane_cancel_local(b)
 		}
+		if holding_mark(b) || !settle_pane_mark(b) {
+			b.ime_held = true
+			return
+		}
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
 			hp.session_cancel(&b.hop)
-			// Revoke first. Cancel and detach wait for pins to drain.
+			// Revoke before releasing the binding.
 			code_ime.revoke(&b.ime)
 			request_text_detach(b)
 		}
@@ -386,8 +391,6 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		}
 		if b.kind == .Document && b.doc_ready {document_hop_end(b)}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
-			// The draft stays. Only an unfinished mark is discarded.
-			_ = cn.embedded_cancel(&b.stream.adapter)
 			request_text_detach(b)
 		}
 	}
@@ -411,8 +414,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		b.lasso.pressed = false
 		if b.lasso.up {_ = el.blur(&b.lasso.att)}
 		if b.panel_ready && !b.dead && !text_pinned(b) {
-			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
-			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+			rich_editor.cancel_gestures(&b.panel)
 		}
 	case .Code:
 		b.lasso.pressed = false
@@ -455,6 +457,10 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			b.ws.cfg.observer.focus(b.ws.cfg.observer.user, b.spec_index, key)
 		}
 	} else {
+		if holding_mark(b) && !b.ws.st.active {
+			pane_cancel_local(b)
+			return
+		}
 		b.lasso.pressed = false
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
@@ -467,13 +473,12 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			rich_tools_blur(b)
 			if b.lasso.up {_ = el.blur(&b.lasso.att)}
 			if b.session_attached {request_text_detach(b)} else {
-				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+				rich_editor.cancel_gestures(&b.panel)
 			}
 		}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
 			b.stream.drag, b.stream.history_drag = false, false
-			_ = cn.embedded_set_focus(&b.stream.adapter, false)
-			request_text_detach(b)
+			if b.session_attached {request_text_detach(b)} else {_ = cn.embedded_set_focus(&b.stream.adapter, false)}
 		}
 	}
 }

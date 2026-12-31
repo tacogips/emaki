@@ -573,13 +573,14 @@ embedded_preedit_and_submit :: proc(t: ^testing.T) {
  testing.expect_value(t, len(composer.controller_draft(&r.c)), 11)
 
  testing.expect(t, !r.copy_refused)
- draft, failure := draft_copy(composer.controller_draft(&r.c), context.allocator)
- if !testing.expectf(t, failure == .None, "setup: draft %v", failure) {return}
- defer delete(draft)
  testing.expect_value(t, embedded_mark(&r.a, "に", {1, 0}, ime.MISSING), Edit_Outcome.Applied)
  testing.expect(t, embedded_set_focus(&r.a, false))
  testing.expect(t, !composer.controller_marked(&r.c))
- testing.expect_value(t, composer.controller_draft(&r.c), draft)
+ testing.expect_value(t, composer.controller_draft(&r.c), "A😀仮名に")
+ testing.expect(t, embedded_set_focus(&r.a, true))
+ undone, uerr = composer.controller_undo(&r.c)
+ testing.expect(t, undone && uerr == .None)
+ testing.expect_value(t, composer.controller_draft(&r.c), "A😀仮名")
 }
 
 @(test)
