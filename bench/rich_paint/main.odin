@@ -1421,7 +1421,7 @@ run_info_mode :: proc(rig: ^Rig, workloads: []Workload) {
 		for p in wl.panels {
 			total_rows += len(p.view.rows)
 			total_heights += len(p.view.heights)
-			total_bgs += len(p.view.backgrounds)
+			total_bgs += rl.background_count(p.view)
 			for row in p.view.rows {
 				for pc in row.pieces {
 					total_glyphs += len(pc.glyphs)

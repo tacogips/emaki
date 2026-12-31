@@ -107,10 +107,11 @@ rich_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, b
  view, ok := rich_query(a, &preview)
  if !ok {return {}, 0, false}
  width, height := f32(view.inputs.viewport.w), f32(view.inputs.viewport.h)
- for row in view.rows {
+ for row, i in view.rows {
   for p in row.positions {
    if p.secondary || p.offset != target || p.units != offset_utf16 {continue}
-   top, bottom := max(row.y, 0), min(row.y + row.height, height)
+   y := rl.row_top(view, i)
+   top, bottom := max(y, 0), min(y + row.height, height)
    // The insertion point may touch either side edge but needs visible height.
    if !(p.x >= 0 && p.x <= width && bottom > top) {return {}, 0, false}
    return {a.editor_x + f64(p.x), a.editor_y + f64(top), 1, f64(bottom - top)}, offset_utf16, true

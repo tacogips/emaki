@@ -270,15 +270,16 @@ shape :: proc(text: string, base: f32, sized: Sized = {}, kern_off := false) -> 
 
 // The public pieces of one row, flattened in paint order.
 @(private = "file")
-observe :: proc(test: ^testing.T, view: l.View, row: l.Row) -> [dynamic]Seen {
+observe :: proc(test: ^testing.T, view: l.View, index: int) -> [dynamic]Seen {
 	out := make([dynamic]Seen, context.temp_allocator)
-	for piece in row.pieces {
-		for g in piece.glyphs {
+	row := view.rows[index]
+	for piece, j in row.pieces {
+		for g, k in piece.glyphs {
 			if !testing.expect(test, g.face < uint(len(view.faces))) {continue}
 			// Without tabs the display range is the logical range.
 			testing.expect_value(test, g.display, g.bytes)
 			face := view.faces[g.face]
-			append(&out, Seen{g.id, g.bytes.from, g.bytes.to, piece.rtl, face.postscript_name, face.size, g.origin.x - row.origin_x, g.advance.x})
+			append(&out, Seen{g.id, g.bytes.from, g.bytes.to, piece.rtl, face.postscript_name, face.size, l.glyph_origin(view, index, j, k).x - row.origin_x, g.advance.x})
 		}
 	}
 	return out
@@ -348,12 +349,13 @@ run_rects :: proc(want: Reference_Line, from, to: uint, origin_x, y, height: f32
 }
 
 @(private = "file")
-compare_rects :: proc(want, got: []l.Rect) -> (Mismatch, bool) {
-	if len(want) != len(got) {
-		return {"rect count", -1, 0, 0, fmt.tprint(want), fmt.tprint(got)}, false
+compare_rects :: proc(want: []l.Rect, view: l.View, row: int) -> (Mismatch, bool) {
+	count := len(view.rows[row].selection)
+	if len(want) != count {
+		return {"rect count", -1, 0, 0, fmt.tprint(len(want)), fmt.tprint(count)}, false
 	}
 	for w, i in want {
-		g := got[i]
+		g := l.row_selection_rect(view, row, i)
 		if !close_to(w.x, g.x) || !close_to(w.x + w.w, g.x + g.w) || !close_to(w.y, g.y) || !close_to(w.y + w.h, g.y + g.h) {
 			return {"rect edge", i, 0, 0, fmt.tprint(w), fmt.tprint(g)}, false
 		}
@@ -479,9 +481,9 @@ kerned_latin_matches_coretext_line :: proc(test: ^testing.T) {
 	if !testing.expect_value(test, len(view.rows), 1) {return}
 	row := view.rows[0]
 	testing.expect_value(test, row.origin_x, f32(30))
-	testing.expect(test, close_to(20, row.y) && close_to(40, row.height))
+	testing.expect(test, close_to(20, l.row_top(view, 0)) && close_to(40, row.height))
 
-	got := observe(test, view, row)
+	got := observe(test, view, 0)
 	m, ok := compare_line(want, got[:])
 	report(test, "latin", m, ok)
 	check_positions(test, "latin", want, row)
@@ -493,7 +495,7 @@ kerned_latin_matches_coretext_line :: proc(test: ^testing.T) {
 		if c.offset == 1 && !c.secondary {end = c.x}
 	}
 	selected := [1]l.Rect{{30 + start, 20, end - start, 40}}
-	m, ok = compare_rects(selected[:], row.selection)
+	m, ok = compare_rects(selected[:], view, 0)
 	report(test, "latin selection", m, ok)
 
 	// Control: the comparator must see disabled kerning.
@@ -562,17 +564,19 @@ mixed_fallback_bidi_matches_coretext_line :: proc(test: ^testing.T) {
 	if !testing.expect_value(test, len(view.rows), 1) {return}
 	row := view.rows[0]
 	testing.expect_value(test, row.origin_x, f32(30))
-	testing.expect(test, close_to(20, row.y) && close_to(height, row.height))
+	testing.expect(test, close_to(20, l.row_top(view, 0)) && close_to(height, row.height))
 
-	got := observe(test, view, row)
+	got := observe(test, view, 0)
 	m, ok := compare_line(want, got[:])
 	report(test, "mixed", m, ok)
 	check_positions(test, "mixed", want, row)
 
-	selected := run_rects(want, 4, 15, 30, row.y, height)
-	m, ok = compare_rects(selected[:], row.selection)
+	selected := run_rects(want, 4, 15, 30, l.row_top(view, 0), height)
+	m, ok = compare_rects(selected[:], view, 0)
 	report(test, "mixed selection", m, ok)
-	ordered := slice.clone(row.selection, context.temp_allocator)
+	ordered, alloc_err := make([]l.Rect, len(row.selection), context.temp_allocator)
+	if !testing.expect_value(test, alloc_err, nil) {return}
+	for i in 0 ..< len(ordered) {ordered[i] = l.row_selection_rect(view, 0, i)}
 	slice.sort_by(ordered, proc(lhs, rhs: l.Rect) -> bool {return lhs.x < rhs.x})
 	gaps := 0
 	for i in 1 ..< len(ordered) {
@@ -584,7 +588,7 @@ mixed_fallback_bidi_matches_coretext_line :: proc(test: ^testing.T) {
 
 	// Hits on either side of each caret midpoint and exactly on each caret.
 	origin := l.Point{40.5, 11.25}
-	probe_y := row.y + 12
+	probe_y := l.row_top(view, 0) + 12
 	rtl_hits, late_hits := 0, 0
 	probe :: proc(test: ^testing.T, p: ^l.Plan, want: Reference_Line, x, y: f32, origin: l.Point, window: bool) -> (uint, bool) {
 		expected := nearest(want.carets[:], 30, x)
@@ -628,15 +632,15 @@ mixed_fallback_bidi_matches_coretext_line :: proc(test: ^testing.T) {
 	other := data
 	other.selection = d.Selection{4, 17}
 	if !testing.expect_value(test, l.build(&moved, &w, other, range_options(18, 24, viewport, 0)), l.Error.None) {return}
-	m, ok = compare_rects(selected[:], l.view(&moved).rows[0].selection)
+	m, ok = compare_rects(selected[:], l.view(&moved), 0)
 	testing.expectf(test, !ok && (m.what == "rect edge" || m.what == "rect count"), "selection control: %v", m)
 
 	// Only בג selected.
 	other.selection = d.Selection{13, 17}
 	if !testing.expect_value(test, l.build(&moved, &w, other, range_options(18, 24, viewport, 0)), l.Error.None) {return}
-	cut := run_rects(want, 13, 17, 30, row.y, height)
+	cut := run_rects(want, 13, 17, 30, l.row_top(view, 0), height)
 	testing.expect_value(test, len(cut), 1)
-	m, ok = compare_rects(cut[:], l.view(&moved).rows[0].selection)
+	m, ok = compare_rects(cut[:], l.view(&moved), 0)
 	report(test, "cut selection", m, ok)
 
 	// Control: a real build without the size span differs at ג.
@@ -644,7 +648,7 @@ mixed_fallback_bidi_matches_coretext_line :: proc(test: ^testing.T) {
 	plain.spans = nil
 	if !testing.expect_value(test, l.build(&moved, &w, plain, range_options(18, 24, viewport, 0)), l.Error.None) {return}
 	plain_view := l.view(&moved)
-	plain_got := observe(test, plain_view, plain_view.rows[0])
+	plain_got := observe(test, plain_view, 0)
 	m, ok = compare_line(want, plain_got[:])
 	testing.expectf(test, !ok && m.what == "size" && m.from == 15 && m.to == 17, "size control: %v", m)
 }
@@ -715,10 +719,11 @@ mixed_ime_bounds_match_coretext_and_clip :: proc(test: ^testing.T) {
 			// Row selection is not clipped, unlike the IME output.
 			row := view.rows[0]
 			selected := run_rects(want, 7, 11, 30, row_y, height)
-			m, ok := compare_rects(selected[:], row.selection)
+			m, ok := compare_rects(selected[:], view, 0)
 			report(test, "unclipped selection", m, ok)
 			if testing.expect_value(test, len(row.selection), 1) {
-				testing.expect(test, row.selection[0].x + row.selection[0].w > f32(viewport.x + viewport.w))
+				rect := l.row_selection_rect(view, 0, 0)
+				testing.expect(test, rect.x + rect.w > f32(viewport.x + viewport.w))
 			}
 		}
 	}

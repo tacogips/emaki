@@ -98,7 +98,7 @@ tab_span_precedence :: proc(t: ^testing.T) {
 			}
 		}
 		for value,i in covered {testing.expect(t,value && ink[i])}
-		if !testing.expect_value(t,len(v.backgrounds),2) {return}
+		if !testing.expect_value(t,l.background_count(v),2) {return}
 		stops: [5]f32
 		found: [5]bool
 		for pos in row.positions {
@@ -107,11 +107,12 @@ tab_span_precedence :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expect(t,found[0] && found[3] && found[4])
-		for bg,i in v.backgrounds {
+		for i in 0 ..< l.background_count(v) {
+			bg := l.background(v, i)
 			x := stops[3] if i==0 else stops[0]
 			testing.expect_value(t,bg.color,colors[i])
 			testing.expect(t,bg.rect.w>0 && abs(bg.rect.x-x)<1e-4 && abs(bg.rect.w-(stops[4]-x))<1e-4)
-			testing.expect(t,abs(bg.rect.y-row.y)<1e-4 && abs(bg.rect.h-row.height)<1e-4)
+			testing.expect(t,abs(bg.rect.y-l.row_top(v, 0))<1e-4 && abs(bg.rect.h-row.height)<1e-4)
 		}
 		runs, err := l.colored_runs(tabs,0,{{weight=400,color=opt.foreground},&palette,formats[0].style,tokens[:],marks[:],spans[:]},a)
 		defer l.free_slice(runs,a)

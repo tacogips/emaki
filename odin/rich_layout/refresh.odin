@@ -184,8 +184,26 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 	}
 	stage.total_height = src.total_height
 	when ODIN_TEST {
-		w.audit.slab += len(src.rows) + len(src.offsets) + len(src.pieces) + len(src.piece_glyphs) + len(src.glyphs) + len(src.positions) +
-			len(src.runs) + len(src.ime_stops) + len(src.ime_glyphs) + len(src.heights) + len(src.line_offsets) + len(src.details) + len(src.faces) + len(src.face_ascents)
+		copied := [?]struct {count, bytes_per_element: int}{
+			{len(src.rows), size_of(Row)},
+			{len(src.offsets), size_of(Row_Offsets)},
+			{len(src.pieces), size_of(Piece)},
+			{len(src.piece_glyphs), size_of([2]int)},
+			{len(src.glyphs), size_of(Glyph)},
+			{len(src.positions), size_of(Position)},
+			{len(src.runs), size_of(Geom_Run)},
+			{len(src.ime_stops), size_of(Ime_Stop)},
+			{len(src.ime_glyphs), size_of(Ime_Glyph)},
+			{len(src.heights), size_of(f32)},
+			{len(src.line_offsets), size_of(f32)},
+			{len(src.details), size_of(Face_Detail)},
+			{len(src.faces), size_of(Face)},
+			{len(src.face_ascents), size_of(f64)},
+		}
+		for slab in copied {
+			w.audit.slab += slab.count
+			w.audit.slab_bytes += slab.count * slab.bytes_per_element
+		}
 	}
 	for face in src.faces {
 		name := ""

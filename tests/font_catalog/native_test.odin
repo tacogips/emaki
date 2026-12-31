@@ -131,16 +131,16 @@ fixture_options :: proc(f: Fixture) -> l.Options {
 observe :: proc(p: ^l.Plan) -> (shape: Shape) {
 	view := l.view(p)
 	count := 0
-	for row in view.rows {
-		for piece in row.pieces {
-			for glyph in piece.glyphs {
+	for row, i in view.rows {
+		for piece, j in row.pieces {
+			for glyph, k in piece.glyphs {
 				if count == 0 {
 					face := view.faces[glyph.face]
 					shape.face = strings.clone(face.postscript_name, context.temp_allocator)
 					shape.size = face.size
 					shape.glyph = glyph.id
 					shape.advance = glyph.advance.x
-					shape.origin_x = glyph.origin.x
+					shape.origin_x = l.glyph_origin(view, i, j, k).x
 					shape.weight = piece.style.weight
 					shape.italic = piece.style.italic
 					shape.first = piece.style.color
