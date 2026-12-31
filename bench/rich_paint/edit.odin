@@ -22,13 +22,13 @@ Edit_Sample :: struct {
 
 run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
 	found := false
-	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048"}
+	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048"}
 	for name, index in names {
 		if filter != "all" && filter != name {
 			continue
 		}
 		found = true
-		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, warmup, samples, retained_samples) {
+		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples) {
 			fmt.eprintf("ERROR: edit workload %s failed\n", name)
 			return false
 		}
@@ -39,15 +39,31 @@ run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) ->
 	return found
 }
 
-edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, retained_samples: int) -> bool {
+edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
 	store: r.Rich_Store
 	r.store_init(&store)
 	defer r.store_destroy(&store)
+	elements, elements_err := make([dynamic]r.Rich_Element, 0, (lines + 63) / 64 if media else 0)
+	if elements_err != nil {return false}
+	defer delete(elements)
+	middle: Maybe(uint)
 	for line in 0 ..< lines {
 		from := uint(len(body))
+		if media && line == lines / 2 {
+			// ASCII rows, with each three-byte marker taking one UTF-16 unit.
+			middle = from - 2 * uint(len(elements))
+		}
+		if media && line % 64 == 1 {
+			item := r.Rich_Element{
+				id = u64(len(elements) + 1), pos = from, display = .Block,
+				media = r.Image{"benchmark", ""}, metrics = {width = 48, height = 24},
+			}
+			if _, err := append(&elements, item); err != nil {return false}
+			if _, err := append(&body, r.PLACEHOLDER); err != nil {return false}
+		}
 		if mixed {
 			if line % 16 == 0 {
 				if _, err := append(&body, '\t'); err != nil {return false}
@@ -74,6 +90,8 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 		}
 	}
 
+	if media && r.store_restore(&store, string(body[:]), nil, nil, elements[:]) != .None {return false}
+
 	font, status := typography.named_font("Helvetica")
 	if status != .Ok {return false}
 	style := re.Style{
@@ -92,14 +110,14 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 		offset += count
 	}
 	path: Edit_Path
-	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, path = &path)
+	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, path = &path)
 	if !ok {return false}
 
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
 	counts: [Edit_Kind]Edit_Allocations
-	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, &track, &counts); !tracked_ok {
+	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, &track, &counts); !tracked_ok {
 		return false
 	}
 	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
@@ -107,6 +125,14 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 	fmt.printf("EDIT_META\t%s\t%d\t%d\t%d\t%d\n", name, samples, counts[.Insert].calls, counts[.Insert].bytes, counts[.Insert].peak)
 
 	fmt.printf("EDIT_PATH\t%s\t%d\t%d\n", name, path[.Insert], u64(samples) - path[.Insert])
+	when ODIN_TEST {
+		fmt.printf("EDIT_LINES\t%s\tinsert\t%d\n", name, counts[.Insert].lines)
+		fmt.printf("EDIT_LINES\t%s\tcompose_update\t%d\n", name, counts[.Compose_Update].lines)
+		insert_limit :: #config(EDIT_BENCH_MAX_INSERT_LINES, 2)
+		if media && (counts[.Insert].lines < 1 || counts[.Insert].lines > insert_limit) {
+			return false
+		}
+	}
 
 	layout_times, times_err := make([]i64, max(samples, retained_samples))
 	if times_err != nil {return false}
@@ -135,11 +161,12 @@ edit_workload :: proc(name: string, lines: int, mixed: bool, warmup, samples, re
 
 Edit_Allocations :: struct {
 	calls, layout_calls, bytes, peak, cold_bytes: i64,
+	lines: int,
 }
 
 Edit_Path :: [Edit_Kind]u64
 
-edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [Edit_Kind][]Edit_Sample, track: ^mem.Tracking_Allocator = nil, counts: ^[Edit_Kind]Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [Edit_Kind][]Edit_Sample, media_middle: Maybe(uint), track: ^mem.Tracking_Allocator = nil, counts: ^[Edit_Kind]Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
 	allocator := context.allocator
 	if track != nil {allocator = mem.tracking_allocator(track)}
 	panel: re.Panel
@@ -168,16 +195,22 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 		.Compose_Commit = {kind = .Commit, text = "あい"},
 	}
 	units := re.utf16_length(body)
+	middle := media_middle
 	for first in Edit_Kind {
 		if first > .Compose_Start {break}
 		last := .Compose_Commit if first == .Compose_Start else first
 		for i in -warmup ..< len(results[first]) {
 			if first == .Insert || first == .Compose_Start {
-				positions := [3]uint{0, units / 2, units}
+				positions := [3]uint{0, middle.? or_else units / 2, units}
 				position := positions[(i + warmup) % len(positions)]
 				selection := re.Event{kind = .Select, target = {true, {position, position}}}
 				if re.dispatch(&panel, selection).err != .None || re.layout(&panel) != .None {return 0, false}
-				units += 1 if first == .Insert else 2
+				added: uint = 1 if first == .Insert else 2
+				units += added
+				if at, pinned := middle.?; pinned && position < at {
+					// Keep sampling the same middle line as earlier inserts shift it.
+					middle = at + added
+				}
 			}
 			for k in int(first) ..= int(last) {
 				kind := Edit_Kind(k)
@@ -214,6 +247,10 @@ edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, 
 	if count && path != nil {path[kind] += re.edit_layout_count(panel) - edited_before}
 	if count && track != nil {
 		stats := &counts[kind]
+		when ODIN_TEST {
+			passes := panel.work.audit_editor_pass_lines
+			stats.lines = max(stats.lines, passes[0] + passes[1])
+		}
 		stats.calls += track.total_allocation_count - calls_before
 		stats.layout_calls += track.total_allocation_count - calls_layout
 		stats.bytes += track.total_memory_allocated - bytes_before

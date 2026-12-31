@@ -262,6 +262,7 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			row := &stage.rows[index]
 			off := &stage.offsets[index]
 			old := off^
+			off.background = len(stage.backgrounds)
 			if fresh_rows[0] <= index && index < fresh_rows[1] {
 				// The builder already used this frame's selection and y.
 				// Put the window's rectangles into the new row order.

@@ -184,18 +184,29 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	fmt.printf("edited stage walked lines=%d slab growths=%d\n", work.audit_lines, slab_growths)
 	testing.expect(tt, work.audit_lines > 0 && work.audit_lines <= 2)
 	testing.expect_value(tt, slab_growths, 0)
-	testing.expect_value(tt, edit_geometry_rows, 2047)
+	fmt.printf("Copied geometry rows revisited: %d\n", edit_geometry_rows)
+	testing.expect_value(tt, edit_geometry_rows, 0)
 }
 
 @(test)
 edited_stage_faults_keep_previous_publication :: proc(tt: ^testing.T) {
+	edited_stage_faults(tt, false)
+	edited_stage_faults(tt, true)
+}
+
+edit_fault_fixture :: proc(tt: ^testing.T, commands: ^c.Rich_Commands, media: bool) -> bool {
+	if media {return init_media_edit_fixture(tt, commands)}
+	return testing.expect_value(tt, c.init(commands, "hello\nseveral words\nשלום abc 😀\nlast line"), c.Error.None)
+}
+
+edited_stage_faults :: proc(tt: ^testing.T, media: bool) {
 	state := Fail_State{backing = context.allocator}
 	work: Workspace
 	if !testing.expect_value(tt, workspace_init(&work, fail_allocator(&state)), Error.None) {return}
 	defer workspace_destroy(&work)
 	options := test_options(150)
 	commands: c.Rich_Commands
-	if !testing.expect_value(tt, c.init(&commands, "hello\nseveral words\nשלום abc 😀\nlast line"), c.Error.None) {return}
+	if !edit_fault_fixture(tt, &commands, media) {return}
 	defer c.destroy(&commands)
 	plan: Plan
 	defer plan_destroy(&plan)
@@ -224,12 +235,12 @@ edited_stage_faults_keep_previous_publication :: proc(tt: ^testing.T) {
 	}
 	// The retained owner remains usable with its original commands.
 	previous: c.Rich_Commands
-	if !testing.expect_value(tt, c.init(&previous, old.text), c.Error.None) {return}
+	if !edit_fault_fixture(tt, &previous, media) {return}
 	defer c.destroy(&previous)
 	options.inputs.scroll_y = 7.5
 	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &plan, stamp, &work, &previous, options), Error.None) {return}
 	testing.expect_value(tt, pending_commit(&pending, &plan), Error.None)
-	fmt.printf("edited stage allocation fault ordinals: %d\n", reached)
+	fmt.printf("edited stage allocation fault ordinals (media=%v): %d\n", media, reached)
 }
 
 @(test)

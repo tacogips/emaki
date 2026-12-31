@@ -207,11 +207,15 @@ audit_retained_searches_match_linear_reference :: proc(tt: ^testing.T) {
 }
 
 // Every field of two published views.
-audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_location) -> bool {
+audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_location, faces_by_value := false) -> bool {
 	if !testing.expect(tt, got.text == want.text && got.inputs == want.inputs, "text or inputs differ", loc = loc) {return false}
-	same := slice.equal(got.faces, want.faces) && slice.equal(got.details, want.details) && slice.equal(got.heights, want.heights) &&
+	same := slice.equal(got.heights, want.heights) &&
 		slice.equal(got.line_offsets, want.line_offsets) && got.total_height == want.total_height &&
 		slice.equal(got.media, want.media) && slice.equal(got.raw_media, want.raw_media) && slice.equal(got.backgrounds, want.backgrounds)
+	if !faces_by_value {
+		same = same && slice.equal(got.faces, want.faces) && slice.equal(got.details, want.details) &&
+			slice.equal(got.face_ascents, want.face_ascents)
+	}
 	if !testing.expect(tt, same, "document geometry differs", loc = loc) {return false}
 	if !testing.expect(tt, len(got.visible) == len(want.visible) && len(got.rows) == len(want.rows), "row counts differ", loc = loc) {return false}
 	for a, i in got.visible {
@@ -228,10 +232,26 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 		if same {
 			for p, at in a.pieces {
 				q := b.pieces[at]
-				same = same && p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && slice.equal(p.glyphs, q.glyphs)
+				same = same && p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise
+				if !same {break}
+				same = audit_glyphs_equal(p.glyphs, q.glyphs, got, want) if faces_by_value else slice.equal(p.glyphs, q.glyphs)
 			}
 		}
 		if !testing.expectf(tt, same, "row %d differs", i, loc = loc) {return false}
+	}
+	return true
+}
+
+// An edited plan keeps the old face IDs, so compare the faces that each glyph uses.
+audit_glyphs_equal :: proc(left, right: []rl.Glyph, got, want: rl.View) -> bool {
+	if len(left) != len(right) {return false}
+	for a, i in left {
+		b := right[i]
+		if a.face >= uint(len(got.faces)) || b.face >= uint(len(want.faces)) ||
+		   got.faces[a.face] != want.faces[b.face] || got.details[a.face] != want.details[b.face] ||
+		   got.face_ascents[a.face] != want.face_ascents[b.face] {return false}
+		b.face = a.face
+		if a != b {return false}
 	}
 	return true
 }

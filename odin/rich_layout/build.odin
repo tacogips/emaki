@@ -467,6 +467,7 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 		positions = {len(stage.positions), len(stage.positions)},
 		selection = {len(stage.rects), len(stage.rects)},
 		marked = {len(stage.rects), len(stage.rects)},
+		background = len(stage.backgrounds),
 		runs = {len(stage.runs), len(stage.runs)},
 		ime_stops = {len(stage.ime_stops), len(stage.ime_stops)},
 		ime_glyphs = {len(stage.ime_glyphs), len(stage.ime_glyphs)},
@@ -1074,6 +1075,7 @@ layout_row :: proc(
 		marker_edges   = w.marker_edges[:],
 	}
 	offsets := new_offsets(stage)
+	if measure.lead_bg {offsets.background -= 1}
 	clear(&w.piece_xs)
 	clear(&w.starts)
 	clear(&w.ranges)

@@ -111,6 +111,7 @@ Hit :: struct {
 Row_Offsets :: struct {
 	pieces, positions, selection, marked:   [2]int,
 	runs, ime_stops, ime_glyphs:            [2]int,
+	background:                            int, // first painter background of the row
 	// Greatest placed bottom of this row and all before it. Every publication
 	// recomputes it.
 	reach:                                  i32,

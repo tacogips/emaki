@@ -162,8 +162,9 @@ copy_edit_slab :: proc(dst: ^[dynamic]$T, src: []T) -> bool {
 	return (needed <= cap(dst^) || reserve_slab(dst, needed)) && append_all(dst, src)
 }
 
-// Scoped edits contain text rows only. Each chunk takes the cross-line
-// slabs at recorded boundaries and translates only document-wide indexes.
+// Each retained chunk takes the cross-line slabs at recorded boundaries.
+// Media rectangles are viewport projections of the retained box measurements;
+// placement rebuilds those rectangles after the boxes have moved.
 @(private)
 copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win: Edit_Window, y: ^f32, shifted: bool) -> bool {
 	if first == end {return true}
@@ -173,8 +174,9 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	out := line_start(stage, a.scalars + scalar_delta)
 	row_delta, piece_delta, glyph_delta := out.rows-a.rows, out.pieces-a.pieces, out.glyphs-a.glyphs
 	pos_delta, run_delta := out.positions-a.positions, out.runs-a.runs
-	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows, shifted)
+	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows)
 	rect_delta := len(stage.rects) - rects[0]
+	bg_delta := len(stage.backgrounds) - backgrounds[0]
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
@@ -192,6 +194,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&stage.heights, src.heights[first:end]) ||
 	   !copy_edit_slab(&m.lines, old.lines[first:end]) ||
 	   !copy_edit_slab(&m.rows, old.rows[a.rows:b.rows]) ||
+	   !copy_edit_slab(&m.boxes, old.boxes[a.boxes:b.boxes]) ||
 	   !copy_edit_slab(&m.stops, old.stops[a.stops:b.stops]) ||
 	   !copy_edit_slab(&m.bounds, old.bounds[a.bounds:b.bounds]) ||
 	   !copy_edit_slab(&m.piece_y, old.piece_y[a.pieces:b.pieces]) ||
@@ -204,17 +207,19 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	}
 	if shifted {
 		// Row and piece slices are rebound by publish_slices. Their display and
-		// wrap indexes are segment/line relative; segment and visual bytes aren't.
+		// wrap indexes are relative for text. A block displays its source bytes.
 		for &row in stage.rows[out.rows:] {
 			row.visual.line = rebase_uint(row.visual.line, win.lines)
 			row.visual.bytes = rebase_bytes(row.visual.bytes, win.bytes)
 			row.segment = rebase_bytes(row.segment, win.bytes)
+			if row.block.present {row.display = row.segment}
 		}
 		for &off in stage.offsets[out.rows:] {
 			off.pieces = rebase_pair(off.pieces, piece_delta)
 			off.positions = rebase_pair(off.positions, pos_delta)
 			off.selection = rebase_pair(off.selection, rect_delta)
 			off.marked = rebase_pair(off.marked, rect_delta)
+			off.background += bg_delta
 			off.runs = rebase_pair(off.runs, run_delta)
 			off.ime_stops = rebase_pair(off.ime_stops, ime_s_delta)
 			off.ime_glyphs = rebase_pair(off.ime_glyphs, ime_g_delta)
@@ -238,6 +243,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 				rm.runs = rebase_pair(rm.runs, row_r_delta)
 			}
 		}
+		for &box in m.boxes[out.boxes:] {box.line = rebase_uint(box.line, win.lines)}
 		line_at := len(m.lines) - (end-first)
 		for &line in m.lines[line_at:] {
 			line.id = u64(rebase_uint(uint(line.id), win.lines))
@@ -333,22 +339,15 @@ append_edit_face :: proc(out: ^[dynamic]Face, face: Face, a: A) -> bool {
 	return true
 }
 
-// The copied chunk is either a prefix or a suffix. Its rectangle bounds
-// come from the current row offsets, and only the edit counts its backgrounds.
+// Each copied range starts at a row boundary, and its end is either the next
+// row's start or the end of the published geometry slabs.
 // lifetime: the retained plan owns src until the edit finishes.
 @(private)
-edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int, suffix: bool) -> ([2]int, [2]int) {
-	rects := [2]int{0, len(src.rects)}
-	bg_count := 0
-	for row in first ..< end {
-		rm, off := src.measures.rows[row], src.offsets[row]
-		bg_count += rm.fixed_bg + (1 if rm.lead_bg else 0) + off.selection[1] - off.selection[0]
-		when ODIN_TEST {edit_geometry_rows += 1}
+edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int) -> ([2]int, [2]int) {
+	start := src.offsets[first]
+	rect_end, bg_end := len(src.rects), len(src.backgrounds)
+	if end < len(src.offsets) {
+		rect_end, bg_end = src.offsets[end].selection[0], src.offsets[end].background
 	}
-	if suffix {
-		rects[0] = src.offsets[first].selection[0]
-		return rects, {len(src.backgrounds) - bg_count, len(src.backgrounds)}
-	}
-	if end < len(src.offsets) {rects[1] = src.offsets[end].selection[0]}
-	return rects, {0, bg_count}
+	return {start.selection[0], rect_end}, {start.background, bg_end}
 }
