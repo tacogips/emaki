@@ -1,4 +1,9 @@
 {
+  "odin/caret_follow/follow.qnt": {
+    "replay": "odin/caret_follow/replay",
+    "runs": ["scrollTest", "callbackTest", "unansweredTest", "unmarkedTest", "againTest", "backTest"],
+    "min_runs": 6
+  },
   "odin/draw_gate/gate.qnt": {
     "replay": "odin/draw_gate/replay",
     "runs": ["backoffTest", "extraDemandTest", "goodClearsTest", "asksOnceTest", "waitAsksAgainTest"],

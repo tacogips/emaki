@@ -1,6 +1,7 @@
 #+build darwin
 package terminal_view
 
+import cf "../../caret_follow"
 import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -323,6 +324,11 @@ proj_caret :: proc(user: rawptr, iv: ime.View, lo, hi: int) -> (r: ime.Rect, act
 	y := c.y + f64(row) * v.row_h - v.scroll_y
 	w := max(c1.x - c0.x, 0)
 	h := v.row_h
+	if cf.inside_mark(iv, lo, hi) {
+		visible, clipped := cf.clamp_visible({x, y, w, h}, {c.x, c.y, c.w, c.h})
+		if !clipped {return {}, 0, false}
+		x, y, w, h = visible.x, visible.y, visible.w, visible.h
+	}
 	if v.to_screen != nil {
 		rx, ry, rw, rh, sok := v.to_screen(v.screen_user, x, y, w, h)
 		if !sok {

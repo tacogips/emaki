@@ -1,6 +1,7 @@
 #+build darwin
 package document_host_native
 
+import cf "../../caret_follow"
 import "base:runtime"
 import "core:math"
 import NS "core:sys/darwin/Foundation"
@@ -34,6 +35,7 @@ Bundle :: struct {
 
 @(private)
 Viewer :: struct {
+	follow: cf.Follow,
 	options: Viewer_Options, // lifetime: the application owns everything borrowed by options
 	plain: bool,
 	view: rawptr, // lifetime: the window owns the native view through close
@@ -165,7 +167,7 @@ viewer_run :: proc(control: ^Viewer_Source, initial: Viewer_Update, config: win.
 		a.run_id = next_run_id()
 	}
 	if o.retain_lasso {a.lasso_copy = sink}
-	hooks := win.Hooks{init=viewer_init,draw=viewer_draw,quiesce=viewer_quiesce,close=viewer_close,
+	hooks := win.Hooks{init=viewer_init,draw=viewer_draw,disposition=viewer_disposition,quiesce=viewer_quiesce,close=viewer_close,
 	                   pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
                        button=viewer_button,pinch=viewer_pinch,
 	                   resize=viewer_resize}
@@ -340,9 +342,19 @@ viewer_quiesce :: proc(user:rawptr,reason:win.Reason) {
 }
 
 @(private)
+viewer_disposition :: proc(user: rawptr, sequence: u32, committed: bool) {
+	// lifetime: run_viewer_with owns the viewer through the last disposition.
+	a := (^Viewer)(user)
+	if !committed || a == nil || a.closed || a.failed || a.handing_over {return}
+	if !a.lent {a.follow = {}; return}
+	_ = cf.presented(&a.follow, a.view)
+}
+
+@(private)
 viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	a := (^Viewer)(user)
 	a.closed = true
+	a.follow = {}
 	a.src,_,_ = vsrc.step(a.src,.Close)
 	viewer_event(a,.Stop,{})
 	if a.block != nil {a.block->release()}

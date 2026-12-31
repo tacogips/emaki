@@ -298,7 +298,7 @@ def validate_sample_intervals(record):
                                       "between_samples": c - b}
 
 
-def supervise(base, mode):
+def supervise(base, mode, uuid):
     nonce = secrets.token_hex(12)
     case = Path(tempfile.mkdtemp(prefix=mode + ".", dir=base))
     print(case, flush=True)
@@ -333,10 +333,6 @@ def supervise(base, mode):
                                          env=dict(os.environ, MTL_DEBUG_LAYER="1"))
                 record["pid"] = child.pid
                 wait_for(START)
-                uuid_output = subprocess.check_output(["/usr/bin/dwarfdump", "--uuid", str(base / "drain")],
-                                                      text=True, timeout=work_budget(deadline, 5))
-                uuids = re.findall(r"UUID: ([0-9A-Fa-f-]+)", uuid_output)
-                require(len(uuids) == 1, "expected one child image UUID")
                 image = None
                 for i in (1, 2):
                     if i == 2:
@@ -367,7 +363,7 @@ def supervise(base, mode):
                     status, observation, end = sample_case(case, child.pid, i, work_budget(deadline, 15))
                     meta.update(end=end, observation=observation, status=status)
                     require(status == 0, f"sampling failed at {path}")
-                    observed_image = check_stack(path, child.pid, uuids[0])
+                    observed_image = check_stack(path, child.pid, uuid)
                     image = same_image(image, observed_image) if i == 2 else observed_image
                 validate_sample_intervals(record)
                 journal(case, record, live=True)
@@ -453,6 +449,14 @@ def sample_case(case, pid, i, budget):
             log.write(f"\nsampler returncode={process.returncode} reaped\n".encode())
 
 
+def image_uuid(binary):
+    output = subprocess.check_output(["/usr/bin/dwarfdump", "--uuid", str(binary)],
+                                     text=True, timeout=180)
+    uuids = re.findall(r"UUID: ([0-9A-Fa-f-]+)", output)
+    require(len(uuids) == 1, "expected one child image UUID")
+    return uuids[0]
+
+
 def check(base):
     base = Path(base).resolve()
     base.mkdir(parents=True, exist_ok=True)
@@ -472,8 +476,9 @@ def check(base):
     subprocess.run(["xcrun", "clang", "-O0", "-g", str(ir / "frames.ll"), "-o", str(base / "drain"),
                     "-lobjc", *(arg for name in frameworks for arg in ("-framework", name))],
                    check=True, timeout=180)
+    uuid = image_uuid(base / "drain")
     for mode in ("late", "permanent"):
-        supervise(base, mode)
+        supervise(base, mode, uuid)
     print("WORKSPACE_DRAIN_CHECKED")
 
 

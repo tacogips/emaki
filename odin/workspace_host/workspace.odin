@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import cf "../caret_follow"
 import watch "../diagram_watch"
 import eh "../element_host"
 import va "../view_access"
@@ -213,6 +214,7 @@ Staged_Click :: struct {
 }
 
 Workspace :: struct {
+	follow: cf.Follow,
 	book: Book,
 	scans: Book,
 	click: Staged_Click,

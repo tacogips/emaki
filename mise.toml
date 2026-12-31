@@ -305,17 +305,19 @@ python -B tests/gekko_geometry/check.py
 '''
 
 [tasks."verify:gekko-text-input"]
-description = "Keep text client plumbing in Gekko, with reentrancy tests and mutation controls"
+description = "Keep text client plumbing in Gekko and the candidate window next to the marked text"
 depends = ["build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B "$deps" odin/caret_follow --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/window --forbid vendor/gekko/gpu --forbid vendor/gekko/gputest --forbid odin/workspace_host --forbid odin/rich_editor --forbid-tests-under odin
 for p in composer/native document_host/native mac rich_editor terminal/app; do
-  python -B "$deps" "odin/$p" --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/gputest --forbid-tests-under odin
+  python -B "$deps" "odin/$p" --collection emaki=odin --require vendor/gekko/ime --require odin/caret_follow --forbid vendor/gekko/gputest --forbid-tests-under odin
 done
-python -B "$deps" odin/workspace_host --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/gputest
+python -B "$deps" odin/workspace_host --collection emaki=odin --require vendor/gekko/ime --require odin/caret_follow --forbid vendor/gekko/gputest
+python -B scripts/formal_part.py odin/caret_follow/follow.qnt
 python -B tests/gekko_text_input/check.py
 '''
 

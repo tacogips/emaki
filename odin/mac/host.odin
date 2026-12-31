@@ -11,6 +11,7 @@ package main
 // session, destroy the Metal view, close the scene. The engine, path and file state are
 // destroyed by main after `run` returns.
 
+import cf "../caret_follow"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -100,6 +101,7 @@ Completed :: struct {
 COMPLETED_RING :: 32
 
 Host :: struct {
+	follow: cf.Follow,
 	ctx:             runtime.Context,
 	mode:            Mode,
 	allocator:       runtime.Allocator,
@@ -347,26 +349,14 @@ request_damage :: proc(h: ^Host) {
 	window.request_display(h.win)
 }
 
-// Tells the input method that caret coordinates moved (scroll, resize, edit).
-invalidate_input_context :: proc(h: ^Host) {
-	if h.mode == .Smoke {
-		return
-	}
-	ime.invalidate_coordinates(rawptr(h.native.view))
-}
-
 // Called by the synchronizer after a native text transaction.
 host_sync_notify :: proc(owner: rawptr, ev: msync.Event) {
 	h := (^Host)(owner)
 	hop_cancel(h) // an edit or a composition change invalidates every label
-	switch ev {
-	case .Edited:
+	if ev == .Edited {
 		metalview.cancel_capture(&h.view)
 		reveal_after_edit(h) // reveal after raw edits
 		refresh_dirty(h)
-		invalidate_input_context(h)
-	case .Composition:
-		invalidate_input_context(h)
 	}
 	request_damage(h)
 }
@@ -440,6 +430,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
 	window.timer_invalidate(&h.timer)
+	h.follow = {}
 	if hop_ready(h) {
 		hr.cancel(&h.hop) // quiet: no title or damage work while closing
 	}
@@ -506,7 +497,6 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 		p, _, err := host_params(h, m)
 		if err == .Suspended { h.geometry_valid = false; _ = metalview.prepare(&h.view, p) }
 	}
-	invalidate_input_context(h)
 	request_damage(h) // composition is preserved across a resize
 }
 
@@ -655,7 +645,6 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	before := editor.engine_scroll_top(&h.eng)
 	hit := metalview.wheel(&h.view, ui.Point{fx, fy}, fdy, .Points if e.precise else .Lines)
 	if hit && editor.engine_scroll_top(&h.eng) != before {
-		invalidate_input_context(h) // composition is preserved
 		request_damage(h)
 	}
 }
@@ -675,12 +664,14 @@ host_tick :: proc(h: ^Host) {
 	drain_slots(h)
 	if h.mode == .Smoke {
 		smoke_tick(h)
+	} else if !h.failed && .Attached in h.up {
+		_ = cf.moved(&h.follow, rawptr(h.native.view))
 	}
 	if h.deferred_damage && h.pending_frames < pending_limit(h) {
 		h.deferred_damage = false
 		request_damage(h)
 	}
-	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage {
+	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid {
 		window.timer_invalidate(&h.timer) // safe inside the tick; released later outside it
 	}
 }

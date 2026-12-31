@@ -1,6 +1,7 @@
 #+build darwin
 package main
 
+import cf "../../caret_follow"
 import "base:intrinsics"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
@@ -28,6 +29,7 @@ host_hooks :: proc() -> window.Hooks {
 		key = h_key,
 		focus = h_focus,
 		draw = h_draw,
+		disposition = host_disposition,
 		close = h_close,
 	}
 }
@@ -142,6 +144,13 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return ok
 }
 
+host_disposition :: proc(user: rawptr, sequence: u32, committed: bool) {
+	// lifetime: the terminal run owns the host through the last disposition.
+	h := (^Host)(user)
+	if !committed || h == nil || h.closing || h.closed || .Attached not_in h.up {return}
+	_ = cf.presented(&h.follow, rawptr(h.native.view))
+}
+
 host_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
 	h := (^Host)(user)
 	context = h.ctx
@@ -149,6 +158,7 @@ host_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
 		return
 	}
 	host_service(h)
+	if !h.closing && !h.closed {_ = cf.moved(&h.follow, rawptr(h.native.view))}
 	if tv.view_tick(&h.view, i64(time.since(h.started))) {
 		host_damage(h)
 	}
@@ -217,6 +227,7 @@ host_close :: proc(h: ^Host) {
 		return
 	}
 	h.closing = true
+	h.follow = {}
 	stop := term.session_close(&h.sess)
 	host_forward_stop(h, stop)
 	_ = host_stop_timer(h)

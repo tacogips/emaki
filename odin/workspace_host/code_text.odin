@@ -5,6 +5,7 @@ package emaki_workspace_host
 // ./code_ime. This file supplies the view binding, admission observations,
 // NSString conversion and geometry. See code-ime.md.
 
+import cf "../caret_follow"
 import ime "../../vendor/gekko/ime"
 import "../document"
 import ed "../editor"
@@ -41,7 +42,6 @@ code_refresh_view :: proc(b: ^Pane_Box) {
 	ws := b.ws
 	if ws.app == nil || ws.closed {return}
 	sw.host_damage(&ws.app.host)
-	if view := rawptr(ws.app.native.view); view != nil {text_invalidate(view)}
 }
 
 // Restore the committed document. False means a delivery still owns the session.
@@ -94,7 +94,6 @@ code_attach :: proc(b: ^Pane_Box) {
 	}
 	code_ime.publish(&b.ime)
 	ws.text_client.owner, b.session_attached, ws.ime_registered = b,true,true
-	text_invalidate(view)
 }
 
 // Ordinary edits, pointer selection, undo and redo reach the idle session here.
@@ -104,7 +103,6 @@ code_resync :: proc(b: ^Pane_Box) {
 	if err == .Allocation {fail(b.ws,.Component);return}
 	if updated && err == .None {
 		rl.invalidate(&b.code_plan)
-		text_invalidate(rawptr(b.ws.app.native.view))
 	}
 }
 
@@ -125,6 +123,7 @@ code_detach_session :: proc(b: ^Pane_Box) -> bool {
 		return rich_cleanup_failure(b)
 	}
 	if ws.text_client.owner == b {
+		ws.follow = {}
 		ws.text_client.owner = nil
 		ws.ime_registered = false
 	}
@@ -174,7 +173,6 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 		handled := ime.command(session,m.selector,cancel)
 		if ed.engine_revision(&b.eng) != revision {
 			sw.host_damage(&ws.app.host)
-			text_invalidate(self)
 		}
 		if !handled && session.last != .Busy {forward_command(self,m.selector)}
 	case .Query:
@@ -188,7 +186,6 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 	// A permission refusal can roll back, so follow the projection, not success.
 	if code_projected(b,before) {
 		sw.host_damage(&ws.app.host)
-		text_invalidate(self)
 	}
 }
 
@@ -247,7 +244,11 @@ code_caret_rect :: proc(b: ^Pane_Box, v: ime.View, lo, hi: int) -> (rl.Rect, int
 	top := content.y + f64(heightmap.line_top(hm,line) - ed.engine_scroll_top(e)) + f64(visual) * lh
 	y0 := max(top,clip.y)
 	y1 := min(top + lh,clip.y + clip.h)
-	if !(y1 > y0) {return {},0,false}
+	if !(y1 > y0) || content.x+x < clip.x || content.x+x > clip.x+clip.w {
+		if !cf.inside_mark(v, lo, hi) {return {},0,false}
+		r, ok := cf.clamp_visible({content.x + x, top, 0, lh}, {clip.x, clip.y, clip.w, clip.h})
+		return {f32(r.x), f32(r.y), f32(r.w), f32(r.h)}, hi, ok
+	}
 	left, right, end, ok := code_fragment(l,visual,start,limit,content.x,clip.x,clip.x+clip.w,x)
 	if !ok || (hi > lo && end == start) {return {},0,false}
 	rect := rl.Rect{f32(left),f32(y0),f32(right-left),f32(y1-y0)}

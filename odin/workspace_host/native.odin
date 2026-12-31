@@ -322,6 +322,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
 	}
 	ws.closed = true
+	ws.follow = {}
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	when TEARDOWN_FIXTURE {
@@ -439,7 +440,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.silent,ws.unattended = opts.smoke,cfg.unattended
 	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
-	                   draw=workspace_draw,close=workspace_close}
+	                   draw=workspace_draw,disposition=workspace_disposition,close=workspace_close}
 	if cfg.unattended {hooks.unattended_service = workspace_service}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	when TEARDOWN_FIXTURE {

@@ -18,7 +18,7 @@ import window "../../vendor/gekko/window"
 fake: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
+	calls, invalidations: int,
 }
 @(private = "file")
 fake_object: rawptr
@@ -42,7 +42,7 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 // Adds the armable inputContext to the rig's view class once.
 @(private = "file")
@@ -52,7 +52,7 @@ arm_input_context :: proc(view: rawptr) {
 		ObjC.class_addMethod(win_class, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")
 		fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "RichEditorFakeInputContext", 0)
 		ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 		ObjC.objc_registerClassPair(fc)
 		fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")), "init")
 	}
@@ -129,4 +129,57 @@ routed_detach_in_callback :: proc(tt: ^testing.T) {
 	c->insertText(NS.id(win_str("Y")), win_nf())
 	testing.expect_value(tt, panel_text(&r.f), "abcX")
 	testing.expect_value(tt, closer.calls, 1)
+}
+
+@(test)
+follow_keeps_timer :: proc(t: ^testing.T) {
+	h: Host
+	testing.expect(t, !timer_needed(&h))
+	h.follow.valid = true
+	testing.expect(t, timer_needed(&h))
+	h.frames.closing = true
+	testing.expect(t, !timer_needed(&h))
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	value, alloc_err := strings.repeat("first row\n", 40, context.allocator)
+	if !testing.expect(t, alloc_err == nil) {return}
+	defer delete(value)
+	for scale in ([2]f64{1, 2}) {
+		r: Win_Rig
+		if !win_rig_init(t, &r, value, scale) {return}
+		defer win_rig_destroy(t, &r)
+		arm_input_context(r.view)
+		fake.armed = true
+		defer fake.armed = false
+		win_select(&r, 10, 10)
+		c := (^AK.TextInputClient)(r.view)
+		c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
+		host_disposition(r.h, 1, false)
+		testing.expect(t, fake.invalidations == 0, "abandoned frame must not invalidate")
+		host_disposition(r.h, 1, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		host_disposition(r.h, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		loc := c->markedRange().location
+		actual := win_nf()
+		before := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect_value(t, actual.location, loc)
+		host_scroll(nil, r.h, {x = PANEL_X + 20, y = PANEL_Y + 30, dy = -5, precise = true})
+		host_disposition(r.h, 3, true)
+		after := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expectf(t, after.origin.x == before.origin.x && after.origin.y == before.origin.y + 5,
+			"scale %v: caret %v -> %v at scroll %v", scale, before, after, r.f.p.scroll_y)
+		testing.expect_value(t, fake.invalidations, 2)
+		host_scroll(nil, r.h, {x = PANEL_X + 20, y = PANEL_Y + 30, dy = -500, precise = true})
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, actual.location == loc && edge.size.height == 1 && edge.origin.x == before.origin.x, "hidden mark reports the pane edge")
+		host_disposition(r.h, 4, true)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		host_disposition(r.h, 5, true)
+		testing.expect(t, fake.invalidations == 3 && !r.h.follow.valid)
+	}
 }

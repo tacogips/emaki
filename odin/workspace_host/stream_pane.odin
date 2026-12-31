@@ -6,6 +6,7 @@ package emaki_workspace_host
 // the strip canvas, so it takes no ticket and owes no lease. See
 // docs/migration/emaki-stream-pane.md.
 
+import cf "../caret_follow"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/gpu"
@@ -400,7 +401,6 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	if outcome == .Applied || changed {
 		cn.embedded_reveal(a)
 		stream_damage(ws)
-		text_invalidate(self)
 	}
 }
 
@@ -413,11 +413,19 @@ stream_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, 
 	b := (^Pane_Box)(a.user)
 	want, wok := ime.bytes_to_range(v.text, lo, hi)
 	if !wok {return {}, 0, false}
-	caret, _, ok := cn.draft_caret_rect(a, want.location)
-	if !ok {return {}, 0, false}
 	input := dec.Rect{b.body.x, b.body.y + b.body.h / 2, b.body.w, b.body.h - b.body.h / 2}
-	visible := dec.rect_intersect(dec.rect_intersect({caret.x, caret.y, caret.width, caret.height}, input), b.body_clip)
-	if dec.rect_empty(visible) {return {}, 0, false}
+	caret, _, ok := cn.draft_caret_rect(a, want.location)
+	clip := dec.rect_intersect(input, b.body_clip)
+	visible := dec.rect_intersect({caret.x, caret.y, caret.width, caret.height}, clip)
+	if !ok || dec.rect_empty(visible) {
+		if !cf.inside_mark(v, lo, hi) {return {}, 0, false}
+		mark, found := cn.draft_mark_rect(a, want.location)
+		if !found {return {}, 0, false}
+		r, clamped := cf.clamp_visible({mark.x, mark.y, mark.width, mark.height}, {clip.x, clip.y, clip.w, clip.h})
+		if !clamped {return {}, 0, false}
+		screen, converted := text_screen(b.ws, {f32(r.x), f32(r.y), f32(r.w), f32(r.h)})
+		return screen, hi, converted
+	}
 	screen, converted := text_screen(b.ws, {f32(visible.x), f32(visible.y), f32(visible.w), f32(visible.h)})
 	if !converted {return {}, 0, false}
 	_, width := utf8.decode_rune_in_string(v.text[lo:])

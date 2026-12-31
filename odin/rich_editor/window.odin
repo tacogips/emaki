@@ -10,6 +10,7 @@ package rich_editor
 // buffer, the render pass and the color attachment, reserves a completion slot before any
 // work, and reconciles encoded against submitted outside draw.
 
+import cf "../caret_follow"
 import retry_gate "../draw_gate"
 import "base:intrinsics"
 import "core:fmt"
@@ -83,6 +84,7 @@ Up_Item :: enum u8 {
 
 @(private)
 Host :: struct {
+	follow: cf.Follow,
 	gate: retry_gate.Gate,
 	refused_text: retry_gate.Text,
 	reading: ^Reading_Run, // lifetime: owned by run_reader_with until safe return
@@ -192,6 +194,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		quiesce = host_quiesce,
 		close   = host_close,
 	}
+	if read_key == nil && run == nil {hooks.disposition = host_disposition}
 	if cfg.unattended {
 		hooks.unattended_service = host_unattended_service
 	}
@@ -265,6 +268,7 @@ fail :: proc(h: ^Host, e: Error) {
 // that is still open is discarded in the input method once nothing is bound.
 @(private)
 host_unbind :: proc(h: ^Host) -> bool {
+	h.follow = {}
 	if .Session in h.up {
 		view := h.bridge.session.view // host_close clears h.native
 		composing := ime.has_marked_text(&h.bridge.session)
@@ -286,16 +290,6 @@ host_unbind :: proc(h: ^Host) -> bool {
 
 // ---------------------------------------------------------------------------
 // Results and viewport sampling
-
-@(private)
-invalidate_input :: proc(h: ^Host) {
-	ime.invalidate_coordinates(rawptr(h.native.view))
-}
-
-@(private)
-bridge_invalidate :: proc(user: rawptr) {
-	invalidate_input((^Host)(user))
-}
 
 @(private)
 bridge_notify :: proc(user: rawptr, r: Result) {
@@ -384,7 +378,6 @@ settle :: proc(h: ^Host, r: Result, fatal := true) {
 				fail(h, .Native)
 			}
 		}
-		invalidate_input(h)
 	}
 	if h.win != nil && display_due(h, r.redraw, r.changed || r.selection_changed || r.input_changed) {
 		window.request_display(h.win)
@@ -495,7 +488,6 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 	h.bridge.clipboard = clip
 	h.bridge.user = h
 	h.bridge.notify = bridge_notify
-	h.bridge.invalidate = bridge_invalidate
 	if ime.session_set_route(&h.bridge.session, route) != .None {
 		h.err = .Native
 		h.failed = true
@@ -1063,6 +1055,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 @(private)
 timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.closing || h.failed {return false}
+	if h.follow.valid {return true}
 	if contained(h) && retry_gate.pending(h.gate) {return true}
 	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
 	if h.layer.pending != nil {return true}
@@ -1110,6 +1103,7 @@ service_body :: proc(h: ^Host) {
 	defer h.busy = false
 	drain_slots(h)
 	reconcile_now(h)
+	if !h.failed {_ = cf.moved(&h.follow, rawptr(h.native.view))}
 	if h.session != nil {
 		session_service(h)
 	}

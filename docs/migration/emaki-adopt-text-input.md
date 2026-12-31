@@ -573,3 +573,13 @@ Earlier failures, fixed before these runs: `verify:composer` (unused imports, th
 - A real input method or a visible window (section 11 lists what to try by hand).
 - The full `mise run test`, and `verify:document-pdf`.
 - No Lean or Quint model changed.
+
+## Candidate coordinates after presentation
+
+The [candidate follow slice](emaki-candidates-follow.md) moves Emaki's coordinate
+invalidations to committed frames and service turns. The workspace Code, Rich,
+and Stream clients, the standalone mac and rich editors, the terminal, the
+composer, and the viewer's lent field share the same coordinator. Composer and
+viewer moves without a frame remain open pending Gekko's window-move hook.
+Diagram and Draw labels still lack a marked-text client. Bukko hosts that own
+their own windows need to wire the coordinator themselves.

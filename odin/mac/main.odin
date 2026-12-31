@@ -228,6 +228,7 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 		scroll  = host_scroll,
 		focus   = host_focus,
 		draw    = host_draw,
+		disposition = host_disposition,
 		close   = host_close,
 	}
 

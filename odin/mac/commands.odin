@@ -177,7 +177,6 @@ after_engine_change :: proc(h: ^Host, reveal: bool) -> bool {
 		reveal_after_edit(h)
 	}
 	refresh_dirty(h)
-	invalidate_input_context(h)
 	vim_refresh_status(h)
 	request_damage(h)
 	return true
@@ -200,7 +199,6 @@ settle :: proc(h: ^Host, res: metalview.Input_Result, err: metalview.Error, rest
 		}
 		reveal_after_edit(h)
 		refresh_dirty(h)
-		invalidate_input_context(h)
 		vim_refresh_status(h)
 		request_damage(h)
 		return true
@@ -370,7 +368,6 @@ do_paste :: proc(h: ^Host) {
 	}
 	reveal_after_edit(h)
 	refresh_dirty(h)
-	invalidate_input_context(h)
 	vim_refresh_status(h)
 	request_damage(h)
 }
