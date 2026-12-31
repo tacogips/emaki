@@ -8,6 +8,13 @@ import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 
+// Used only when the tests run on the main thread.
+_ :: AK
+_ :: NS
+_ :: ObjC
+_ :: intrinsics
+_ :: testing
+
 when #config(ODIN_TEST_INLINE, false) {
 	@(private = "file")
 	quit_actions: int
