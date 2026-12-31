@@ -35,12 +35,12 @@ Expected :: struct {
 	phase, verdict:                int,
 	owned, scratch, bad, published: bool,
 	launches, reaps, lost, attempts: int,
-	pages, pixels, bytes:           u64,
+	pages, pixels, bytes, total:           u64,
 }
 
 VARS := []string{"f", "op", "aok", "akind", "aw", "ah", "an"}
 F_FIELDS := []string {
-	"phase", "verdict", "owned", "scratch", "bad", "published", "launches", "reaps", "lost", "attempts", "pages", "pixels", "bytes",
+	"phase", "verdict", "owned", "scratch", "bad", "published", "launches", "reaps", "lost", "attempts", "pages", "pixels", "bytes", "total",
 }
 
 bad_value :: proc(what: string) -> q.Decode_Error {
@@ -114,7 +114,7 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Dec
 	if r.kind < 0 || r.kind > 2 || (op != .Abort && r.kind > 1) {
 		return r, bad_value("kind out of domain")
 	}
-	if op != .Page && (r.w != 0 || r.h != 0 || r.n != 0) {
+	if op != .Page && (r.w != 0 || r.h != 0 || (op != .Validate && r.n != 0)) {
 		return r, bad_value("page inputs are unused and must be 0")
 	}
 	return r, nil
@@ -135,6 +135,7 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.lost = int_of(f, "lost") or_return
 	r.attempts = int_of(f, "attempts") or_return
 	r.pages = u64_of(f, "pages") or_return
+	r.total = u64_of(f, "total") or_return
 	r.pixels = u64_of(f, "pixels") or_return
 	r.bytes = u64_of(f, "bytes") or_return
 	if r.phase < 0 || r.phase > 8 || r.verdict < 0 || r.verdict > 5 {
@@ -221,6 +222,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "reaps", e.reaps, f.reaps) && ok
 	ok = q.check_field(diffs, "lost", e.lost, f.lost) && ok
 	ok = q.check_field(diffs, "attempts", e.attempts, f.attempts) && ok
+	ok = q.check_field(diffs, "total", e.total, f.total) && ok
 	ok = q.check_field(diffs, "pages", e.pages, f.totals.pages) && ok
 	ok = q.check_field(diffs, "pixels", e.pixels, f.totals.pixels) && ok
 	ok = q.check_field(diffs, "bytes", e.bytes, f.totals.bytes) && ok

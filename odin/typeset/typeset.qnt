@@ -34,6 +34,7 @@ module typeset {
     lost: int,
     attempts: int,
     pages: int,
+    total: int,
     pixels: int,
     bytes: int
   }
@@ -45,7 +46,7 @@ module typeset {
 
   pure val EMPTY: F = {
     phase: 0, verdict: 0, owned: false, scratch: false, bad: false, published: false,
-    launches: 0, reaps: 0, lost: 0, attempts: 0, pages: 0, pixels: 0, bytes: 0
+    launches: 0, reaps: 0, lost: 0, attempts: 0, pages: 0, total: 0, pixels: 0, bytes: 0
   }
 
   var f: F
@@ -98,11 +99,11 @@ module typeset {
       else
         { ...s, bad: true, verdict: if (k == 1) 3 else 4, pages: 0, pixels: 0, bytes: 0 })
     else if (o == "validate")
-      (if (not(s.bad) and ok and s.pages >= 1) { ...s, phase: 6, verdict: 1 }
+      (if (not(s.bad) and ok and s.pages >= 1 and e == s.pages) { ...s, phase: 6, verdict: 1, total: e }
       else { ...s, phase: 6, verdict: if (s.bad) s.verdict else 4, pages: 0, pixels: 0, bytes: 0 })
     else if (o == "cleanup")
       (if (ok) { ...s, phase: 7, scratch: false }
-      else { ...s, phase: 7, verdict: 3, pages: 0, pixels: 0, bytes: 0 })
+      else { ...s, phase: 7, verdict: 3, pages: 0, total: 0, pixels: 0, bytes: 0 })
     else if (o == "publish") { ...s, phase: 8, published: true }
     else if (o == "retry") {
       { ...EMPTY, launches: s.launches, reaps: s.reaps, lost: s.lost, attempts: s.attempts + 1 }
@@ -149,10 +150,16 @@ module typeset {
     take("page", ok, k, w, h, e)
   }
 
+  action validateOp: bool = {
+    nondet ok = Set(true, false).oneOf()
+    nondet e = Set(0, f.pages, f.pages + 1, 33).oneOf()
+    take("validate", ok, 0, 0, 0, e)
+  }
+
   action plainOp(name: str): bool = take(name, true, 0, 0, 0, 0)
 
   action step: bool = any {
-    okOp("prepare"), okOp("launch"), exitOp, abortOp, reapOp, pageOp, okOp("validate"),
+    okOp("prepare"), okOp("launch"), exitOp, abortOp, reapOp, pageOp, validateOp,
     okOp("cleanup"), plainOp("publish"), plainOp("retry")
   }
 
@@ -175,7 +182,7 @@ module typeset {
   val publication: bool = and {
     f.published == (f.phase == 8),
     not(f.published) or and { f.verdict == 1, f.pages >= 1, not(f.bad), not(f.owned), not(f.scratch) },
-    f.verdict != 1 or and { f.pages >= 1, not(f.bad) },
+    f.verdict != 1 or and { f.pages >= 1, f.total == f.pages, not(f.bad) },
     not(and { f.phase == 7, f.verdict == 1 }) or not(f.scratch)
   }
 
@@ -204,7 +211,7 @@ module typeset {
     .then(take("launch", true, 0, 0, 0, 0))
     .then(take("exit", true, 0, 0, 0, 0))
     .then(take("page", true, 0, 4000, 4000, 100))
-    .then(take("validate", true, 0, 0, 0, 0))
+    .then(take("validate", true, 0, 0, 0, 1))
     .then(take("cleanup", true, 0, 0, 0, 0))
     .then(take("publish", true, 0, 0, 0, 0))
     .expect(and { f.published, f.verdict == 1, f.pages == 1, f.pixels == 16000000, f.bytes == 100, safe })
@@ -272,7 +279,7 @@ module typeset {
     .then(take("page", true, 0, 100, 100, 50))
     .then(take("page", true, 0, 0, 100, 50))
     .expect(and { f.bad, f.verdict == 4, f.pages == 0, f.bytes == 0, not(permitted(f, "page", 0)), safe })
-    .then(take("validate", true, 0, 0, 0, 0))
+    .then(take("validate", true, 0, 0, 0, 2))
     .expect(and { f.verdict == 4, f.pages == 0, safe })
     .then(take("cleanup", true, 0, 0, 0, 0))
     .expect(and { not(permitted(f, "publish", 0)), safe })
@@ -300,7 +307,7 @@ module typeset {
     .then(take("launch", true, 0, 0, 0, 0))
     .then(take("exit", true, 0, 0, 0, 0))
     .then(take("page", true, 0, 10, 10, 10))
-    .then(take("validate", false, 0, 0, 0, 0))
+    .then(take("validate", false, 0, 0, 0, 1))
     .expect(and { f.verdict == 4, f.pages == 0, f.pixels == 0, f.bytes == 0, safe })
 
   run cleanupFailureTest = init
@@ -308,7 +315,7 @@ module typeset {
     .then(take("launch", true, 0, 0, 0, 0))
     .then(take("exit", true, 0, 0, 0, 0))
     .then(take("page", true, 0, 10, 10, 10))
-    .then(take("validate", true, 0, 0, 0, 0))
+    .then(take("validate", true, 0, 0, 0, 1))
     .expect(and { f.verdict == 1, f.pages == 1, safe })
     .then(take("cleanup", false, 0, 0, 0, 0))
     .expect(and { f.phase == 7, f.verdict == 3, f.pages == 0, f.scratch, not(permitted(f, "publish", 0)), safe })
@@ -320,7 +327,7 @@ module typeset {
     .then(take("launch", true, 0, 0, 0, 0))
     .then(take("exit", true, 0, 0, 0, 0))
     .then(32.reps(_ => take("page", true, 0, 1, 1, 1)))
-    .expect(and { f.pages == 32, f.pixels == 32, f.bytes == 32, not(f.bad), safe })
+    .expect(and { f.pages == 32, f.pixels == 32, f.bytes == 32, not(no_second_page), not(f.bad), safe })
     .then(take("page", true, 0, 1, 1, 1))
     .expect(and { f.bad, f.pages == 0, f.verdict == 4, safe })
 
@@ -330,6 +337,7 @@ module typeset {
     .then(take("exit", true, 0, 0, 0, 0))
     .then(take("page", true, 0, 4000, 4000, 1))
     .then(take("page", true, 0, 1, 1, 1))
+    .expect(safe)
     .expect(and { f.bad, f.pixels == 0, f.verdict == 4, safe })
 
   run aggregateBytesTest = init
@@ -346,10 +354,21 @@ module typeset {
     .then(take("launch", true, 0, 0, 0, 0))
     .then(take("exit", true, 0, 0, 0, 0))
     .then(take("page", true, 0, 10, 10, 10))
-    .then(take("validate", true, 0, 0, 0, 0))
+    .then(take("validate", true, 0, 0, 0, 1))
     .then(take("cleanup", true, 0, 0, 0, 0))
     .expect(and { not(permitted(f, "retry", 0)), permitted(f, "publish", 0), safe })
     .then(take("publish", true, 0, 0, 0, 0))
     .then(take("retry", true, 0, 0, 0, 0))
     .expect(and { not(f.published), f.launches == 1, f.reaps == 1, f.attempts == 1, f.phase == 0, safe })
+
+  run missingLastPageTest = init
+    .then(take("prepare", true, 0, 0, 0, 0))
+    .then(take("launch", true, 0, 0, 0, 0))
+    .then(take("exit", true, 0, 0, 0, 0))
+    .then(take("page", true, 0, 10, 10, 10))
+    .then(take("page", true, 0, 10, 10, 10))
+    .then(take("validate", true, 0, 0, 0, 3))
+    .expect(and { f.verdict == 4, f.pages == 0, f.total == 0, safe })
+    .then(take("cleanup", true, 0, 0, 0, 0))
+    .expect(and { not(permitted(f, "publish", 0)), safe })
 }

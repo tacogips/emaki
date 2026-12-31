@@ -34,6 +34,7 @@
     "odin/markup/markup.qnt": [{}, {"seed": 194, "samples": 2000}],
     "odin/markup_cache/cache.qnt": [{}, {"seed": 194, "samples": 2000}],
     "odin/typeset/typeset.qnt": [{}, {"seed": 194, "samples": 3000}],
+    "odin/typeset/guard.qnt": [{}, {"seed": 194, "samples": 3000}],
     "odin/typeset/grammar.qnt": [{}, {"seed": 194, "samples": 3000}],
     "odin/page_images/images.qnt": [{}, {"seed": 165, "samples": 2000, "invariant": "leaseStable"}],
     "odin/pdf_embed/embed.qnt": [{}, {"seed": 20261221, "samples": 200}],
@@ -167,6 +168,7 @@
     "odin/strip/tests/basic.itf.json": "odin/strip/replay",
     "odin/strip_controller/tests": "odin/strip_controller/replay",
     "odin/strip_gesture/tests": "odin/strip_gesture/replay",
+    "tests/typeset/traces/missing-last-page.itf.json": "odin/typeset/replay",
     "tests/typeset/traces/prepare.itf.json": "odin/typeset/replay"
   },
   "skip": {

@@ -27,7 +27,7 @@ Io_Faults :: struct {
 	step:       Io_Step, // that step of a page read fails
 	links_set:  bool,
 	links:      u16, // observed link count of an open page
-	list_after: string, // the listing returns only this name and then fails with EIO
+	list_after: string, // the listing returns names with this prefix and then fails with EIO
 	lstat:      bool, // the inspection of the scratch tree during cleanup fails with EIO
 }
 
@@ -53,6 +53,8 @@ Hooks :: struct {
 	memory_limit:    u64, // replaces MEMORY_LIMIT when not zero
 	output_limit:    u64, // replaces MAX_PNG_TOTAL for the running output when not zero
 	before_launch:   proc(data: rawptr, dir: string), // the job is laid out
+	cpu_seconds:     u64, // test override when nonzero
+	file_blocks:     u64, // test override when nonzero
 	proxy:           string, // replaces the proxy address, to observe a download attempt
 }
 
@@ -84,6 +86,8 @@ Frame :: struct {
 	pages:   [dynamic]m.Page,
 	info:    Run_Info,
 	detail:  Detail, // why this request gave no pages
+	stop:    Reason, // a confirmed resource stop eligible for session history
+	finished: bool, // the compiler exited with 0 or 1
 	called:  bool, // the provider ran in this call
 }
 
@@ -268,7 +272,6 @@ carve_u64 :: proc(c: ^Carve, v: u64) -> (string, bool) {
 	return carve(c, string(tmp[k:]))
 }
 
-@(private = "file")
 path_ok :: proc "contextless" (p: string) -> bool {
 	if len(p) < 2 || len(p) >= 700 || p[0] != '/' {
 		return false
@@ -318,6 +321,7 @@ fail_disposition :: proc(f: Fail) -> Disposition {
 run_request :: proc(f: ^Frame, req: m.Request, body: string) -> Disposition {
 	f.info = {}
 	f.detail = {}
+	f.stop, f.finished = .None, false
 	f.called = true
 	d := run_inner(f, req, body)
 	f.info.disposition = d
@@ -415,6 +419,7 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 	cfg := f.cfg
 	fl: Flight
 	if !path_ok(cfg.compiler) {
+		bump(&g_stats.launch_fails)
 		detail_refuse(&f.detail, .No_Compiler)
 		return .Temporary
 	}
@@ -422,9 +427,49 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 		detail_refuse(&f.detail, .Scratch)
 		return .Temporary
 	}
+	if unresolved_sweep() >= 4 {
+		detail_refuse(&f.detail, .Compiler_Failed, message = "earlier compilers could not be stopped")
+		return .Temporary
+	}
+	exe_buf: [PATH_CAP]u8
+	exe, file, refusal := compiler_admit(cfg, &exe_buf, f.a)
+	if refusal != .None || cancelled(cfg) {
+		if refusal == .Cancelled || cancelled(cfg) {
+			detail_refuse(&f.detail, .Cancelled)
+			return .Cancelled
+		}
+		bump(&g_stats.launch_fails)
+		if refusal == .No_Compiler {
+			detail_refuse(&f.detail, refusal, message = "the compiler is not the expected program")
+		} else {
+			detail_refuse(&f.detail, refusal)
+		}
+		return .Temporary
+	}
 	deadline_ms := cfg.deadline_ms
 	if deadline_ms <= 0 || deadline_ms > DEFAULT_DEADLINE_MS {
 		deadline_ms = DEFAULT_DEADLINE_MS
+	}
+	deadline_ms = document_allowance(cfg.document, deadline_ms)
+	if deadline_ms == 0 {
+		detail_refuse(&f.detail, .Timed_Out, message = "the time for this document is used up")
+		return .Temporary
+	}
+	key: Stop_Key
+	if cfg.stops != nil {
+		key_ok: bool
+		key, key_ok = stop_key(cfg, file, job)
+		if !key_ok {
+			detail_refuse(&f.detail, .Compiler_Failed)
+			return .Temporary
+		}
+		ok, reason := stop_admit(cfg.stops, key, u64(deadline_ms), cfg.again)
+		if !ok {
+			bump(&g_stats.remembered)
+			detail_refuse(&f.detail, reason, message = "not run again: this source was stopped before")
+			f.detail.remembered = true
+			return .Temporary
+		}
 	}
 
 	// Prepare: an exclusive private directory with the input, the linked fonts
@@ -486,11 +531,12 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 	step(&fl, Action{op = .Prepare, ok = true})
 
 	launched := false
-	child: Child
+	child := Child{life = -1}
 	outdir, errfile: string
 	outdir, _ = carve(&c, dir, "/out")
 	errfile, _ = carve(&c, dir, "/err.txt")
-	launched = start_compiler(f, job, &c, dir, &child)
+	started := time.tick_now()
+	launched = start_compiler(f, job, &c, dir, exe, &child, deadline_ms)
 	if !launched {
 		bump(&g_stats.launch_fails)
 		step(&fl, Action{op = .Launch, ok = false})
@@ -499,6 +545,7 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 		f.info.launched = true
 		step(&fl, Action{op = .Launch, ok = true})
 		wait_for_child(f, &fl, &child, deadline_ms, outdir, errfile, job)
+		document_charge(cfg.document, i64(time.duration_milliseconds(time.tick_since(started))))
 	}
 
 	if fl.phase == .Exited {
@@ -516,6 +563,12 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 	removed := fs_remove_tree(dir, 0, f.hooks.io)
 	if removed {
 		bump(&g_stats.dirs_removed)
+	}
+	if f.stop != .None {
+		ms := u64(deadline_ms) if f.stop == .Timed_Out else u64(FOREVER)
+		stop_record(cfg, Stop{key, ms, f.stop})
+	} else if f.finished {
+		stop_record(cfg, Stop{key = key})
 	}
 	step(&fl, Action{op = .Cleanup, ok = cleanup_ok && removed})
 	if fl.verdict != .Pages {
@@ -546,15 +599,11 @@ run_flight :: proc(f: ^Frame, job: Job) -> Disposition {
 // Lays out the job directory and starts the confined compiler. The reason of a
 // refusal is recorded. Only the launched child is returned as true.
 @(private = "file")
-start_compiler :: proc(f: ^Frame, job: Job, c: ^Carve, dir: string, child: ^Child) -> bool {
-	exe_buf: [PATH_CAP]u8
-	exe, exe_ok := fs_real(f.cfg.compiler, &exe_buf)
-	if !exe_ok || !path_ok(exe) {
-		detail_refuse(&f.detail, .No_Compiler)
-		return false
-	}
+start_compiler :: proc(f: ^Frame, job: Job, c: ^Carve, dir, exe: string, child: ^Child, deadline_ms: int) -> bool {
 	sandbox_buf: [PATH_CAP]u8
-	if _, ok := fs_real(SANDBOX_EXEC, &sandbox_buf); !ok {
+	launcher_buf: [PATH_CAP]u8
+	_, launcher_ok := fs_real(LAUNCHER, &launcher_buf)
+	if _, ok := fs_real(SANDBOX_EXEC, &sandbox_buf); !ok || !launcher_ok {
 		detail_refuse(&f.detail, .No_Confinement)
 		return false
 	}
@@ -572,7 +621,7 @@ start_compiler :: proc(f: ^Frame, job: Job, c: ^Carve, dir: string, child: ^Chil
 	pkg, _ := carve(c, jobdir, "/pkg")
 	cache, _ := carve(c, jobdir, "/pkgcache")
 	errfile, _ := carve(c, jobdir, "/err.txt")
-	pattern, _ := carve(c, jobdir, "/out/page-{p}.png")
+	pattern, _ := carve(c, jobdir, "/out/page-{p}-of-{t}.png")
 	for path in ([?]string{doc, out, fontdir, pkg, cache}) {
 		if len(path) == 0 {
 			detail_refuse(&f.detail, .Scratch)
@@ -641,14 +690,25 @@ start_compiler :: proc(f: ^Frame, job: Job, c: ^Carve, dir: string, child: ^Chil
 		f.hooks.before_launch(f.hooks.data, jobdir)
 	}
 	profile := PROFILE if f.hooks.profile == "" else f.hooks.profile
-	argv: [48]string
+	argv: [64]string
 	n := 0
-	push :: proc(argv: ^[48]string, n: ^int, parts: ..string) {
+	push :: proc(argv: ^[64]string, n: ^int, parts: ..string) {
 		for p in parts {
 			argv[n^] = p
 			n^ += 1
 		}
 	}
+	cpu := f.hooks.cpu_seconds
+	if cpu == 0 do cpu = u64((deadline_ms + 999) / 1000 + 2)
+	blocks := f.hooks.file_blocks
+	if blocks == 0 do blocks = MAX_PNG_TOTAL / 512
+	cpu_arg, cpu_ok := carve_u64(c, cpu)
+	blocks_arg, blocks_ok := carve_u64(c, blocks)
+	if !cpu_ok || !blocks_ok {
+		detail_refuse(&f.detail, .Scratch)
+		return false
+	}
+	push(&argv, &n, LAUNCHER, "-c", LAUNCH_TEXT, "typeset", cpu_arg, blocks_arg)
 	push(&argv, &n, SANDBOX_EXEC, "-D", exe_param, "-D", job_param, "-D", out_param)
 	push(&argv, &n, "-D", font_args[0], "-D", font_args[1], "-D", font_args[2], "-p", profile)
 	push(&argv, &n, exe, "compile", "--root", doc, "--package-path", pkg, "--package-cache-path", cache)
@@ -661,7 +721,7 @@ start_compiler :: proc(f: ^Frame, job: Job, c: ^Carve, dir: string, child: ^Chil
 	env := [?]string{home, tmp, xdg, pkg_env, cache_env, "LC_ALL=C", "NO_COLOR=1", http_env, http_lower, all_env}
 
 	launched: bool
-	child^, launched = proc_spawn(SANDBOX_EXEC, argv[:n], env[:], doc, f.a, errfile)
+	child^, launched = proc_spawn(LAUNCHER, argv[:n], env[:], doc, f.a, errfile, lifeline = true)
 	if !launched {
 		detail_refuse(&f.detail, .Compiler_Failed)
 	}
@@ -700,16 +760,26 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int, 
 		case .Exited:
 			// a compiler that wrote too much and finished between two looks
 			if code == 0 && output_exceeded(outdir, errfile, output_limit) {
+				f.stop = .Output
 				detail_refuse(&f.detail, .Output)
 				step(fl, Action{op = .Exit, ok = false, kind = 1})
 				return
 			}
+			f.finished = code == 0 || code == EXIT_COMPILE_ERROR
 			exit_reason(f, code, errfile, job)
-			cannot := code == EXIT_BAD_PROFILE || code == EXIT_CANNOT_START
+			cannot := confinement_exit(code)
 			step(fl, Action{op = .Exit, ok = code == 0, kind = 1 if cannot else 0})
 			return
 		case .Signaled:
-			detail_refuse(&f.detail, .Compiler_Failed, message = "the compiler was stopped by a signal")
+			switch code {
+			case SIGXCPU:
+				f.stop = .Timed_Out
+			case SIGXFSZ:
+				f.stop = .Output
+			case:
+				detail_refuse(&f.detail, .Compiler_Failed, message = "the compiler was stopped by a signal")
+			}
+			if f.stop != .None do detail_refuse(&f.detail, f.stop)
 			step(fl, Action{op = .Exit, ok = false, kind = 1})
 			return
 		case .Failed:
@@ -718,7 +788,7 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int, 
 			return
 		case .Running:
 		}
-		if f.cfg.cancel != nil && sync.atomic_load(f.cfg.cancel) != 0 {
+		if cancelled(f.cfg) {
 			detail_refuse(&f.detail, .Cancelled)
 			abort_child(fl, child, ABORT_CANCEL)
 			return
@@ -726,6 +796,7 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int, 
 		now := time.tick_now()
 		elapsed := int(time.duration_milliseconds(time.tick_diff(start, now)))
 		if elapsed >= deadline_ms {
+			f.stop = .Timed_Out
 			detail_refuse(&f.detail, .Timed_Out)
 			abort_child(fl, child, ABORT_TIMEOUT)
 			return
@@ -733,6 +804,7 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int, 
 		if bytes, ok := child_footprint(child.pid); ok {
 			unread = 0
 			if bytes > memory_limit {
+				f.stop = .Memory
 				detail_refuse(&f.detail, .Memory)
 				abort_child(fl, child, ABORT_TIMEOUT)
 				return
@@ -748,6 +820,7 @@ wait_for_child :: proc(f: ^Frame, fl: ^Flight, child: ^Child, deadline_ms: int, 
 		if time.duration_milliseconds(time.tick_diff(checked, now)) >= OUTPUT_POLL_MS {
 			checked = now
 			if output_exceeded(outdir, errfile, output_limit) {
+				f.stop = .Output
 				detail_refuse(&f.detail, .Output)
 				abort_child(fl, child, ABORT_TIMEOUT)
 				return
@@ -787,7 +860,7 @@ exit_reason :: proc(f: ^Frame, code: int, errfile: string, job: Job) {
 	switch code {
 	case 0:
 		return
-	case EXIT_BAD_PROFILE, EXIT_CANNOT_START:
+	case EXIT_BAD_PROFILE, EXIT_CANNOT_START, 2, 126, 127:
 		detail_refuse(&f.detail, .No_Confinement)
 	case EXIT_COMPILE_ERROR:
 		data, err := fs_read_regular(errfile, STDERR_LIMIT, f.a, {})
@@ -816,136 +889,6 @@ exit_reason :: proc(f: ^Frame, code: int, errfile: string, job: Job) {
 abort_child :: proc(fl: ^Flight, child: ^Child, kind: u8) {
 	step(fl, Action{op = .Abort, kind = kind})
 	confirmed := proc_kill_reap(child)
+	if !confirmed do bump(&g_stats.lost)
 	step(fl, Action{op = .Reap, kind = REAP_CONFIRMED if confirmed else REAP_LOST})
-}
-
-// The page name for n: page-<n>.png.
-@(private = "file")
-page_index :: proc "contextless" (name: string) -> int {
-	if len(name) < 10 || name[:5] != "page-" || name[len(name) - 4:] != ".png" {
-		return 0
-	}
-	digits := name[5:len(name) - 4]
-	if len(digits) == 0 || len(digits) > 2 || digits[0] == '0' {
-		return 0
-	}
-	v := 0
-	for i in 0 ..< len(digits) {
-		if digits[i] < '0' || digits[i] > '9' {
-			return 0
-		}
-		v = v * 10 + int(digits[i] - '0')
-	}
-	return v
-}
-
-// Reads and validates the whole set. Any violation refuses the whole set.
-@(private = "file")
-collect_pages :: proc(f: ^Frame, fl: ^Flight, outdir: string, job: Job) {
-	l: Dir_List
-	fs_list(outdir, &l, f.hooks.io)
-	if l.failed {
-		// The set is unknown, so the request is retried instead of refused.
-		step(fl, Action{op = .Page, kind = 1})
-	}
-	complete := !l.failed && !l.overflow && l.count >= 1
-	highest := 0
-	seen: [MAX_PAGES + 1]bool
-	if complete {
-		for i in 0 ..< l.count {
-			n := page_index(list_name(&l, i))
-			if n == MAX_PAGES + 1 {
-				detail_refuse(&f.detail, .Too_Many_Pages)
-			}
-			if n < 1 || n > MAX_PAGES || seen[n] {
-				complete = false
-				break
-			}
-			seen[n] = true
-			highest = max(highest, n)
-		}
-	}
-	if complete {
-		for n in 1 ..= highest {
-			if !seen[n] {
-				complete = false
-			}
-		}
-	}
-
-	if complete {
-		for n in 1 ..= highest {
-			name_buf: [PATH_CAP]u8
-			name_tmp: [24]u8
-			nc := Carve {
-				buf = name_tmp[:],
-			}
-			carve(&nc, "page-")
-			carve_u64(&nc, u64(n))
-			file, _ := carve(&nc, ".png")
-			_ = file
-			path := join_into(&name_buf, outdir, string(name_tmp[:nc.n]))
-			remaining := u64(MAX_PNG_TOTAL) - fl.totals.bytes
-			data, rerr := fs_read_regular(path, remaining, f.a, f.hooks.io)
-			kind: u8
-			ok := rerr == .None
-			// The listing was complete, so a page that is gone or changes size
-			// while it is read is retried, not remembered as invalid.
-			#partial switch rerr {
-			case .Oom:
-				kind = 1
-				detail_refuse(&f.detail, .Out_Of_Memory)
-			case .Transient, .Missing, .Short, .Long:
-				kind = 1
-				detail_refuse(&f.detail, .Scratch)
-			case .Oversized:
-				if remaining < MAX_PNG_TOTAL {
-					detail_refuse(&f.detail, .Output)
-				}
-			}
-			info: Png_Info
-			if ok {
-				perr: Png_Error
-				info, perr = png_validate(data, f.a)
-				bump(&g_stats.pages_validated)
-				ok = perr == .None
-				if perr == .Oom {
-					kind = 1
-					detail_refuse(&f.detail, .Out_Of_Memory)
-				} else if perr == .Limit {
-					detail_refuse(&f.detail, .Too_Large)
-				}
-			}
-			if ok && !job.typst {
-				// The source was generated, so a fixed axis must match exactly. A
-				// document may set its own Typst page, which only the limits check.
-				ok = (!job.layout.width_fixed || axis_matches(true, job.layout.width_pt, u64(info.width))) &&
-				     (!job.layout.height_fixed || axis_matches(true, job.layout.height_pt, u64(info.height)))
-			}
-			if ok {
-				if _, admitted := admit_page(fl.totals, u64(info.width), u64(info.height), u64(len(data))); !admitted {
-					detail_refuse(&f.detail, .Too_Large)
-				}
-			}
-			before := fl.totals.pages
-			step(fl, Action{op = .Page, ok = ok, kind = kind, w = u64(info.width), h = u64(info.height), n = u64(len(data))})
-			if ok && fl.totals.pages == before + 1 {
-				// the set takes ownership of the encoded bytes
-				if _, aerr := append(&f.pages, m.Page{png = data, width = info.width, height = info.height}); aerr != nil {
-					delete(data, f.a)
-					fl.bad = true
-					detail_refuse(&f.detail, .Out_Of_Memory)
-					fl.verdict = .Temporary
-					fl.totals = {}
-					break
-				}
-			} else {
-				if data != nil {
-					delete(data, f.a)
-				}
-				break
-			}
-		}
-	}
-	step(fl, Action{op = .Validate, ok = complete && !fl.bad})
 }

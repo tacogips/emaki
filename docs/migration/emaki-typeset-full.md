@@ -74,7 +74,7 @@ differences: `#let`, `#show`, loops, `context`, `#outline`, `#footnote`, `#lorem
 
 ```
 <scratch_root>/ts-…/doc/main.typ     the only file under --root, and the working directory
-                    out/page-N.png   the only place the program may write
+                    out/page-N-of-T.png   the only place the program may write
                     fonts/N.ttc      symlinks to the chosen system fonts, usually 0.ttc only
                     pkg/ pkgcache/   empty
                     err.txt          stderr, opened by the parent
@@ -82,9 +82,9 @@ differences: `#let`, `#show`, loops, `context`, `#outline`, `#footnote`, `#lorem
 
 `dir` is passed through `realpath` after creation, and so are the compiler and each font: the profile compares real paths.
 
-Program `/usr/bin/sandbox-exec`, arguments in this order:
+A fixed launcher sets CPU and per-file size limits and starts a parent lifeline before replacing itself with `/usr/bin/sandbox-exec`. Its sandbox arguments are:
 `-D EXE=… -D JOB=… -D OUT=… -D FONT0=… -D FONT1=… -D FONT2=… -p PROFILE EXE compile --root doc --package-path pkg --package-cache-path pkgcache
---ignore-system-fonts --font-path fonts --creation-timestamp 0 --diagnostic-format short --format png --ppi 144 --pages 1-33 -j 1 main.typ out/page-{p}.png`
+--ignore-system-fonts --font-path fonts --creation-timestamp 0 --diagnostic-format short --format png --ppi 144 --pages 1-32 -j 1 main.typ out/page-{p}-of-{t}.png`
 (absolute paths except `main.typ`). An unused `FONTn` is `/dev/null`. Without a font, `--font-path` is left out.
 Paths travel only as `-D` values, never inside the profile text. `sandbox-exec` replaces itself, so PID and process group stay those of `Child`.
 
@@ -113,12 +113,14 @@ If `/usr/bin/sandbox-exec` is missing, or it ends with 65 (bad profile) or 71 (c
 
 | Limit | Value | How |
 |---|---|---|
-| Time | `deadline_ms`, at most 10 s | existing deadline, group killed and reaped |
+| Time | `deadline_ms`, at most 10 s | parent signals PID and group and waits up to 2 s for a reap |
+| CPU | deadline rounded up to seconds plus 2 s | launcher sets CPU limit before confinement |
+| Document time | up to 20 s when supplied by the host | sequential renders charge the same `Document_Time` |
 | Memory | 512 MiB footprint | parent reads `proc_pid_rusage` at each poll (1 ms, then 5 ms) and kills |
 | Processes | one | the profile has no `process-fork` |
 | Threads | `-j 1` | argument |
-| Output files | 33 pages | `--pages 1-33`; page 33 exists only to prove "too many" |
-| Output bytes | 64 MiB pages, 64 KiB stderr | parent sums sizes every 20 ms and kills; the existing total is checked again on read |
+| Output files | 32 pages | require the full set and a single declared total in `page-{p}-of-{t}.png` |
+| Output bytes | 64 MiB pages, 64 KiB stderr | parent sums sizes every 20 ms and kills; the total is checked again on read and the child enforces a 64 MiB per-file limit |
 | Pages, pixels | 32, 8192 px per side, 16,000,000 px | existing `admit_page` on validated PNGs |
 | Input | 64 KiB, 64 requests per document | existing, in `markup.render`, before the provider. It counts the body **before** trimming; Rust counted after. A body that is over the limit only through blanks at its edges stays refused, with `Too_Long` |
 
@@ -240,8 +242,8 @@ Bukko is not edited here.
 
 - **C1** No compiler process starts except as `/usr/bin/sandbox-exec` with the fixed profile.
 - **C2** The document reaches no file outside its job except the listed fonts, no network and no second process.
-- **C3** Every run ends by exit or kill, is reaped once, and leaves no process, descriptor or scratch directory (existing flight).
-- **C4** Only validated pages within the limits are published, all or none (existing).
+- **C3** Reap each confirmed child once and bound the wait after kill. Report unresolved waits and retry owned PIDs on subsequent renders. The lifeline kills the compiler group when the parent exits. Crash scratch cleanup remains open.
+- **C4** Publication requires every page from 1 through the declared total. Every page must satisfy the PNG and size limits.
 - **P1** A Typst document that Rust drew correctly has the same pixels.
 - **P2** A result without pages, also the zero `Result` of a transport error, has a reason other than `None`, whoever refused it: `markup.render`, `markup_cache` or this package. Pages with a known missing glyph have a notice.
 - **P3** A reported line and column is in the request body as the host gave it, before trimming.

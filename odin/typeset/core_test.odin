@@ -376,7 +376,7 @@ a_complete_flight_publishes_once :: proc(t: ^testing.T) {
 	for a in ([]Action {
 			{op = .Prepare, ok = true}, {op = .Launch, ok = true}, {op = .Exit, ok = true},
 			{op = .Page, ok = true, w = 10, h = 10, n = 100}, {op = .Page, ok = true, w = 10, h = 10, n = 100},
-			{op = .Validate, ok = true}, {op = .Cleanup, ok = true}, {op = .Publish},
+			{op = .Validate, ok = true, n = 2}, {op = .Cleanup, ok = true}, {op = .Publish},
 		}) {
 		next, ok := flight_step(s, a)
 		testing.expectf(t, ok, "%v", a.op)
@@ -407,7 +407,7 @@ no_path_publishes_early_or_with_a_live_child :: proc(t: ^testing.T) {
 	// pages cannot be recorded or published while the child runs
 	_, ok := apply({}, {pre[0], pre[1], {op = .Page, ok = true, w = 1, h = 1, n = 1}})
 	testing.expect(t, !ok)
-	_, ok = apply({}, {pre[0], pre[1], {op = .Validate, ok = true}})
+	_, ok = apply({}, {pre[0], pre[1], {op = .Validate, ok = true, n = 1}})
 	testing.expect(t, !ok)
 	_, ok = apply({}, {pre[0], pre[1], {op = .Cleanup, ok = true}})
 	testing.expect(t, !ok, "cleanup is refused while the child is owned")
@@ -429,7 +429,7 @@ no_path_publishes_early_or_with_a_live_child :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 	// publication is refused before cleanup and after a cleanup failure
 	good := []Action {
-		pre[0], pre[1], {op = .Exit, ok = true}, {op = .Page, ok = true, w = 5, h = 5, n = 5}, {op = .Validate, ok = true},
+		pre[0], pre[1], {op = .Exit, ok = true}, {op = .Page, ok = true, w = 5, h = 5, n = 5}, {op = .Validate, ok = true, n = 1},
 	}
 	s, aok = apply({}, good)
 	testing.expect(t, aok && s.verdict == .Pages)
@@ -454,12 +454,12 @@ refused_pages_and_failures_map_to_their_verdicts :: proc(t: ^testing.T) {
 		return s
 	}
 	base := []Action{{op = .Prepare, ok = true}, {op = .Launch, ok = true}, {op = .Exit, ok = true}}
-	corrupt := run({base[0], base[1], base[2], {op = .Page, ok = false}, {op = .Validate, ok = true}})
+	corrupt := run({base[0], base[1], base[2], {op = .Page, ok = false}, {op = .Validate, ok = true, n = 1}})
 	testing.expect_value(t, corrupt.verdict, Verdict.Invalid)
 	testing.expect_value(t, corrupt.totals.pages, u64(0))
-	oom := run({base[0], base[1], base[2], {op = .Page, ok = false, kind = 1}, {op = .Validate, ok = true}})
+	oom := run({base[0], base[1], base[2], {op = .Page, ok = false, kind = 1}, {op = .Validate, ok = true, n = 1}})
 	testing.expect_value(t, oom.verdict, Verdict.Temporary)
-	empty := run({base[0], base[1], base[2], {op = .Validate, ok = true}})
+	empty := run({base[0], base[1], base[2], {op = .Validate, ok = true, n = 1}})
 	testing.expect_value(t, empty.verdict, Verdict.Invalid)
 	incomplete := run({base[0], base[1], base[2], {op = .Page, ok = true, w = 1, h = 1, n = 1}, {op = .Validate, ok = false}})
 	testing.expect_value(t, incomplete.verdict, Verdict.Invalid)
@@ -503,7 +503,8 @@ every_reachable_state_keeps_the_publication_invariants :: proc(t: ^testing.T) {
 		{op = .Page, ok = true, w = 100, h = 100, n = 50},
 		{op = .Page, ok = false, w = 1, h = 1, n = 1},
 		{op = .Page, ok = true, w = 4000, h = 4000, n = 1},
-		{op = .Validate, ok = true},
+		{op = .Validate, ok = true, n = 1},
+		{op = .Validate, ok = true, n = 2},
 		{op = .Validate, ok = false},
 		{op = .Cleanup, ok = true},
 		{op = .Cleanup, ok = false},
@@ -550,6 +551,7 @@ check_state :: proc(w: ^Walk, s: Flight) {
 		bad ||= s.owned && s.phase != .Running && s.phase != .Aborting
 		bad ||= !s.scratch && (s.phase == .Prepared || s.phase == .Running || s.phase == .Aborting || s.phase == .Exited || s.phase == .Validated || s.phase == .Reaped)
 		bad ||= s.verdict == .Pages && s.phase != .Validated && s.phase != .Cleaned && s.phase != .Published
+		bad ||= s.verdict == .Pages && s.total != s.totals.pages
 		bad ||= s.phase == .Idle && s.verdict != .None
 		if bad {
 			w.violations += 1

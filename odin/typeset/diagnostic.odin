@@ -59,6 +59,8 @@ Detail :: struct {
 	notices:      [NOTICE_CAP]Notice,
 	notice_count: int, // stored ones
 	notice_total: int,
+	remembered:   bool,
+	unresolved:   bool,
 }
 
 // The message of d, borrowed from d.

@@ -68,7 +68,7 @@ bin/raven builds run -- python -B odin/markup_cache/check.py --package-only
 '''
 
 [tasks."verify:typeset"]
-description = "Run every typeset package check (proofs, oracle, model replay, mutation controls, consumer and real compiler tests) with the separately pinned Typst compiler"
+description = "Run typeset proofs, model replays, mutation controls, and tests for complete page sets, stopped compilers and orphan cleanup with the separately pinned Typst compiler"
 depends = ["builds:prepare", "build:port-raven"]
 run = '''
 set -eu

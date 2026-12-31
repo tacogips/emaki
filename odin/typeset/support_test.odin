@@ -212,14 +212,15 @@ page_png :: proc(res: ^m.Result, i: int) -> []u8 {
 // The wait double really collects the child, then reports what the flight is meant to see.
 Wait_Script :: struct {
 	fail_poll:  bool, // the nonblocking wait fails with ECHILD
-	fail_block: bool, // the blocking wait fails with ECHILD
-	eintr:      int, // blocking waits interrupted before the real one
+	fail_block: bool, // the wait after a kill fails with ECHILD
+	eintr:      int, // waits after a kill interrupted before the real one
+	killed:     u64,
 	collected:  int, // children the double collected although it reported failure
 }
 
 wait_double :: proc(data: rawptr, pid: i32, status: ^i32, options: i32) -> (rc: i32, errno: i32) {
 	s := (^Wait_Script)(data)
-	if options != 0 {
+	if stats_snapshot().killed == s.killed {
 		if s.fail_poll {
 			c_killpg(pid, 9)
 			if c_waitpid(pid, status, 0) == pid {
@@ -233,8 +234,8 @@ wait_double :: proc(data: rawptr, pid: i32, status: ^i32, options: i32) -> (rc: 
 		s.eintr -= 1
 		return -1, 4 // EINTR
 	}
-	rc = c_waitpid(pid, status, 0)
-	if s.fail_block {
+	rc = c_waitpid(pid, status, options)
+	if s.fail_block && rc == pid {
 		if rc == pid {
 			s.collected += 1
 		}
@@ -256,6 +257,7 @@ expect_wait_outcomes_are_recorded :: proc(t: ^testing.T, cfg: Config, stall: str
 		s := script
 		unresolved := s.fail_poll || s.fail_block
 		before := stats_snapshot()
+		s.killed = before.killed
 		r := direct(&stalled, doc, 0, Hooks{data = &s, wait = wait_double})
 		testing.expectf(t, r.info.disposition == .Temporary, "case %d", i)
 		testing.expectf(t, r.info.flight.reaps == (0 if unresolved else 1), "case %d: reaps %d", i, r.info.flight.reaps)
@@ -298,7 +300,7 @@ expect_transient_io_is_retried :: proc(t: ^testing.T, cfg: Config) {
 		{step = .Read_Eof},
 		{step = .Probe_Byte},
 		{links_set = true, links = 0},
-		{list_after = "page-1.png"},
+		{list_after = "page-1-of-"},
 	}
 	for faults, i in transient {
 		cache, cok := new_cache(t)

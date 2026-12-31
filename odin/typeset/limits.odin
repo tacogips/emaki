@@ -131,3 +131,31 @@ wrap_lines :: proc "contextless" (width, avail: u64) -> (u64, bool) {
 use_fixed_height :: proc "contextless" (body_bytes, body_lines: u64) -> bool {
 	return body_bytes > AUTO_BODY_BYTES || body_lines > AUTO_BODY_LINES
 }
+
+@(private)
+page_set :: proc "contextless" (pages, totals: []u64) -> (total: u64, ok: bool) {
+	if len(totals) == 0 do return 0, false
+	total = totals[0]
+	if total < 1 || total > MAX_PAGES || len(pages) != len(totals) || u64(len(pages)) != total {
+		return total, false
+	}
+	seen: [MAX_PAGES + 1]bool
+	for page, i in pages {
+		if totals[i] != total || page < 1 || page > total || seen[page] {
+			return total, false
+		}
+		seen[page] = true
+	}
+	return total, true
+}
+
+@(private)
+rerun_admitted :: proc "contextless" (old, allowed: u64) -> bool {
+	return allowed > 0 && old <= (allowed - 1) / 2
+}
+
+@(private)
+allowance :: proc "contextless" (deadline, limit, spent: u64) -> u64 {
+	if spent >= limit do return 0
+	return min(deadline, limit - spent)
+}

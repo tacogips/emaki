@@ -448,4 +448,77 @@ theorem depthRun_bound : ∀ (bs : List Bool) (d e : Nat), d ≤ maxNest → dep
       · rw [ite_f hc] at h
         simp at h
 
+def pageSet (files : List (Nat × Nat)) (total : Nat) : Bool :=
+  decide (1 ≤ total ∧ total ≤ maxPages ∧ files.length = total ∧
+    (∀ f ∈ files, f.2 = total ∧ 1 ≤ f.1 ∧ f.1 ≤ total) ∧ (files.map Prod.fst).Nodup)
+
+private theorem pigeon : ∀ (t : Nat) (l : List Nat), l.Nodup → (∀ x ∈ l, 1 ≤ x ∧ x ≤ t) → l.length ≤ t := by
+  intro t
+  induction t with
+  | zero =>
+    intro l _ h
+    cases l with
+    | nil => simp
+    | cons a l => have := h a (by simp); omega
+  | succ t ih =>
+    intro l hn h
+    have hb : (l.erase (t + 1)).length ≤ t := by
+      apply ih _ (hn.erase _)
+      intro x hx
+      have hm := (List.Nodup.mem_erase_iff hn).mp hx
+      have := h x hm.2
+      have := hm.1
+      omega
+    by_cases hm : (t + 1) ∈ l
+    · have := List.length_erase_of_mem hm; omega
+    · rw [List.erase_of_not_mem hm] at hb; omega
+
+theorem pageSet_complete (files : List (Nat × Nat)) (t : Nat) (h : pageSet files t = true) :
+    1 ≤ t ∧ t ≤ 32 ∧ files.length = t ∧ (∀ f ∈ files, f.2 = t) ∧ ∀ i, 1 ≤ i → i ≤ t → (i, t) ∈ files := by
+  unfold pageSet maxPages at h
+  have h := of_decide_eq_true h
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  refine ⟨h1, h2, h3, fun f hf => (h4 f hf).1, ?_⟩
+  intro i hi ht
+  by_cases hm : i ∈ files.map Prod.fst
+  · obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hm
+    have he := (h4 f hf).1
+    have : f = (f.1, t) := by rw [← he]
+    rw [← this]; exact hf
+  · exfalso
+    have hp := pigeon t (i :: files.map Prod.fst) (List.nodup_cons.mpr ⟨hm, h5⟩) (by
+      intro x hx
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact ⟨hi, ht⟩
+      · obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hx
+        exact (h4 f hf).2)
+    simp at hp; omega
+
+theorem pageSet_missing (files : List (Nat × Nat)) (t i : Nat) (hi : 1 ≤ i) (ht : i ≤ t) (hm : (i, t) ∉ files) :
+    pageSet files t = false := by
+  cases h : pageSet files t with
+  | false => rfl
+  | true => exact absurd ((pageSet_complete files t h).2.2.2.2 i hi ht) hm
+
+def rerun (old new : Nat) : Bool := decide (old * 2 < new)
+def reruns : Nat → List Nat → Bool
+  | _, [] => true
+  | a, b :: l => rerun a b && reruns b l
+
+theorem reruns_cost (d : Nat) : ∀ (l : List Nat) (a : Nat), a ≤ d → (∀ x ∈ l, x ≤ d) → reruns a l = true →
+    a + (a + l.sum) ≤ 2 * d := by
+  intro l
+  induction l with
+  | nil => intro a ha _ _; simp; omega
+  | cons b l ih =>
+    intro a _ hl h
+    simp only [reruns, rerun, Bool.and_eq_true, decide_eq_true_eq] at h
+    have := ih b (hl b (by simp)) (fun x hx => hl x (by simp [hx])) h.2
+    simp only [List.sum_cons]; omega
+
+def allowance (deadline limit spent : Nat) : Nat := if spent ≥ limit then 0 else min deadline (limit - spent)
+theorem allowance_fits (deadline limit spent : Nat) (h : spent ≤ limit) :
+    spent + allowance deadline limit spent ≤ limit ∧ allowance deadline limit spent ≤ deadline := by
+  unfold allowance; split <;> omega
+
 end Emaki.Typeset

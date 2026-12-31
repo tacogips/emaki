@@ -744,6 +744,15 @@
       }
     ]
   },
+  "odin/typeset/guard.qnt": {
+    "simulate": [
+      {
+        "samples": 3000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
   "odin/typeset/typeset.qnt": {
     "simulate": [
       {
