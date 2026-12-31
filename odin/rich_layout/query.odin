@@ -113,13 +113,13 @@ hit_local :: proc(p: ^Plan, point: Point) -> (Hit, bool) {
 	lo, hi := 0, len(rows)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		if rows[mid].y + rows[mid].height <= point.y {
+		if row_top(p.data.view, mid) + rows[mid].height <= point.y {
 			lo = mid + 1
 		} else {
 			hi = mid
 		}
 	}
-	if lo >= len(rows) || !(rows[lo].y <= point.y) {
+	if lo >= len(rows) || !(row_top(p.data.view, lo) <= point.y) {
 		return {}, false
 	}
 	position, found := nearest_position(rows[lo].positions, point.x)

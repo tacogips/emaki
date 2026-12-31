@@ -215,9 +215,9 @@ hit_test_inverts_every_position :: proc(tt: ^testing.T) {
 		return
 	}
 	live := view(&p).inputs
-	for row in view(&p).rows {
+	for row, i in view(&p).rows {
 		for position in row.positions {
-			hit, ok := hit_test(&p, live, Point{position.x, row.y + row.height / 2})
+			hit, ok := hit_test(&p, live, Point{position.x, row_top(view(&p), i) + row.height / 2})
 			testing.expect(tt, ok)
 			testing.expect_value(tt, hit.position.x, position.x)
 		}
@@ -295,10 +295,10 @@ embedded_block_yields_media_and_block_row :: proc(tt: ^testing.T) {
 	frozen := view(&p)
 	testing.expect_value(tt, len(frozen.media), 1)
 	found := false
-	for row in frozen.rows {
+	for row, i in frozen.rows {
 		if row.block.present && row.block.value == 9 {
 			found = true
-			testing.expect_value(tt, row.visual.rect.h, i32(40))
+			testing.expect_value(tt, row_rect(frozen, i).h, i32(40))
 		}
 	}
 	testing.expect(tt, found)
@@ -417,7 +417,7 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
  rows_len, rows_cap := len(p.data.rows), cap(p.data.rows)
  if !testing.expect_value(tt, rows_len, 2) {return}
  row_segments := [2]R{p.data.rows[0].segment, p.data.rows[1].segment}
- row_y := [2]f32{p.data.rows[0].y, p.data.rows[1].y}
+ row_y := [2]f32{row_top(p.data.view, 0), row_top(p.data.view, 1)}
  row_height := [2]f32{p.data.rows[0].height, p.data.rows[1].height}
  expected_bytes := [21]uint{0,1,2,3,4,5,6,10,11,12,13,14,15,16,17,18,19,20,21,22,23}
  expected_units := [21]uint{0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21}
@@ -464,7 +464,7 @@ failed_build_preserves_previous_plan :: proc(tt: ^testing.T) {
    testing.expect(tt, len(p.data.scalar_units) == units_len && cap(p.data.scalar_units) == units_cap)
    testing.expect(tt, len(p.data.rows) == rows_len && cap(p.data.rows) == rows_cap && inputs_equal(view(&p).inputs, live))
    for i in 0 ..< rows_len {
-    testing.expect(tt, p.data.rows[i].segment == row_segments[i] && p.data.rows[i].y == row_y[i] && p.data.rows[i].height == row_height[i])
+    testing.expect(tt, p.data.rows[i].segment == row_segments[i] && row_top(p.data.view, i) == row_y[i] && p.data.rows[i].height == row_height[i])
    }
    for value, i in expected_bytes {testing.expect_value(tt, p.data.scalar_bytes[i], value)}
    for value, i in expected_units {testing.expect_value(tt, p.data.scalar_units[i], value)}
@@ -504,7 +504,7 @@ expect_staged :: proc(tt: ^testing.T, pending: ^Pending_Build, scroll: f32, reta
 	if !testing.expect(tt, len(staged.rows) > 0, "no staged rows", loc = loc) {return}
 	testing.expect(tt, raw_data(staged.rows) != retained, "the retained rows stood in for the staged ones", loc = loc)
 	testing.expect_value(tt, staged.inputs.scroll_y, scroll, loc = loc)
-	testing.expect_value(tt, staged.rows[0].y, -scroll, loc = loc)
+	testing.expect_value(tt, row_top(staged, 0), -scroll, loc = loc)
 }
 
 @(test)
@@ -554,7 +554,7 @@ empty_lines_own_rows_and_hits :: proc(tt: ^testing.T) {
 			continue
 		}
 		for row, index in rows {
-			hit, ok := hit_test(&p, live, Point{0, row.y + row.height / 2})
+			hit, ok := hit_test(&p, live, Point{0, row_top(view(&p), index) + row.height / 2})
 			testing.expect(tt, ok)
 			testing.expect_value(tt, hit.row, uint(index))
 			testing.expect_value(tt, hit.position.offset, c.offsets[index])

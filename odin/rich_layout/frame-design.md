@@ -120,14 +120,16 @@ event delivery and native IME wiring remain separate UI gaps.
 
 A command build (`build_commands`, the correction pass and
 `stage_retained_commands`) also keeps the unrounded measurements of its rows:
-stack positions, baseline terms, the final x map, source/display boundaries,
-every block and preview box, and the glyph extents of rows with RTL runs
+row offsets within a line, the final x map, source/display boundaries,
+every block and preview box, the native pen bounds of each piece and the glyph
+extents of rows with RTL runs
 (`refresh.odin`). The public `build` keeps none.
 
 `stage_refreshed_commands` stages a pure selection or scroll change from them.
-It copies the retained slabs and recomputes y positions, selection, caret,
-selection backgrounds, visible rows and visible media. It does not segment,
-wrap or shape. The caller guarantees that no other layout input changed; text,
+It copies the retained slabs and publishes a single translation for the
+exact row tops. It projects selection, caret, selection backgrounds, visible
+rows and visible media into the current frame. Piece pen bounds give the
+paint reach without reading glyphs during retained placement. The caller guarantees that no other layout input changed; text,
 revision, mark, wrap, viewport and font key are checked. The result equals an
 uncached build. Commit moves the text, the indexes and the measurements to the
 new data; discard leaves the owner unchanged.

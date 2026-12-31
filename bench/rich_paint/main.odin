@@ -571,7 +571,6 @@ make_dense_ascii :: proc(name: string, frac_clip: bool, backing_lines: int) -> (
 	}
 
 	for row_i in 0 ..< ROWS {
-		base_y := f32(20 + row_i * 22)
 		row_byte_start := uint(row_i * (COLS + 1))
 		for col_i in 0 ..< COLS {
 			idx := row_i * COLS + col_i
@@ -581,23 +580,25 @@ make_dense_ascii :: proc(name: string, frac_clip: bool, backing_lines: int) -> (
 				face    = 0,
 				bytes   = d.Range{b0, b0 + 1},
 				display = d.Range{uint(col_i), uint(col_i + 1)},
-				origin  = rl.Point{f32(8 + col_i * 10), base_y},
+				pen     = rl.Point{f32(8 + col_i * 10), 0},
 				advance = adv,
 			}
 		}
 		pieces[row_i] = rl.Piece {
 			display = d.Range{0, COLS},
-			origin  = rl.Point{8, base_y},
+			pen     = rl.Point{8, 0},
 			style   = style,
 			glyphs  = glyphs[row_i * COLS:(row_i + 1) * COLS],
 		}
+		top, err := rl.content_top(f32(row_i * 22))
+		assert(err == .None)
 		rows[row_i] = rl.Row {
-			visual   = rl.Visual_Row{line = uint(row_i), wrap_index = 0, bytes = d.Range{row_byte_start, row_byte_start + COLS}},
+			visual   = rl.Row_Visual{line = uint(row_i), wrap_index = 0, bytes = d.Range{row_byte_start, row_byte_start + COLS}},
 			segment  = d.Range{row_byte_start, row_byte_start + COLS},
 			display  = d.Range{0, COLS},
-			y        = f32(row_i * 22),
+			content_top = top,
 			height   = 22,
-			baseline = base_y,
+			baseline_offset = {0, 20},
 			origin_x = 8,
 			pieces   = pieces[row_i:row_i + 1],
 		}
@@ -891,19 +892,18 @@ make_diff_count :: proc(name: string, count: int, clear: [4]f32) -> (wl: Workloa
 		glyphs[i] = rl.Glyph {
 			id      = gid_w if is_w else gid_a,
 			face    = 0,
-			origin  = rl.Point{x, y},
+			pen     = rl.Point{x, 24 - y},
 			advance = adv_w if is_w else adv_a,
 		}
 		pieces[i] = rl.Piece {
-			origin = rl.Point{x, y},
+			pen    = rl.Point{x, 24 - y},
 			style  = rl.Style{weight = 400, color = colors[i % len(colors)]},
 			glyphs = glyphs[i:i + 1],
 		}
 	}
 	rows[0] = rl.Row {
-		y        = 0,
 		height   = 180,
-		baseline = 24,
+		baseline_offset = {0, 24},
 		pieces   = pieces,
 	}
 

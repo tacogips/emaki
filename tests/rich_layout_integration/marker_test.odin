@@ -52,7 +52,7 @@ clipped_marker_ime :: proc(t: ^testing.T) {
 			testing.expect_value(t,rect,l.Rect{0,20,250,60})
 			continue
 		}
-		clipped, found := l.ime_bounds([]l.Ime_Row{first.ime},{0,0,250,80},{8,11})
+		clipped, found := l.ime_bounds([]l.Ime_Row{{l.row_ime_rect(v, 1), first.ime.stops, first.ime.glyphs}},{0,0,250,80},{8,11})
 		testing.expect(t,found)
 		testing.expect_value(t,clipped,l.IRect{0,20,250,60})
 		painted := 0

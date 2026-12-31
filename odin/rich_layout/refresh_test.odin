@@ -117,8 +117,8 @@ media_enters_and_leaves :: proc(tt: ^testing.T, rig: ^Rig, editor: ^c.Rich_Comma
 	if media {
 		element := c.elements(editor)[2]
 		id, height = element.id, i32(math.ceil(element.metrics.height))
-		for row in cold.rows {
-			if row.block.present && row.block.value == id {top = row.y - f32(viewport.y)}
+		for row, i in cold.rows {
+			if row.block.present && row.block.value == id {top = row_top(cold, i) - f32(viewport.y)}
 		}
 	} else {
 		line := strings.count(c.text(editor)[:options.previews[1].at], "\n")
@@ -274,8 +274,8 @@ the_clipping_reference_frees_exactly_and_unwinds_refusals :: proc(tt: ^testing.T
 clip_reference :: proc(v: View, a: runtime.Allocator) -> ([dynamic]Visual_Row, bool) {
 	expected: [dynamic]Visual_Row
 	expected.allocator = a
-	for row in v.rows {
-		if !clip_reference_row(&expected, row.visual, v.inputs.viewport, a) {
+	for i in 0 ..< len(v.rows) {
+		if !clip_reference_row(&expected, v, i, a) {
 			clip_reference_destroy(&expected)
 			return nil, false
 		}
@@ -285,24 +285,25 @@ clip_reference :: proc(v: View, a: runtime.Allocator) -> ([dynamic]Visual_Row, b
 
 // Appends the visible part of one row; a refusal leaves the rows as they were.
 @(private = "file")
-clip_reference_row :: proc(expected: ^[dynamic]Visual_Row, row: Visual_Row, viewport: IRect, a: runtime.Allocator) -> bool {
-	rect := intersect(row.rect, viewport)
+clip_reference_row :: proc(expected: ^[dynamic]Visual_Row, v: View, i: int, a: runtime.Allocator) -> bool {
+	row := v.rows[i].visual
+	viewport := v.inputs.viewport
+	rect := intersect(row_rect(v, i), viewport)
 	if is_empty(rect) {return true}
 	count := 0
-	for run in row.runs {
-		if !is_empty(intersect(run.rect, viewport)) {count += 1}
+	for _, j in row.runs {
+		if !is_empty(intersect(row_run_rect(v, i, j), viewport)) {count += 1}
 	}
 	runs, err := make([]Geom_Run, count, a)
 	if err != nil {return false}
 	at := 0
-	for run in row.runs {
-		visible := intersect(run.rect, viewport)
+	for run, j in row.runs {
+		visible := intersect(row_run_rect(v, i, j), viewport)
 		if is_empty(visible) {continue}
 		runs[at] = Geom_Run{run.bytes, visible, run.composing}
 		at += 1
 	}
-	visual := row
-	visual.rect, visual.runs = rect, runs
+	visual := Visual_Row{row.line, row.wrap_index, row.bytes, rect, runs}
 	if !push(expected, visual) {
 		delete(runs, a)
 		return false
@@ -384,8 +385,8 @@ clipping_uses_placed_rows :: proc(tt: ^testing.T, rig: ^Rig) {
 		clipped_publications(tt, rig, &single, options, fmt.tprintf("y=%d scroll=%v", item.y, item.scroll), item.rows)
 	}
 
-	// At y = 2^30 the f32 row sum does not move, so every row is placed at the
-	// same top and only the two tall ones reach below a viewport 25 lower.
+	// The exact tops are 2^30 + {25, 45, 82.5, 102.5, 140}. At this
+	// magnitude f32 preserves two distinct tops, spaced 128 points apart.
 	body := "a\nB\nc\nD\ne"
 	mixed: c.Rich_Commands
 	if !testing.expect_value(tt, c.init(&mixed, body), c.Error.None) {return}
@@ -396,12 +397,13 @@ clipping_uses_placed_rows :: proc(tt: ^testing.T, rig: ^Rig) {
 	}
 	options := test_options(200)
 	options.inputs.viewport = IRect{0, 1 << 30 + 25, 400, 300}
-	if !clipped_publications(tt, rig, &mixed, options, "repeated tops", 2) {return}
+	if !clipped_publications(tt, rig, &mixed, options, "repeated tops", 4) {return}
 	rows := view(&rig.cached_plan).rows
 	if !testing.expect_value(tt, len(rows), 5) {return}
 	for row, i in rows {
-		testing.expect_value(tt, row.visual.rect.y, rows[0].visual.rect.y)
-		testing.expect(tt, (row.visual.rect.h > 25) == (i == 1 || i == 3))
+		expected := i32(1 << 30) + (128 if i >= 2 else 0)
+		testing.expect_value(tt, row_rect(view(&rig.cached_plan), i).y, expected)
+		testing.expect(tt, (row.visual.box.h > 25) == (i == 1 || i == 3))
 	}
 }
 
@@ -526,7 +528,7 @@ refresh_matches_uncached_build :: proc(tt: ^testing.T, rig: ^Rig) {
 		// The public uncached build keeps no measurements and cannot be refreshed.
 		m := &rig.oracle_plan.data.measures
 		testing.expect(tt, !m.complete && cap(m.rows) == 0 && cap(m.boxes) == 0 && cap(m.stops) == 0 && cap(m.bounds) == 0 &&
-			cap(m.piece_y) == 0 && cap(m.glyph_y) == 0 && cap(m.row_glyphs) == 0 && cap(m.row_runs) == 0 && cap(m.order) == 0 && cap(m.lines) == 0)
+			cap(m.pen_bounds) == 0 && cap(m.row_glyphs) == 0 && cap(m.row_runs) == 0 && cap(m.order) == 0 && cap(m.lines) == 0)
 		oracle_stamp := rig.oracle_plan.revision
 		invalidate(&rig.oracle_plan)
 		testing.expect_value(tt, stage_refreshed_commands(&pending, &rig.oracle_plan, oracle_stamp, &rig.oracle, &editor, options), Error.Invalid_Data)
@@ -558,7 +560,7 @@ refresh_failures_keep_the_owner :: proc(tt: ^testing.T, w: ^Workspace, state: ^F
 	after_capture := w.whole_counts
 	m := &p.data.measures
 	testing.expect(tt, m.complete && len(m.rows) == len(p.data.rows) && len(m.boxes) == 3 && len(m.stops) > 0 &&
-		len(m.bounds) > 0 && len(m.piece_y) == len(p.data.pieces) && len(m.glyph_y) == len(p.data.glyphs) &&
+		len(m.bounds) > 0 && len(m.pen_bounds) == len(p.data.pieces) &&
 		len(m.row_glyphs) > 0 && len(m.row_runs) > 0 && len(m.order) == len(m.row_runs) &&
 		len(m.lines) == len(p.data.heights))
 	testing.expect(tt, measured > plain)

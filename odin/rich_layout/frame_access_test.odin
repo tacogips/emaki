@@ -23,7 +23,8 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 	options.cursor = .Bar
 	highlight := r.Rgba{1, 1, 0, 1}
 	spans := [?]r.Rich_Span{{from = 8, to = 11, highlight = {true, highlight}}}
-	for scroll in ([?]f32{0, 7.375}) {
+	base_bits := FRAME_ACCESS_BASE_BITS
+	for scroll, fixture in ([?]f32{0, 7.375}) {
 		options.inputs.scroll_y = scroll
 		for collapsed in ([?]bool{false, true}) {
 			data := Content{text = body, elements = elements[:], spans = spans[:], marked = {true, {0, 3}}}
@@ -32,13 +33,13 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			v := view(&p)
 			wrapped, block, rtl, marked, caret := false, false, false, false, false
 			selected_rows := 0
+			bits := base_bits[fixture][:]
 			for row, i in v.rows {
 				wrapped ||= row.visual.wrap_index > 0
 				block ||= row.block.present
-				testing.expect_value(tt, transmute(u32)row_top(v, i), transmute(u32)row.y)
-				testing.expect_value(tt, transmute(u32)row_baseline(v, i), transmute(u32)row.baseline)
-				testing.expect_value(tt, row_rect(v, i), row.visual.rect)
-				testing.expect_value(tt, row_ime_rect(v, i), row.ime.rect)
+				bits = expect_frame_bits(tt, bits, [2]u32{transmute(u32)row_top(v, i), transmute(u32)row_baseline(v, i)})
+				bits = expect_frame_bits(tt, bits, transmute([4]u32)row_rect(v, i))
+				bits = expect_frame_bits(tt, bits, transmute([4]u32)row_ime_rect(v, i))
 				got_caret := row_caret(v, i)
 				caret ||= got_caret.present
 				testing.expect_value(tt, got_caret.present, row.caret.present)
@@ -51,17 +52,18 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 					marked = true
 					testing.expect_value(tt, transmute([4]u32)row_marked_rect(v, i, j), transmute([4]u32)rect)
 				}
-				for run, j in row.visual.runs {
-					testing.expect_value(tt, row_run_rect(v, i, j), run.rect)
+				for _, j in row.visual.runs {
+					bits = expect_frame_bits(tt, bits, transmute([4]u32)row_run_rect(v, i, j))
 				}
 				for piece, j in row.pieces {
 					rtl ||= piece.rtl
-					testing.expect_value(tt, transmute([2]u32)piece_origin(v, i, j), transmute([2]u32)piece.origin)
-					for glyph, k in piece.glyphs {
-						testing.expect_value(tt, transmute([2]u32)glyph_origin(v, i, j, k), transmute([2]u32)glyph.origin)
+					bits = expect_frame_bits(tt, bits, transmute([2]u32)piece_origin(v, i, j))
+					for _, k in piece.glyphs {
+						bits = expect_frame_bits(tt, bits, transmute([2]u32)glyph_origin(v, i, j, k))
 					}
 				}
 			}
+			testing.expect_value(tt, len(bits), 0)
 			testing.expect(tt, wrapped && block && rtl && marked, "fixture must exercise wrapped, block, RTL and marked rows")
 			if collapsed {
 				testing.expect(tt, caret, "collapsed selection must have a caret")
@@ -83,17 +85,18 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 				bottom := top + f32(band % 17) * 2.5
 				first, end := len(v.rows), len(v.rows)
 				for row, i in v.rows {
-					if row.y + row.height >= top {
+					if row_top(v, i) + row.height >= top {
 						first, end = i, i
 						break
 					}
 				}
 				for i in first ..< len(v.rows) {
-					if v.rows[i].y > bottom {break}
+					if row_top(v, i) > bottom {break}
 					end = i + 1
 				}
 				testing.expect_value(tt, rows_reaching(v, top, bottom), [2]int{first, end})
 			}
+			testing.expect_value(tt, rows_reaching(v, 10, 5), [2]int{})
 			nan := math.nan_f32()
 			testing.expect_value(tt, rows_reaching(v, nan, 0), [2]int{})
 			testing.expect_value(tt, rows_reaching(v, 0, nan), [2]int{})
@@ -111,4 +114,83 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			testing.expect_value(tt, background(v, -1), Background{})
 		}
 	}
+}
+
+
+// Walk the base dump values in row, run, piece and glyph order.
+@(private = "file")
+expect_frame_bits :: proc(tt: ^testing.T, expected: []u32, got: [$N]u32, loc := #caller_location) -> []u32 {
+	if !testing.expect(tt, len(expected) >= N, "unexpected extra fixture geometry", loc = loc) {return {}}
+	for value, i in got {testing.expect_value(tt, value, expected[i], loc = loc)}
+	return expected[N:]
+}
+
+// Captured before changing the layout at scroll 0 and 7.375.
+FRAME_ACCESS_BASE_BITS :: [2][246]u32{
+	{
+		0x00000000, 0x41806000, 0x00000000, 0x00000000, 0x00000064, 0x00000014, 0x00000000, 0x00000000,
+		0x00000064, 0x00000014, 0x00000000, 0x00000000, 0x0000001a, 0x00000014, 0x0000001f, 0x00000000,
+		0x0000001a, 0x00000014, 0x0000003d, 0x00000000, 0x00000025, 0x00000014, 0x00000000, 0x41806000,
+		0x00000000, 0x41806000, 0x41124000, 0x41806000, 0x41915000, 0x41806000, 0x41d7f000, 0x41806000,
+		0x41f97000, 0x41806000, 0x41f97000, 0x41806000, 0x4212b800, 0x41806000, 0x4241c800, 0x41806000,
+		0x42665800, 0x41806000, 0x42771800, 0x41806000, 0x42771800, 0x41806000, 0x42868c00, 0x41806000,
+		0x4298c000, 0x41806000, 0x42a3d800, 0x41806000, 0x42a3d800, 0x41806000, 0x42b58000, 0x41806000,
+		0x42c72800, 0x41806000, 0x41a00000, 0x42103000, 0x00000000, 0x00000014, 0x00000064, 0x00000014,
+		0x00000000, 0x00000014, 0x00000064, 0x00000014, 0x00000000, 0x00000014, 0x0000001d, 0x00000014,
+		0x00000021, 0x00000014, 0x00000019, 0x00000014, 0x0000003f, 0x00000014, 0x00000013, 0x00000014,
+		0x00000000, 0x42103000, 0x00000000, 0x42103000, 0x40a40000, 0x42103000, 0x41644000, 0x42103000,
+		0x41ba5000, 0x42103000, 0x41e89000, 0x42103000, 0x42050800, 0x42103000, 0x42050800, 0x42103000,
+		0x421af000, 0x42103000, 0x42298000, 0x42103000, 0x4249b000, 0x42103000, 0x426d0000, 0x42103000,
+		0x427dc000, 0x42103000, 0x427dc000, 0x42103000, 0x428f0000, 0x42103000, 0x42964800, 0x42103000,
+		0x42a67000, 0x42103000, 0x42200000, 0x42603000, 0x00000000, 0x00000028, 0x00000064, 0x00000014,
+		0x00000000, 0x00000028, 0x00000064, 0x00000014, 0x00000000, 0x00000028, 0x0000002a, 0x00000014,
+		0x0000002e, 0x00000028, 0x00000024, 0x00000014, 0x00000000, 0x42603000, 0x00000000, 0x42603000,
+		0x41010000, 0x42603000, 0x4185e000, 0x42603000, 0x41c64000, 0x42603000, 0x42067000, 0x42603000,
+		0x422a8800, 0x42603000, 0x423b4800, 0x42603000, 0x423b4800, 0x42603000, 0x425e9800, 0x42603000,
+		0x426d2800, 0x42603000, 0x42897400, 0x42603000, 0x429ba800, 0x42603000, 0x42700000, 0x42979c00,
+		0x00000000, 0x0000003c, 0x00000064, 0x00000014, 0x00000000, 0x0000003c, 0x00000064, 0x00000014,
+		0x00000000, 0x0000003c, 0x0000001a, 0x00000014, 0x0000001e, 0x0000003c, 0x00000022, 0x00000014,
+		0x00000046, 0x0000003c, 0x00000017, 0x00000014, 0x00000000, 0x42979c00, 0x00000000, 0x42979c00,
+		0x41084000, 0x42979c00, 0x41904000, 0x42979c00, 0x41d56000, 0x42979c00, 0x41f6e000, 0x42979c00,
+		0x41f6e000, 0x42979c00, 0x4225f000, 0x42979c00, 0x42351000, 0x42979c00, 0x42569000, 0x42979c00,
+		0x4283b000, 0x42979c00, 0x4283b000, 0x42979c00, 0x428c1000, 0x42979c00, 0x428c1000, 0x42979c00,
+		0x429f1800, 0x42979c00, 0x42b0c000, 0x42979c00, 0x42a00000, 0x42e00000, 0x00000000, 0x00000050,
+		0x00000190, 0x00000020, 0x00000000, 0x00000050, 0x00000190, 0x00000020, 0x42e00000, 0x43000c00,
+		0x00000000, 0x00000070, 0x00000064, 0x00000014, 0x00000000, 0x00000070, 0x00000064, 0x00000014,
+		0x00000000, 0x00000070, 0x00000019, 0x00000014, 0x00000000, 0x43000c00, 0x00000000, 0x43000c00,
+		0x406f0000, 0x43000c00, 0x41440000, 0x43000c00, 0x41a1e000, 0x43000c00,
+	},
+	{
+		0xc0ec0000, 0x410ac000, 0x00000000, 0xfffffff8, 0x00000064, 0x00000014, 0x00000000, 0xfffffff8,
+		0x00000064, 0x00000014, 0x00000000, 0xfffffff8, 0x0000001a, 0x00000014, 0x0000001f, 0xfffffff8,
+		0x0000001a, 0x00000014, 0x0000003d, 0xfffffff8, 0x00000025, 0x00000014, 0x00000000, 0x410ac000,
+		0x00000000, 0x410ac000, 0x41124000, 0x410ac000, 0x41915000, 0x410ac000, 0x41d7f000, 0x410ac000,
+		0x41f97000, 0x410ac000, 0x41f97000, 0x410ac000, 0x4212b800, 0x410ac000, 0x4241c800, 0x410ac000,
+		0x42665800, 0x410ac000, 0x42771800, 0x410ac000, 0x42771800, 0x410ac000, 0x42868c00, 0x410ac000,
+		0x4298c000, 0x410ac000, 0x42a3d800, 0x410ac000, 0x42a3d800, 0x410ac000, 0x42b58000, 0x410ac000,
+		0x42c72800, 0x410ac000, 0x414a0000, 0x41e56000, 0x00000000, 0x0000000c, 0x00000064, 0x00000014,
+		0x00000000, 0x0000000c, 0x00000064, 0x00000014, 0x00000000, 0x0000000c, 0x0000001d, 0x00000014,
+		0x00000021, 0x0000000c, 0x00000019, 0x00000014, 0x0000003f, 0x0000000c, 0x00000013, 0x00000014,
+		0x00000000, 0x41e56000, 0x00000000, 0x41e56000, 0x40a40000, 0x41e56000, 0x41644000, 0x41e56000,
+		0x41ba5000, 0x41e56000, 0x41e89000, 0x41e56000, 0x42050800, 0x41e56000, 0x42050800, 0x41e56000,
+		0x421af000, 0x41e56000, 0x42298000, 0x41e56000, 0x4249b000, 0x41e56000, 0x426d0000, 0x41e56000,
+		0x427dc000, 0x41e56000, 0x427dc000, 0x41e56000, 0x428f0000, 0x41e56000, 0x42964800, 0x41e56000,
+		0x42a67000, 0x41e56000, 0x42028000, 0x4242b000, 0x00000000, 0x00000020, 0x00000064, 0x00000014,
+		0x00000000, 0x00000020, 0x00000064, 0x00000014, 0x00000000, 0x00000020, 0x0000002a, 0x00000014,
+		0x0000002e, 0x00000020, 0x00000024, 0x00000014, 0x00000000, 0x4242b000, 0x00000000, 0x4242b000,
+		0x41010000, 0x4242b000, 0x4185e000, 0x4242b000, 0x41c64000, 0x4242b000, 0x42067000, 0x4242b000,
+		0x422a8800, 0x4242b000, 0x423b4800, 0x4242b000, 0x423b4800, 0x4242b000, 0x425e9800, 0x4242b000,
+		0x426d2800, 0x4242b000, 0x42897400, 0x4242b000, 0x429ba800, 0x4242b000, 0x42528000, 0x4288dc00,
+		0x00000000, 0x00000034, 0x00000064, 0x00000014, 0x00000000, 0x00000034, 0x00000064, 0x00000014,
+		0x00000000, 0x00000034, 0x0000001a, 0x00000014, 0x0000001e, 0x00000034, 0x00000022, 0x00000014,
+		0x00000046, 0x00000034, 0x00000017, 0x00000014, 0x00000000, 0x4288dc00, 0x00000000, 0x4288dc00,
+		0x41084000, 0x4288dc00, 0x41904000, 0x4288dc00, 0x41d56000, 0x4288dc00, 0x41f6e000, 0x4288dc00,
+		0x41f6e000, 0x4288dc00, 0x4225f000, 0x4288dc00, 0x42351000, 0x4288dc00, 0x42569000, 0x4288dc00,
+		0x4283b000, 0x4288dc00, 0x4283b000, 0x4288dc00, 0x428c1000, 0x4288dc00, 0x428c1000, 0x4288dc00,
+		0x429f1800, 0x4288dc00, 0x42b0c000, 0x4288dc00, 0x42914000, 0x42d14000, 0x00000000, 0x00000048,
+		0x00000190, 0x00000020, 0x00000000, 0x00000048, 0x00000190, 0x00000020, 0x42d14000, 0x42f15800,
+		0x00000000, 0x00000068, 0x00000064, 0x00000014, 0x00000000, 0x00000068, 0x00000064, 0x00000014,
+		0x00000000, 0x00000068, 0x00000019, 0x00000014, 0x00000000, 0x42f15800, 0x00000000, 0x42f15800,
+		0x406f0000, 0x42f15800, 0x41440000, 0x42f15800, 0x41a1e000, 0x42f15800,
+	},
 }

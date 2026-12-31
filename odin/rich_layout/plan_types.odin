@@ -36,7 +36,7 @@ Glyph :: struct {
 	face:    uint,
 	bytes:   R,
 	display: R,
-	origin:  Point,
+	pen:     Point, // x in view coordinates, y up from the baseline before rise
 	advance: Point,
 }
 
@@ -47,7 +47,7 @@ Face :: struct {
 
 Piece :: struct {
 	display: R,
-	origin:  Point,
+	pen:     Point, // x in view coordinates, y up from the baseline before rise
 	style:   Style,
 	glyphs:  []Glyph,
 	rtl:     bool,
@@ -62,11 +62,13 @@ Position :: struct {
 }
 
 Row :: struct {
-	visual:                       Visual_Row,
-	ime:                          Ime_Row,
+	visual:                       Row_Visual,
+	ime:                          Row_Ime,
 	segment:                      R,
 	display:                      R,
-	y, height, baseline, origin_x: f32,
+	content_top:                   Content_Top,
+	height, origin_x:              f32,
+	baseline_offset:               [2]f32, // center, then ascent; round in that order
 	pieces:                       []Piece,
 	positions:                    []Position,
 	selection, marked:            []Rect,
@@ -81,6 +83,7 @@ Background :: struct {
 
 View :: struct {
 	text:                  string,
+	translation:           f64,
 	inputs:                Inputs,
 	faces:                 []Face,
 	rows:                  []Row,
@@ -139,7 +142,7 @@ Plan_Data :: struct {
 	glyphs:       [dynamic]Glyph,
 	positions:    [dynamic]Position,
 	rects:        [dynamic]Rect,
-	runs:         [dynamic]Geom_Run,
+	runs:         [dynamic]Row_Run_Geometry,
 	vis_runs:     [dynamic]Geom_Run,
 	ime_stops:    [dynamic]Ime_Stop,
 	ime_glyphs:   [dynamic]Ime_Glyph,
@@ -387,7 +390,7 @@ plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage.glyphs = make([dynamic]Glyph, 0, 0, a)
 	stage.positions = make([dynamic]Position, 0, 0, a)
 	stage.rects = make([dynamic]Rect, 0, 0, a)
-	stage.runs = make([dynamic]Geom_Run, 0, 0, a)
+	stage.runs = make([dynamic]Row_Run_Geometry, 0, 0, a)
 	stage.vis_runs = make([dynamic]Geom_Run, 0, 0, a)
 	stage.ime_stops = make([dynamic]Ime_Stop, 0, 0, a)
 	stage.ime_glyphs = make([dynamic]Ime_Glyph, 0, 0, a)

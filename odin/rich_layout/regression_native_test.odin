@@ -102,7 +102,7 @@ single_scalar_between_markers_is_hit_testable :: proc(tt: ^testing.T) {
 	text_row := frozen.rows[1]
 	testing.expect(tt, !text_row.block.present)
 	testing.expect(tt, len(text_row.positions) >= 1)
-	hit, ok := hit_test(&p, frozen.inputs, Point{2, text_row.y + 5})
+	hit, ok := hit_test(&p, frozen.inputs, Point{2, row_top(frozen, 1) + 5})
 	testing.expect(tt, ok)
 	testing.expect_value(tt, hit.row, uint(1))
 	// Marker edges stay out of the IME stops of the text row.
@@ -191,9 +191,9 @@ bidi_runs_are_positive_and_disjoint :: proc(tt: ^testing.T) {
 		runs := row.visual.runs
 		testing.expect(tt, len(runs) >= 3)
 		for run, index in runs {
-			testing.expect(tt, run.rect.w >= 1)
+			testing.expect(tt, run.box.w >= 1)
 			for other in runs[index + 1:] {
-				disjoint := run.rect.x + run.rect.w <= other.rect.x || other.rect.x + other.rect.w <= run.rect.x
+				disjoint := run.box.x + run.box.w <= other.box.x || other.box.x + other.box.w <= run.box.x
 				testing.expect(tt, disjoint)
 			}
 		}
@@ -255,9 +255,9 @@ bidi_highlight_stays_on_its_own_run :: proc(tt: ^testing.T) {
 	row := frozen.rows[0]
 	hebrew: IRect
 	found := false
-	for run in row.visual.runs {
+	for run, i in row.visual.runs {
 		if run.bytes.from <= 4 && 4 < run.bytes.to {
-			hebrew, found = run.rect, true
+			hebrew, found = row_run_rect(frozen, 0, i), true
 		}
 	}
 	testing.expect(tt, found)
@@ -287,9 +287,9 @@ bidi_ime_glyph_never_spans_unrelated_runs :: proc(tt: ^testing.T) {
 	row := view(&p).rows[0]
 	hebrew: IRect
 	found_run := false
-	for run in row.visual.runs {
+	for run, i in row.visual.runs {
 		if run.bytes.from <= 4 && 4 < run.bytes.to {
-			hebrew, found_run = run.rect, true
+			hebrew, found_run = row_run_rect(view(&p), 0, i), true
 		}
 	}
 	testing.expect(tt, found_run)

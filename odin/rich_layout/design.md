@@ -131,19 +131,22 @@ Options :: struct {
     formats: []dec.Resolved_Line_Format, marks: []dec.Mark,
 }
 Glyph :: struct {
-    id: u16, face: uint, bytes: R, display: R, origin: Point, advance: Point,
+    id: u16, face: uint, bytes: R, display: R, pen: Point, advance: Point,
 }
 Face :: struct { postscript_name: string, size: f32 }
-Piece :: struct { display: R, origin: Point, style: Style, glyphs: []Glyph, rtl: bool }
+Piece :: struct { display: R, pen: Point, style: Style, glyphs: []Glyph, rtl: bool, rise: f32 }
 Position :: struct { offset: uint, units: uint, x: f32, secondary: bool }
+Content_Top :: distinct i64
+content_top :: proc(points: f32) -> (Content_Top, Error)
 Row :: struct {
-    visual: Visual_Row, ime: Ime_Row, segment: R, display: R,
-    y, height, baseline, origin_x: f32, pieces: []Piece, positions: []Position,
+    visual: Row_Visual, ime: Row_Ime, segment: R, display: R,
+    content_top: Content_Top, height, origin_x: f32, baseline_offset: [2]f32,
+    pieces: []Piece, positions: []Position,
     selection, marked: []Rect, caret: r.Opt(Rect), block: r.Opt(u64),
 }
 Background :: struct { rect: Rect, color: Color }
 View :: struct {
-    text: string, inputs: Inputs, faces: []Face, rows: []Row, heights: []f32,
+    text: string, translation: f64, inputs: Inputs, faces: []Face, rows: []Row, heights: []f32,
     visible: []Visual_Row, media, raw_media: []Media, backgrounds: []Background,
 }
 Hit :: struct { row: uint, position: Position, media: r.Opt(u64) }
@@ -202,6 +205,15 @@ character_index_window :: proc(p: ^Plan, live: Inputs, point, origin: Point) -> 
   calls or inconsistent native indices → Native. No silent skipped rows.
   Use signed 64-bit CFIndex on this platform, u16 glyph IDs, native f64
   points and checked f32 plan values. Use saturating i32 rectangle arithmetic.
+
+A row's top is a checked sum in content coordinates with 24 fractional bits.
+A published View translates it by the viewport top minus scroll. A manually
+assembled View defaults to zero translation. The baseline stores the center
+and ascent separately to preserve the original order of float additions.
+Piece and glyph pens store their view x and native upward ordinate. Read a
+published row, its integer rectangles and its pens through the procedures in
+`frame_access.odin`. Selection, marked ranges, carets, backgrounds and clipped
+rows and media are published in view coordinates.
 
 ## Invariants reviewed against the sources
 

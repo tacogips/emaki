@@ -41,6 +41,15 @@ include_paint_y :: proc(extent: ^Paint_Extent, top, bottom: f64) {
 	extent.bottom = max(extent.bottom, bottom)
 }
 
+// The native ordinate is monotone under the two pen subtractions. Its
+// extrema therefore give the exact view-space bounds without a glyph walk.
+// lifetime: the caller owns extent for this call.
+@(private)
+include_piece_paint :: proc(extent: ^Paint_Extent, bounds: [2]f32, style: Style, baseline, rise: f32, ascent: f64) {
+	include_paint_y(extent, f64(pen_y(baseline, bounds[1], rise)), f64(pen_y(baseline, bounds[0], rise)))
+	include_paint_decoration(extent, style, baseline, rise, ascent)
+}
+
 // Underline uses the minimum of baseline + 1 and row bottom minus thickness.
 // The strike uses the exact ascent of the native face, which the painter checks.
 // lifetime: the caller owns extent for this call.
@@ -60,8 +69,8 @@ include_paint_decoration :: proc(extent: ^Paint_Extent, style: Style, baseline, 
 
 // lifetime: the layout stage owns row during publication.
 @(private)
-paint_extent :: proc(row: ^Row, off: Row_Offsets) -> Paint_Extent {
-	top := f64(row.y)
+paint_extent :: proc(row: ^Row, off: Row_Offsets, row_y: f32) -> Paint_Extent {
+	top := f64(row_y)
 	out := off.paint
 	if row.block.present {
 		out = {top, top}
@@ -72,7 +81,7 @@ paint_extent :: proc(row: ^Row, off: Row_Offsets) -> Paint_Extent {
 	if len(row.marked) > 0 {
 		// The painted composition strip ends at min(baseline + 1 + thickness,
 		// bottom). Its published rectangle also fits within these row bounds.
-		edge := min(f64(row.baseline) + 1, bottom)
+		edge := min(f64(baseline_at(row_y, row.baseline_offset)) + 1, bottom)
 		include_paint_y(&out, edge - PAINT_COMPOSITION_THICKNESS, edge + PAINT_COMPOSITION_THICKNESS)
 	}
 	if row.caret.present {

@@ -86,7 +86,7 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
 		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
 		selection_color = DEFAULT_SELECTION,
-		y               = f32(inputs.viewport.y) - inputs.scroll_y,
+		translation     = frame_translation(inputs),
 		formats_sorted  = formats_sorted(options.formats),
 		capture         = capture,
 	}

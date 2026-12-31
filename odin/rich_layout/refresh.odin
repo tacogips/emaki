@@ -16,14 +16,20 @@ Row_Measure :: struct {
 	// Paragraph stack height at the segment (or block) top, and the heights of
 	// the earlier rows of that segment.
 	stack_h, hsf:       f32,
-	// baseline = row_y + center + ascent.
-	center, ascent:     f32,
 	stops:              [2]int, // final display offset -> x map
 	bounds:             [2]int, // source/display boundaries, shared by a segment
 	glyphs, runs:       [2]int, // only rows with RTL runs
 	fixed_bg:           int,    // highlight rectangles below the selection
 	has_rtl, last:      bool,
 	lead_bg:            bool,   // the segment's line background precedes this row
+}
+
+// Vertical geometry measured while shaping one piece. Ascent is independent
+// of the face table's index, which a staged edit can remap.
+@(private)
+Piece_Measure :: struct {
+	ordinates: [2]f32,
+	ascent: f64,
 }
 
 // Every block or preview box, visible or not, in emission order.
@@ -44,8 +50,7 @@ Measures :: struct {
 	boxes:      [dynamic]Box_Measure,
 	stops:      [dynamic]Stop,
 	bounds:     [dynamic]Boundary,
-	piece_y:    [dynamic]f32, // parallel to pieces
-	glyph_y:    [dynamic]f32, // parallel to glyphs
+	pen_bounds: [dynamic]Piece_Measure, // parallel to pieces
 	row_glyphs: [dynamic]Row_Glyph,
 	row_runs:   [dynamic]Row_Run,
 	order:      [dynamic]Run_Key,
@@ -63,8 +68,7 @@ measures_init :: proc(m: ^Measures, a: A) {
 	m.boxes = make([dynamic]Box_Measure, 0, 0, a)
 	m.stops = make([dynamic]Stop, 0, 0, a)
 	m.bounds = make([dynamic]Boundary, 0, 0, a)
-	m.piece_y = make([dynamic]f32, 0, 0, a)
-	m.glyph_y = make([dynamic]f32, 0, 0, a)
+	m.pen_bounds = make([dynamic]Piece_Measure, 0, 0, a)
 	m.row_glyphs = make([dynamic]Row_Glyph, 0, 0, a)
 	m.row_runs = make([dynamic]Row_Run, 0, 0, a)
 	m.order = make([dynamic]Run_Key, 0, 0, a)
@@ -78,8 +82,7 @@ measures_destroy :: proc(m: ^Measures) {
 	delete(m.boxes)
 	delete(m.stops)
 	delete(m.bounds)
-	delete(m.piece_y)
-	delete(m.glyph_y)
+	delete(m.pen_bounds)
 	delete(m.row_glyphs)
 	delete(m.row_runs)
 	delete(m.order)
@@ -144,8 +147,8 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 	inputs := layout_inputs(data, options)
 	old := src.view.inputs
 	m := &src.measures
-	if !m.complete || len(m.rows) != len(src.rows) || len(m.piece_y) != len(src.pieces) ||
-	   len(m.glyph_y) != len(src.glyphs) || len(src.offsets) != len(src.rows) ||
+	if !m.complete || len(m.rows) != len(src.rows) || len(m.pen_bounds) != len(src.pieces) ||
+	   len(src.offsets) != len(src.rows) ||
 	   len(m.lines) != len(src.heights) || !prefix_tables_valid(src) ||
 	   old.doc_version != inputs.doc_version || old.marked != inputs.marked || old.viewport != inputs.viewport ||
 	   old.wrap != inputs.wrap || old.wrap_width != inputs.wrap_width || old.font_key != inputs.font_key ||
@@ -191,7 +194,7 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 			{len(src.piece_glyphs), size_of([2]int)},
 			{len(src.glyphs), size_of(Glyph)},
 			{len(src.positions), size_of(Position)},
-			{len(src.runs), size_of(Geom_Run)},
+			{len(src.runs), size_of(Row_Run_Geometry)},
 			{len(src.ime_stops), size_of(Ime_Stop)},
 			{len(src.ime_glyphs), size_of(Ime_Glyph)},
 			{len(src.heights), size_of(f32)},
@@ -245,14 +248,17 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 		stroke = options.font.size * 0.6
 	}
 
-	line_y := f32(inputs.viewport.y) - inputs.scroll_y
+	line_top: Content_Top
+	translation := frame_translation(inputs)
 	row_next, box_next, bg_next := 0, 0, 0
 	for height, line in stage.heights {
 		when ODIN_TEST {if audit_refresh {w.audit.lines += 1}}
 		for box_next < len(m.boxes) && m.boxes[box_next].line == uint(line) {
 			box := m.boxes[box_next]
 			when ODIN_TEST {w.audit.boxes += 1}
-			rect := IRect{box.x, sat_i32(floor32(line_y + box.stack_h)), box.w, box.h}
+			top, err := offset_top(line_top, f64(box.stack_h))
+			if err != .None {return err}
+			rect := IRect{box.x, sat_i32(floor32(project_top(top, translation))), box.w, box.h}
 			if clipped, visible := clipped_media(rect, inputs.viewport); visible {
 				if !push(&stage.media, Media{box.id, clipped}) || !push(&stage.raw_media, Media{box.id, rect}) {
 					return .Out_Of_Memory
@@ -295,12 +301,14 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			}
 			row.caret = {}
 			when ODIN_TEST {w.audit.rows += 1}
+			if !audit_refresh {
+				top, err := offset_top(line_top, f64(rm.stack_h) + f64(rm.hsf))
+				if err != .None {return err}
+				row.content_top = top
+			}
+			row_y := project_top(row.content_top, translation)
 			if row.block.present {
-				top := line_y + rm.stack_h
-				row.y = top
-				row.baseline = top + row.height
-				row.visual.rect.y = sat_i32(floor32(top))
-				rect := row.visual.rect
+				rect := place_box(row.visual.box, sat_i32(floor32(row_y)))
 				start := len(stage.rects)
 				off.marked = {start, start}
 				off.selection = {start, start}
@@ -321,26 +329,12 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 				continue
 			}
 
-			row_y := line_y + rm.stack_h + rm.hsf
-			row.y = row_y
-			row.baseline = row_y + rm.center + rm.ascent
-			off.paint = {f64(row.baseline), f64(row.baseline)}
-			row.visual.rect.y = sat_i32(floor32(row_y))
-			for &run in stage.runs[old.runs[0]:old.runs[1]] {
-				run.rect.y = row.visual.rect.y
-			}
+			baseline := baseline_at(row_y, row.baseline_offset)
+			off.paint = {f64(baseline), f64(baseline)}
 			for p in old.pieces[0] ..< old.pieces[1] {
 				piece := &stage.pieces[p]
-				piece.origin.y = row.baseline - m.piece_y[p] - piece.rise
-				span := stage.piece_glyphs[p]
-				ascent := stage.face_ascents[stage.glyphs[span[0]].face]
-				include_paint_decoration(&off.paint, piece.style, row.baseline, piece.rise, ascent)
-				when ODIN_TEST {w.audit.glyphs += span[1] - span[0]}
-				for g in span[0] ..< span[1] {
-					stage.glyphs[g].origin.y = row.baseline - m.glyph_y[g] - piece.rise
-					y := f64(stage.glyphs[g].origin.y)
-					include_paint_y(&off.paint, y, y)
-				}
+				measure := m.pen_bounds[p]
+				include_piece_paint(&off.paint, measure.ordinates, piece.style, baseline, piece.rise, measure.ascent)
 			}
 
 			expanded := Expanded_Tabs{boundaries = m.bounds[rm.bounds[0]:rm.bounds[1]]}
@@ -379,7 +373,12 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			}
 			for n in 0 ..< kept {
 				background := old_backgrounds[bg_next]
-				background.rect.y = line_y + rm.stack_h if rm.lead_bg && n == 0 else row_y
+				background.rect.y = row_y
+				if rm.lead_bg && n == 0 {
+					top, err := offset_top(line_top, f64(rm.stack_h))
+					if err != .None {return err}
+					background.rect.y = project_top(top, translation)
+				}
 				if !push(&stage.backgrounds, background) {
 					return .Out_Of_Memory
 				}
@@ -398,7 +397,9 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 				}
 			}
 		}
-		line_y += height
+		next, err := offset_top(line_top, f64(height))
+		if err != .None {return err}
+		line_top = next
 	}
 	if row_next != len(stage.rows) || box_next != len(m.boxes) || bg_next != len(old_backgrounds) {
 		return .Invalid_Data

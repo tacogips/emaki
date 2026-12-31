@@ -27,6 +27,7 @@ Build :: struct {
 	fr:          ^Frame_Rec,
 	view:        rl.View,
 	rows:        []rl.Row,
+	first_row:   int,
 	params:      ^Panel_Params,
 	origin:      [2]f64,
 	text_mask:   gpu.Rect,
@@ -276,7 +277,7 @@ build_gutter :: proc(b: ^Build) -> Error {
 		return ferr
 	}
 	scale := b.fr.scale
-	for row in b.rows {
+	for &row, i in b.rows {
 		b.p.stats.rows_walked += 1
 		if row.block.present || row.visual.wrap_index != 0 {
 			continue // media blocks consume a row but carry no number; continuations are never relabelled
@@ -284,11 +285,12 @@ build_gutter :: proc(b: ^Build) -> Error {
 		if row.visual.line == max(uint) {
 			return .Overflow
 		}
-		if !finite32(row.y) || !finite32(row.height) {
+		row_y := rl.row_top(b.view, b.first_row + i)
+		if !finite32(row_y) || !finite32(row.height) {
 			return .Bad_Input
 		}
 		number := u64(row.visual.line) + 1
-		top := f64(row.y) + b.origin.y
+		top := f64(row_y) + b.origin.y
 		reach := f64(g.size) * 2
 		if !finite64(top) {
 			return .Bad_Input
@@ -342,7 +344,7 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 }
 
 @(private = "file")
-build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph) -> Error {
+build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph, baseline, rise: f32) -> Error {
 	b.p.stats.glyphs_walked += 1
 	if !color_ok(style.color) {
 		return .Bad_Input
@@ -351,7 +353,7 @@ build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph) -> Error {
 	if ferr != .None {
 		return ferr
 	}
-	pen := [2]f64{f64(g.origin.x) + b.origin.x, f64(g.origin.y) + b.origin.y}
+	pen := [2]f64{f64(g.pen.x) + b.origin.x, f64(rl.pen_y(baseline, g.pen.y, rise)) + b.origin.y}
 	if !finite64(pen.x) || !finite64(pen.y) {
 		return .Bad_Input
 	}
@@ -378,22 +380,21 @@ build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph) -> Error {
 }
 
 @(private = "file")
-flush_strip :: proc(b: ^Build, row: ^rl.Row, s: ^Strip, strike: bool) -> Error {
+flush_strip :: proc(b: ^Build, top, height, baseline: f32, s: ^Strip, strike: bool) -> Error {
 	defer s.on = false
 	thickness := f64(s.deco.thickness)
 	if !s.on || !(s.x1 > s.x0) || !(thickness > 0) {
 		return .None
 	}
 	// Odin's min/max swallow a NaN operand: corrupt row geometry is an error, not a guess.
-	if !finite32(row.baseline) || !finite32(row.y) || !finite32(row.height) {
+	if !finite32(baseline) || !finite32(top) || !finite32(height) {
 		return .Bad_Input
 	}
-	baseline := f64(row.baseline)
 	y: f64
 	if strike {
-		y = baseline - s.rise - 0.35 * s.ascent - thickness / 2
+		y = f64(baseline) - s.rise - 0.35 * s.ascent - thickness / 2
 	} else {
-		y = min(baseline + 1, f64(row.y) + f64(row.height) - thickness)
+		y = min(f64(baseline) + 1, f64(top) + f64(height) - thickness)
 	}
 	rect := gpu.Rect{s.x0 + b.origin.x, y + b.origin.y, s.x1 - s.x0, thickness}
 	return push_quad(b, rect, b.text_mask, s.deco.color)
@@ -404,12 +405,12 @@ flush_strip :: proc(b: ^Build, row: ^rl.Row, s: ^Strip, strike: bool) -> Error {
 // same decoration (and face ascent for strikes) merge, so a bidi gap or a space between
 // glyph runs stays a gap.
 @(private = "file")
-build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
+build_decorations :: proc(b: ^Build, row: ^rl.Row, top, baseline: f32, strike: bool) -> Error {
 	s: Strip
 	for piece in row.pieces {
 		deco := piece.style.strike if strike else piece.style.underline
 		if !deco.present {
-			if err := flush_strip(b, row, &s, strike); err != .None {
+			if err := flush_strip(b, top, row.height, baseline, &s, strike); err != .None {
 				return err
 			}
 			continue
@@ -418,7 +419,7 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
 			return .Bad_Input
 		}
 		for g in piece.glyphs {
-			a := f64(g.origin.x)
+			a := f64(g.pen.x)
 			z := a + f64(g.advance.x)
 			if z < a {
 				a, z = z, a
@@ -447,13 +448,13 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
 				s.x1 = max(s.x1, z)
 				continue
 			}
-			if err := flush_strip(b, row, &s, strike); err != .None {
+			if err := flush_strip(b, top, row.height, baseline, &s, strike); err != .None {
 				return err
 			}
 			s = Strip{true, a, z, deco.value, ascent, rise}
 		}
 	}
-	return flush_strip(b, row, &s, strike)
+	return flush_strip(b, top, row.height, baseline, &s, strike)
 }
 
 @(private = "file")
@@ -482,7 +483,7 @@ build_text :: proc(b: ^Build) -> Error {
 	classes := b.params.meta.classes
 	passes := 2 if len(classes) > 0 else 1
 	for pass in 0 ..< passes {
-		for &row in b.rows {
+		for &row, i in b.rows {
 			b.p.stats.rows_walked += 1
 			if row.block.present {
 					continue // media blocks are not text segments: no class, no glyphs
@@ -494,17 +495,19 @@ build_text :: proc(b: ^Build) -> Error {
 			if sized != (pass == 1) {
 				continue
 			}
+			top := rl.row_top(b.view, b.first_row + i)
+			baseline := rl.baseline_at(top, row.baseline_offset)
 			for piece in row.pieces {
 				for g in piece.glyphs {
-					if err := build_glyph(b, piece.style, g); err != .None {
+					if err := build_glyph(b, piece.style, g, baseline, piece.rise); err != .None {
 						return err
 					}
 				}
 			}
-			if err := build_decorations(b, &row, false); err != .None {
+			if err := build_decorations(b, &row, top, baseline, false); err != .None {
 				return err
 			}
-			if err := build_decorations(b, &row, true); err != .None {
+			if err := build_decorations(b, &row, top, baseline, true); err != .None {
 				return err
 			}
 		}
@@ -514,16 +517,19 @@ build_text :: proc(b: ^Build) -> Error {
 
 @(private = "file")
 build_overlays :: proc(b: ^Build) -> Error {
-	for row in b.rows {
+	for &row, i in b.rows {
 		b.p.stats.rows_walked += 1
-		if len(row.marked) > 0 && (!finite32(row.baseline) || !finite32(row.y) || !finite32(row.height)) {
+		if len(row.marked) == 0 {continue}
+		top := rl.row_top(b.view, b.first_row + i)
+		baseline := rl.baseline_at(top, row.baseline_offset)
+		if !finite32(baseline) || !finite32(top) || !finite32(row.height) {
 			return .Bad_Input
 		}
-		bottom := f64(row.y) + f64(row.height)
+		bottom := f64(top) + f64(row.height)
 		for m in row.marked {
 			rect := view_rect_to_rect(m, b.origin)
 			t := f64(COMPOSITION_THICKNESS)
-			y := min(f64(row.baseline) + 1, bottom - t)
+			y := min(f64(baseline) + 1, bottom - t)
 			rect.y = y + b.origin.y
 			rect.height = t
 			if err := push_quad(b, rect, b.text_mask, b.params.composition); err != .None {
@@ -694,6 +700,7 @@ build_panel :: proc(b: ^Build) -> Error {
 	window, accepted := panel_geometry(b)
 	b.check_ascent = accepted
 	b.rows = b.view.rows[window[0]:window[1]]
+	b.first_row = window[0]
 	if !accepted && b.view.paint_reach != nil {
 		b.p.stats.range_refused += 1
 	}
