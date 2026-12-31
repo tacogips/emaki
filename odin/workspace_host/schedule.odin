@@ -11,7 +11,6 @@ import dec "./decision"
 // for the window lifetime. Never free the wake whose callback is on the stack;
 // the service timer refuses that itself, so it stays owned until a later collect.
 Schedule :: struct {
-	activation_done: bool,
 	service: win.Service_Timer, // stable inside the Workspace until released
 	wheel, executing, retired: ^NS.Timer, // the one-shot wake
 	wheel_block: ^NS.Block,
@@ -171,7 +170,6 @@ service_tick :: proc(timer: ^win.Service_Timer, user: rawptr) {
 	if ws == nil || ws.app != app {return}
 	s := &ws.schedule
 	s.ticking = true
-	if schedule_live(ws) {activate_once(ws)}
 	schedule_fire(app,timer,false)
 	s.ticking = false
 	if schedule_live(ws) && !service_needed(ws) {service_retire(s)}

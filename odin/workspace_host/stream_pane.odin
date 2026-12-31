@@ -368,10 +368,14 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	ws := b.ws
 	a := &b.stream.adapter
 	outcome := cn.Edit_Outcome.Refused
+	marked := composer.controller_marked(&b.stream.controller)
 	changed := false
 	switch m.kind {
 	case .Mark, .Insert:
-		if !stream_admitted(b, self) {return}
+		if !stream_admitted(b, self) {
+			if a.session.last == .None {a.session.last = .Rejected}
+			return
+		}
 		if m.kind == .Insert && (cn.history_hop_text(a, m.text) || cn.history_vim_key(a, 0, m.text, false, false, false)) {
 			stream_damage(ws)
 			return
@@ -384,7 +388,6 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	case .Command:
 		if cn.history_vim_live(a) {return}
 		name := ime.selector_name(m.selector)
-		marked := composer.controller_marked(&b.stream.controller)
 		switch {
 		case !marked && name == "insertNewline:": outcome = cn.embedded_insert(a, "\n", ime.MISSING)
 		case !marked && name == "insertTab:": outcome = cn.embedded_insert(a, "\t", ime.MISSING)
@@ -392,6 +395,10 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 		}
 	case .Query:
 		return
+	}
+	if outcome != .Applied && a.session.last == .None &&
+	   (outcome == .Failed || m.kind == .Mark || m.kind == .Insert || m.kind == .Unmark && marked) {
+		a.session.last = .Allocation if outcome == .Failed else .Rejected
 	}
 	if outcome == .Failed {
 		fail(ws, .Component)

@@ -532,7 +532,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 }
 
 // Window deactivation cleanup. The blur finishes a live composition exactly once (through
-// vim_end_mark, which also discards the input method's own marked text for Vim hosts) before
+// vim_end_mark, with Gekko reporting the end to the input method) before
 // the view is deactivated and the controller's transient state is cleared.
 focus_lost :: proc(h: ^Host) {
 	if h.failed || .View not_in h.up {

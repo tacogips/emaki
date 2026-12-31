@@ -271,15 +271,11 @@ host_unbind :: proc(h: ^Host) -> bool {
 	h.follow = {}
 	if .Session in h.up {
 		view := h.bridge.session.view // host_close clears h.native
-		composing := ime.has_marked_text(&h.bridge.session)
 		if ime.detach(view) != .None {
 			h.detach_pending = true
 			return false
 		}
 		h.up -= {.Session}
-		if composing {
-			ime.discard_marked_text(view)
-		}
 	}
 	if .Bridge in h.up && bridge_destroy(&h.bridge) == .None {
 		h.up -= {.Bridge}
@@ -396,13 +392,7 @@ resample :: proc(h: ^Host) {
 	}
 	vp := h.client.viewport(h.client.user, h.metrics, h.active)
 	vp.focused = h.read_key == nil && vp.focused && h.active // effective focus needs an active window and a grant
-	composing := h.panel.focused && h.panel.comp.active
 	r := configure(h.panel, vp, h.panel.style)
-	if composing && !h.panel.focused && !h.panel.comp.active {
-		// Focus loss ended the composition while the panel refuses text: drop it in the input
-		// method too.
-		ime.discard_marked_text(rawptr(h.native.view))
-	}
 	h.configure_err = r.err
 	if h.session != nil && r.err != .None && !h.failed {
 		// Finite runs fail on configuration errors even where the ordinary
@@ -1217,6 +1207,7 @@ route := ime.Route {
 	key        = route_key,
 	equivalent = route_equivalent,
 	action     = route_action,
+	snapshot   = bridge_snapshot,
 	settled    = route_settled,
 }
 

@@ -92,20 +92,13 @@ delivery_unwind :: proc(h: ^Host) {
 	}
 }
 
-// Host-forced end of a live composition (blur, press): finishes it once through the
-// synchronizer and, outside smoke, discards the input method's own marked text.
-// The discard runs with the synchronizer marked busy so no callback re-enters the idle session.
+// The synchronizer finishes the mark and Gekko reports the host-caused end.
 vim_end_mark :: proc(h: ^Host) -> bool {
 	if !msync.composing(&h.sync) {
 		return true
 	}
 	if !finish_mark(h) {
 		return false
-	}
-	if h.mode != .Smoke && !h.sync.in_native && !h.sync.in_hook {
-		h.sync.in_native = true
-		defer h.sync.in_native = false
-		ime.discard_marked_text(rawptr(h.native.view))
 	}
 	return true
 }

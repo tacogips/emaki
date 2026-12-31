@@ -413,6 +413,16 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 	return true
 }
 
+// The window request of one run. Scripted runs are unattended: nothing orders, activates or
+// fronts a window. Every other run lets Gekko ask for activation once.
+@(private)
+run_config :: proc(opts: Window_Options) -> win.Config {
+	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
+	                  key_mode=.Text_Client,installer=install_text_client}
+	cfg.unattended = opts.smoke
+	return cfg
+}
+
 run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok: bool) {
 	if !ws.modal_ok || ws.closed || ws.attached {return}
 	app := new(sw.App)
@@ -425,10 +435,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	env := sw.Env{user=app,display=sw.env_display,close=schedule_close,defer_frame=sw.env_defer,
 	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,refused=workspace_refused,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
-	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
-	                  key_mode=.Text_Client,installer=install_text_client}
-	// Scripted runs are unattended: nothing orders, activates or fronts a window.
-	cfg.unattended = opts.smoke
+	cfg := run_config(opts)
 	when WORKSPACE_VISUAL {
 		// Only the explicit manual build looks at a real window. Its helper
 		// activates the process, so the session runs the interactive scheduler.

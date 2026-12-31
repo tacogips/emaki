@@ -128,11 +128,15 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 	context = h.ctx
 	switch m.kind {
 	case .Insert:
-		msync.native_insert(s, m.text, m.replacement)
+		err, ok := msync.native_insert(s, m.text, m.replacement)
+		note_refusal(h, err, ok)
 	case .Mark:
-		msync.native_mark(s, m.text, m.selected, m.replacement)
+		err, ok := msync.native_mark(s, m.text, m.selected, m.replacement)
+		note_refusal(h, err, ok)
 	case .Unmark:
-		msync.native_unmark(s)
+		marked := msync.composing(s)
+		err, ok := msync.native_unmark(s)
+		if marked {note_refusal(h, err, ok)}
 	case .Cancel:
 		msync.native_command(s, m.selector, true)
 	case .Command:
@@ -149,6 +153,17 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		fail(h, "the text client session died")
 	}
 	return .Handled
+}
+
+// Gekko reads session.last after the delivery to learn that the document refused the text.
+@(private = "file")
+note_refusal :: proc(h: ^Host, err: ime.Error, ok: bool) {
+	if h.sess.last != .None {return}
+	if err != .None {
+		h.sess.last = err
+	} else if !ok {
+		h.sess.last = .Rejected
+	}
 }
 
 // One delivery in both editor modes, from here to route_settled. Hop decides first, from

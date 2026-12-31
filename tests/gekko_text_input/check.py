@@ -47,11 +47,14 @@ RULES = {
         + "|".join(map(re.escape, CLIENT_SELECTORS)) + r')"'),
     "convert": re.compile(r"\b(convert(?:Rect|Point)(?:To|From)Screen)\b"),
     "follow": re.compile(r"\b(invalidate_coordinates)\b"),
-    "context": re.compile(r"\b(discardMarkedText|invalidateCharacterCoordinates|currentInputContext)\b"),
+    "activation": re.compile(r"\b(activateIgnoringOtherApps|setActivationPolicy|activation_step)\b"),
+    "context": re.compile(r"\b(discardMarkedText|discard_marked_text|invalidateCharacterCoordinates|currentInputContext)\b"),
 }
 # (rule, file, token) -> (count, why it stays)
 WORKSPACE_CLASS = "odin/workspace_host/text_selectors.odin"
 ALLOWED = {
+    ("activation", "odin/file_window/host_darwin.odin", "setActivationPolicy"):
+        (1, "hidden file windows require the Prohibited policy"),
     ("follow", "odin/caret_follow/caret_follow_darwin.odin", "invalidate_coordinates"):
         (1, "only the committed caret coordinator tells Gekko about changed anchors"),
     ("replace", WORKSPACE_CLASS, "method_setImplementation"):
@@ -74,6 +77,8 @@ REPLACED = {
 ADDED = {"performKeyEquivalent:"}
 # label: (file, appended text)
 PLANTED = {
+    "private-discard": ("odin/mac/native.odin", "\nextra_discard :: proc(view: rawptr) {ime.discard_marked_text(view)}\n"),
+    "private-activation": ("odin/workspace_host/schedule.odin", "\nactivate :: proc(app: ^AK.Application) {app->activateIgnoringOtherApps(true)}\n"),
     "outside-follow": ("odin/mac/host.odin", "\nextra_invalidation :: proc(view: rawptr) {ime.invalidate_coordinates(view)}\n"),
     "swapped-method": ("odin/mac/native.odin", "\nswap :: proc(m: rawptr) {ObjC.method_setImplementation(m, nil)}\n"),
     "replaced-method": ("odin/planted/planted.odin", "package planted\nreplace :: proc() {class_replaceMethod(nil, nil, nil, nil)}\n"),
@@ -166,20 +171,25 @@ TESTS = {
     "odin/caret_follow": ("emaki_caret_follow", (
         "step_table", "clamp_grid", "native_counts", "native_callback", "native_move")),
     "odin/caret_follow/replay": ("main", ("replay_reports_a_wrong_count",)),
-    "odin/workspace_host": ("emaki_workspace_host", ("follow_keeps_service",)),
+    "odin/workspace_host": ("emaki_workspace_host", ("follow_keeps_service", "activation_once")),
+    "odin/composer": ("composer", ("marked_splice_matches_text", "marked_splice_allocation_failure_keeps_preview")),
     "odin/composer/native": ("composer_native", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
-        "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect", "follow_scroll_and_edge")),
+        "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect", "follow_scroll_and_edge",
+        "routed_host_ends", "routed_input_method_ends", "routed_marked_replacement",
+        "routed_refusal_ends_once", "routed_deferred_detach")),
     "odin/terminal/app": ("main", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_command_closes", "routed_discard_on_close",
-        "routed_equivalents", "routed_key_repeat", "routed_actions", "routed_conversion_failure", "follow_scroll_and_edge")),
+        "routed_equivalents", "routed_key_repeat", "routed_actions", "routed_conversion_failure", "follow_scroll_and_edge",
+        "routed_paste_while_composing")),
     "odin/document_host/native": ("document_host_native", (
         "document_client_adapter_rejects_edits_and_reads_host_state", "routed_detach_in_callback",
         "client_detach_after_query", "routed_command_closes", "routed_actions", "client_source_switch", "follow_lent_field")),
     "odin/rich_editor": ("rich_editor", (
-        "routed_late_text_after_blur", "routed_discard_reentry", "routed_detach_in_callback", "follow_scroll_and_edge", "follow_keeps_timer")),
-    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry", "follow_scroll_and_edge", "follow_window_move")),
+        "routed_late_text_after_blur", "routed_discard_reentry", "routed_detach_in_callback", "follow_scroll_and_edge", "follow_keeps_timer",
+        "routed_host_ends", "routed_hidden_clip", "routed_cross_line")),
+    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry", "follow_scroll_and_edge", "follow_window_move", "routed_host_ends")),
 }
 # label: (file, old, new, package, failing test, text its failure must contain)
 MUTANTS = {
@@ -203,25 +213,38 @@ MUTANTS = {
     "follow-no-timer": (
         "odin/mac/follow.odin", "if h.follow.valid {_ = timer_start(h)}", "",
         "odin/mac", "follow_window_move", "a followed mark starts the service timer"),
-    "no-discard": (
-        "odin/terminal/app/host.odin", "ime.discard_marked_text(rawptr(h.native.view))", "_ = ime.NOT_FOUND",
-        "odin/terminal/app", "routed_discard_reentry", "called once"),
-    "discard-before-cancel": (
+    "composer-end-untold": (
+        "odin/composer/native/adapter.odin", " ime.composition_ended(&a.session)\n", "",
+        "odin/composer/native", "routed_host_ends", "called once"),
+    "end-told-twice": (
+        "odin/terminal/app/hooks.odin", "\t\ttv.view_proj_cancel(&h.view)\n",
+        "\t\ttv.view_proj_cancel(&h.view)\n\t\time.composition_ended(&h.view.proj.sess)\n",
+        "odin/terminal/app", "routed_discard_on_close", "called once"),
+    "deferred-detach-forgets": (
+        "odin/composer/native/embedded.odin",
+        "embedded_snapshot :: proc(a: ^Adapter) -> (ime.View, bool) {\n if a == nil || a.controller == nil",
+        "embedded_snapshot :: proc(a: ^Adapter) -> (ime.View, bool) {\n if a == nil || a.controller == nil || a.detach_pending",
+        "odin/composer/native", "routed_deferred_detach", "deferred detach reports the mark once"),
+    "splice-tail": (
+        "odin/composer/controller.odin", "s.to = c.mark_to + (max(hi, end) - end)", "s.to = c.mark_to",
+        "odin/composer/native", "routed_marked_replacement", "replacement past the preedit"),
+    "refusal-untold": (
         "odin/composer/native/adapter.odin",
-        " composer.controller_cancel_preedit(a.controller)\n composer.controller_set_focus(a.controller, false)\n if !marked {return}",
-        " if marked {ime.discard_marked_text(rawptr(a.native.view))}\n composer.controller_cancel_preedit(a.controller)\n composer.controller_set_focus(a.controller, false)\n if true {return}",
-        "odin/composer/native", "routed_discard_reentry", "遅"),
+        " if outcome != .Applied && a.session.last == .None {a.session.last = .Rejected if outcome == .Refused else .Allocation}\n",
+        " _ = a\n",
+        "odin/composer/native", "routed_refusal_ends_once", "refusal ends the mark once"),
+    "hidden-focus-lost": (
+        "odin/rich_editor/layout.odin", "viewport.focused && (p.vp_valid || was_focused)", "viewport.focused && p.vp_valid",
+        "odin/rich_editor", "routed_hidden_clip", "empty clip keeps focus and sends no discard"),
+    "cross-answer-lost": (
+        "odin/rich_editor/window.odin", "snapshot   = bridge_snapshot", "snapshot   = nil",
+        "odin/rich_editor", "routed_cross_line", "cross-line selected range"),
     "detach-forgotten": (
         "odin/document_host/native/client.odin", "\tif c.pending {\n\t\tclient_detach(c)", "\tif c.pending && c.view == nil {\n\t\tclient_detach(c)",
         "odin/document_host/native", "routed_detach_in_callback", "still bound"),
     "query-detach-forgotten": (
         "odin/document_host/native/client.odin", "if c.pending && !client_detach(c) {", "if c.pending {",
         "odin/document_host/native", "document_client_adapter_rejects_edits_and_reads_host_state", "View_Bound"),
-    "close-discard-lost": (
-        "odin/terminal/app/hooks.odin",
-        "h.discard_pending = h.view.proj.composing // view_proj_cancel clears `composing`\n\t\ttv.view_proj_cancel(&h.view)",
-        "tv.view_proj_cancel(&h.view)\n\t\th.discard_pending = h.view.proj.composing",
-        "odin/terminal/app", "routed_discard_on_close", "called once"),
     "late-text-vim-off": (
         "odin/mac/native.odin", "return h.active // an inactive window", "return true // an inactive window",
         "odin/mac", "routed_late_text_after_blur", "遅"),

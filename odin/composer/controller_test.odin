@@ -2,6 +2,7 @@
 package composer
 
 import "base:runtime"
+import "core:strings"
 import "core:testing"
 import document "../document"
 
@@ -251,5 +252,72 @@ controller_submit_keeps_grapheme_clusters :: proc(t: ^testing.T) {
   testing.expect(t, found && entry.content == text && entry.role == .User)
   testing.expect(t, controller_draft(&c) == "")
   controller_destroy(&c)
+ }
+}
+
+@(private = "file")
+scalar_cuts :: proc(s: string) -> (out: [16]uint, n: int) {
+ for i in 0..=len(s) {
+  if i == len(s) || s[i] & 0xC0 != 0x80 {
+   out[n] = uint(i)
+   n += 1
+  }
+ }
+ return
+}
+
+@(private = "file")
+check_marked_splice :: proc(t: ^testing.T, draft, preedit, preview, text: string, from, to, lo, hi: uint) {
+ want, err := strings.concatenate({preview[:lo], text, preview[hi:]}, context.temp_allocator)
+ if !testing.expect(t, err == nil) {return}
+ c: Controller
+ if !testing.expect(t, controller_init(&c, config_default()) == .None) {return}
+ defer controller_destroy(&c)
+ controller_set_focus(&c, true)
+ if draft != "" {
+  ok, edit_err := controller_insert(&c, draft)
+  testing.expect(t, ok && edit_err == .None)
+ }
+ expected := document.selection_cursor(0)
+ testing.expect_value(t, controller_set_marked(&c, preedit, expected, true, from, to), Edit_Error.None)
+ testing.expect_value(t, controller_replace_marked(&c, text, expected, lo, hi), Edit_Error.None)
+ start, finish, marked := controller_mark_range(&c)
+ testing.expect(t, marked && start == lo && finish == lo + uint(len(text)))
+ testing.expect_value(t, controller_preview(&c), want)
+ controller_cancel_preedit(&c)
+ testing.expect_value(t, controller_draft(&c), draft)
+
+ testing.expect_value(t, controller_set_marked(&c, preedit, expected, true, from, to), Edit_Error.None)
+ ok, edit_err := controller_commit_marked_range(&c, text, lo, hi)
+ testing.expect(t, ok && edit_err == .None && !controller_marked(&c))
+ testing.expect_value(t, controller_draft(&c), want)
+ testing.expect_value(t, controller_selection(&c).head, lo + uint(len(text)))
+ if want != draft {
+  undone, undo_err := controller_undo(&c)
+  testing.expect(t, undone && undo_err == .None)
+  testing.expect_value(t, controller_draft(&c), draft)
+ }
+}
+
+@(test)
+marked_splice_matches_text :: proc(t: ^testing.T) {
+ for draft in ([?]string{"", "ab", "aあb"}) {
+  cuts, count := scalar_cuts(draft)
+  for from, i in cuts[:count] {
+   for to in cuts[i:count] {
+    for preedit in ([?]string{"x", "かy"}) {
+     preview, err := strings.concatenate({draft[:from], preedit, draft[to:]}, context.temp_allocator)
+     if !testing.expect(t, err == nil) {return}
+     offsets, n := scalar_cuts(preview)
+     for lo, j in offsets[:n] {
+      for hi in offsets[j:n] {
+       for text in ([?]string{"", "Z", "か"}) {
+        check_marked_splice(t, draft, preedit, preview, text, from, to, lo, hi)
+       }
+      }
+     }
+    }
+   }
+  }
  }
 }

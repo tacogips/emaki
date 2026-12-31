@@ -42,7 +42,6 @@ Fake_Context :: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
 	calls, invalidations: int,
-	unbound: bool, // the view had no session when the discard ran
 }
 
 @(private = "file")
@@ -67,7 +66,6 @@ imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
 imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 	context = runtime.default_context()
 	fake.calls += 1
-	fake.unbound = ime.bound_session(fake.view) == nil
 	send_insert(fake.view, "遅")
 }
 
@@ -298,14 +296,16 @@ routed_discard_on_close :: proc(t: ^testing.T) {
 		fake.armed = true
 		if deferred {
 			f.h.in_native = 1
+			f.h.view.proj.in_hook = 1
 		}
 		host_close(&f.h)
 		if deferred {
 			testing.expect_value(t, fake.calls, 0)
+			f.h.view.proj.in_hook = 0
 			text_done(&f.h)
 		}
 		testing.expect(t, fake.calls == 1, "called once")
-		testing.expect(t, fake.unbound, "the view was still bound")
+		testing.expect(t, ime.bound_session(f.view) == nil, "the view was still bound after close")
 		testing.expect(t, !strings.contains(term.session_text(&f.h.sess), "遅"), "遅 reached the document")
 		close(t, &f)
 	}
@@ -429,6 +429,34 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 		host_disposition(h, 5, true)
 		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
 	}
+}
+
+@(test)
+routed_paste_while_composing :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	f.h.mode = .Interactive
+	testing.expect(t, tv.view_resize(&f.h.view, {width = 100, height = 100, scale = 1, pixel_w = 100, pixel_h = 100, revision = 1}))
+	send_mark(f.view, "かな")
+	fake.armed = true
+	c := (^AK.TextInputClient)(f.view)
+	for action in ([?]string{"paste", "undo", "click"}) {
+		switch action {
+		case "paste": testing.expect(t, !host_command(&f.h, .Paste))
+		case "undo":
+			before := undo_calls
+			_ = equivalent(f.view, key_down(f.view, "z", 6, COMMAND, false, 1))
+			testing.expect_value(t, undo_calls, before)
+		case "click": h_pointer(nil, &f.h, {kind = .Down, x = 10, y = 75})
+		}
+		testing.expectf(t, fake.calls == 0 && bool(c->hasMarkedText()), "%s leaves the mark alive without discarding", action)
+		testing.expect_value(t, input(&f), "echo hi")
+	}
+	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	testing.expect(t, !bool(c->hasMarkedText()) && fake.calls == 0, "input method ends without discard")
+	testing.expect_value(t, input(&f), "echo hi")
 }
 
 }

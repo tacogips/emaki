@@ -72,6 +72,7 @@ pane_route_session :: proc(b: ^Pane_Box) -> bool {
 		route.snapshot = proc(user: rawptr) -> (ime.View, bool) {return cn.embedded_snapshot((^cn.Adapter)(user))}
 	case:
 		route = pane_route(bridge_owner)
+		route.snapshot = re.bridge_snapshot
 	}
 	return ime.session_set_route(pane_session(b), route) == .None
 }
@@ -108,7 +109,13 @@ pane_permit :: proc(b: ^Pane_Box, kind: ime.Message_Kind) -> bool {
 	session := pane_session(b)
 	view := session.view
 	w := win.bound_window(view)
-	if w == nil || w.user == nil || w.stopped {return false}
+	if w == nil || w.user == nil {return false}
+	if w.stopped {
+		// A late edit can owe a discard while the closing pane still owns its mark.
+		// Gekko's detach consumes this hold, the debt, and any mark in one notification.
+		if kind == .Insert || kind == .Mark {ime.discard_hold(session)}
+		return false
+	}
 	context = w.ctx
 	app := (^sw.App)(w.user)
 	if kind == .Query {

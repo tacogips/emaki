@@ -141,7 +141,9 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 	}
 	w.app = app
 	policy := NS.Integer(POLICY_PROHIBITED if opts.hidden else POLICY_REGULAR)
-	intrinsics.objc_send(bool, app, "setActivationPolicy:", policy)
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != policy {
+		intrinsics.objc_send(bool, app, "setActivationPolicy:", policy)
+	}
 	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != policy ||
 	   (opts.hidden && intrinsics.objc_send(bool, app, "isActive")) {
 		return .Activation
@@ -194,7 +196,6 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 		intrinsics.objc_send(nil, window, "center")
 		intrinsics.objc_send(nil, window, "makeKeyAndOrderFront:", Id(nil))
 		intrinsics.objc_send(bool, window, "makeFirstResponder:", Id(w.view))
-		intrinsics.objc_send(nil, app, "activateIgnoringOtherApps:", bool(true))
 	}
 	return .None
 }

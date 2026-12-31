@@ -63,7 +63,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	p.text_clip = intersect(text_box, viewport.clip)
 	area := text_area(p)
 	p.vp_valid = area.w > 0 && area.h > 0 && p.text_clip.width > 0 && p.text_clip.height > 0
-	focus := viewport.focused && p.vp_valid
+	focus := viewport.focused && (p.vp_valid || was_focused)
 	p.focused = focus
 
 	if was_focused && !focus {

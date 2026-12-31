@@ -188,9 +188,6 @@ host_stop_timer :: proc(h: ^Host) -> bool {
 
 // Detach the text client once no callback is active, then destroy the projection.
 host_detach_text :: proc(h: ^Host) -> bool {
-	if .Proj in h.up && h.view.proj.composing {
-		h.discard_pending = true
-	}
 	if h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
 		h.detach_pending = true
 		return false
@@ -200,11 +197,7 @@ host_detach_text :: proc(h: ^Host) -> bool {
 			h.detach_pending = true
 			return false
 		}
-		if h.discard_pending {
-			ime.discard_marked_text(rawptr(h.native.view)) // unbound: late text reaches nothing
-		}
 	}
-	h.discard_pending = false
 	h.up -= {.Attached}
 	if .Proj in h.up {
 		if !tv.view_proj_destroy(&h.view) {
@@ -231,7 +224,6 @@ host_close :: proc(h: ^Host) {
 	host_forward_stop(h, stop)
 	_ = host_stop_timer(h)
 	if .Proj in h.up {
-		h.discard_pending = h.view.proj.composing // view_proj_cancel clears `composing`
 		tv.view_proj_cancel(&h.view)
 	}
 	detached := host_detach_text(h)

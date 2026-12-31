@@ -183,3 +183,88 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 		testing.expect(t, fake.invalidations == 3 && !r.h.follow.valid)
 	}
 }
+
+@(test)
+routed_host_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for action in ([?]string{"blur", "close", "undo", "paste", "click", "input method"}) {
+		r: Win_Rig
+		if !win_rig_init(t, &r, "abc") {return}
+		defer win_rig_destroy(t, &r)
+		arm_input_context(r.view)
+		fake.armed = true
+		defer fake.armed = false
+		win_select(&r, 3, 3)
+		c := (^AK.TextInputClient)(r.view)
+		c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "blur": win_set_focus(&r, false)
+		case "close": host_close(nil, r.h, r.h.native, .Requested)
+		case "undo": intrinsics.objc_send(nil, (^NS.Object)(r.view), "undo:", rawptr(nil))
+		case "paste":
+			r.clip.value, r.clip.present = "X", true
+			intrinsics.objc_send(nil, (^NS.Object)(r.view), "paste:", rawptr(nil))
+		case "click": host_pointer(nil, r.h, {kind = .Down, x = PANEL_X + 30, y = PANEL_Y + 10})
+		case "input method": c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+		}
+		want := 0 if action == "input method" else 1
+		testing.expectf(t, fake.calls == want && !bool(c->hasMarkedText()), "%s: got %d discards, expected %d and an ended mark", action, fake.calls, want)
+		testing.expect(t, !strings.contains(panel_text(&r.f), "遅"))
+	}
+}
+
+@(test)
+routed_hidden_clip :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Win_Rig
+	if !win_rig_init(t, &r, "abc") {return}
+	defer win_rig_destroy(t, &r)
+	arm_input_context(r.view)
+	fake.armed = true
+	defer fake.armed = false
+	win_select(&r, 3, 3)
+	c := (^AK.TextInputClient)(r.view)
+	c->setMarkedText(NS.id(win_str("かな")), win_range(2, 0), win_nf())
+	r.h.client.viewport = proc(user: rawptr, m: window.Metrics, active: bool) -> Viewport {
+		vp := win_viewport(user, m, active)
+		vp.clip.width = 0
+		return vp
+	}
+	win_set_focus(&r, true)
+	testing.expect(t, fake.calls == 0 && r.f.p.focused && !r.f.p.vp_valid, "empty clip keeps focus and sends no discard")
+	testing.expect_value(t, c->markedRange(), win_range(3, 2))
+	_, err := prepare_locked(&r.f.p, nil, {}, {})
+	testing.expect_value(t, err, Error.Invalid) // no panel or caret can be prepared
+	win_set_focus(&r, false)
+	testing.expect(t, fake.calls == 1 && !bool(c->hasMarkedText()), "blur while hidden ends the mark once")
+}
+
+@(test)
+routed_cross_line :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Win_Rig
+	if !win_rig_init(t, &r, "ab\ncd") {return}
+	defer win_rig_destroy(t, &r)
+	win_select(&r, 1, 4)
+	c := (^AK.TextInputClient)(r.view)
+	selected := c->selectedRange()
+	testing.expect(t, selected == win_range(1, 3), "cross-line selected range")
+	actual := win_nf()
+	part := c->attributedSubstringForProposedRange(selected, &actual)
+	testing.expect(t, part != nil && actual == win_range(1, 3), "cross-line substring range")
+	if part != nil {
+		value := intrinsics.objc_send(^NS.String, (^NS.Object)(part), "string")
+		testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(value), "isEqualToString:", win_str("b\nc")))
+	}
+	c->insertText(NS.id(win_str("X")), selected)
+	testing.expect_value(t, panel_text(&r.f), "aXd")
+	intrinsics.objc_send(nil, (^NS.Object)(r.view), "undo:", rawptr(nil))
+	testing.expect_value(t, panel_text(&r.f), "ab\ncd")
+	win_select(&r, 1, 4)
+	c->setMarkedText(NS.id(win_str("か")), win_range(1, 0), c->selectedRange())
+	testing.expect_value(t, panel_text(&r.f), "aかd")
+	testing.expect_value(t, c->markedRange(), win_range(1, 1))
+	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	testing.expect_value(t, panel_text(&r.f), "ab\ncd")
+}
