@@ -245,3 +245,34 @@ marked_key_up_is_inert :: proc(t: ^testing.T) {
 		testing.expect(t, code_composing(b))
 	}
 }
+
+@(test)
+undone_mark_is_drawn_away :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for kind in ([2]Kind{.Rich, .Stream}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t, &ws, &app)
+		if !pointer_fixture(t, &ws, &app, kind) {return}
+		b := ws.boxes[0]
+		if kind == .Rich {
+			b.panel.focused = true
+			result := re.dispatch(&b.panel, {kind = .Mark, text = "かな"})
+			if !testing.expect_value(t, result.err, re.Error.None) {return}
+		} else {
+			composer.controller_set_focus(&b.stream.controller, true)
+			if !testing.expect_value(t, cn.embedded_mark(&b.stream.adapter, "かな", {0, 1}, ime.MISSING), cn.Edit_Outcome.Applied) {return}
+		}
+		app.cfg.user = &ws
+		ws.text_client.owner = b
+		defer ws.text_client.owner = nil
+		app.host.lc.phase = .Live
+		before := app.host.lc.gen
+		answers := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 6, command = NS.AT("z")}
+		event := events.event(&answers)
+		defer events.dispose(event)
+		testing.expect(t, client_shortcut(&app, event))
+		testing.expect(t, !pane_composing(b))
+		testing.expectf(t, app.host.lc.gen > before, "%v asked for no frame after the mark was undone", kind)
+	}
+}

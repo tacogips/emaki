@@ -405,7 +405,7 @@ send_input :: proc(a: ^App) -> bool {
 		fail("the hidden view refused first responder")
 		return false
 	}
-	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
+	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 8)
 	if !bool(intrinsics.objc_send(bool, cv, "performKeyEquivalent:", cmd_c)) {
 		fail("performKeyEquivalent: did not consume Cmd+C")
 		return false

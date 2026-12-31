@@ -147,6 +147,7 @@ client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 					sw.host_damage(&app.host)
 				case .Stream:
 					cn.embedded_undo_mark(&b.stream.adapter)
+					sw.host_damage(&app.host)
 				}
 			}
 			return true
