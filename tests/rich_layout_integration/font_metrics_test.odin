@@ -261,7 +261,7 @@ row_baselines_and_heights_match_coretext_reference :: proc(t: ^testing.T) {
 	for want, i in expected {
 		row := view.rows[i]
 		testing.expect(t, math.abs(row.height - want.height) <= 1.0 / 64.0)
-		baseline := row.y + (want.height - want.ascent - want.descent) / 2 + want.ascent
-		testing.expect(t, math.abs(row.baseline - baseline) <= 1.0 / 64.0)
+		baseline := l.row_top(view, i) + (want.height - want.ascent - want.descent) / 2 + want.ascent
+		testing.expect(t, math.abs(l.row_baseline(view, i) - baseline) <= 1.0 / 64.0)
 	}
 }

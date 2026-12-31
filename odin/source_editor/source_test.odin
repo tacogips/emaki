@@ -164,7 +164,7 @@ wrap_switch_keeps_place :: proc(t: ^testing.T) {
 	   !testing.expect_value(t, ed.layout(&f.panel), ed.Error.None) {return}
 	v, ok := ed.view(&f.panel)
 	if !testing.expect(t, ok) {return}
-	top := first_visible_row(v.rows)
+	top := first_visible_row(v)
 	testing.expect(t, top < len(v.rows) && v.rows[top].visual.line == 39)
 	before := ed.state(&f.panel)
 	for wrap in ([2]bool{true, false}) {
@@ -173,7 +173,7 @@ wrap_switch_keeps_place :: proc(t: ^testing.T) {
 		testing.expect(t, r.redraw && r.input_changed)
 		v, ok = ed.view(&f.panel)
 		if !testing.expect(t, ok) {return}
-		top = first_visible_row(v.rows)
+		top = first_visible_row(v)
 		testing.expect(t, top < len(v.rows) && v.rows[top].visual.line == 39)
 		testing.expect_value(t, v.inputs.wrap, wrap)
 		testing.expect_value(t, frame(&f.source).scroll_x, 0.0)

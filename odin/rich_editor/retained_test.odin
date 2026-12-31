@@ -116,16 +116,16 @@ audit_linear_head_row :: proc(v: rl.View, head: uint) -> (int, bool) {
 // The visible rows and runs must equal an intersection of every row.
 audit_linear_clipping :: proc(tt: ^testing.T, v: rl.View, loc := #caller_location) -> bool {
 	next := 0
-	for row in v.rows {
-		rect := rl.intersect(row.visual.rect, v.inputs.viewport)
+	for row, i in v.rows {
+		rect := rl.intersect(rl.row_rect(v, i), v.inputs.viewport)
 		if rl.is_empty(rect) {continue}
 		if !testing.expect(tt, next < len(v.visible), "a visible row is missing", loc = loc) {return false}
 		got := v.visible[next]
 		next += 1
 		same := got.line == row.visual.line && got.wrap_index == row.visual.wrap_index && got.bytes == row.visual.bytes && got.rect == rect
 		run_next := 0
-		for run in row.visual.runs {
-			clipped := rl.intersect(run.rect, v.inputs.viewport)
+		for run, j in row.visual.runs {
+			clipped := rl.intersect(rl.row_run_rect(v, i, j), v.inputs.viewport)
 			if rl.is_empty(clipped) {continue}
 			same = same && run_next < len(got.runs) && got.runs[run_next] == rl.Geom_Run{run.bytes, clipped, run.composing}
 			run_next += 1
@@ -211,7 +211,8 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 	if !testing.expect(tt, got.text == want.text && got.inputs == want.inputs, "text or inputs differ", loc = loc) {return false}
 	same := slice.equal(got.heights, want.heights) &&
 		slice.equal(got.line_offsets, want.line_offsets) && got.total_height == want.total_height &&
-		slice.equal(got.media, want.media) && slice.equal(got.raw_media, want.raw_media) && slice.equal(got.backgrounds, want.backgrounds)
+		slice.equal(got.media, want.media) && slice.equal(got.raw_media, want.raw_media) && rl.background_count(got) == rl.background_count(want)
+	for i in 0 ..< rl.background_count(got) {same = same && rl.background(got, i) == rl.background(want, i)}
 	if !faces_by_value {
 		same = same && slice.equal(got.faces, want.faces) && slice.equal(got.details, want.details) &&
 			slice.equal(got.face_ascents, want.face_ascents)
@@ -224,17 +225,24 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 	}
 	for a, i in got.rows {
 		b := want.rows[i]
-		same = a.segment == b.segment && a.display == b.display && a.y == b.y && a.height == b.height && a.baseline == b.baseline && a.origin_x == b.origin_x &&
-			a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && a.visual.rect == b.visual.rect &&
-			slice.equal(a.visual.runs, b.visual.runs) && a.ime.rect == b.ime.rect && slice.equal(a.ime.stops, b.ime.stops) && slice.equal(a.ime.glyphs, b.ime.glyphs) &&
-			slice.equal(a.positions, b.positions) && slice.equal(a.selection, b.selection) && slice.equal(a.marked, b.marked) &&
-			a.caret == b.caret && a.block == b.block && len(a.pieces) == len(b.pieces)
+		same = a.segment == b.segment && a.display == b.display && rl.row_top(got, i) == rl.row_top(want, i) && a.height == b.height && rl.row_baseline(got, i) == rl.row_baseline(want, i) && a.origin_x == b.origin_x &&
+			a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && rl.row_rect(got, i) == rl.row_rect(want, i) &&
+			len(a.visual.runs) == len(b.visual.runs) && rl.row_ime_rect(got, i) == rl.row_ime_rect(want, i) && slice.equal(a.ime.stops, b.ime.stops) && slice.equal(a.ime.glyphs, b.ime.glyphs) &&
+			slice.equal(a.positions, b.positions) && len(a.selection) == len(b.selection) && len(a.marked) == len(b.marked) &&
+			rl.row_caret(got, i) == rl.row_caret(want, i) && a.block == b.block && len(a.pieces) == len(b.pieces)
 		if same {
+			for run, j in a.visual.runs {
+				other := b.visual.runs[j]
+				same = same && run.bytes == other.bytes && run.composing == other.composing &&
+					rl.row_run_rect(got, i, j) == rl.row_run_rect(want, i, j)
+			}
+			for j in 0 ..< len(a.selection) {same = same && rl.row_selection_rect(got, i, j) == rl.row_selection_rect(want, i, j)}
+			for j in 0 ..< len(a.marked) {same = same && rl.row_marked_rect(got, i, j) == rl.row_marked_rect(want, i, j)}
 			for p, at in a.pieces {
 				q := b.pieces[at]
-				same = same && p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise
+				same = same && p.display == q.display && rl.piece_origin(got, i, at) == rl.piece_origin(want, i, at) && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise
 				if !same {break}
-				same = audit_glyphs_equal(p.glyphs, q.glyphs, got, want) if faces_by_value else slice.equal(p.glyphs, q.glyphs)
+				same = audit_glyphs_equal(p.glyphs, q.glyphs, got, want, i, at, faces_by_value)
 			}
 		}
 		if !testing.expectf(tt, same, "row %d differs", i, loc = loc) {return false}
@@ -243,15 +251,17 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 }
 
 // An edited plan keeps the old face IDs, so compare the faces that each glyph uses.
-audit_glyphs_equal :: proc(left, right: []rl.Glyph, got, want: rl.View) -> bool {
+audit_glyphs_equal :: proc(left, right: []rl.Glyph, got, want: rl.View, row, piece: int, faces_by_value: bool) -> bool {
 	if len(left) != len(right) {return false}
 	for a, i in left {
 		b := right[i]
-		if a.face >= uint(len(got.faces)) || b.face >= uint(len(want.faces)) ||
-		   got.faces[a.face] != want.faces[b.face] || got.details[a.face] != want.details[b.face] ||
-		   got.face_ascents[a.face] != want.face_ascents[b.face] {return false}
-		b.face = a.face
-		if a != b {return false}
+		if faces_by_value {
+			if a.face >= uint(len(got.faces)) || b.face >= uint(len(want.faces)) ||
+			   got.faces[a.face] != want.faces[b.face] || got.details[a.face] != want.details[b.face] ||
+			   got.face_ascents[a.face] != want.face_ascents[b.face] {return false}
+		} else if a.face != b.face {return false}
+		if a.id != b.id || a.bytes != b.bytes || a.display != b.display || a.advance != b.advance ||
+		   rl.glyph_origin(got, row, piece, i) != rl.glyph_origin(want, row, piece, i) {return false}
 	}
 	return true
 }
@@ -280,7 +290,7 @@ audit_matches_cold :: proc(tt: ^testing.T, f: ^Fixture, anchor, head: uint, star
 		// Minimal travel to show the owning row; an oversized row is top aligned.
 		if index, found := audit_linear_head_row(cold, head); found {
 			row := cold.rows[index]
-			top := row.y - f32(area.y) + start
+			top := rl.row_top(cold, index) - f32(area.y) + start
 			bottom := top + row.height
 			if row.height > height || top < start {
 				offset = top

@@ -6,6 +6,7 @@ import "core:testing"
 import "core:math"
 import host ".."
 import dv "../../document_view"
+import rl "../../rich_layout"
 
 @(test)
 competing_row_install_retires_native_hit_plan :: proc(t: ^testing.T) {
@@ -144,9 +145,9 @@ second_row_uses_utf16_and_reversed_byte_selection :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, view.inputs.selection.anchor, uint(11))
 	testing.expect_value(t, view.inputs.selection.head, uint(5))
-	testing.expect(t, len(view.backgrounds) > 0)
-	for bg in view.backgrounds {
-		testing.expect(t, bg.rect.y >= LINE_HEIGHT)
+	testing.expect(t, rl.background_count(view) > 0)
+	for i in 0 ..< rl.background_count(view) {
+		testing.expect(t, rl.background(view, i).rect.y >= LINE_HEIGHT)
 	}
 	index, hit := index_at_point(&layout, &h, 0, 30)
 	testing.expect(t, hit)
@@ -154,5 +155,5 @@ second_row_uses_utf16_and_reversed_byte_selection :: proc(t: ^testing.T) {
 	testing.expect_value(t, host.set_selection16(&h, {3, 0}, false).err, host.Error.None)
 	fresh, next := layout_host(&layout, &h, 200, 100)
 	testing.expect_value(t, next, Error.None)
-	testing.expect_value(t, len(fresh.backgrounds), 0)
+	testing.expect_value(t, rl.background_count(fresh), 0)
 }

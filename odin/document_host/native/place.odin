@@ -33,15 +33,16 @@ surface_place :: proc(s: ^Surface) -> (Place, bool) {
 	}
 	i := max(0, lo - 1)
 	line, found := dh.line(s.host, uint(i))
-	rows := rl.view(&s.layout.plans[i]).rows
+	view := rl.view(&s.layout.plans[i])
+	rows := view.rows
 	if !found || len(rows) == 0 {return {}, false}
 	top := s.layout.tops[i]
-	row := rows[0]
-	for next in rows[1:] {
-		if f32(top + f64(next.y)) > scroll {break}
-		row = next
+	index := 0
+	for next in 1 ..< len(rows) {
+		if f32(top + f64(rl.row_top(view, next))) > scroll {break}
+		index = next
 	}
-	return {line.range.from + row.visual.bytes.from, max(0, scroll - f32(top + f64(row.y)))}, true
+	return {line.range.from + rows[index].visual.bytes.from, max(0, scroll - f32(top + f64(rl.row_top(view, index))))}, true
 }
 
 surface_go :: proc(s: ^Surface, p: Place) -> bool {
@@ -56,16 +57,17 @@ surface_go :: proc(s: ^Surface, p: Place) -> bool {
 	}
 	i := max(0, lo - 1)
 	line, found := dh.line(s.host, uint(i))
-	rows := rl.view(&s.layout.plans[i]).rows
+	view := rl.view(&s.layout.plans[i])
+	rows := view.rows
 	if !found || len(rows) == 0 {return false}
 	base := s.layout.tops[i]
-	start := base + f64(rows[0].y)
+	start := base + f64(rl.row_top(view, 0))
 	limit := math.INF_F64
 	if i + 1 < len(s.layout.tops) {limit = s.layout.tops[i + 1]}
 	byte := min(p.byte, line.range.to) - line.range.from
-	for row in rows[1:] {
-		top := base + f64(row.y)
-		if row.visual.bytes.from > byte {limit = top; break}
+	for index in 1 ..< len(rows) {
+		top := base + f64(rl.row_top(view, index))
+		if rows[index].visual.bytes.from > byte {limit = top; break}
 		start = top
 	}
 	y := min(start + f64(p.offset), max(start, limit - 1))

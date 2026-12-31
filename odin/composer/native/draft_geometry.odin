@@ -119,10 +119,10 @@ rich_caret_position :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, Pan
  view, ok := rich_query(a, &preview)
  if !ok {return {}, {}, false}
  clip := Pane{a.editor_x, a.editor_y, f64(view.inputs.viewport.w), f64(view.inputs.viewport.h)}
- for row in view.rows {
+ for row, i in view.rows {
   for p in row.positions {
    if p.secondary || p.offset != target || p.units != offset_utf16 {continue}
-   return {a.editor_x + f64(p.x), a.editor_y + f64(row.y), 1, f64(row.height)}, clip, true
+   return {a.editor_x + f64(p.x), a.editor_y + f64(rl.row_top(view, i)), 1, f64(row.height)}, clip, true
   }
  }
  return {}, {}, false

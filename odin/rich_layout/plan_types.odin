@@ -214,15 +214,25 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
  return .None
 }
 
-// Work of one editor event, counted only by test builds and owned by the
-// Workspace. Search probes and candidates are observed visits; lines to slab
-// count the materialization of the full output; compared, validated and utf16
-// are input lengths handed to linear routines, not observed visits.
-Work_Audit :: struct {
+@(private)
+Work_Audit_Base :: struct {
 	head_probes, head_rows:                                  int,
 	clip_probes, clip_candidates, clip_visible, clip_runs:   int,
 	lines, markers, boxes, rows, glyphs, slab:               int,
 	compared, validated, utf16:                              int,
+}
+
+// Work of one editor event, counted only by test builds and owned by the
+// Workspace. Search probes and candidates are observed visits; lines to slab
+// count the materialization of the full output; compared, validated and utf16
+// are input lengths handed to linear routines, not observed visits.
+when ODIN_TEST {
+	Work_Audit :: struct {
+		using work: Work_Audit_Base,
+		slab_bytes, published_rows: int,
+	}
+} else {
+	Work_Audit :: Work_Audit_Base
 }
 
 // Workspace holds reusable scratch capacity only. Each build starts logically

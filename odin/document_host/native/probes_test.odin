@@ -8,6 +8,7 @@ package document_host_native
 // from the fixture strings.
 
 import "core:testing"
+import rl "../../rich_layout"
 import NS "core:sys/darwin/Foundation"
 
 import host ".."
@@ -29,10 +30,10 @@ independent_line_stops_and_bidi_secondary_agree_with_plan :: proc(t: ^testing.T)
 	view, lerr := layout_host(&layout, &h, 300, 100)
 	testing.expect_value(t, lerr, Error.None)
 	rl_end := 0.0
-	for piece in view.rows[0].pieces {
-		for g in piece.glyphs {
+	for piece, i in view.rows[0].pieces {
+		for g, j in piece.glyphs {
 			if g.bytes.from < 9 { // first three 3-byte scalars
-				rl_end = max(rl_end, f64(g.origin.x + g.advance.x))
+				rl_end = max(rl_end, f64(rl.glyph_origin(view, 0, i, j).x + g.advance.x))
 			}
 		}
 	}

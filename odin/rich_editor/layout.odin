@@ -305,7 +305,7 @@ reveal_target :: proc(p: ^Panel, view: rl.View) -> f32 {
 	row := view.rows[idx]
 	area := text_area(p)
 	vh := f32(area.h)
-	top := row.y - f32(area.y) + p.scroll_y
+	top := rl.row_top(view, idx) - f32(area.y) + p.scroll_y
 	bottom := top + row.height
 	switch {
 	case row.height > vh:

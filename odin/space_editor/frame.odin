@@ -245,9 +245,10 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 	// means the caller declined that output entirely.
 	sel_need := 0
 	mark_need := 0
-	for row in view.rows {
-		if row.caret.present && !out.caret_valid {
-			if cr, cok := clip_panel_rect(row.caret.value, pw, ph); cok {
+	for row, i in view.rows {
+		caret := rl.row_caret(view, i)
+		if caret.present && !out.caret_valid {
+			if cr, cok := clip_panel_rect(caret.value, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)
 				if qst == .Hidden {
 					return {}, .Hidden
@@ -258,7 +259,8 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 				}
 			}
 		}
-		for sr in row.selection {
+		for j in 0 ..< len(row.selection) {
+			sr := rl.row_selection_rect(view, i, j)
 			if cr, cok := clip_panel_rect(sr, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)
 				if qst == .Hidden {
@@ -272,7 +274,8 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 				}
 			}
 		}
-		for mr in row.marked {
+		for j in 0 ..< len(row.marked) {
+			mr := rl.row_marked_rect(view, i, j)
 			if cr, cok := clip_panel_rect(mr, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)
 				if qst == .Hidden {
