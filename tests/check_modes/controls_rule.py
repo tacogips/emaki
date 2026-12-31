@@ -69,6 +69,7 @@ CONTROL_FILES = {
     "tests/gekko_geometry/check.py": "verify:gekko-geometry",
     "tests/gekko_image_codec/check.py": "verify:gekko-image-codec",
     "tests/gekko_text_input/check.py": "verify:gekko-text-input",
+    "tests/hand_run/check.py": "test:rich-editor",
     "tests/last_markup/check.py": "verify:last-markup",
     "tests/markup_rest/check.py": "verify:emaki-rest-markup",
     "tests/markup_styles/check.py": "verify:markup-styles",

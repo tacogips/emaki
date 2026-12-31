@@ -16,7 +16,6 @@ import fault_controls
 ROOT = Path(__file__).resolve().parents[2]
 TIMEOUT = 1800
 WORKERS = min(3, check_jobs.workers())
-TASK = "test:rich-editor"
 STRIP = "emaki_strip_window."
 RICH = "rich_editor.refused_frame_keeps_the_window"
 
@@ -136,7 +135,7 @@ def main():
         else:
             rich = action == "rich"
             rows = [row for row in MUTATIONS if (row[4] == "rich-editor") == rich]
-            if not fault_controls.wanted(TASK, [row[:3] for row in rows]):
+            if not fault_controls.wanted("test:rich-editor", [row[:3] for row in rows]):
                 return
             jobs = [pool.submit(mutation, row, out, suites, rich) for row in rows]
         failures = []
