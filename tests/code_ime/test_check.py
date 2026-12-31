@@ -174,12 +174,12 @@ def code_ime(scratch, tamper=None):
     baselines = {m[4] for m in module.MUTATIONS}
     replayed = {trace for _, mutated, trace in stub.replays if not mutated}
     assert len(clean) == 1, f"clean IME builds: {len(clean)}"
-    assert len(changed) == 14 == len(module.MUTATIONS) + 1, f"changed IME builds: {len(changed)}"
-    assert len(baselines) == 10 and {f"{t}.itf.json" for t in baselines} <= replayed, replayed
+    assert len(changed) == 15 == len(module.MUTATIONS) + 1, f"changed IME builds: {len(changed)}"
+    assert len(baselines) == 11 and {f"{t}.itf.json" for t in baselines} <= replayed, replayed
     assert runner == {Path(clean[0]).name}, f"clean inputs ran on {runner}"
     assert {"tampered-budget.itf.json", "vectors.txt"} <= replayed, replayed
     assert not stub.deadlines(), f"IME deadlines below {check_jobs.TIMEOUT}: {stub.deadlines()}"
-    print("CODE_IME_DRIVER_OK 1 clean build, 14 changed builds", len(stub.calls), "calls")
+    print("CODE_IME_DRIVER_OK 1 clean build, 15 changed builds", len(stub.calls), "calls")
 
 
 def code_editor(scratch):

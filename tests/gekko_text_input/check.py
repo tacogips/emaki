@@ -174,12 +174,13 @@ TESTS = {
         "step_table", "clamp_grid", "native_counts", "native_callback", "native_move")),
     "odin/caret_follow/replay": ("main", ("replay_reports_a_wrong_count",)),
     "odin/workspace_host": ("emaki_workspace_host", ("follow_keeps_service", "activation_once")),
+    "odin/workspace_host/code_ime": ("emaki_code_ime", ("equal_reconversion",)),
     "odin/composer": ("composer", ("marked_splice_matches_text", "marked_splice_allocation_failure_keeps_preview")),
     "odin/composer/native": ("composer_native", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect", "follow_scroll_and_edge",
         "routed_host_ends", "routed_input_method_ends", "routed_marked_replacement",
-        "routed_refusal_ends_once", "routed_refused_press", "routed_deferred_detach")),
+        "routed_refusal_ends_once", "routed_refused_press", "routed_deferred_detach", "routed_equal_reconversion")),
     "odin/terminal/app": ("main", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_command_closes", "routed_discard_on_close",
@@ -190,8 +191,8 @@ TESTS = {
         "client_detach_after_query", "routed_command_closes", "routed_actions", "client_source_switch", "follow_lent_field")),
     "odin/rich_editor": ("rich_editor", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_detach_in_callback", "follow_scroll_and_edge", "follow_keeps_timer",
-        "routed_host_ends", "routed_hidden_clip", "routed_cross_line")),
-    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry", "follow_scroll_and_edge", "follow_window_move", "routed_host_ends")),
+        "routed_host_ends", "routed_hidden_clip", "routed_cross_line", "routed_equal_reconversion")),
+    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry", "follow_scroll_and_edge", "follow_window_move", "routed_host_ends", "routed_equal_reconversion")),
 }
 # label: (file, old, new, package, failing test, text its failure must contain)
 MUTANTS = {

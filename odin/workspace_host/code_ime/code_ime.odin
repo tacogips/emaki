@@ -151,7 +151,7 @@ unmark :: proc(b: ^Binding, s: Scope) -> Refusal {
 	if !current(b, s) {return .Stale}
 	if !composing(b) {return .None}
 	if r := admit(b, s); r != .None {return r}
-	return refusal_of(b, ime.unmark(&b.session))
+	return commit_preview(b)
 }
 
 cancel :: proc(b: ^Binding, s: Scope) -> Refusal {
@@ -167,7 +167,7 @@ settle :: proc(b: ^Binding) -> Refusal {
 	b.fault = .None
 	b.settling = true
 	defer b.settling = false
-	return refusal_of(b, ime.unmark(&b.session))
+	return commit_preview(b)
 }
 
 undo_mark :: proc(b: ^Binding) -> Refusal {
@@ -175,6 +175,15 @@ undo_mark :: proc(b: ^Binding) -> Refusal {
 	if !marked {return .None}
 	if err := rollback(b); err != .None {return refusal_of(b, err)}
 	ed.engine_set_selection(b.engine, document.selection_cursor(uint(from)))
+	_, err := sync(b)
+	return refusal_of(b, err)
+}
+
+// Gekko's unmark keeps the preview selection. Align the idle session with
+// the engine if an equal-text commit collapsed that selection.
+@(private)
+commit_preview :: proc(b: ^Binding) -> Refusal {
+	if err := ime.unmark(&b.session); err != .None {return refusal_of(b, err)}
 	_, err := sync(b)
 	return refusal_of(b, err)
 }
@@ -232,7 +241,12 @@ accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> 
 		b.fault = err
 		return false
 	}
-	ok, err := project(&b.candidate, ed.engine_text(b.engine), proposed, !preview)
+	base := ed.engine_text(b.engine)
+	settled := proposed
+	if kind == .Unmark && proposed.text == base {
+		settled.sel_lo, settled.sel_hi = old.mark_hi, old.mark_hi
+	}
+	ok, err := project(&b.candidate, base, settled, !preview)
 	if !ok {
 		b.fault = err
 		discard(&b.candidate)

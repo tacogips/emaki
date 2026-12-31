@@ -790,3 +790,28 @@ settles_in_a_file_above_half_the_budget :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+equal_reconversion :: proc(t: ^testing.T) {
+	for action in ([?]string{"insert", "unmark", "host"}) {
+		e: ed.Engine
+		b: Binding
+		if !start(t, &e, &b, context.allocator, {}) {return}
+		defer stop(t, &e, &b)
+		scope := capture(&b)
+		testing.expect_value(t, mark(&b, scope, "e\u0301", {0, 2}, ime.MISSING), Refusal.None)
+		testing.expect(t, composing(&b))
+		switch action {
+		case "insert": testing.expect_value(t, insert(&b, scope, "e\u0301", ime.MISSING), Refusal.None)
+		case "unmark": testing.expect_value(t, unmark(&b, scope), Refusal.None)
+		case "host": testing.expect_value(t, settle(&b), Refusal.None)
+		}
+		testing.expectf(t, ed.engine_selection(&e) == document.selection_cursor(8), "%s: caret after reconversion", action)
+		testing.expect_value(t, ed.engine_text(&e), SEED)
+		testing.expect_value(t, document.history_undo_depth(&e.history), uint(0))
+		testing.expect_value(t, document.history_redo_depth(&e.history), uint(0))
+		testing.expect(t, !composing(&b))
+		view := ime.session_read(&b.session)
+		testing.expect(t, view.sel_lo == 8 && view.sel_hi == 8)
+	}
+}

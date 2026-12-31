@@ -76,7 +76,7 @@ commit_payload :: proc(
 	base := rc.text(&p.cmds)
 	if base[orig.from:orig.to] == owned {
 		cancel_preview(p, r)
-		if keep_selection {rc.set_selection(&p.cmds, psel)}
+		if keep_selection {rc.set_selection(&p.cmds, document.selection_cursor(orig.to))}
 		return .None
 	}
 	target := rc.Optional_Range{true, rc.bytes_range_to_utf16(base, orig)}

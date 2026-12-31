@@ -289,3 +289,41 @@ routed_cross_line :: proc(t: ^testing.T) {
 	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
 	testing.expect_value(t, panel_text(&r.f), "ab\ncd")
 }
+
+@(test)
+routed_equal_reconversion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for action in ([?]string{"insert", "unmark", "transfer", "paste"}) {
+		r: Win_Rig
+		if !win_rig_init(t, &r, "a日本b") {return}
+		defer win_rig_destroy(t, &r)
+		arm_input_context(r.view)
+		fake.armed = true
+		defer fake.armed = false
+		win_select(&r, 1, 7)
+		history := state(&r.f.p).history
+		c := (^AK.TextInputClient)(r.view)
+		c->setMarkedText(NS.id(win_str("日本")), win_range(0, 2), win_nf())
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "insert": c->insertText(NS.id(win_str("日本")), win_nf())
+		case "unmark": c->unmarkText()
+		case "transfer": host_focus(nil, r.h, false)
+		case "paste":
+			r.clip.value, r.clip.present = "X", true
+			intrinsics.objc_send(nil, (^NS.Object)(r.view), "paste:", rawptr(nil))
+		}
+		end := uint(8) if action == "paste" else 7
+		anchor, head := endpoints(&r.f)
+		testing.expectf(t, anchor == end && head == end, "%s: caret at %d, got %d..%d", action, end, anchor, head)
+		testing.expect_value(t, panel_text(&r.f), "a日本Xb" if action == "paste" else "a日本b")
+		testing.expect_value(t, state(&r.f.p).history.undo, history.undo + (1 if action == "paste" else 0))
+		testing.expect_value(t, state(&r.f.p).history.redo, history.redo)
+		testing.expect(t, !bool(c->hasMarkedText()))
+		testing.expect_value(t, fake.calls, 1 if action == "transfer" || action == "paste" else 0)
+		testing.expect_value(t, r.h.bridge.repairs, 0)
+		if action != "transfer" {
+			testing.expect_value(t, c->selectedRange(), win_range(4 if action == "paste" else 3, 0))
+		}
+	}
+}

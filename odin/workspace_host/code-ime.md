@@ -37,7 +37,7 @@ Use [Gekko conversion](../../vendor/gekko/ime/appkit.odin) for NSString and attr
 | --- | --- |
 | mark_text | Explicit live document range wins, then current mark, then ordered selection. Resolve relative selection in the payload's UTF-16 units, default to payload end. Project the whole nonempty insertion as marked. Repeat against live text. |
 | insert_text | Same target order. Collapse after inserted bytes and clear mark. An empty insertion can delete. |
-| unmark or empty mark | Unmark settles current bytes and selection. An empty mark settles Gekko's proposed deletion and collapsed selection. Idle unmark is quiet. |
+| unmark or empty mark | Unmark settles current bytes and selection. If the bytes are unchanged, it preserves both history stacks and places the caret at the end of the mark. An empty mark settles Gekko's proposed deletion and collapsed selection. Idle unmark is quiet. |
 | cancelOperation or matching ime.command | Restore original bytes and directed selection. Preserve both history stacks. |
 | Command-Z while marked | Cancel the preview and collapse the caret at the mark start. |
 | Owner loss | Commit the preview once before changing owners. A refusal holds the mark. Key-window loss holds it without committing. |

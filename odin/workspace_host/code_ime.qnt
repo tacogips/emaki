@@ -186,11 +186,15 @@ module code_ime {
     else settle(s, splice(s.shown, t.lo, t.hi, text), t.lo + text.length(), t.lo + text.length())
   }
 
+  pure def commitPreview(s: State): State =
+    if (s.shown == s.committed) settle(s, s.shown, s.markHi, s.markHi)
+    else settle(s, s.shown, lesser(s.anchor, s.head), greater(s.anchor, s.head))
+
   pure def unmarked(s: State): State =
     if (not(admitted(s))) s.with("refused", true)
     else if (s.markLo < 0) s.with("refused", false)
     else if (s.locked) denied(s)
-    else settle(s, s.shown, lesser(s.anchor, s.head), greater(s.anchor, s.head))
+    else commitPreview(s)
 
   pure def cancelled(s: State): State =
     if (not(admitted(s))) s.with("refused", true)
@@ -199,7 +203,7 @@ module code_ime {
   pure def hostCommit(s: State): State =
     if (s.markLo < 0) s
     else if (s.locked) s.with("refused", true)
-    else settle(s, s.shown, lesser(s.anchor, s.head), greater(s.anchor, s.head))
+    else commitPreview(s)
 
   pure def drain(s: State): State = {
     val result = hostCommit(s)
@@ -507,9 +511,10 @@ module code_ime {
     .then(cancelText).expect(st.undoStack.length() == 1 and st.markLo == -1)
 
   // Marking the text that is already there settles without an entry, at any budget.
-  run budgetEqualTest = init.then(beginScope).then(markText(5, 1, 4, -1, 0))
+  run budgetEqualTest = init.then(beginScope).then(markText(5, 1, 4, 0, 4))
     .then(setBudget(0)).then(unmarkText)
-    .expect(not(st.refused) and st.committed == seed and st.undoStack.length() == 0 and st.effects == 2)
+    .expect(not(st.refused) and st.committed == seed and st.undoStack.length() == 0 and st.effects == 2
+      and st.anchor == 4 and st.head == 4)
 
   // The first mark below replaces e plus the accent, document bytes 5 to 11.
   run rowContactTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))

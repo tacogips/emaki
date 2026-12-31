@@ -41,8 +41,8 @@ same window took the focus. A missing window counts as a transfer, because commi
 
 Each editor has two operations. *Commit* keeps the previewed text as one undo step. *Cancel* drops
 only the preview, for Escape where the host handles it and for Command-Z. Command-Z then collapses the caret at the
-start of the mark. Both report one end. A commit whose text equals the replaced text succeeds
-without an undo step.
+start of the mark. Both report one end. A commit whose text equals the replaced text succeeds without an undo step.
+Unmarking an unchanged reconversion collapses the selection at the end of the accepted text. Insert preserves the caret at the end of the inserted range.
 
 A close request commits first and is refused if the commit fails. Teardown that cannot be refused
 tries the commit too. Only if that fails does it cancel, and the recovery copy taken before keeps the
@@ -142,7 +142,7 @@ Code to Rich, which gives one discard with the prototype.
   ended. A document inside the session never calls it.
 - **I5.** A refused edit sets `session.last`. Gekko settles refused Insert and Mark deliveries on both sides. See the Gekko gaps for a refused Unmark.
 - **I6.** All queries and native ranges of one moment address the same text.
-- **I7.** Cancel restores the committed text exactly. A commit is one undo step.
+- **I7.** Cancel restores the committed text exactly. A changing commit adds one undo step. An unchanged reconversion preserves undo and redo history.
 - **I8.** `odin/caret_follow` is the only caller of `ime.invalidate_coordinates`. No production file calls
   `ime.discard_marked_text`.
 - **I9.** Only a run without `smoke` asks for activation, and it asks through `Config.activate`.
@@ -492,6 +492,8 @@ the other suites did not. No mise task, `typecheck.py`, optimized build or mutat
 ## Implementation status
 
 The workspace and standalone text clients now use Gekko's discard and snapshot rules.
+The Rich replay models preview-only Command-Z and acceptance on a press or logical focus transfer.
+Offscreen reconversion tests cover caret placement and history in Composer, Stream, Code, Rich and the standalone mac editor.
 The splice theorem and its tests cover replacement of preview bytes, including ranges
 that extend beyond the mark and allocation failure before publication. Rich's hidden
 viewport keeps its live mark and skips frame preparation until the clip is visible.

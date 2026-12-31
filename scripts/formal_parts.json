@@ -567,6 +567,8 @@
       "ime_copy_run",
       "ime_cancel_run",
       "ime_commit_undo_run",
+      "ime_undo_preview_run",
+      "equal_reconversion_run",
       "shift_drag_blur_run",
       "clipboard_failure_run",
       "scroll_reveal_run",

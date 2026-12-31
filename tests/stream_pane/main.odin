@@ -336,6 +336,22 @@ check_japanese :: proc() {
 	expect(draft() == "A")
 }
 
+check_equal_reconversion :: proc() {
+	discard_probe.armed, discard_probe.calls = true, 0
+	defer discard_probe.armed = false
+	for commit in ([2]bool{true, false}) {
+		set_draft("A日本Z")
+		composer.controller_set_selection(controller(), {1, 7})
+		mark("日本", 0, 2)
+		expect(has_mark() && selected() == nsrange(1, 2))
+		if commit {insert("日本")} else {unmark()}
+		expect(draft() == "A日本Z" && !has_mark() && selected() == nsrange(3, 0))
+		expect(discard_probe.calls == 0)
+		_ = equivalent(6, "z")
+		expect(draft() == "")
+	}
+}
+
 check_cancel :: proc() {
 	scenario("cancel_routes")
 	discard_probe.armed, discard_probe.calls = true, 0
@@ -520,6 +536,7 @@ advance_full :: proc() -> bool {
 	case 0:
 		check_boundaries()
 		check_japanese()
+		check_equal_reconversion()
 		check_cancel()
 		check_refusals()
 		check_marked_shortcuts()
@@ -556,8 +573,15 @@ advance_full :: proc() -> bool {
 		expect(probe.converted > converted && draft() == "keptかS")
 	case 5:
 		scenario("draft_kept")
+		discard_probe.armed, discard_probe.calls = true, 0
+		composer.controller_set_selection(controller(), {7, 8})
+		mark("S", 0, 1)
+		expect(has_mark())
 		focus_pane(DRAW)
 	case 6:
+		discard_probe.armed = false
+		expect(discard_probe.calls == 1 && !composer.controller_marked(controller()))
+		expect(composer.controller_selection(controller()) == document.selection_cursor(8))
 		expect(ime.bound_session(view()) == nil && draft() == "keptかS")
 		insert("D")
 		expect(draft() == "keptかS")

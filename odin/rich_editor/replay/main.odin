@@ -12,7 +12,7 @@ package main
 // copied into the implementation.
 //
 // Symbolic pointer hits are mapped to window coordinates from actual layout: the x of the
-// boundary comes from a probe panel holding the same committed text (so the live panel's
+// boundary comes from a probe panel holding the visible text (so the live panel's
 // layout is never perturbed), the y from the line, the live scroll and the line height.
 //
 // The model knows the selection after every action, so `selk` must be true and the directed
@@ -334,14 +334,15 @@ create :: proc(s: ^State, text: string) -> bool {
 	return true
 }
 
-// A pointer position over the committed document boundary `index`, from a probe panel.
+// A pointer position over the visible document boundary `index`, from a probe panel.
 hit_point :: proc(s: ^State, index: int) -> (x, y: f64, ok: bool) {
-	tokens, converted := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	body := rc.text(active_owner(&s.p))
+	tokens, converted := tokens_of(body, context.temp_allocator)
 	if !converted {
 		return
 	}
 	probe: re.Panel
-	if re.init(&probe, rc.text(&s.p.cmds), nil, s.style) != .None {
+	if re.init(&probe, body, nil, s.style) != .None {
 		return
 	}
 	defer re.destroy(&probe)
@@ -393,7 +394,6 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	p := &s.p
 	before_gen := generation(s)
 	was_composing := p.comp.active
-	undo_before := rc.history(&p.cmds).undo
 	preview := ""
 	if was_composing {
 		copied, err := strings.clone(rc.text(active_owner(p)), context.temp_allocator)
@@ -401,6 +401,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		preview = copied
 	}
 	before_hist := rc.history(&p.cmds)
+	preview_changes_text := was_composing && preview != rc.text(&p.cmds)
 	// Both copies precede every dispatch: a refusal leaves the panel untouched.
 	tokens, converted := tokens_of(rc.text(&p.cmds), context.temp_allocator)
 	if !converted {return false}
@@ -458,18 +459,17 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if a.op == "redo" {
 			mods = window.Modifiers{.Command, .Shift}
 		}
-		was := p.comp.active
 		r = re.dispatch(p, key_event("z", mods), clipboard)
 		after := rc.history(&p.cmds)
-		// Accepting a composition first pushes one entry and clears the redo stack; the
-		// command is applied exactly when the relevant stack then shrank.
 		if a.op == "undo" {
-			res = after.undo < before_hist.undo + (1 if was else 0)
+			res = (was_composing && r.handled && !p.comp.active) || after.undo < before_hist.undo
 		} else {
-			res = after.redo < (0 if was else before_hist.redo)
+			// A preview that changed the text clears redo when accepted.
+			res = !preview_changes_text && after.redo < before_hist.redo
 		}
 	case "down":
-		if a.i1 < 0 || a.i1 > len(tokens) {
+		visible, valid := tokens_of(rc.text(active_owner(p)), context.temp_allocator)
+		if !valid || a.i1 < 0 || a.i1 > len(visible) {
 			return false
 		}
 		x, y := f64(PANEL_X - 5), f64(PANEL_Y + 5)
@@ -571,7 +571,10 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.act = a
 	s.res = res
 	s.err = r.err != .None || failed
-	s.resolved_ime = was_composing && !p.comp.active && preview == rc.text(&p.cmds) && rc.history(&p.cmds).undo == undo_before + 1
+	after_hist := rc.history(&p.cmds)
+	accepted_preview := after_hist.undo == before_hist.undo + 1 if preview_changes_text else
+		a.op != "undo" && a.op != "cancel" && after_hist == before_hist
+	s.resolved_ime = was_composing && !p.comp.active && preview == rc.text(&p.cmds) && accepted_preview
 	s.bumped = generation(s) != before_gen
 	return true
 }

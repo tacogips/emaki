@@ -513,6 +513,9 @@ accept_settlement :: proc(user: rawptr, kind: ime.Change_Kind, old, next: ime.Vi
 	base.scroll_top = s.eng.scroll_top
 	base.history.budget = s.eng.history.budget
 	if from == to && len(text) == 0 {
+		if kind == .Unmark {
+			caret = document.selection_cursor(uint(start + old.mark_hi))
+		}
 		editor.engine_set_selection(base, caret)
 		return true
 	}

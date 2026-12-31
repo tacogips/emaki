@@ -2011,3 +2011,40 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
 	}
 }
+
+@(test)
+routed_equal_reconversion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for action in ([?]string{"insert", "unmark", "transfer"}) {
+		f, ok := fixture_make(t, cls, false, "a日本b\n")
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native.view = auto_cast f.view
+		defer h.native = {}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		editor.engine_set_selection(&h.eng, {1, 7})
+		testing.expect(t, msync.resync(&h.sync))
+		c := (^AK.TextInputClient)(f.view)
+		word := ns_string("日本")
+		defer ns_release(word)
+		c->setMarkedText(NS.id(word), {0, 2}, H_NF)
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "insert": c->insertText(NS.id(word), H_NF)
+		case "unmark": c->unmarkText()
+		case "transfer":
+			h.mode = .Edit
+			host_focus(nil, h, false)
+		}
+		testing.expectf(t, editor.engine_selection(&h.eng) == document.selection_cursor(7), "%s: caret after reconversion", action)
+		testing.expect_value(t, editor.engine_text(&h.eng), "a日本b\n")
+		testing.expect_value(t, document.history_undo_depth(&h.eng.history), uint(0))
+		testing.expect_value(t, document.history_redo_depth(&h.eng.history), uint(0))
+		testing.expect(t, !bool(c->hasMarkedText()))
+		testing.expect_value(t, fake.calls, 1 if action == "transfer" else 0)
+	}
+}

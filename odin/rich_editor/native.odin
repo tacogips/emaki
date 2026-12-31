@@ -735,6 +735,8 @@ bridge_unmark :: proc(b: ^Bridge) -> (ime.Error, Result) {
 			if r.err == .Allocation {err = .Allocation}
 			return err, end_native(b)
 		}
+		// Equal-text settlement can collapse the selection that unmark keeps.
+		b.reproject = r.selection_changed
 	}
 	b.quiet = true
 	err := ime.unmark(&b.session)

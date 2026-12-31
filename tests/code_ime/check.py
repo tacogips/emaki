@@ -49,7 +49,7 @@ SPLICE = "odin/document/splice.odin"
 # name, file, original, replacement, trace, first diverging field
 MUTATIONS = [
     ("press-rolls-back", CORE,
-     "return refusal_of(b, ime.unmark(&b.session))\n}\n\nundo_mark",
+     "return commit_preview(b)\n}\n\nundo_mark",
      "return refusal_of(b, rollback(b))\n}\n\nundo_mark", "pressTest", "shown"),
     ("owner-recheck", CORE,
      "return b.attached && !b.revoked && s.publication == b.publication",
@@ -59,7 +59,10 @@ MUTATIONS = [
     ("drop-rollback", CORE,
      "case .Restore:\n\t\tdiscard(&b.preview)", "case .Restore:", "cancelTest", "shown"),
     ("preview-history", CORE,
-     "proposed, !preview)", "proposed, true)", "japaneseTest", "history"),
+     "settled, !preview)", "settled, true)", "japaneseTest", "history"),
+    ("equal-keeps-selection", CORE,
+     "if kind == .Unmark && proposed.text == base {",
+     "if false && kind == .Unmark && proposed.text == base {", "budgetEqualTest", "selection"),
     ("deliver-twice", CORE,
      "err := ime.insert_text(&b.session, text, repl)",
      "_ = ime.insert_text(&b.session, text, repl)\n\terr := ime.insert_text(&b.session, text, repl)",

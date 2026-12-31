@@ -500,4 +500,38 @@ routed_deferred_detach :: proc(t: ^testing.T) {
 	testing.expect_value(t, composer.controller_draft(&f.c), "abxy")
 }
 
+@(test)
+routed_equal_reconversion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for mode in ([?]composer.Mode{.Code, .Rich}) {
+		for action in ([?]string{"insert", "unmark", "transfer"}) {
+			f: Fixture
+			open(t, &f, mode)
+			defer close(t, &f)
+			send_insert(f.view, "a日本b")
+			composer.controller_set_selection(&f.c, {1, 7})
+			c := (^AK.TextInputClient)(f.view)
+			fake.armed = true
+			defer fake.armed = false
+			c->setMarkedText(NS.id(ns("日本")), {0, 2}, {NS.UInteger(ime.NOT_FOUND), 0})
+			testing.expect(t, bool(c->hasMarkedText()))
+			switch action {
+			case "insert": send_insert(f.view, "日本")
+			case "unmark": c->unmarkText()
+			case "transfer":
+				f.w.native_state.focus.key = true
+				route_focus(&f.w, &f.a, false)
+			}
+			testing.expectf(t, composer.controller_selection(&f.c) == document.selection_cursor(7),
+				"%v %s: caret after the accepted text", mode, action)
+			testing.expect_value(t, draft(&f), "a日本b")
+			testing.expect(t, !bool(c->hasMarkedText()))
+			testing.expect_value(t, fake.calls, 1 if action == "transfer" else 0)
+			composer.controller_set_focus(&f.c, true)
+			undone, err := composer.controller_undo(&f.c)
+			testing.expect(t, undone && err == .None && draft(&f) == "")
+		}
+	}
+}
+
 }
