@@ -116,7 +116,7 @@ book_cancel :: proc(b: ^Pane_Box) {
 }
 
 book_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if !book_of(b).live || !fill_body_clip(b,pl,c,{0.15,0.16,0.18,1}) {return .Failed}
+	if !book_of(b).live || !fill_body_clip(b,pl,c,{0.15,0.16,0.18,1}) {pane_note(b, "book unavailable or background rejected"); return .Failed}
 	if dec.rect_empty(b.body_clip) {return .Ok}
 	s := pin_for_draw(b,c.slot)
 	if s == nil {return .Failed}
@@ -131,15 +131,15 @@ book_prepare :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.Target
 	params := rd.Frame_Params{logical=b.placement.logical,pixels=b.placement.pixels,clip={c.x,c.y,c.w,c.h}}
 	if book_is_reader(b) {
 		reader := &p.pages.reader
-		if rd.reader_set_bounds(reader,true,{f32(r.x),f32(r.y),f32(r.w),f32(r.h)}) != .None {return false}
+		if err := rd.reader_set_bounds(reader,true,{f32(r.x),f32(r.y),f32(r.w),f32(r.h)}); err != .None {pane_note(b, "reader_set_bounds", err); return false}
 		t,err := rd.reader_prepare(reader,&p.gpu,params)
-		if err != .None {return false}
+		if err != .None {pane_note(b, "reader_prepare", err); return false}
 		s.book.reader = t
 	} else {
 		h := p.pages.catalog
-		if cv.set_viewport(h,{r.x,r.y,r.w,r.h},params) != .None {return false}
+		if err := cv.set_viewport(h,{r.x,r.y,r.w,r.h},params); err != .None {pane_note(b, "catalog set_viewport", err); return false}
 		id,err := cv.prepare(h,&p.gpu)
-		if err != .None {return false}
+		if err != .None {pane_note(b, "catalog prepare", err); return false}
 		s.book.catalog = id
 	}
 	return true
@@ -149,9 +149,11 @@ book_encode :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, tar
 	s := (^Ticket_Slot)(user)
 	if s.kind == .Reader || s.kind == .Scans {
 		e,_ := rd.ticket_encode(s.book.reader,enc,attachment)
+		if e != .None {pane_note(s.box, "reader ticket_encode", e)}
 		return e == .None
 	}
 	e,_ := rd.frame_encode(s.book.catalog,enc,attachment)
+	if e != .None {pane_note(s.box, "catalog frame_encode", e)}
 	return e == .None
 }
 

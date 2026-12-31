@@ -95,7 +95,7 @@ render_frame :: proc(t: ^testing.T, h: ^Host, f: ^gt.Fixture, r: ^gpu.Renderer, 
 	defer {
 		#partial switch slot {
 		case .Reserved:
-			host_encode_failed(h, idx)
+			host_encode_failed(h, idx, now)
 		case .Accepted:
 			host_reconcile(h, seq - 1) // refused commit: abandon, never a fictitious completion
 		}

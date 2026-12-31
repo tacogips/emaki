@@ -135,7 +135,7 @@ capture :: proc(s: ^Scene) -> (pixels: []u8, ok: bool) {
 	sample := !h.anim
 	if !sw.host_encode_slot(h, idx, app.renderer, &app.tp, cmd, pass, target) ||
 	   (sample && gt.stage_bgra(&k, size) != .Ok) || !sw.host_encoded(h, idx) {
-		sw.host_encode_failed(h, idx)
+		sw.host_encode_failed(h, idx, s.now)
 		sw.host_end_attempt(h, s.now)
 		return nil, false
 	}

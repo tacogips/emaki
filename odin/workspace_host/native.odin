@@ -169,7 +169,12 @@ workspace_strip_frame :: proc(w: ^win.Window, ws: ^Workspace, app: ^sw.App, fram
 		if sw.host_defer_frame(h) {return true,-1}
 	case .Failed:
 	case .Go:
-		if sw.native_encode_attempt(app,w,frame,slot,now) {return true,slot}
+		switch sw.native_encode_attempt(app,w,frame,slot,now) {
+		case .Encoded: return true,slot
+		case .Refused:
+			if sw.host_defer_frame(h) {return true,-1}
+		case .Failed:
+		}
 	}
 	fail(ws,.Render)
 	return false,-1
@@ -410,7 +415,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.schedule.consumer = opts.tick != nil
 	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
 	env := sw.Env{user=app,display=sw.env_display,close=schedule_close,defer_frame=sw.env_defer,
-	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,text=sc.native_backend(&app.sprites)}
+	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,refused=workspace_refused,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
 	                  key_mode=.Text_Client,installer=install_text_client}
@@ -467,7 +472,15 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 		              result.gpu.submitted,result.gpu.finished,result.gpu.completed,result.gpu.failed,result.gpu.settled,clear,ws.close_returned)
 	}
 	ok = clear && win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
-	if !ok {fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])}
+	refusal := sw.host_last_refusal(&app.host)
+	if opts.smoke && refusal.count != 0 {ok = false}
+	if refusal.count != 0 {
+		fmt.eprintfln("workspace %v %v %s %s refused %d: %s: %v: %s",
+		              report, result.failure, win.result_diag(&result), app.diag[:app.diag_len],
+		              refusal.count, ws.refused_pane, refusal.stage, sw.refusal_text(&refusal))
+	} else if !ok {
+		fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])
+	}
 	if !app.leaked && opts.verdict != nil {ok = opts.verdict(ws,app,result) && ok}
 	if clear {
 		ws.app,ws.attached = nil,false

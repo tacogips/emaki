@@ -1232,6 +1232,17 @@ done
 python -B tests/rich_editor/canvas_controls.py
 python -O -B tests/rich_editor/canvas_controls.py
 python -B tests/rich_editor/canvas_mutations.py
+python -B tests/hand_run/check.py "$out/hand-run-rich-controls" "$out" rich
+''',
+  '''
+set -eu
+d="$RAVEN_RUN_DIR"
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B "$deps" odin/draw_gate --forbid vendor/gekko --forbid odin/strip_window --forbid odin/rich_editor --forbid-tests-under odin
+python -B "$deps" odin/strip_window --require odin/draw_gate --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python -B scripts/formal_part.py odin/draw_gate/gate.qnt
+python -B tests/hand_run/check.py "$d/hand-run-check" "$d" suites
+python -B tests/hand_run/check.py "$d/hand-run-check" "$d"
 ''',
 ]
 

@@ -1,4 +1,9 @@
 {
+  "odin/draw_gate/gate.qnt": {
+    "replay": "odin/draw_gate/replay",
+    "runs": ["backoffTest", "extraDemandTest", "goodClearsTest", "asksOnceTest", "waitAsksAgainTest"],
+    "min_runs": 5
+  },
   "odin/bento_grid/grid.qnt": {
     "min_runs": 8,
     "replay": "odin/bento_grid/replay",

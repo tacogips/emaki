@@ -15,6 +15,7 @@ package emaki_strip_window
 // mutation. Nothing here keeps a second model: order, weights, tiers, focus, camera, wheel
 // serials and pan state all come from the controller.
 
+import retry_gate "../draw_gate"
 import "base:intrinsics"
 import "base:runtime"
 import strip "../strip"
@@ -43,6 +44,8 @@ Ups :: bit_set[Up;u8]
 
 // Injected endpoints. Every procedure is optional: a nil one is skipped but counted.
 Env :: struct {
+	// lifetime: the refusal is borrowed for the callback.
+	refused: proc(user: rawptr, refusal: ^Refusal),
 	user:        rawptr,
 	display:     proc(user: rawptr), // request one display
 	close:       proc(user: rawptr), // request an orderly close
@@ -76,6 +79,9 @@ Hit :: struct {
 }
 
 Pane_Rec :: struct {
+	gate: retry_gate.Gate,
+	hold, drawn: bool,
+	note: retry_gate.Text,
 	used:       bool,
 	dying:      bool, // detached: waiting for in-flight references to retire before destroy
 	id:         Pane_Id,
@@ -142,6 +148,7 @@ Sched :: struct {
 }
 
 Counters :: struct {
+	refusals: u64,
 	inputs:           int, // physical input operations accepted
 	nested_dropped:   int,
 	stale:            int,
@@ -172,6 +179,11 @@ Counters :: struct {
 PENDING_ACTIONS :: 4
 
 Host :: struct {
+	gate: retry_gate.Gate,
+	refusal: Refusal,
+	culprit: Pane_Id,
+	stopped_short: bool,
+	attempt_seq: u32,
 	owner:         ^Host, // self while live: rejects copies and reinitialization
 	allocator:     runtime.Allocator,
 	env:           Env,
@@ -841,6 +853,11 @@ host_metrics_apply :: proc(h: ^Host, m: Metrics_In) {
 			return
 		}
 	}
+	retry_gate.clear(&h.gate)
+	for &rec in h.recs[:h.nrecs] {
+		retry_gate.clear(&rec.gate)
+		rec.hold = false
+	}
 	old := h.metrics
 	had := h.have_metrics
 	h.metrics = m
@@ -952,7 +969,15 @@ host_timer :: proc(h: ^Host, now: u64) {
 }
 
 // Capacity may have returned: one wake for the retained damage.
-host_tick :: proc(h: ^Host) {
+host_tick :: proc(h: ^Host, now: u64) {
+	if !host_live(h) || h.failed {return}
+	_ = retry_gate.due(&h.gate, now)
+	if !retry_gate.ready(h.gate, now) {return}
+	pane_due := false
+	for &rec in h.recs[:h.nrecs] {
+		if rec.used && !rec.dying && retry_gate.due(&rec.gate, now) {pane_due = true}
+	}
+	if pane_due {host_damage(h)}
 	if lc_tick(&h.lc) {
 		host_request_display(h)
 	}
@@ -963,6 +988,10 @@ host_tick :: proc(h: ^Host) {
 host_needs_service :: proc(h: ^Host) -> bool {
 	if h.lc.phase != .Live {
 		return lc_occupied(&h.lc) > 0
+	}
+	if retry_gate.pending(h.gate) {return true}
+	for &rec in h.recs[:h.nrecs] {
+		if rec.used && !rec.dying && retry_gate.pending(rec.gate) {return true}
 	}
 	return h.lc.deferred || lc_occupied(&h.lc) > 0
 }

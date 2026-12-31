@@ -262,16 +262,34 @@ custom_op_is_retired_on_compose_failure_and_on_abandoned_encode :: proc(t: ^test
 	h := &r.host
 	cp: Custom_Probe
 	r.probes[1].custom = &cp
-	// 1. A later pane fails: the earlier pane's operation is retired once, the reference drops.
+	// A later pane refuses. The earlier pane retains its operation until completion.
 	r.probes[2].fail_draw = true
 	host_damage(h)
-	a, _ := host_begin_attempt(h, 1, 2, TEST_METRICS)
-	testing.expect_value(t, a, Attempt.Failed)
+	a, idx := host_begin_attempt(h, 1, 2, TEST_METRICS)
+	if !testing.expect_value(t, a, Attempt.Go) {return}
+	testing.expect_value(t, cp.retired, 0)
+	_ = host_encoded(h, idx)
+	host_end_attempt(h, 1)
+	rig_finish(r, 2)
 	testing.expect_value(t, cp.retired, cp.prepared)
 	if ri := find_rec_any(h, r.ids[1]); ri >= 0 {
 		testing.expect_value(t, h.recs[ri].refs, 0)
 	}
 	testing.expect_value(t, lc_occupied(&h.lc), 0)
+
+	// Refuse the header text after another pane has recorded a custom operation.
+	m := TEST_METRICS
+	m.scale, m.pixel_w, m.pixel_h = 2, 1920, 1200
+	for &probe in r.probes[:3] {probe.label = ""}
+	r.probes[2].fail_draw = false
+	r.fake.fail_text = true
+	host_resize(h, m, 10)
+	refused, _ := host_begin_attempt(h, 10, 3, m)
+	testing.expect_value(t, refused, Attempt.Defer)
+	testing.expect_value(t, cp.prepared, 2)
+	testing.expect_value(t, cp.retired, 2)
+	testing.expect(t, !h.failed && lc_occupied(&h.lc) == 0 && tc_pin_count(&h.cache) == 0)
+
 }
 
 @(test)
@@ -303,6 +321,7 @@ custom_op_is_retired_when_gekko_never_commits_the_attempt :: proc(t: ^testing.T)
 
 @(test)
 frame_events_request_no_damage_and_failed_attempts_request_no_animation :: proc(t: ^testing.T) {
+	fault := Fail_At{backing = context.allocator}
 	r := rig_ready(t, 3)
 	if r == nil {
 		return
@@ -322,12 +341,12 @@ frame_events_request_no_damage_and_failed_attempts_request_no_animation :: proc(
 	testing.expect_value(t, r.fake.displays, displays)
 	rig_finish(r, 2)
 	// An attempt that fails to compose requests nothing and keeps no stale animation.
-	r.probes[2].fail_draw = true
+	cold_chrome_fault(h, &fault)
 	host_damage(h)
 	gen = h.lc.gen
 	displays = r.fake.displays
 	a2, _ := host_begin_attempt(h, 2, 3, TEST_METRICS)
-	testing.expect_value(t, a2, Attempt.Failed)
+	testing.expect_value(t, a2, Attempt.Defer)
 	testing.expect_value(t, h.lc.gen, gen)
 	testing.expect_value(t, r.fake.displays, displays)
 }
@@ -356,31 +375,33 @@ animation_requests_the_next_frame_only_after_encode :: proc(t: ^testing.T) {
 	h.anim = false
 	displays = r.fake.displays
 	for i in 0 ..< 200 {
-		host_tick(h)
+		host_tick(h, 3)
 		host_timer(h, u64(10 + i))
 	}
 	testing.expect_value(t, r.fake.displays, displays)
 }
 
 @(test)
-permanent_compose_failure_cancels_the_wheel_wake :: proc(t: ^testing.T) {
+gpu_error_cancels_the_wheel_wake :: proc(t: ^testing.T) {
+	cp: Custom_Probe
 	r := rig_ready(t, 3)
 	if r == nil {
 		return
 	}
 	defer rig_free(r)
 	h := &r.host
-	// A pending wheel wake exists when the draw fails permanently.
+	// A pending wheel wake exists when the GPU reports a failure.
 	h.sched = Sched {
 		has      = true,
 		deadline = 500,
 		armed    = true,
 	}
-	r.probes[1].fail_draw = true
+	r.probes[1].custom = &cp
 	host_damage(h)
 	cancels := r.fake.cancels
-	a, _ := host_begin_attempt(h, 1, 2, TEST_METRICS)
-	testing.expect_value(t, a, Attempt.Failed)
+	a, idx := rig_draw(r, 1, 2)
+	if !testing.expect_value(t, a, Attempt.Go) {return}
+	testing.expect_value(t, host_complete(h, idx, h.lc.slots[idx].inc, false), Complete_Result.Done)
 	testing.expect(t, r.fake.cancels > cancels)
 	testing.expect(t, !h.sched.has)
 	testing.expect(t, h.failed)

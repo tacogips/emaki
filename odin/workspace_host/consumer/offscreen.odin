@@ -78,7 +78,7 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 	sample := !h.anim && hold == nil
 	if !sw.host_encode_slot(h,idx,app.renderer,&app.tp,cmd,pass,target) ||
 	   (sample && gt.stage_bgra(&k,size) != .Ok) || !sw.host_encoded(h,idx) {
-		sw.host_encode_failed(h,idx)
+		sw.host_encode_failed(h,idx,now)
 		sw.host_end_attempt(h,now)
 		fmt.eprintfln("frame %d encoding failed",seq)
 		return nil, false

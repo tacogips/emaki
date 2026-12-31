@@ -125,17 +125,17 @@ stream_glyphs :: proc(user: rawptr, value: string, x, top, height, size: f64, cl
 }
 
 stream_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if b.stream == nil || !b.stream.open {return .Failed}
+	if b.stream == nil || !b.stream.open {pane_note(b, "Stream pane not open"); return .Failed}
 	context.allocator = b.allocator
 	clip := dec.rect_intersect(b.body_clip, {c.clip.x, c.clip.y, c.clip.width, c.clip.height})
 	if !stream_layout(b) || dec.rect_empty(clip) {return .Ok}
 	a := &b.stream.adapter
-	if !cn.embedded_prepare(a) {return .Failed}
+	if !cn.embedded_prepare(a) {pane_note(b, "Stream embedded_prepare rejected"); return .Failed}
 	scale := pl.scale[0]
 	if !(scale > 0) {scale = 1}
 	p := Stream_Paint{c, clip}
 	sink := cn.Paint_Sink{user = &p, scale = f64(scale), fill = stream_fill, text = stream_glyphs}
-	if !cn.embedded_paint(a, sink) || c.failed {return .Failed}
+	if !cn.embedded_paint(a, sink) || c.failed {pane_note(b, "Stream embedded_paint rejected"); return .Failed}
 	return .Ok
 }
 

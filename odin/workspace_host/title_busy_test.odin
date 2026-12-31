@@ -105,27 +105,29 @@ strip_title_busy_rollback :: proc(t: ^testing.T) {
 		ws.frame = {valid=true,seq=2,slot=-1,prior_frames=h.cnt.frames}
 		a,i := sw.host_begin_attempt(h,2,2,m)
 		frame_end(&ws)
-		testing.expect_value(t,a,sw.Attempt.Defer if older else sw.Attempt.Failed)
+		testing.expect_value(t,a,sw.Attempt.Defer if older else sw.Attempt.Defer)
 		testing.expect(t,i == -1 && !h.busy && !h.hits_ok && !ws.published)
 		testing.expect(t,p.title_saw_ticket && p.valid_discard && p.discarded == 1 && p.encoded == 0)
 		testing.expect(t,h.lc.created == before.created && h.lc.ack == before.ack && h.cnt.completions == 0)
 		if !older {
-			sw.host_tick(h)
-			testing.expect(t,h.failed && h.lc.wakes == 0 && !h.lc.deferred && b.lease_debt == 0)
+			sw.host_tick(h, 101)
+			testing.expect(t,!h.failed && h.lc.wakes == 0 && h.lc.deferred && b.lease_debt == 0)
+			sw.host_tick(h, 102)
+			testing.expect(t,h.lc.wakes == 1 && !h.lc.deferred)
 			testing.expect(t,p.recorded == 1 && sw.tc_pin_count(&h.cache) == 0)
 			continue
 		}
 		testing.expect(t,sw.host_defer_frame(h))
-		sw.host_tick(h)
+		sw.host_tick(h, 140)
 		testing.expect(t,h.lc.deferred && h.lc.wakes == 0 && h.lc.demand > h.lc.ack)
 		testing.expect(t,h.lc.slots[first] == before.slots[first] && b.slots[first].active && b.lease_debt == 1)
 		testing.expect(t,p.recorded == 2 && sw.tc_pin_count(&h.cache) == 1 && !ws.failed)
 		_ = sw.host_complete(h,first,before.slots[first].inc+1,true)
-		sw.host_tick(h)
+		sw.host_tick(h, 140)
 		testing.expect(t,h.lc.wakes == 0 && b.lease_debt == 1 && sw.tc_pin_count(&h.cache) == 1)
 		testing.expect(t,sw.host_complete(h,first,before.slots[first].inc,true) == .Done)
-		sw.host_tick(h)
-		sw.host_tick(h)
+		sw.host_tick(h, 140)
+		sw.host_tick(h, 140)
 		testing.expect(t,h.lc.wakes == 1 && p.completed == 1 && b.lease_debt == 0 && sw.tc_pin_count(&h.cache) == 0)
 		ws.frame = {valid=true,seq=3,slot=-1,prior_frames=h.cnt.frames}
 		retry,j := sw.host_begin_attempt(h,3,3,m)
@@ -181,11 +183,32 @@ cold_composition_failure_sweep :: proc(t: ^testing.T) {
 			testing.expect_value(t,sw.host_complete(h,idx,h.lc.slots[idx].inc,true),sw.Complete_Result.Done)
 		} else {
 			testing.expect(t,f.calls >= n)
-			testing.expect_value(t,attempt,sw.Attempt.Failed)
-			testing.expect(t,idx == -1 && !h.hits_ok && h.failed && h.lc.created == 0)
+			if !testing.expect(t, attempt == .Go || attempt == .Defer) {return}
+			testing.expect(t, !h.failed && h.lc.created == 0)
+			if attempt == .Go {
+				testing.expect(t, sw.host_encoded(h, idx))
+				sw.host_end_attempt(h, 2)
+				sw.host_reconcile(h, 2)
+				if h.lc.slots[idx].state == .Submitted {
+					testing.expect_value(t, sw.host_complete(h, idx, h.lc.slots[idx].inc, true), sw.Complete_Result.Done)
+				}
+			} else {
+				testing.expect(t, idx == -1 && !h.hits_ok)
+			}
+			frame_end(&ws)
+			ws.frame = {valid=true,seq=3,slot=-1,prior_frames=h.cnt.frames}
+			sw.host_tick(h, 102)
+			a_retry, i_retry := sw.host_begin_attempt(h, 102, 3, m)
+			if !testing.expect_value(t, a_retry, sw.Attempt.Go) {return}
+			testing.expect(t, sw.host_encoded(h, i_retry))
+			sw.host_end_attempt(h, 102)
+			sw.host_reconcile(h, 3)
+			if h.lc.slots[i_retry].state == .Submitted {
+				testing.expect_value(t, sw.host_complete(h, i_retry, h.lc.slots[i_retry].inc, true), sw.Complete_Result.Done)
+			}
 		}
 		frame_end(&ws)
 		testing.expect(t,!h.busy && b.lease_debt == 0 && sw.lc_occupied(&h.lc) == 0)
-		testing.expect(t,sw.tc_pin_count(&h.cache) == 0 && ws.published == (n == 0))
+		testing.expect(t,sw.tc_pin_count(&h.cache) == 0 && ws.published)
 	}
 }

@@ -88,14 +88,20 @@ rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, boo
 	return m, true
 }
 
+// The editor clip is empty while less than the movie border shows.
+rich_clip :: proc(b: ^Pane_Box, pl: sw.Placement) -> dec.Rect {
+	clip := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	return video_clip(b, pl, clip)
+}
+
 rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !b.panel_ready || dec.rect_empty(b.body) {
+		pane_note(b, "viewport requires a ready panel and a nonempty body")
 		return false
 	}
 	m, valid := rich_metrics_now(b, pl)
-	if !valid {return false}
-	clip_r := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
-	clip_r = video_clip(b, pl, clip_r)
+	if !valid {pane_note(b, "viewport metrics mismatch"); return false}
+	clip_r := rich_clip(b, pl)
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
 		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
@@ -108,18 +114,19 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !b.panel.vp_valid || b.panel.vp != vp || b.panel.style != b.rich_style {
 		r := rich_editor.configure(&b.panel, vp, b.rich_style)
 		if r.err != .None {
-			rich_settle_result(b, r)
+			pane_note(b, "configure", r.err)
 			return false
 		}
 	}
-	if rich_editor.layout(&b.panel) != .None {
+	if err := rich_editor.layout(&b.panel); err != .None {
+		pane_note(b, "layout", err)
 		return false
 	}
 	// One insertion for the pane lifetime. Undo removes it and redo restores it.
 	if b.video != nil && !b.video_inserted && len(b.ws.cfg.video) > 0 {
 		b.video_inserted = true
 		if !video_insert(b, vp) {
-			fail(b.ws, .Component)
+			pane_note(b, "video insertion refused")
 			return false
 		}
 	}

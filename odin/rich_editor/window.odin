@@ -10,7 +10,9 @@ package rich_editor
 // buffer, the render pass and the color attachment, reserves a completion slot before any
 // work, and reconciles encoded against submitted outside draw.
 
+import retry_gate "../draw_gate"
 import "base:intrinsics"
+import "core:fmt"
 import "core:time"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
@@ -81,6 +83,8 @@ Up_Item :: enum u8 {
 
 @(private)
 Host :: struct {
+	gate: retry_gate.Gate,
+	refused_text: retry_gate.Text,
 	reading: ^Reading_Run, // lifetime: owned by run_reader_with until safe return
 	layer: Window_Layer,
 	chrome: Window_Chrome,
@@ -312,6 +316,51 @@ fail_on :: proc(h: ^Host, e: Error) {
 	}
 }
 
+// Interactive windows can keep their last committed frame during a refusal.
+@(private)
+contained :: proc(h: ^Host) -> bool {
+	return h.session == nil && h.reading == nil && h.layer.open == nil && !h.unattended
+}
+
+@(private)
+refusal_now :: proc() -> u64 {
+	return u64(time.tick_now()._nsec) / u64(time.Millisecond)
+}
+
+@(private)
+viewport_refused :: proc(err: Error) -> bool {
+	return err == .Native || err == .Allocation
+}
+
+@(private)
+refuse_note :: proc(h: ^Host, stage: string, err: Error) {
+	first := !h.gate.refused
+	retry_gate.refuse(&h.gate, refusal_now())
+	buffer: [retry_gate.TEXT_MAX]u8
+	message := fmt.bprintf(buffer[:], "%s %v", stage, err)
+	if retry_gate.text_set(&h.refused_text, message) || first {
+		fmt.eprintfln("rich editor cannot draw: %s", message)
+	}
+}
+
+@(private)
+refuse_frame :: proc(h: ^Host, w: ^window.Window, stage: string, err: Error) -> bool {
+	refuse_note(h, stage, err)
+	return window.defer_frame(w)
+}
+
+@(private)
+defer_wait :: proc(h: ^Host, w: ^window.Window) -> bool {
+	if contained(h) {retry_gate.postpone(&h.gate, refusal_now())}
+	return window.defer_frame(w)
+}
+
+@(private)
+display_due :: proc(h: ^Host, fresh, demand: bool) -> bool {
+	if contained(h) && !demand && h.gate.refused {return false}
+	return display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, fresh)
+}
+
 // after_native finishes a native transaction. end_native already restored consistency,
 // resynchronized the session, invalidated the input context and notified the client exactly
 // once, so only failure handling and the display request remain.
@@ -319,16 +368,16 @@ fail_on :: proc(h: ^Host, e: Error) {
 after_native :: proc(h: ^Host, r: Result) {
 	defer timer_ensure(h)
 	fail_on(h, r.err)
-	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
+	if h.win != nil && display_due(h, r.redraw, r.changed || r.selection_changed || r.input_changed) {
 		window.request_display(h.win)
 	}
 	free_all(context.temp_allocator)
 }
 
 @(private)
-settle :: proc(h: ^Host, r: Result) {
+settle :: proc(h: ^Host, r: Result, fatal := true) {
 	defer timer_ensure(h)
-	fail_on(h, r.err)
+	if fatal {fail_on(h, r.err)}
 	if r.changed || r.selection_changed || r.input_changed {
 		if .Session in h.up && !h.bridge.in_delivery {
 			if bridge_sync(&h.bridge) != .None {
@@ -337,7 +386,7 @@ settle :: proc(h: ^Host, r: Result) {
 		}
 		invalidate_input(h)
 	}
-	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
+	if h.win != nil && display_due(h, r.redraw, r.changed || r.selection_changed || r.input_changed) {
 		window.request_display(h.win)
 	}
 	if h.client.notify != nil {
@@ -371,7 +420,9 @@ resample :: proc(h: ^Host) {
 	// An unchanged viewport is silent: resampling before a key equivalent that the panel then
 	// declines must not notify the client.
 	if r.err != .None || r.changed || r.selection_changed || r.input_changed || r.redraw {
-		settle(h, r)
+		refused := contained(h) && viewport_refused(r.err)
+		if refused {refuse_note(h, "viewport", r.err)}
+		settle(h, r, !refused)
 	}
 }
 
@@ -489,7 +540,7 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	}
 	if h.reading != nil && h.in_handler {return}
 	resample(h)
-	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+	if !h.failed && display_due(h, true, true) {
 		window.request_display(w)
 	}
 }
@@ -782,7 +833,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 			// tick wake a `.Waiting` window once capacity returns.
 			h.frames.deferred = true
 		}
-		return window.defer_frame(w)
+		return defer_wait(h, w)
 	}
 	if .Painter not_in h.up || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
 		return false
@@ -803,27 +854,33 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if h.failed {
 		return false
 	}
+	if contained(h) && viewport_refused(h.configure_err) {
+		return refuse_frame(h, w, "viewport", h.configure_err)
+	}
 	if !h.panel.vp_valid {
+		retry_gate.clear(&h.gate)
 		h.frames.deferred = false
 		return window.defer_frame(w) // empty panel or clip: nothing to paint until a valid resize
 	}
 	if err := layout(h.panel); err != .None {
+		if contained(h) {return refuse_frame(h, w, "layout", err)}
 		fail(h, err)
 		return false
 	}
-	if movies_defer(h, f.renderer) {return window.defer_frame(w)}
+	if movies_defer(h, f.renderer) {return defer_wait(h, w)}
 	idx, reserved := frames_reserve(&h.frames)
 	if !reserved {
-		if (h.session != nil || h.frames.single) && frames_occupied(&h.frames) == 0 {
+		if (contained(h) || h.session != nil || h.frames.single) && frames_occupied(&h.frames) == 0 {
 			fail(h, .Overflow) // no recovery source: saturation, not pressure
 			return false
 		}
-		return window.defer_frame(w) // capacity pressure: retain damage, wake once on return
+		return defer_wait(h, w) // capacity pressure: retain damage, wake once on return
 	}
 	hs := &h.slots[idx]
 	blk := NS.Block_createLocalWithParam(hs, slot_complete)
 	if blk == nil {
 		frames_cancel(&h.frames, idx)
+		if contained(h) {return refuse_frame(h, w, "completion block", .Allocation)}
 		fail(h, .GPU)
 		return false
 	}
@@ -850,13 +907,21 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if encoded.park && !encoded.debt {
 		blk->release()
 		frames_cancel(&h.frames,idx)
-		return window.defer_frame(w)
+		return defer_wait(h, w)
 	}
 	if err != .None {
 		blk->release()
 		frames_cancel(&h.frames, idx)
+		if contained(h) {
+			if h.failed || h.leaked || encoded.debt || err == .GPU || err == .Overflow {
+				fail(h, err)
+				return false
+			}
+			if err == .Busy && frames_occupied(&h.frames) > 0 {return defer_wait(h, w)}
+			return refuse_frame(h, w, "encode", err)
+		}
 		if err == .Stale && frames_retry_stale(&h.frames) {
-			return window.defer_frame(w)
+			return defer_wait(h, w)
 		}
 		if err == .Busy && !h.frames.single {
 			if h.session != nil {
@@ -864,17 +929,17 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 					// Preserve deferred demand so drain wakes Gekko once
 					// capacity returns (review carry-forward 1).
 					h.frames.deferred = true
-					return window.defer_frame(w)
+					return defer_wait(h, w)
 				}
 				fail(h, .Busy) // unexplained Busy with no recovery source fails closed
 				return false
 			}
-			return window.defer_frame(w)
+			return defer_wait(h, w)
 		}
 		fail(h, err)
 		return false
 	}
-	if movies_abandon(h, f, idx, frame, blk) {return window.defer_frame(w)}
+	if movies_abandon(h, f, idx, frame, blk) {return defer_wait(h, w)}
 	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
 		abort_slot(h,frame)
 		if h.chrome.retired != nil {h.chrome.retired(h.chrome.user)}
@@ -907,6 +972,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if h.session != nil {
 		session_on_encode(&h.session.state, Session_Ticket{epoch = sess_epoch, gen = gen, inc = hs.inc, seq = f.sequence})
 	}
+	retry_gate.clear(&h.gate)
 	return true
 }
 
@@ -997,6 +1063,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 @(private)
 timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.closing || h.failed {return false}
+	if contained(h) && retry_gate.pending(h.gate) {return true}
 	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
 	if h.layer.pending != nil {return true}
 	if .Chrome in h.up && h.chrome.pending(h.chrome.user) {return true}
@@ -1060,14 +1127,16 @@ service_body :: proc(h: ^Host) {
 			if !queued {h.frames.deferred = true}
 		}
 		if h.parked {return}
-		if h.session != nil || h.frames.single {
+		if contained(h) && retry_gate.due(&h.gate, refusal_now()) {
+			window.request_display(h.win)
+		} else if h.session != nil || h.frames.single {
 			waiting := h.session == nil || (!h.session.frozen && !h.session.state.failed && !h.session.state.closed)
 			if waiting && !queued {
-				if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+				if display_due(h, h.panel.generation != before, h.panel.generation != before) {
 					window.request_display(h.win)
 				}
 			}
-		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+		} else if display_due(h, h.panel.generation != before, h.panel.generation != before) {
 			window.request_display(h.win)
 		}
 	}

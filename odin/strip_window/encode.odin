@@ -21,6 +21,7 @@ host_encode_list :: proc(
 	enc: ^gm.Encoder,
 	attachment: ^gm.Texture,
 	target: paths.Target,
+	culprit: ^Pane_Id = nil,
 ) -> bool {
 	n := len(l.items)
 	i := 0
@@ -43,6 +44,7 @@ host_encode_list :: proc(
 			for k in first ..< last {
 				rec := l.customs[k]
 				if !rec.op.encode(rec.op.user, enc, attachment, target) {
+					if culprit != nil {culprit^ = rec.owner}
 					return false
 				}
 				gm.restore_full(enc, target.pixels)
@@ -75,5 +77,5 @@ host_encode_slot :: proc(
 	}
 	defer gm.end_overlay(enc)
 	gm.restore_full(enc, target.pixels)
-	return host_encode_list(&h.slots[idx].list, r, tp, enc, tex, target)
+	return host_encode_list(&h.slots[idx].list, r, tp, enc, tex, target, &h.culprit)
 }

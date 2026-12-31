@@ -219,6 +219,7 @@ Workspace :: struct {
 	admitted_clicks: u64,
 	published_metrics: window.Metrics,
 	render_fault: Render_Fault,
+	refused_pane: string,
 	driver: Window_Options,
 	startup: Startup_State,
 	allocator: runtime.Allocator,
@@ -703,12 +704,17 @@ frame_end :: proc(ws: ^Workspace) {
 		if pl.generation != h.hits_gen || pl.id != b.host_id {return}
 		b.placement, b.has_placement = pl,true
 		compute_bands(b,pl)
-		if b.kind == .Code && pl.visible && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {
-			fail(ws,.Component)
+		if b.kind == .Code && rec.drawn && pl.visible && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {
+			pane_note(b, "Code layout rejected")
+			sw.host_refuse_pane(h, b.host_id, sw.now_ms(ws.app))
 			return
 		}
-		if b.kind == .Rich && pl.visible && b.panel.vp.metrics != ws.metrics {
-			if text_pinned(b) || !rich_configure(b,pl) {return}
+		if b.kind == .Rich && rec.drawn && pl.visible && !dec.rect_empty(rich_clip(b, pl)) && b.panel.vp.metrics != ws.metrics {
+			if text_pinned(b) {return}
+			if !rich_configure(b,pl) {
+				sw.host_refuse_pane(h, b.host_id, sw.now_ms(ws.app))
+				return
+			}
 		}
 	}
 	ws.published, ws.published_generation, ws.published_metrics = true,h.hits_gen,ws.metrics

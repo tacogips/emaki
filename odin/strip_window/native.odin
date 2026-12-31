@@ -182,7 +182,7 @@ app_tick :: proc(app: ^App) {
 	}
 	native_drain(app)
 	native_reconcile(app)
-	host_tick(h)
+	host_tick(h, now_ms(app))
 	if app.cfg.tick != nil {
 		app.more_ticks = app.cfg.tick(app, app.cfg.user, now_ms(app))
 	}
@@ -550,42 +550,52 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	case .Go:
 	}
-	if !native_encode_attempt(app,w,f,idx,now) {return false}
+	result := native_encode_attempt(app, w, f, idx, now)
 	timer_ensure(app)
-	return true
+	switch result {
+	case .Encoded: return true
+	case .Refused:
+		if host_defer_frame(h) {return true}
+		app_fail(app, "cannot defer the refused frame")
+	case .Failed:
+	}
+	return false
 }
 
-// Finish exactly one successful host_begin_attempt. Both native drivers
-// use Gekko's commit-aware completion registration, with no timer side effects.
-native_encode_attempt :: proc(app: ^App, w: ^window.Window, f: window.Frame, idx: int, now: u64) -> bool {
+Encode_Result :: enum {Failed, Refused, Encoded}
+
+// Finish one successful host_begin_attempt. The slot owns its completion block
+// from registration through native_drain or native_release_abandoned.
+native_encode_attempt :: proc(app: ^App, w: ^window.Window, f: window.Frame, idx: int, now: u64) -> Encode_Result {
 	h := &app.host
+	defer host_end_attempt(h, now)
+	// lifetime: the host owns this slot until the registered block is released.
 	hs := &h.slots[idx]
 	blk := NS.Block_createLocalWithParam(hs, slot_complete)
 	if blk == nil {
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		encode_refuse(h, idx, now, .Block, "completion block allocation failed")
+		return .Failed if h.failed else .Refused
 	}
 	target := target_of(metrics_in(f.metrics))
 	if !host_encode_slot(h, idx, f.renderer, &app.tp, f.command_buffer, f.pass, target) {
 		blk->release()
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		host_encode_failed(h, idx, now)
+		return .Failed if h.failed else .Refused
 	}
-	if !window.on_frame_completion(w,blk) || !host_encoded(h, idx) {
+	if !window.on_frame_completion(w, blk) {
 		blk->release()
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		encode_refuse(h, idx, now, .Register, "completion registration rejected")
+		return .Failed if h.failed else .Refused
 	}
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	host_end_attempt(h, now)
-	return true
+	if !host_encoded(h, idx) {
+		lc_cancel_draw(&h.lc, idx, false)
+		slot_retire(h, idx)
+		host_fail(h)
+		return .Failed
+	}
+	return .Encoded
 }
 
 native_release_abandoned :: proc(app: ^App) {

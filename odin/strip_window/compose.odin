@@ -10,6 +10,8 @@ package emaki_strip_window
 // tier changes (ascending ID) -> layouts of Active and Overscan rows -> hits -> draws of
 // nonempty intersections. A failed frame publishes no new rows, tiers or hits.
 
+import "core:fmt"
+import retry_gate "../draw_gate"
 import ctl "../strip_controller"
 import layout "../strip_layout"
 import paths "../../vendor/gekko/paths"
@@ -32,6 +34,7 @@ Compose_Error :: enum u8 {
 	None,
 	Busy, // the text cache budget is held by in-flight slots: retry later
 	Frame, // the controller refused the frame
+	Chrome,
 	Child, // a child's draw failed or its canvas failed
 	Metrics,
 }
@@ -79,6 +82,8 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 		return .Failed, -1
 	}
 	h.busy = true
+	h.stopped_short, h.culprit, h.attempt_seq = false, 0, seq
+	for &rec in h.recs[:h.nrecs] {rec.drawn = false}
 	host_metrics_apply(h, m)
 	decision, i := lc_begin_draw(&h.lc, seq, metrics_ok(m))
 	switch decision {
@@ -107,34 +112,29 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 		seq = seq,
 	}
 	err := host_compose(h, i, now)
-	if err != .None {
-		h.hits_ok = false // an attempt that failed to publish leaves no fresh hits
-	}
-	switch err {
-	case .None:
+	if err == .None {
 		lc_prepared(&h.lc, true)
 		return .Go, i
-	case .Busy:
-		if lc_occupied(&h.lc) <= 1 {
-			// Nothing in flight can free budget: the limit is permanent for this frame.
-			lc_cancel_draw(&h.lc, i, false)
-			slot_retire(h, i)
-			host_fail(h) // latches failure, cancels the wheel wake, requests close
-			host_leave(h, now)
-			return .Failed, -1
-		}
-		lc_cancel_draw(&h.lc, i, true)
-		slot_retire(h, i)
-		host_leave(h, now)
-		return .Defer, -1
-	case .Frame, .Child, .Metrics:
-		lc_cancel_draw(&h.lc, i, false)
-		slot_retire(h, i)
-		host_fail(h)
-		host_leave(h, now)
-		return .Failed, -1
 	}
-	return .Failed, -1
+	h.hits_ok = false
+	fatal := h.failed
+	backpressure := err == .Busy && lc_occupied(&h.lc) > 1
+	lc_cancel_draw(&h.lc, i, !fatal)
+	slot_retire(h, i)
+	if !backpressure && !h.failed {
+		stage: Refusal_Stage
+		why: string
+		switch err {
+		case .None:
+		case .Busy: stage, why = .Text_Budget, "text cache Busy with no in-flight frame"
+		case .Frame: stage, why = .Frame, "controller frame rejected"
+		case .Metrics: stage, why = .Metrics, "invalid frame metrics"
+		case .Child, .Chrome: stage, why = .Chrome, "chrome canvas rejected"
+		}
+		record_refusal(h, &h.gate, now, 0, stage, why)
+	}
+	host_leave(h, now)
+	return (.Failed if h.failed else .Defer), -1
 }
 
 // Ends a successful attempt after its list was encoded. Only now, with the frame safely in
@@ -143,7 +143,7 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 // next frame is paced by the display cycle). A failed or abandoned attempt never reaches
 // here with a live host, and an animation that settled in this very frame asks for nothing.
 host_end_attempt :: proc(h: ^Host, now: u64) {
-	if h.anim && host_live(h) && !h.failed {
+	if h.anim && host_live(h) && !h.failed && !h.stopped_short {
 		host_damage(h)
 	}
 	host_leave(h, now)
@@ -162,23 +162,53 @@ host_encoded :: proc(h: ^Host, idx: int) -> bool {
 	h.slots[idx].sub = retains
 	h.slots[idx].inc = h.lc.slots[idx].inc
 	h.slots[idx].meta.retains = retains
+	retry_gate.clear(&h.gate)
+	for &rec in h.recs[:h.nrecs] {
+		if rec.drawn {
+			retry_gate.clear(&rec.gate)
+			rec.hold = false
+		}
+	}
 	return true
 }
 
 // Encoding failed or was refused after compose: the slot never reaches the GPU.
-host_encode_failed :: proc(h: ^Host, idx: int) {
-	lc_cancel_draw(&h.lc, idx, false)
-	slot_retire(h, idx)
-	host_fail(h)
+host_encode_failed :: proc(h: ^Host, idx: int, now: u64) {
+	encode_refuse(h, idx, now, .Encode, "encoder rejected the draw list")
 }
 
-// Retires everything a slot's list retains: custom operations (retire exactly once), cache
-// pins, then clears the list for reuse.
-slot_retire :: proc(h: ^Host, i: int, outcome: Retirement = .Discard) {
+@(private)
+encode_refuse :: proc(h: ^Host, idx: int, now: u64, stage: Refusal_Stage, why: string) {
+	lc_cancel_draw(&h.lc, idx, !h.failed)
+	slot_retire(h, idx)
+	h.hits_ok = false
+	h.stopped_short = true
+	if h.failed {return}
+	if ri := find_rec(h, h.culprit); ri >= 0 {
+		rec := &h.recs[ri]
+		if rec.note.n == 0 {retry_gate.text_set(&rec.note, why)}
+		record_refusal(h, &rec.gate, now, rec.id, stage, retry_gate.text_of(&rec.note))
+		rec.hold = true
+		return
+	}
+	record_refusal(h, &h.gate, now, 0, stage, why)
+}
+
+@(private)
+List_Mark :: struct {quads, draws, pins, customs, items: int}
+
+@(private)
+list_mark :: proc(l: ^Draw_List) -> List_Mark {
+	return {len(l.quads), len(l.draws), len(l.pins), len(l.customs), len(l.items)}
+}
+
+// lifetime: the slot owns the list and references until shrink or full retirement.
+@(private)
+slot_retire_tail :: proc(h: ^Host, i: int, mark: List_Mark, outcome: Retirement) {
 	s := &h.slots[i]
 	s.retiring = outcome
 	defer s.retiring = .Pending
-	for k in 0 ..< len(s.list.customs) {
+	for k in mark.customs ..< len(s.list.customs) {
 		rec := s.list.customs[k]
 		rec.op.retire(rec.op.user)
 		if ri := find_rec_any(h, rec.owner); ri >= 0 {
@@ -188,14 +218,27 @@ slot_retire :: proc(h: ^Host, i: int, outcome: Retirement = .Discard) {
 			}
 		}
 	}
-	for e in s.list.pins {
-		tc_unpin(&h.cache, e, i)
-	}
+	for e in s.list.pins[mark.pins:] {tc_unpin(&h.cache, e, i)}
+}
+
+@(private)
+slot_rollback :: proc(h: ^Host, i: int, mark: List_Mark) {
+	slot_retire_tail(h, i, mark, .Discard)
+	l := &h.slots[i].list
+	// The marks are earlier lengths, so shrinking needs no allocation.
+	resize(&l.quads, mark.quads)
+	resize(&l.draws, mark.draws)
+	resize(&l.pins, mark.pins)
+	resize(&l.customs, mark.customs)
+	resize(&l.items, mark.items)
+}
+
+slot_retire :: proc(h: ^Host, i: int, outcome: Retirement = .Discard) {
+	slot_retire_tail(h, i, {}, outcome)
+	s := &h.slots[i]
 	draw_list_clear(&s.list)
-	s.live = false
-	s.sub = false
-	s.meta = {}
-	s.inc = 0
+	s.live, s.sub = false, false
+	s.meta, s.inc = {}, 0
 }
 
 // A completion callback drained on the main thread.
@@ -366,17 +409,35 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 			clip     = clip,
 			target   = target,
 		}
-		before := len(slot.list.customs)
-		status := Draw_Status.Ok
-		if rec.ops.draw != nil {
-			status = rec.ops.draw(rec.id, rec.user, rec.placed, &cv)
+		mark := list_mark(&slot.list)
+		if retry_gate.ready(rec.gate, now) {
+			rec.note = {}
+			status := Draw_Status.Ok
+			if rec.ops.draw != nil {
+				status = rec.ops.draw(rec.id, rec.user, rec.placed, &cv)
+			}
+			rec.refs += len(slot.list.customs) - mark.customs
+			h.cnt.child_draws += 1
+			if h.failed {return .Child}
+			if status != .Ok || cv.failed {
+				if cv.text_status == .Busy && lc_occupied(&h.lc) > 1 {return .Busy}
+				slot_rollback(h, i, mark)
+				if h.failed {return .Child}
+				ri = find_rec(h, row.id)
+				if ri < 0 {continue}
+				rec = &h.recs[ri]
+				if rec.note.n == 0 {
+					if cv.text_status == .Ok {retry_gate.text_set(&rec.note, "pane draw rejected")}
+					else {buffer: [64]u8; retry_gate.text_set(&rec.note, fmt.bprintf(buffer[:], "text cache %v", cv.text_status))}
+				}
+				record_refusal(h, &rec.gate, now, row.id, .Draw, retry_gate.text_of(&rec.note))
+				cv.failed, cv.text_status = false, .Ok
+			} else {
+				rec.drawn = true
+			}
 		}
-		rec.refs += len(slot.list.customs) - before
-		h.cnt.child_draws += 1
+		if !rec.drawn && !paint_refusal(h, &cv, rec, mark) {return .Chrome}
 		slot.meta.panes += 1
-		if status != .Ok || cv.failed {
-			return .Busy if cv.text_status == .Busy else .Child
-		}
 		compose_border(&cv, bounds, row.focused, h.active, fr.mode.kind == .Overview)
 		if cv.failed {
 			return .Child

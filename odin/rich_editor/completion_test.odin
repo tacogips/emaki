@@ -181,16 +181,16 @@ a_slot_owes_one_painter_obligation :: proc(t: ^testing.T) {
 }
 
 // A Host over a real painter with one open ledger frame owed by slot idx.
-@(private = "file")
+@(private)
 Owed_Rig :: struct {
 	fx:  gt.Fixture,
 	doc: Fixture,
 	h:   Host,
 }
 
-@(private = "file")
-owed_rig_up :: proc(t: ^testing.T, r: ^Owed_Rig) -> bool {
-	if !fixture_init(t, &r.doc, "第一章", 1, false) {return false}
+@(private)
+owed_rig_up :: proc(t: ^testing.T, r: ^Owed_Rig, allocator := context.allocator) -> bool {
+	if !fixture_init(t, &r.doc, "第一章", 1, false, allocator) {return false}
 	if !testing.expect_value(t, gt.init(&r.fx), gt.Status.Ok) {return false}
 	r.h.panel = &r.doc.p
 	r.h.allocator = context.allocator
@@ -202,7 +202,7 @@ owed_rig_up :: proc(t: ^testing.T, r: ^Owed_Rig) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 owed_rig_down :: proc(t: ^testing.T, r: ^Owed_Rig) {
 	if .Painter in r.h.up {
 		testing.expect(t, rp.ledger_idle(&r.h.painter.ledger), "a pin outlived its slot")

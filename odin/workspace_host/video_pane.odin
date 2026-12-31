@@ -232,7 +232,7 @@ video_service :: proc(ws: ^Workspace) {
 	b := video_box(ws)
 	if b == nil || b.dead || ws.app == nil || ws.app.host.busy {return}
 	b.video.element = video_element(b)
-	if wv.service(b.video) && b.tier != .Offscreen {sw.host_damage(&ws.app.host)}
+	if wv.service(b.video) && b.tier != .Offscreen {sw.host_refresh(&ws.app.host)}
 	if wv.wake(b.video) {ws.retry_display = true}
 }
 
