@@ -207,7 +207,7 @@ echo_service   :: proc(user: rawptr, key: u64, now: u64) -> bool
 - Selection comes from `build_code_decorations`, called with a quad list that is forwarded to `fill`. Its caret quad is included. For a marked preview, that procedure already returns the preedit caret.
 - The mark underline is 1.5 points tall at the row bottom, from `caret_at` of both ends within each hard line.
 - **Long lines.** The glyph cache rejects a bitmap wider than 16384 pixels, and a rejected text fails the whole canvas. If a shaped line is wider than 8192 pixels, cut it at a scalar boundary near `n * 8192 / width`, reshape and repeat until it fits. Each step must shorten the text. History rows and input rows use the same helper.
-- **Edits.** Move the conversion-free parts of `native_insert` and `native_mark` into `embedded_insert` and `embedded_mark`, and make the native procedures call them. This keeps one implementation. An explicit range during a mark stays refused, as today.
+- **Edits.** Move the conversion-free parts of `native_insert` and `native_mark` into `embedded_insert` and `embedded_mark`, and make the native procedures call them. This keeps one implementation. Explicit marked replacements address the preview's UTF-16 ranges. They keep the rest of the preview until commit or cancel. Gekko reports the ends caused by the host. See [the Gekko input migration](emaki-gekko-input.md).
 - `embedded_reveal` runs after each applied edit, mark or caret command. It clamps the input offset so that the caret row is inside the inset viewport.
 
 ### Host pane

@@ -155,7 +155,8 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	b := client_owner(w,self)
 	// Losing permission rolls a Code composition back before ordinary routing.
 	if b != nil && b.kind == .Code && code_composing(b) && !ed.engine_allows_text_input(&b.eng) {
-		if !code_rollback(b) {return}
+		_ = code_rollback(b)
+		return // the key belonged to the composition that just ended
 	}
 	if b != nil && composing(b.ws) {
 		interpret_key(b,self,sel,event)

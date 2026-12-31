@@ -153,9 +153,13 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 	session := &b.ime.session
 	before := b.ime.projection
 	refusal: code_ime.Refusal
+	marked := ime.has_marked_text(session)
 	switch m.kind {
 	case .Mark, .Insert:
-		if !code_admitted(b,self,scope) {return}
+		if !code_admitted(b,self,scope) {
+			if session.last == .None {session.last = .Rejected}
+			return
+		}
 		if m.kind == .Mark {
 			refusal = code_ime.mark(&b.ime,scope,m.text,m.selected,m.replacement)
 		} else {
@@ -177,6 +181,10 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 		if !handled && session.last != .Busy {forward_command(self,m.selector)}
 	case .Query:
 		return
+	}
+	if refusal != .None && session.last == .None &&
+	   (m.kind == .Mark || m.kind == .Insert || m.kind == .Unmark && marked) {
+		session.last = .Allocation if refusal == .Allocation || refusal == .Overflow else .Rejected
 	}
 	if refusal == .Allocation || refusal == .Native || refusal == .Overflow {
 		fail(ws,.Component)

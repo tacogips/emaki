@@ -16,6 +16,7 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
+import "core:strings"
 import "core:testing"
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
@@ -1853,6 +1854,43 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	h.mode = .Smoke
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, editor.engine_text(&h.eng), "かなabc\n")
+}
+
+
+@(test)
+routed_host_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for action in ([?]string{"blur", "click", "paste", "undo", "close", "input method"}) {
+		f, ok := fixture_make(t, cls, false, "abc\n")
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native.view = auto_cast f.view
+		defer h.native = {}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		send_mark(f.view, "かな", 2)
+		c := (^AK.TextInputClient)(f.view)
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "blur":
+			h.mode = .Edit
+			host_focus(nil, h, false)
+		case "click":
+			h.mode = .Edit
+			host_pointer(nil, h, {kind = .Down, x = 100, y = 100})
+		case "paste": intrinsics.objc_send(nil, (^NS.Object)(f.view), "paste:", rawptr(nil))
+		case "undo": intrinsics.objc_send(nil, (^NS.Object)(f.view), "undo:", rawptr(nil))
+		case "close": host_close(nil, h, h.native, .Requested)
+		case "input method": c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+		}
+		want := 0 if action == "input method" else 1
+		testing.expectf(t, fake.calls == want && !bool(c->hasMarkedText()), "%s: got %d discards, expected %d and an ended mark", action, fake.calls, want)
+		testing.expect(t, !strings.contains(editor.engine_text(&h.eng), "遅"))
+		testing.expect_value(t, h.io_calls, 0)
+	}
 }
 
 @(test)

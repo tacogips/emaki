@@ -16,7 +16,7 @@ Native_Rig :: struct {
 	s: ime.Session,
 	follow: Follow,
 	move_selection: f64,
-	count: int,
+	count, discards: int,
 	in_deliver, in_invalidation, delivery_told, invalidation_told: bool,
 }
 
@@ -37,6 +37,11 @@ test_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {
 		rig.move_selection += 3
 		rig.invalidation_told = presented(&rig.follow, rig.view)
 	}
+}
+
+@(private)
+test_discard :: proc "c" (_: rawptr, _: NS.SEL) {
+	if rig != nil {rig.discards += 1}
 }
 
 @(private)
@@ -73,7 +78,8 @@ native_open :: proc(t: ^testing.T, r: ^Native_Rig) {
 		if !testing.expect(t, vc != nil && ic != nil) {testing.fail_now(t, "allocate test classes")}
 		if !testing.expect_value(t, ime.install_routed(vc), ime.Install_Error.None) {testing.fail_now(t, "install routed client")}
 		if !testing.expect(t, bool(ObjC.class_addMethod(vc, intrinsics.objc_find_selector("inputContext"), auto_cast test_input, "@@:")) &&
-		                      bool(ObjC.class_addMethod(ic, intrinsics.objc_find_selector("invalidateCharacterCoordinates"), auto_cast test_invalidate, "v@:"))) {
+		                      bool(ObjC.class_addMethod(ic, intrinsics.objc_find_selector("invalidateCharacterCoordinates"), auto_cast test_invalidate, "v@:")) &&
+		                      bool(ObjC.class_addMethod(ic, intrinsics.objc_find_selector("discardMarkedText"), auto_cast test_discard, "v@:"))) {
 			testing.fail_now(t, "install counting context")
 		}
 		ObjC.objc_registerClassPair(vc)
@@ -97,7 +103,11 @@ native_open :: proc(t: ^testing.T, r: ^Native_Rig) {
 
 @(private)
 native_close :: proc(t: ^testing.T, r: ^Native_Rig) {
-	if r.s.bound {testing.expect_value(t, ime.detach(r.view), ime.Error.None)}
+	if r.s.bound {
+		want := r.discards + (1 if ime.has_marked_text(&r.s) else 0)
+		testing.expect_value(t, ime.detach(r.view), ime.Error.None)
+		testing.expect_value(t, r.discards, want)
+	}
 	if r.s.inited {testing.expect_value(t, ime.session_destroy(&r.s), ime.Error.None)}
 	rig = nil
 	if r.window != nil {
@@ -138,6 +148,7 @@ native_counts :: proc(t: ^testing.T) {
 	intrinsics.objc_send(nil, r.view, "unmarkText")
 	testing.expect(t, !presented(&r.follow, r.view) && !r.follow.valid)
 	testing.expect_value(t, r.count, 2)
+	testing.expect_value(t, r.discards, 0)
 }
 
 @(test)

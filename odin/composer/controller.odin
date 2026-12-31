@@ -36,7 +36,8 @@ Controller :: struct {
  map_allocator: runtime.Allocator,
  preedit: []u8,
  preview: []u8,
- mark_from, mark_to: uint,
+ mark_from, mark_to: uint, // the committed bytes that preedit replaces
+ span_from, span_to: uint, // the marked part of preedit; the rest is text the input method replaced
  preedit_selection: document.Selection,
  marked: bool,
  mark_serial: u64,
@@ -220,7 +221,7 @@ controller_preedit_selection :: proc(c: ^Controller) -> document.Selection {
 }
 controller_mark_range :: proc(c: ^Controller) -> (uint, uint, bool) {
  if !c.marked { return 0, 0, false }
- return c.mark_from, c.mark_from + uint(len(c.preedit)), true
+ return c.mark_from + c.span_from, c.mark_from + c.span_to, true
 }
 controller_cancel_preedit :: proc(c: ^Controller) {
  if !c.marked { return }
@@ -232,18 +233,20 @@ controller_cancel_preedit :: proc(c: ^Controller) {
  c.mark_serial += 1
 }
 
-// The range is in committed UTF-8 bytes; missing ranges reuse the existing
-// replacement or the committed selection. Selection offsets are relative to text.
+// An explicit range is in committed UTF-8 bytes. A missing range uses the
+// active mark or the committed selection. Selection offsets are relative to text.
 controller_set_marked :: proc(c: ^Controller, text: string, relative: document.Selection, explicit: bool, initial_from, initial_to: uint) -> Edit_Error {
  from, to := initial_from, initial_to
  assert(c.ready)
  if !c.focused { return .None }
  if !utf8.valid_string(text) { return .Invalid_Utf8 }
  if !explicit {
-  if c.marked { from, to = c.mark_from, c.mark_to } else {
-   sel := controller_selection(c)
-   from, to = document.selection_from(sel), document.selection_to(sel)
+  if c.marked {
+   lo, hi, _ := controller_mark_range(c)
+   return controller_replace_marked(c, text, relative, lo, hi)
   }
+  sel := controller_selection(c)
+  from, to = document.selection_from(sel), document.selection_to(sel)
  }
  draft := controller_draft(c)
  if from > to || to > uint(len(draft)) || relative.anchor > uint(len(text)) || relative.head > uint(len(text)) { return .Invalid_Data }
@@ -262,6 +265,7 @@ controller_set_marked :: proc(c: ^Controller, text: string, relative: document.S
  controller_cancel_preedit(c)
  c.preedit, c.preview = mark, projection
  c.mark_from, c.mark_to = from, to
+ c.span_from, c.span_to = 0, uint(len(text))
  c.preedit_selection = document.Selection{anchor = from + relative.anchor, head = from + relative.head}
  c.marked = true
  c.mark_serial += 1
@@ -274,14 +278,75 @@ controller_commit_preedit :: proc(c: ^Controller) -> (bool, Edit_Error) {
  return ok, err
 }
 
+// One edit of the preview while a mark is live, as an edit of the committed draft.
+@(private)
+Marked_Splice :: struct {
+ from, to: uint,     // committed bytes to replace
+ body: []u8,         // their replacement, owned by the caller
+ at: uint,           // where text starts inside body
+}
+
+// Replacing [lo, hi) of the preview by text equals replacing [from, to) of the draft by
+// body (Composer.lean, splice_preview). Allocates only body and changes nothing.
+@(private)
+marked_splice :: proc(c: ^Controller, text: string, lo, hi: uint) -> (s: Marked_Splice, err: Edit_Error) {
+ preview := string(c.preview)
+ if !utf8.valid_string(text) { return {}, .Invalid_Utf8 }
+ if lo > hi || hi > uint(len(preview)) { return {}, .Invalid_Data }
+ if !utf8.valid_string(preview[:int(lo)]) || !utf8.valid_string(preview[:int(hi)]) { return {}, .Invalid_Data }
+ end := c.mark_from + uint(len(c.preedit)) // controller_set_marked checked this sum
+ s.from = min(lo, c.mark_from)
+ s.to = c.mark_to + (max(hi, end) - end)   // the tail of the preview is the tail of the draft
+ tail := max(hi, end)
+ s.at = lo - s.from
+ kept := s.at + (tail - hi)
+ if uint(len(text)) > uint(max(int)) - kept { return {}, .Overflow }
+ body, aerr := make([]u8, int(kept) + len(text), c.allocator)
+ if aerr != nil { return {}, .Out_Of_Memory }
+ copy(body, transmute([]u8)preview[int(s.from):int(lo)])
+ copy(body[int(s.at):], transmute([]u8)text)
+ copy(body[int(s.at) + len(text):], transmute([]u8)preview[int(hi):int(tail)])
+ s.body = body
+ return s, .None
+}
+
+// Replace preview bytes [lo, hi) of a live composition; the new mark covers exactly text.
+controller_replace_marked :: proc(c: ^Controller, text: string, relative: document.Selection, lo, hi: uint) -> Edit_Error {
+ if !c.marked || !c.focused { return .None }
+ if relative.anchor > uint(len(text)) || relative.head > uint(len(text)) { return .Invalid_Data }
+ s, err := marked_splice(c, text, lo, hi)
+ if err != .None { return err }
+ defer delete(s.body, c.allocator)
+ inner := document.Selection{anchor = s.at + relative.anchor, head = s.at + relative.head}
+ at := s.at
+ err = controller_set_marked(c, string(s.body), inner, true, s.from, s.to)
+ if err != .None { return err }
+ c.span_from, c.span_to = at, at + uint(len(text))
+ return .None
+}
+
+// Commit text for preview bytes [lo, hi) of a live composition as one edit and end it.
+// On failure the composition is unchanged.
+controller_commit_marked_range :: proc(c: ^Controller, text: string, lo, hi: uint) -> (bool, Edit_Error) {
+ if !c.marked || !c.focused { return false, .None }
+ s, err := marked_splice(c, text, lo, hi)
+ if err != .None { return false, err }
+ defer delete(s.body, c.allocator)
+ if controller_draft(c)[int(s.from):int(s.to)] == string(s.body) {
+  controller_cancel_preedit(c) // nothing changes: no undo step
+  controller_set_selection(c, document.selection_cursor(lo + uint(len(text))))
+  return true, .None
+ }
+ ok, cerr := controller_replace(c, document.Edit{s.from, s.to, string(s.body)}, document.selection_cursor(lo + uint(len(text))))
+ if ok && cerr == .None { controller_cancel_preedit(c) }
+ return ok, cerr
+}
+
 // Commit a replacement for the active mark without changing the preview on failure.
 controller_commit_marked_text :: proc(c: ^Controller, text: string) -> (bool, Edit_Error) {
- if !c.marked || !c.focused { return false, .None }
- if uint(len(text)) > max(uint)-c.mark_from { return false, .Overflow }
- end := c.mark_from + uint(len(text))
- ok, err := controller_replace(c, document.Edit{c.mark_from, c.mark_to, text}, document.selection_cursor(end))
- if ok && err == .None { controller_cancel_preedit(c) }
- return ok, err
+ lo, hi, ok := controller_mark_range(c)
+ if !ok { return false, .None }
+ return controller_commit_marked_range(c, text, lo, hi)
 }
 
 // Submitted content borrows history storage until the next mutation.

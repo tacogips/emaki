@@ -70,8 +70,9 @@ route_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
  if target := route_pick(a, e.x, e.y); target == ui.NO_ID || target != a.editor_target {return}
  if !set_focus(a, true) {return}
  history_leave(a)
+ if end_mark(a) {repaint(a)}
  hit, ok := draft_hit_test(a, e.x, e.y)
- if ok && !composer.controller_marked(a.controller) {
+ if ok {
   composer.controller_set_selection(a.controller, document.selection_cursor(hit.byte_offset))
   repaint(a)
  }

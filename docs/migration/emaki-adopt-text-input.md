@@ -215,7 +215,7 @@ If nothing was attached, clear the flag without a discard. Keep the order of `ho
 | `key` | `detach_pending` gives `.Consumed`. Otherwise `key_receipts += 1`, then in order: `native_shortcut` handled gives `.Consumed`; unfocused gives `.Consumed`; Escape with a preedit cancels it, `.Consumed`; Return or keypad Enter with no mark and no Command inserts `"\n"` and counts one `input_events` and one `text_receipts`, `.Consumed`; otherwise remember the event and the `input_events` value, `.Interpret` |
 | `equivalent` | `!detach_pending`, then `native_shortcut` |
 | `action` | nil, so AppKit forwards it as today |
-| `snapshot` | `controller_preview`, `controller_preedit_selection`, `controller_mark_range`; valid whenever a controller is attached and no detach is pending, focused or not |
+| `snapshot` | `controller_preview`, `controller_preedit_selection`, `controller_mark_range`; valid while a controller is attached, including until deferred detach settles |
 | `settled` | if an interpreted event is pending and `input_events` did not change, there is no mark and no Control or Command: commit the event's printable `characters` through the existing filter. Clear the pending event first. If `detach_pending`: skip that, drop the event and call `detach` last. |
 
 `caret` hook: `draft_caret_rect` through `ime.view_to_screen`. For a nonempty request the actual range ends after the first character of the request. An empty request returns an empty range. Past `shaped_prefix`, `draft_caret_rect` reports the clipped offset; return that offset, and no rectangle if it lies before the request. `hit` hook: `screen_to_view`, then `draft_hit_test`.

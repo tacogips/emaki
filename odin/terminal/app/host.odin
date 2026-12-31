@@ -19,7 +19,6 @@ import "core:time"
 import "core:unicode/utf8"
 import "../../document"
 import gm "../../../vendor/gekko/gpu"
-import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import tp "../process"
 import tv "../view"
@@ -127,7 +126,6 @@ Host :: struct {
 	closed:         bool,
 	close_calls:    int,
 	detach_pending: bool,
-	discard_pending: bool, // a composition ended by close; the input method still holds it
 	started:        time.Time,
 	last_scroll:    window.Scroll,
 	// Frames (smoke observations).
@@ -476,8 +474,6 @@ host_focus :: proc(h: ^Host, active: bool) {
 			tv.view_hop_cancel(&h.view)
 		case .Composing:
 			tv.view_proj_cancel(&h.view)
-			// Text is already refused, so whatever the input method sends reaches nothing.
-			ime.discard_marked_text(rawptr(h.native.view))
 		}
 	}
 	if !active {

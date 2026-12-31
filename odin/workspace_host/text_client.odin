@@ -6,7 +6,6 @@ import sw "../strip_window"
 import re "../rich_editor"
 import rl "../rich_layout"
 import dec "./decision"
-import composer "../composer"
 import "./code_ime"
 import ime "../../vendor/gekko/ime"
 
@@ -14,7 +13,6 @@ Text_Client :: struct {
 	owner: ^Pane_Box,
 	servicing: bool,
 	scope: Text_Scope,
-	discard_pending: bool, // a composition ended with the owner; tell the input method
 	// One exact selector invocation in a supervised window.
 	test_view, test_payload: rawptr,
 	test_sel: NS.SEL,
@@ -75,14 +73,6 @@ text_pinned :: proc(b: ^Pane_Box) -> bool {
 	return b.bridge.in_delivery || b.bridge.session.pins != 0 || b.bridge.session.busy != 0 || b.panel.busy != 0
 }
 
-@(private = "file")
-text_composing :: proc(b: ^Pane_Box) -> bool {
-	if b.dead {return false}
-	if b.kind == .Code {return code_composing(b)}
-	if b.kind == .Stream {return b.stream != nil && composer.controller_marked(&b.stream.controller)}
-	return b.panel.comp.active || ime.has_marked_text(&b.bridge.session)
-}
-
 service_text_client :: proc(ws: ^Workspace) {
 	c := &ws.text_client
 	if c.servicing {return}
@@ -98,7 +88,6 @@ service_text_client :: proc(ws: ^Workspace) {
 		ws.ime_pending_detach = true
 	}
 	if ws.ime_pending_detach {
-		if old != nil && text_composing(old) {c.discard_pending = true}
 		if old != nil && old.kind == .Code {
 			code_ime.revoke(&old.ime)
 			// Cancels the preview even after routing closed, then detaches.
@@ -122,11 +111,6 @@ service_text_client :: proc(ws: ^Workspace) {
 			c.owner = nil
 		}
 		ws.ime_pending_detach = false
-		// Detached and still servicing: a late insertion reaches no session.
-		if c.discard_pending {
-			c.discard_pending = false
-			ime.discard_marked_text(rawptr(ws.app.native.view))
-		}
 	}
 	recovery_apply(ws)
 	if ws.ime_pending_detach {return}

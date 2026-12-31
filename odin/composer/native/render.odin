@@ -543,12 +543,11 @@ prepare_rich_panel :: proc(
 rich_preedit_preview :: proc(a: ^Adapter, out: ^rich_commands.Rich_Commands) -> bool {
  c := a.controller
  draft := composer.controller_draft(c)
- from, to, ok := composer.controller_mark_range(c)
- if !ok {return false}
- preedit := composer.controller_preview(c)[from:to]
+ if !composer.controller_marked(c) {return false}
+ preedit := string(c.preedit)
  if rich_commands.init(out, draft, nil, a.allocator) != .None {return false}
  sel := composer.controller_preedit_selection(c)
- rel := rich_commands.bytes_range_to_utf16(preedit, {sel.anchor - from, sel.head - from})
+ rel := rich_commands.bytes_range_to_utf16(preedit, {sel.anchor - c.mark_from, sel.head - c.mark_from})
  target := rich_commands.bytes_range_to_utf16(draft, {c.mark_from, c.mark_to})
  applied, err := rich_commands.replace_ime(out, {true, target}, preedit, .Mark, {true, rel})
  return applied && err == .None

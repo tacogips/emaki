@@ -331,6 +331,7 @@ for p in composer/native document_host/native mac rich_editor terminal/app; do
 done
 python -B "$deps" odin/workspace_host --collection emaki=odin --require vendor/gekko/ime --require odin/caret_follow --forbid vendor/gekko/gputest
 python -B scripts/formal_part.py odin/caret_follow/follow.qnt
+python -B scripts/formal_part.py odin/composer/Composer.lean
 python -B tests/gekko_text_input/check.py
 '''
 

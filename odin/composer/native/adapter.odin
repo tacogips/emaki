@@ -144,10 +144,8 @@ detach :: proc(a: ^Adapter) -> bool {
  a.busy = true
  view := rawptr(a.native.view)
  if ime.detach(view) != .None {a.busy = false; return false}
- marked := composer.controller_marked(a.controller)
  composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
- if marked {ime.discard_marked_text(view)} // unbound: late text reaches nothing
  ime.session_destroy(&a.session)
  render_close(a)
  history_overlay_free(a)
@@ -164,14 +162,25 @@ detach :: proc(a: ^Adapter) -> bool {
 blur :: proc(a: ^Adapter) {
  history_cancel(a)
  history_vim_blur(a)
- marked := composer.controller_marked(a.controller)
- composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
- if !marked {return}
- was := a.busy
- a.busy = true
- ime.discard_marked_text(rawptr(a.native.view))
- a.busy = was
+ _ = end_mark(a)
+}
+
+// Gekko reads session.last after the delivery to learn that the document refused the text.
+@(private)
+deliver_outcome :: proc(a: ^Adapter, outcome: Edit_Outcome) -> bool {
+ if outcome != .Applied && a.session.last == .None {a.session.last = .Rejected if outcome == .Refused else .Allocation}
+ return outcome == .Applied
+}
+
+// Drops an open preedit for the host and tells the input method, whose own document
+// the session does not hold.
+@(private)
+end_mark :: proc(a: ^Adapter) -> bool {
+ if !composer.controller_marked(a.controller) {return false}
+ composer.controller_cancel_preedit(a.controller)
+ ime.composition_ended(&a.session)
+ return true
 }
 
 // Dirty tracking is conservative if allocating an ID fails.
@@ -290,6 +299,7 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {history_leave(a); _, _, _ = submit(a); return true}
  if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
  if code == win.KEY_Z {
+  if end_mark(a) {repaint(a); return true}
   history_leave(a)
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
@@ -341,11 +351,13 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
  case .Insert:
   a.text_receipts += 1
   if history_hop_text(a, m.text) || history_vim_key(a, 0, m.text, false, false, false) {return .Handled}
-  if embedded_insert(a, m.text, m.replacement) == .Applied {history_leave(a)}
+  if deliver_outcome(a, embedded_insert(a, m.text, m.replacement)) {history_leave(a)}
  case .Mark:
-  if embedded_mark(a, m.text, m.selected, m.replacement) == .Applied {history_leave(a)}
+  if deliver_outcome(a, embedded_mark(a, m.text, m.selected, m.replacement)) {history_leave(a)}
  case .Unmark:
-  _ = embedded_unmark(a)
+  marked := composer.controller_marked(a.controller)
+  outcome := embedded_unmark(a)
+  if marked {_ = deliver_outcome(a, outcome)}
  case .Cancel:
   composer.controller_cancel_preedit(a.controller)
   repaint(a)
@@ -375,7 +387,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
   }
   return .Consumed
  }
- if code == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return .Consumed}
+ if code == win.KEY_ESCAPE {_ = end_mark(a); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
  if !composer.controller_marked(a.controller) && (code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {

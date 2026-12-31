@@ -38,6 +38,8 @@ fake: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
 	calls, invalidations: int,
+	escape_probe: bool,
+	escape_interprets: int,
 }
 @(private = "file")
 fake_object: rawptr
@@ -62,6 +64,20 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 
 @(private = "file")
 imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
+
+@(private = "file")
+imp_interpret :: proc "c" (self: rawptr, sel: NS.SEL, events: rawptr) {
+	context = runtime.default_context()
+	if fake.escape_probe {
+		fake.escape_interprets += 1
+		(^AK.TextInputClient)(self)->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+		return
+	}
+	// The runtime owns the superclass implementation for the lifetime of the test class.
+	next := cast(proc "c" (rawptr, NS.SEL, rawptr))ObjC.class_getMethodImplementation(
+		intrinsics.objc_find_class("NSView"), sel)
+	next(self, sel, events)
+}
 
 @(private = "file")
 ns :: proc(s: string) -> ^NS.String {
@@ -94,6 +110,7 @@ view_class :: proc(t: ^testing.T) -> NS.Class {
 	testing.expect(t, install_text_client(cls))
 	real_input_context = rawptr(ObjC.class_getMethodImplementation(intrinsics.objc_find_class("NSView"), ObjC.sel_registerName("inputContext")))
 	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")))
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("interpretKeyEvents:"), auto_cast imp_interpret, "v@:@")))
 	ObjC.objc_registerClassPair(cls)
 	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiComposerFakeInputContext", 0)
 	ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
@@ -315,6 +332,125 @@ follow_scroll_and_edge :: proc(t: ^testing.T) {
 		route_disposition(&f.a, 5, true)
 		testing.expect(t, !f.a.caret_follow.valid && fake.invalidations == 3)
 	}
+}
+
+@(test)
+routed_host_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for action in ([?]string{"blur", "escape", "close", "undo", "redo", "click"}) {
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		send_insert(f.view, "ab")
+		send_mark(f.view, "かな")
+		testing.expect(t, composer.controller_marked(&f.c))
+		fake.armed = true
+		switch action {
+		case "blur": route_focus(&f.w, &f.a, false)
+		case "escape":
+			fake.escape_probe = true
+			intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", key_down("\x1b", u16(win.KEY_ESCAPE), 0, false))
+			testing.expect_value(t, fake.escape_interprets, 0)
+		case "close": testing.expect(t, detach(&f.a))
+		case "undo", "redo":
+			flags := COMMAND
+			if action == "redo" {flags |= 1 << 17}
+			testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", key_down("z", u16(win.KEY_Z), flags, false)))
+		case "click":
+			testing.expect_value(t, route_pick(&f.a, 60, 200), EQUAL_EDITOR_TARGET)
+			route_pointer(&f.w, &f.a, {kind = .Down, x = 60, y = 200})
+		}
+		testing.expectf(t, fake.calls == 1, "%s: called once, got %d", action, fake.calls)
+		testing.expectf(t, !composer.controller_marked(&f.c) && draft(&f) == "ab", "%s: draft %q", action, draft(&f))
+	}
+}
+
+@(test)
+routed_input_method_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for mode in ([?]composer.Mode{.Code, .Rich}) {
+		f: Fixture
+		open(t, &f, mode)
+		defer close(t, &f)
+		fake.armed = true
+		c := (^AK.TextInputClient)(f.view)
+		for action in ([?]string{"insert", "unmark", "empty", "cancel"}) {
+			send_mark(f.view, "かな")
+			testing.expect(t, bool(c->hasMarkedText()))
+			switch action {
+			case "insert": send_insert(f.view, "か")
+			case "unmark": c->unmarkText()
+			case "empty": send_mark(f.view, "")
+			case "cancel": c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+			}
+			testing.expectf(t, !bool(c->hasMarkedText()) && fake.calls == 0, "%v %s: input method ends without discard", mode, action)
+		}
+		testing.expect_value(t, draft(&f), "かかな")
+	}
+}
+
+@(test)
+routed_marked_replacement :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for mode in ([?]composer.Mode{.Code, .Rich}) {
+		f: Fixture
+		open(t, &f, mode)
+		defer close(t, &f)
+		send_insert(f.view, "abcd")
+		composer.controller_set_selection(&f.c, document.selection_cursor(3))
+		send_mark(f.view, "xy")
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(ns("Z")), {1, 0}, {3, 1})
+		testing.expectf(t, draft(&f) == "abcZyd", "partial replacement: %q", draft(&f))
+		testing.expect_value(t, c->markedRange(), NS._NSRange{3, 1})
+		c->insertText(NS.id(ns("Q")), {4, 1})
+		testing.expect_value(t, draft(&f), "abcZQd")
+		undo := key_down("z", u16(win.KEY_Z), COMMAND, false)
+		testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", undo))
+		testing.expect_value(t, draft(&f), "abcd")
+		composer.controller_set_selection(&f.c, document.selection_cursor(3))
+		send_mark(f.view, "xy")
+		c->setMarkedText(NS.id(ns("W")), {1, 0}, {4, 2})
+		testing.expectf(t, draft(&f) == "abcxW", "replacement past the preedit: %q", draft(&f))
+	}
+}
+
+@(test)
+routed_refusal_ends_once :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_insert(f.view, "a😀b")
+	send_mark(f.view, "xy")
+	fake.armed = true
+	c := (^AK.TextInputClient)(f.view)
+	c->setMarkedText(NS.id(ns("Z")), {1, 0}, {2, 1})
+	testing.expect(t, !bool(c->hasMarkedText()) && fake.calls == 1, "refusal ends the mark once")
+	testing.expect_value(t, f.a.session.last, ime.Error.Rejected)
+	testing.expect_value(t, draft(&f), "a😀bxy")
+}
+
+@(test)
+routed_deferred_detach :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_insert(f.view, "ab")
+	send_mark(f.view, "xy")
+	fake.armed = true
+	f.a.session.route.deliver = proc(user: rawptr, m: ime.Message) -> ime.Delivery {
+		a := (^Adapter)(user)
+		if m.kind == .Mark && !detach(a) && a.detach_pending {
+			return .Handled
+		}
+		return route_deliver(user, m)
+	}
+	send_mark(f.view, "Z")
+	testing.expect(t, ime.bound_session(f.view) == nil, "deferred detach unbinds the view")
+	testing.expect(t, fake.calls == 1, "deferred detach reports the mark once")
+	testing.expect_value(t, composer.controller_draft(&f.c), "ab")
 }
 
 }
