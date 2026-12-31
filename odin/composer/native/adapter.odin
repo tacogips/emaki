@@ -1,6 +1,7 @@
 #+build darwin
 package composer_native
 
+import cf "../../caret_follow"
 import "base:runtime"
 import "core:unicode/utf8"
 import "base:intrinsics"
@@ -17,6 +18,7 @@ import ui "../../../vendor/gekko/ui"
 // Adapter borrows the controller, window, callback, and callback user until detach.
 // It must remain at a stable address while attached.
 Adapter :: struct {
+ caret_follow: cf.Follow,
  controller: ^composer.Controller,
  window: ^win.Window,
  on_submitted: proc(user: rawptr, event: composer.Submitted),
@@ -443,8 +445,18 @@ route_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect, 
  want := ime.bytes_to_range(v.text, lo, hi) or_return
  draft, offset, cok := draft_caret_rect(a, want.location)
  // Past the shaped prefix the caret sits at its clipped end, which may lie before the request.
- if !cok || rich_commands.utf16_to_byte(v.text, offset) < uint(lo) {return {}, 0, false}
+ if cok && rich_commands.utf16_to_byte(v.text, offset) < uint(lo) {return {}, 0, false}
+ visible := cok
+ if cf.inside_mark(v, lo, hi) {
+  if cok {
+   draft, cok = clip_mark_caret(a, draft)
+  } else {
+   draft, cok = draft_mark_rect(a, want.location)
+  }
+ }
+ if !cok {return {}, 0, false}
  screen := ime.view_to_screen(rawptr(a.native.view), {draft.x, draft.y, draft.width, draft.height}) or_return
+ if !visible {return screen, hi, true}
  _, width := utf8.decode_rune_in_string(v.text[lo:])
  return screen, min(hi, lo + width), true
 }

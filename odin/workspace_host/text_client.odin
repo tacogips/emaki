@@ -153,7 +153,6 @@ service_text_client :: proc(ws: ^Workspace) {
 			return
 		}
 		c.owner, b.session_attached, ws.ime_registered = b,true,true
-		text_invalidate(view)
 		return
 	}
 	if pl != b.placement || b.panel.vp.metrics != ws.metrics {
@@ -180,8 +179,4 @@ service_text_client :: proc(ws: ^Workspace) {
 		}
 		c.owner, b.session_attached, ws.ime_registered = b,true,true
 	}
-}
-
-text_invalidate :: proc(view: rawptr) {
-	ime.invalidate_coordinates(view)
 }

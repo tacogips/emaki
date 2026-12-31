@@ -15,6 +15,8 @@ import ObjC "core:sys/darwin/ObjectiveC"
 
 import host ".."
 import ime "../../../vendor/gekko/ime"
+import field "../../../vendor/gekko/text_field"
+_ :: field.Field
 import dv "../../document_view"
 
 client_str :: proc(s: string) -> ^NS.String {
@@ -539,6 +541,88 @@ client_source_switch :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "xyz")
 	testing.expect(t, u64(actual.location) == 0 && u64(actual.length) == 3)
 	f.c.surface = &f.s
+}
+
+@(private)
+lent_input: ^NS.Object
+@(private)
+lent_invalidations: int
+
+@(private)
+lent_context :: proc "c" (_: rawptr, _: NS.SEL) -> ^NS.Object {return lent_input}
+
+@(private)
+lent_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {lent_invalidations += 1}
+
+@(private)
+lent_discard :: proc "c" (_: rawptr, _: NS.SEL) {}
+
+@(test)
+follow_lent_field :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "EmakiLentFieldFollowView", 0)
+	cc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiLentFieldFollowContext", 0)
+	if !testing.expect(t, cls != nil && cc != nil) {return}
+	if !testing.expect(t, client_installer(cls) &&
+		bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("inputContext"), auto_cast lent_context, "@@:")) &&
+		bool(ObjC.class_addMethod(cc, intrinsics.objc_find_selector("invalidateCharacterCoordinates"), auto_cast lent_invalidate, "v@:")) &&
+		bool(ObjC.class_addMethod(cc, intrinsics.objc_find_selector("discardMarkedText"), auto_cast lent_discard, "v@:"))) {return}
+	ObjC.objc_registerClassPair(cls)
+	ObjC.objc_registerClassPair(cc)
+	lent_input = intrinsics.objc_send(^NS.Object, intrinsics.objc_send(^NS.Object, (^NS.Object)(cc), "alloc"), "init")
+	if !testing.expect(t, lent_input != nil) {return}
+	defer {lent_input->release(); lent_input = nil}
+	view := client_new_view(cls)
+	if !testing.expect(t, view != nil) {return}
+	defer (^NS.Object)(view)->release()
+	win := client_window(view)
+	if !testing.expect(t, win != nil) {return}
+	defer {
+		intrinsics.objc_send(nil, (^NS.Object)(win), "close")
+		(^NS.Object)(win)->release()
+	}
+	f: field.Field
+	config := field.Config{limit = 4096, resolve = .Commit}
+	value := "0123456789" + "0123456789" + "0123456789" + "0123456789"
+	if !testing.expect_value(t, field.init(&f, config, {}, value), field.Error.None) {return}
+	defer testing.expect_value(t, field.destroy(&f), field.Error.None)
+	s: field.Slot
+	if !testing.expect_value(t, field.slot_init(&s, view), field.Error.None) {return}
+	defer testing.expect_value(t, field.slot_destroy(&s), field.Error.None)
+	bound, err := field.slot_show(&s, &f)
+	if !testing.expect(t, bound && err == .None) {return}
+	defer {
+		unbound, detach_err := field.slot_show(&s, nil)
+		testing.expect(t, unbound && detach_err == .None)
+	}
+	testing.expect_value(t, field.select(&f, 5, 5), field.Error.None)
+	testing.expect_value(t, field.layout(&f, {box={5, 2, 80, 16}, size=14, line_height=16}), field.Error.None)
+	c := (^AK.TextInputClient)(view)
+	c->setMarkedText(NS.id(client_str("かな")), {2, 0}, client_range(u64(ime.NOT_FOUND), 0))
+	a := Viewer{view = view, lent = true}
+	prior := lent_invalidations
+	viewer_disposition(&a, 1, false)
+	testing.expect_value(t, lent_invalidations, prior)
+	viewer_disposition(&a, 1, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	viewer_disposition(&a, 2, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	before := a.follow.seen[0]
+	testing.expect(t, field.scroll(&f, 5, 0))
+	prior = lent_invalidations // Gekko's field also invalidates on its own layout and scroll.
+	viewer_disposition(&a, 3, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	testing.expect_value(t, a.follow.seen[0], ime.Rect{before.x - 5, before.y, before.w, before.h})
+	testing.expect(t, field.scroll(&f, 1000, 0))
+	prior = lent_invalidations
+	viewer_disposition(&a, 4, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	left, ok := ime.view_to_screen(view, {5, 2, 1, 16})
+	testing.expect(t, ok && a.follow.seen[0] == left, "the hidden mark reports the field edge")
+	c->unmarkText()
+	prior = lent_invalidations
+	viewer_disposition(&a, 5, true)
+	testing.expect(t, !a.follow.valid && lent_invalidations == prior)
 }
 
 }

@@ -212,5 +212,4 @@ rich_client_edit :: proc(b: ^Pane_Box, view: rawptr, m: ime.Message) {
 	}
 	lasso_yield(b)
 	if result.redraw || result.changed || result.selection_changed {sw.host_damage(&b.ws.app.host)}
-	if result.input_changed || result.changed || result.selection_changed {text_invalidate(view)}
 }

@@ -2,6 +2,7 @@
   "version": 1,
   "models": {
     "odin/recovery/recovery.qnt": {"runs": "Test$"},
+    "odin/caret_follow/follow.qnt": {"runs": "Test$"},
     "odin/draw_gate/gate.qnt": {"runs": "Test$"},
     "odin/document/history.qnt": {
       "verify": [
@@ -40,6 +41,7 @@
   },
   "replays": {
     "odin/recovery/replay": {"inputs": []},
+    "odin/caret_follow/replay": {"inputs": []},
     "odin/draw_gate/replay": {"inputs": []},
     "odin/bento_view/replay": {"inputs": []},
     "odin/chart_view/metal_notes/replay": {"inputs": []},

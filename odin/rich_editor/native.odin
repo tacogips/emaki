@@ -16,6 +16,7 @@ package rich_editor
 // the bracket around the ime.Session functions.
 
 import "base:runtime"
+import cf "../caret_follow"
 import "core:strings"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
@@ -576,6 +577,10 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 	}
 	units := rc.UTF16_Range{rc.byte_to_utf16(text, dlo), rc.byte_to_utf16(text, dhi)}
 	r, covered, found := bounds_for_range_ex(p, units)
+	if !found && cf.inside_mark(v, lo, hi) {
+		r, found = edge_caret(p, dlo)
+		covered = units.to
+	}
 	if !found {
 		return {}, 0, false
 	}

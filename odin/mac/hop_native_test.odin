@@ -1762,7 +1762,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 Fake_Context :: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
+	calls, invalidations: int,
 }
 @(private = "file")
 fake: Fake_Context
@@ -1789,7 +1789,7 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 @(private = "file")
 send_text :: proc(view: rawptr, text: string) {
@@ -1812,7 +1812,7 @@ arm_input_context :: proc(cls: NS.Class, view: rawptr) {
 		ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")
 		fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiMacFakeInputContext", 0)
 		ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 		ObjC.objc_registerClassPair(fc)
 		raw := intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")
 		fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(raw), "init")
@@ -1853,4 +1853,96 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	h.mode = .Smoke
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, editor.engine_text(&h.eng), "かなabc\n")
+}
+
+@(test)
+follow_window_move :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f, ok := fixture_make(t, cls, false, "abc\n")
+	if !ok {return}
+	defer fixture_destroy(f)
+	h := f.h
+	w: window.Window
+	h.win, h.native = &w, {window = (^AK.Window)(f.window), view = auto_cast f.view}
+	h.mode = .Edit
+	defer {
+		window.timer_invalidate(&h.timer)
+		testing.expect_value(t, window.timer_release(&h.timer), window.Timer_Error.None)
+		h.win, h.native = nil, {}
+	}
+	arm_input_context(cls, f.view)
+	fake.armed = true
+	defer fake.armed = false
+	host_disposition(h, 1, true)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 0)
+	send_mark(f.view, "かな", 2)
+	host_disposition(h, 2, true)
+	testing.expect(t, window.timer_active(&h.timer), "a followed mark starts the service timer")
+	testing.expect_value(t, fake.invalidations, 1)
+	host_tick(h)
+	testing.expect(t, window.timer_active(&h.timer) && fake.invalidations == 1)
+	obj := (^NS.Object)(f.window)
+	frame := intrinsics.objc_send(NS.Rect, obj, "frame")
+	before := h.follow.seen[0]
+	intrinsics.objc_send(nil, obj, "setFrameOrigin:", NS.Point{frame.origin.x + 30, frame.origin.y + 20})
+	loop := intrinsics.objc_send(^NS.Object, (^NS.Object)(intrinsics.objc_find_class("NSRunLoop")), "mainRunLoop")
+	intrinsics.objc_send(nil, loop, "runUntilDate:", NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(TICK_INTERVAL * 4)))
+	testing.expect_value(t, fake.invalidations, 2)
+	testing.expect_value(t, h.follow.seen[0], ime.Rect{before.x + 30, before.y + 20, before.w, before.h})
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "unmarkText")
+	host_disposition(h, 3, true)
+	host_tick(h)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+	h.mode = .Smoke
+	send_mark(f.view, "か", 1)
+	host_disposition(h, 4, true)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for vim_on in ([2]bool{false, true}) {
+		f, ok := fixture_make(t, cls, vim_on, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native = {window = (^AK.Window)(f.window), view = auto_cast f.view}
+		h.mode = .Edit
+		defer {
+			window.timer_invalidate(&h.timer)
+			testing.expect_value(t, window.timer_release(&h.timer), window.Timer_Error.None)
+			h.native = {}
+		}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		if vim_on {h_key(f.view, "i", 34, 0)}
+		editor.engine_set_selection(&h.eng, document.selection_cursor(14))
+		if !testing.expect(t, after_engine_change(h, true)) {return}
+		send_mark(f.view, "かな", 2)
+		host_disposition(h, 1, false)
+		testing.expect_value(t, fake.invalidations, 0)
+		host_disposition(h, 1, true)
+		before := h.follow.seen[0]
+		host_disposition(h, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		host_scroll(nil, h, {x = 80, y = 80, dy = -5, precise = true})
+		host_disposition(h, 3, true)
+		testing.expect_value(t, fake.invalidations, 2)
+		testing.expect_value(t, h.follow.seen[0], ime.Rect{before.x, before.y + 5, before.w, before.h})
+		host_scroll(nil, h, {x = 80, y = 80, dy = -500, precise = true})
+		host_disposition(h, 4, true)
+		c := (^AK.TextInputClient)(f.view)
+		loc := c->markedRange().location
+		actual := H_NF
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, uint(loc) != ime.NOT_FOUND && actual.location == loc && edge.size.height == 1 && f64(edge.origin.x) == before.x)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		host_disposition(h, 5, true)
+		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
+	}
 }

@@ -12,6 +12,7 @@ package main
 // window.run returns, or from the window close hook while native objects are valid).
 // Repeated teardown and partial initialization follow the same acquisition flags.
 
+import cf "../../caret_follow"
 import "base:runtime"
 import "core:strings"
 import "core:time"
@@ -84,6 +85,7 @@ Host_Stats :: struct {
 }
 
 Host :: struct {
+	follow: cf.Follow,
 	ctx:          runtime.Context,
 	allocator:    runtime.Allocator,
 	mode:         Mode,

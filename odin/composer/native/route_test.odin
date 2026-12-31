@@ -10,6 +10,8 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
 import "core:testing"
+import document "../../document"
+_ :: document.Selection
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -35,7 +37,7 @@ when #config(ODIN_TEST_INLINE, false) {
 fake: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
+	calls, invalidations: int,
 }
 @(private = "file")
 fake_object: rawptr
@@ -59,7 +61,7 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 @(private = "file")
 ns :: proc(s: string) -> ^NS.String {
@@ -95,7 +97,7 @@ view_class :: proc(t: ^testing.T) -> NS.Class {
 	ObjC.objc_registerClassPair(cls)
 	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiComposerFakeInputContext", 0)
 	ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 	ObjC.objc_registerClassPair(fc)
 	fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")), "init")
 	return cls
@@ -123,10 +125,12 @@ on_submitted :: proc(user: rawptr, _: composer.Submitted) {
 }
 
 @(private = "file")
-open :: proc(t: ^testing.T, f: ^Fixture) {
+open :: proc(t: ^testing.T, f: ^Fixture, mode := composer.Mode.Code) {
 	cls := view_class(t)
 	fake = {}
-	testing.expect_value(t, composer.controller_init(&f.c, composer.config_default()), .None)
+	cfg := composer.config_default()
+	cfg.mode = mode
+	testing.expect_value(t, composer.controller_init(&f.c, cfg), .None)
 	f.view = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(cls), "alloc")), "initWithFrame:", NS.Rect{{0, 0}, {400, 300}})
 	raw := intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_find_class("NSWindow")), "alloc")
 	f.window = intrinsics.objc_send(rawptr, (^NS.Object)(raw), "initWithContentRect:styleMask:backing:defer:", NS.Rect{{0, 0}, {400, 300}}, NS.UInteger(0), NS.UInteger(2), bool(false))
@@ -271,6 +275,46 @@ routed_candidate_rect :: proc(t: ^testing.T) {
 	intrinsics.objc_send(nil, (^NS.Object)(f.window), "setFrameOrigin:", NS.Point{30, 40})
 	second := c->firstRectForCharacterRange({0, 2}, &actual)
 	testing.expectf(t, second.origin.x - first.origin.x == 30 && second.origin.y - first.origin.y == 40, "moved by %v %v", second.origin.x - first.origin.x, second.origin.y - first.origin.y)
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	value, alloc_err := strings.repeat("line\n", 40, context.allocator)
+	if !testing.expect(t, alloc_err == nil) {return}
+	defer delete(value)
+	for mode in ([2]composer.Mode{.Code, .Rich}) {
+		f: Fixture
+		open(t, &f, mode)
+		defer close(t, &f)
+		send_insert(f.view, value)
+		composer.controller_set_selection(&f.c, document.selection_cursor(5))
+		send_mark(f.view, "かな")
+		fake.armed = true
+		defer fake.armed = false
+		route_scroll(nil, &f.a, {x = 60, y = 200, dy = 1000, precise = true})
+		route_disposition(&f.a, 1, false)
+		testing.expect_value(t, fake.invalidations, 0)
+		route_disposition(&f.a, 1, true)
+		before := f.a.caret_follow.seen[0]
+		route_disposition(&f.a, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		route_scroll(nil, &f.a, {x = 60, y = 200, dy = -5, precise = true})
+		route_disposition(&f.a, 3, true)
+		testing.expect_value(t, fake.invalidations, 2)
+		testing.expect_value(t, f.a.caret_follow.seen[0], ime.Rect{before.x, before.y + 5, before.w, before.h})
+		route_scroll(nil, &f.a, {x = 60, y = 200, dy = -500, precise = true})
+		route_disposition(&f.a, 4, true)
+		c := (^AK.TextInputClient)(f.view)
+		loc := c->markedRange().location
+		actual: NS._NSRange
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, uint(loc) != ime.NOT_FOUND && actual.location == loc && edge.size.height == 1 && f64(edge.origin.x) == before.x)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		route_disposition(&f.a, 5, true)
+		testing.expect(t, !f.a.caret_follow.valid && fake.invalidations == 3)
+	}
 }
 
 }

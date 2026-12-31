@@ -46,11 +46,14 @@ RULES = {
         r'(NSTextInputClient)|(?:class_addMethod|sel_registerName|objc_name\s*=)[^\n]*?"('
         + "|".join(map(re.escape, CLIENT_SELECTORS)) + r')"'),
     "convert": re.compile(r"\b(convert(?:Rect|Point)(?:To|From)Screen)\b"),
+    "follow": re.compile(r"\b(invalidate_coordinates)\b"),
     "context": re.compile(r"\b(discardMarkedText|invalidateCharacterCoordinates|currentInputContext)\b"),
 }
 # (rule, file, token) -> (count, why it stays)
 WORKSPACE_CLASS = "odin/workspace_host/text_selectors.odin"
 ALLOWED = {
+    ("follow", "odin/caret_follow/caret_follow_darwin.odin", "invalidate_coordinates"):
+        (1, "only the committed caret coordinator tells Gekko about changed anchors"),
     ("replace", WORKSPACE_CLASS, "method_setImplementation"):
         (1, "pointer methods, keyDown: and acceptsFirstResponder of the strip's own class; no text method"),
     ("replace", "odin/workspace_host/consumer/navigation_probe.odin", "method_setImplementation"):
@@ -71,6 +74,7 @@ REPLACED = {
 ADDED = {"performKeyEquivalent:"}
 # label: (file, appended text)
 PLANTED = {
+    "outside-follow": ("odin/mac/host.odin", "\nextra_invalidation :: proc(view: rawptr) {ime.invalidate_coordinates(view)}\n"),
     "swapped-method": ("odin/mac/native.odin", "\nswap :: proc(m: rawptr) {ObjC.method_setImplementation(m, nil)}\n"),
     "replaced-method": ("odin/planted/planted.odin", "package planted\nreplace :: proc() {class_replaceMethod(nil, nil, nil, nil)}\n"),
     "private-client": ("odin/document_host/native/client.odin", '\nPROTOCOL :: "NSTextInputClient"\n'),
@@ -159,22 +163,46 @@ def planted(out):
 
 # package: (test package name, tests)
 TESTS = {
+    "odin/caret_follow": ("emaki_caret_follow", (
+        "step_table", "clamp_grid", "native_counts", "native_callback", "native_move")),
+    "odin/caret_follow/replay": ("main", ("replay_reports_a_wrong_count",)),
+    "odin/workspace_host": ("emaki_workspace_host", ("follow_keeps_service",)),
     "odin/composer/native": ("composer_native", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
-        "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect")),
+        "routed_detach_in_callback", "routed_equivalents", "routed_key_repeat", "routed_candidate_rect", "follow_scroll_and_edge")),
     "odin/terminal/app": ("main", (
         "routed_late_text_after_blur", "routed_discard_reentry", "routed_composition",
         "routed_detach_in_callback", "routed_command_closes", "routed_discard_on_close",
-        "routed_equivalents", "routed_key_repeat", "routed_actions", "routed_conversion_failure")),
+        "routed_equivalents", "routed_key_repeat", "routed_actions", "routed_conversion_failure", "follow_scroll_and_edge")),
     "odin/document_host/native": ("document_host_native", (
         "document_client_adapter_rejects_edits_and_reads_host_state", "routed_detach_in_callback",
-        "client_detach_after_query", "routed_command_closes", "routed_actions", "client_source_switch")),
+        "client_detach_after_query", "routed_command_closes", "routed_actions", "client_source_switch", "follow_lent_field")),
     "odin/rich_editor": ("rich_editor", (
-        "routed_late_text_after_blur", "routed_discard_reentry", "routed_detach_in_callback")),
-    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry")),
+        "routed_late_text_after_blur", "routed_discard_reentry", "routed_detach_in_callback", "follow_scroll_and_edge", "follow_keeps_timer")),
+    "odin/mac": ("main", ("routed_late_text_after_blur", "routed_discard_reentry", "follow_scroll_and_edge", "follow_window_move")),
 }
 # label: (file, old, new, package, failing test, text its failure must contain)
 MUTANTS = {
+    "follow-every-frame": (
+        "odin/caret_follow/follow.odin", "\t\tif f.valid && f.seen == at {return false}\n", "",
+        "odin/caret_follow", "step_table", "only a new marked rectangle is told"),
+    "follow-in-callback": (
+        "odin/caret_follow/caret_follow_darwin.odin",
+        "\tif s.busy > 0 || s.pins > 0 || s.delivering || s.in_key_down {return false}\n", "",
+        "odin/caret_follow", "native_callback", "no notification inside delivery"),
+    "follow-no-edge": (
+        "odin/caret_follow/follow.odin", "if lo < hi {return lo, hi - lo, true}",
+        "if lo < hi {return lo, hi - lo, true}\n\tif end <= p || a >= edge {return 0, 0, false}",
+        "odin/rich_editor", "follow_scroll_and_edge", "hidden mark reports the pane edge"),
+    "follow-no-call": (
+        "odin/terminal/app/hooks.odin", "_ = cf.presented(&h.follow, rawptr(h.native.view))", "_ = h.follow.valid",
+        "odin/terminal/app", "follow_scroll_and_edge", "terminal disposition invalidates the marked caret"),
+    "follow-abandoned": (
+        "odin/rich_editor/follow.odin", "if !committed || h == nil", "if h == nil",
+        "odin/rich_editor", "follow_scroll_and_edge", "abandoned frame must not invalidate"),
+    "follow-no-timer": (
+        "odin/mac/follow.odin", "if h.follow.valid {_ = timer_start(h)}", "",
+        "odin/mac", "follow_window_move", "a followed mark starts the service timer"),
     "no-discard": (
         "odin/terminal/app/host.odin", "ime.discard_marked_text(rawptr(h.native.view))", "_ = ime.NOT_FOUND",
         "odin/terminal/app", "routed_discard_reentry", "called once"),
@@ -226,7 +254,9 @@ def clean(out, package, mode):
     names = TESTS[package][1]
     label = f"{package.replace('/', '-')}-{mode}"
     code, text, log = test(ROOT, package, names, mode, out, label)
-    if code or f"Finished {len(names)} tests in" not in text or "successful" not in text:
+    count = len(names)
+    unit = "test" if count == 1 else "tests"
+    if code or f"Finished {count} {unit} in" not in text or "successful" not in text:
         fail(f"{label}: exit {code}, expected {len(names)} passing tests, see {log}")
     return f"{label}: {len(names)} passed"
 
@@ -243,8 +273,47 @@ def mutant(out, label):
     return f"control {label}: rejected by {name}"
 
 
+def fixture(out, mode, control=False):
+    label = "control-workspace-stale-scroll" if control else f"candidates-follow-{mode}"
+    root = ROOT
+    if control:
+        root = private_copy(out, label)
+        package = root / "tests/candidates_follow"
+        shutil.copytree(ROOT / "tests/candidates_follow", package)
+        edit(root / "odin/workspace_host/follow.odin",
+             "_ = cf.presented(&ws.follow, rawptr(app.native.view))",
+             "if !ws.follow.valid {_ = cf.presented(&ws.follow, rawptr(app.native.view))}")
+    log = out / f"{label}.log"
+    binary = out / label
+    options = dict(cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, errors="replace", timeout=check_jobs.TIMEOUT)
+    command = ["odin", "build", root / "tests/candidates_follow", "-vet", "-thread-count:1",
+               f"-collection:emaki={root / 'odin'}", f"-o:{mode}", f"-out:{binary}"]
+    with log.open("w", encoding="utf-8") as stream:
+        built = check_jobs.run_limited(command, **options)
+        stream.write(built.stdout + f"\nbuild exit {built.returncode}\n")
+        if built.returncode:
+            fail(f"{label}: build exit {built.returncode}, see {log}")
+        failures = []
+        for scale in ("1",) if control else ("1", "2"):
+            run = check_jobs.run_limited([binary, scale], **options)
+            stream.write(run.stdout + f"\n{scale}x exit {run.returncode}\n")
+            if control:
+                if run.returncode != 1 or not re.search(
+                        r"CANDIDATES_FOLLOW_FAIL scale=1 pane=0 stage=5 .*scroll frame invalidated once", run.stdout):
+                    fail(f"{label}: the scroll assertion did not reject the control, exit {run.returncode}, see {log}")
+            elif run.returncode or f"CANDIDATES_FOLLOW_OK {scale}" not in run.stdout:
+                failures.append(f"{scale}x exit {run.returncode}")
+        if failures:
+            fail(f"{label}: {', '.join(failures)}, see {log}")
+    return f"{label}: " + ("rejected by the scroll assertion" if control else "1x and 2x passed")
+
+
 def main():
-    enabled = fault_controls.wanted("verify:gekko-text-input", [(label, *row[:2]) for label, row in MUTANTS.items()])
+    controls_to_run = [(label, *row[:2]) for label, row in MUTANTS.items()]
+    controls_to_run.append(("workspace-stale-scroll", "odin/workspace_host/follow.odin",
+                            "_ = cf.presented(&ws.follow, rawptr(app.native.view))"))
+    enabled = fault_controls.wanted("verify:gekko-text-input", controls_to_run)
     problems, files, matches = scan(ROOT)
     if problems:
         fail("\n".join(problems))
@@ -254,8 +323,10 @@ def main():
     controls = planted(out)
     with concurrent.futures.ThreadPoolExecutor(check_jobs.workers()) as pool:
         jobs = [pool.submit(clean, out, p, m) for p in TESTS for m in check_modes.modes()]
+        jobs += [pool.submit(fixture, out, mode) for mode in check_modes.modes()]
         if enabled:
             jobs += [pool.submit(mutant, out, label) for label in MUTANTS]
+            jobs.append(pool.submit(fixture, out, "none", True))
         errors = []
         for job in concurrent.futures.as_completed(jobs):
             try:
@@ -264,7 +335,8 @@ def main():
                 errors.append(str(error))
     if errors:
         fail("\n".join(errors))
-    print(f"verify:gekko-text-input passed: {controls} planted and {len(MUTANTS)} source controls")
+    source_controls = f"{len(controls_to_run)} source controls rejected" if enabled else "source controls omitted"
+    print(f"verify:gekko-text-input passed: {controls} planted controls rejected, {source_controls}")
 
 
 if __name__ == "__main__":

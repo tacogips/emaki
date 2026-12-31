@@ -181,7 +181,6 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, event: rawptr) -> (interpre
 	}
 	refresh_dirty(h)
 	if d.rev_after != d.rev_before || d.sel_after != d.sel_before {
-		invalidate_input_context(h)
 	}
 	vim_refresh_status(h)
 	request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision

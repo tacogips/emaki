@@ -215,8 +215,6 @@ rich_settle_result :: proc(b: ^Pane_Box, r: rich_editor.Result) {
 	if b.bridge_up && (r.changed || r.selection_changed || r.input_changed) && !b.bridge.in_delivery {
 		if rich_editor.bridge_sync(&b.bridge) != .None {
 			fail(b.ws, .Component)
-		} else if b.session_attached && b.ws.app != nil {
-			text_invalidate(rawptr(b.ws.app.native.view))
 		}
 	}
 }
@@ -338,6 +336,7 @@ detach_session :: proc(b: ^Pane_Box, session: ^ime.Session) -> bool {
 		return rich_cleanup_failure(b)
 	}
 	if ws.text_client.owner == b {
+		ws.follow = {}
 		ws.text_client.owner = nil
 		ws.ime_registered = false
 	}

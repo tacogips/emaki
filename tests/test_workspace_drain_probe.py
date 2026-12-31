@@ -311,6 +311,68 @@ class SlidImageTest(unittest.TestCase):
 
 
 class CaseBudgetTest(unittest.TestCase):
+    @staticmethod
+    def write_probe_ir(argv, **kwargs):
+        if argv[0] == "odin":
+            ir = Path(argv[-1].removeprefix("-out:"))
+            (ir / "main.ll").write_text("instrumentation_enter instrumentation_exit")
+
+    def test_image_uuid_requires_one_uuid(self):
+        from unittest.mock import patch
+        from workspace_drain import image_uuid
+
+        binary = Path("/private/drain")
+        uuid = "01234567-89AB-CDEF-0123-456789ABCDEF"
+        line = f"UUID: {uuid} (arm64) {binary}\n"
+        with patch("workspace_drain.subprocess.check_output", return_value=line) as lookup:
+            self.assertEqual(image_uuid(binary), uuid)
+            lookup.assert_called_once_with(["/usr/bin/dwarfdump", "--uuid", str(binary)],
+                                           text=True, timeout=180)
+        for output in ("", line + line):
+            with self.subTest(output=output), \
+                 patch("workspace_drain.subprocess.check_output", return_value=output), \
+                 self.assertRaisesRegex(ValueError, "expected one child image UUID"):
+                image_uuid(binary)
+
+    def test_check_reads_linked_image_uuid_once_before_children(self):
+        from unittest.mock import Mock, call, patch
+        from workspace_drain import check
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            commands = Mock()
+            commands.run.side_effect = self.write_probe_ir
+            commands.image_uuid.return_value = "ABC"
+            with patch("workspace_drain.subprocess.run", commands.run), \
+                 patch("workspace_drain.image_uuid", commands.image_uuid), \
+                 patch("workspace_drain.supervise", commands.supervise):
+                check(base)
+            builds = commands.mock_calls[:2]
+            self.assertEqual([(entry[0], entry.args[0][:2]) for entry in builds],
+                             [("run", ["odin", "build"]), ("run", ["xcrun", "clang"])])
+            self.assertEqual(commands.mock_calls[2:], [
+                call.image_uuid(base / "drain"),
+                call.supervise(base, "late", "ABC"),
+                call.supervise(base, "permanent", "ABC"),
+            ])
+
+    def test_check_lookup_timeout_leaves_no_children(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import patch
+        from workspace_drain import check
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            timeout = TimeoutExpired(["/usr/bin/dwarfdump"], 180)
+            with patch("workspace_drain.subprocess.run", side_effect=self.write_probe_ir), \
+                 patch("workspace_drain.image_uuid", side_effect=timeout) as lookup, \
+                 patch("workspace_drain.supervise") as supervise:
+                with self.assertRaises(TimeoutExpired) as error:
+                    check(base)
+            self.assertIs(error.exception, timeout)
+            lookup.assert_called_once_with(base / "drain")
+            supervise.assert_not_called()
+
     def test_budget_reserves_cleanup_and_caps_calls(self):
         from unittest.mock import patch
         from workspace_drain import work_budget
@@ -331,7 +393,7 @@ class CaseBudgetTest(unittest.TestCase):
             base = Path(directory)
             with patch("workspace_drain.subprocess.Popen", return_value=child):
                 with self.assertRaises(ValueError):
-                    supervise(base, "late")
+                    supervise(base, "late", "ABC")
             result = json.loads(next(base.glob("late.*/result.json")).read_text())
             self.assertEqual((result["reaped"], result["returncode"]), (123, 7))
             child.wait.assert_called_once()
@@ -350,7 +412,7 @@ class CaseBudgetTest(unittest.TestCase):
             with patch("workspace_drain.subprocess.Popen", return_value=child), \
                  patch("workspace_drain.work_budget", side_effect=TimeoutError("work deadline")):
                 with self.assertRaises(TimeoutError):
-                    supervise(base, "late")
+                    supervise(base, "late", "ABC")
             result = json.loads(next(base.glob("late.*/result.json")).read_text())
             self.assertEqual((result["reaped"], result["returncode"]), (123, -9))
             child.kill.assert_called_once()

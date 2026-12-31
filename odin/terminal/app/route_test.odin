@@ -16,6 +16,8 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import tp "../process"
+import gt "../../../vendor/gekko/gputest"
+_ :: gt.Fixture
 import tv "../view"
 import term ".."
 
@@ -39,7 +41,7 @@ when #config(ODIN_TEST_INLINE, false) {
 Fake_Context :: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
+	calls, invalidations: int,
 	unbound: bool, // the view had no session when the discard ran
 }
 
@@ -70,7 +72,7 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 @(private = "file")
 imp_undo :: proc "c" (_: rawptr, _: NS.SEL, _: rawptr) {
@@ -112,7 +114,7 @@ classes :: proc(t: ^testing.T) -> (view_cls: NS.Class) {
 
 	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiTerminalFakeInputContext", 0)
 	ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 	ObjC.objc_registerClassPair(fc)
 	fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")), "init")
 
@@ -373,6 +375,60 @@ routed_conversion_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, input(&f), "echo hi")
 	send_insert(f.view, "a")
 	testing.expect_value(t, input(&f), "echo hia")
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for scale in ([2]f64{1, 2}) {
+		gpu: gt.Fixture
+		if !testing.expect_value(t, gt.init(&gpu), gt.Status.Ok) {return}
+		defer testing.expect_value(t, gt.destroy(&gpu), gt.Status.Ok)
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		h := &f.h
+		if !testing.expect(t, tv.view_attach_renderer(&h.view, gt.renderer(&gpu))) {return}
+		testing.expect(t, tv.view_resize(&h.view, {width=100, height=100, scale=scale, pixel_w=int(100*scale), pixel_h=int(100*scale), revision=1}))
+		h.view.to_screen, h.view.from_screen, h.view.screen_user = screen_to, screen_from, h
+		req, submitted, _ := term.session_submit(&h.sess, 1)
+		defer term.request_destroy(&req)
+		if !testing.expect_value(t, submitted, term.Submit_Status.Dispatched) {return}
+		output, alloc_err := strings.repeat("output\n", 40, context.temp_allocator)
+		if !testing.expect(t, alloc_err == nil) {return}
+		done, _ := term.session_complete(&h.sess, {generation=req.generation, serial=req.serial, kind=req.kind, stdout=output})
+		testing.expect_value(t, done, term.Complete_Status.Applied)
+		host_after(h)
+		h.mode = .Interactive
+		h_scroll(nil, h, {x=20, y=20, dy=-5000, precise=true})
+		send_mark(f.view, "かな")
+		fake.armed = true
+		defer fake.armed = false
+		host_disposition(h, 1, false)
+		testing.expect_value(t, fake.invalidations, 0)
+		host_disposition(h, 1, true)
+		testing.expect(t, fake.invalidations == 1, "terminal disposition invalidates the marked caret")
+		before := h.follow.seen[0]
+		host_disposition(h, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		h_scroll(nil, h, {x=20, y=20, dy=5, precise=true})
+		host_disposition(h, 3, true)
+		after := h.follow.seen[0]
+		testing.expectf(t, after.x == before.x && abs(after.y + after.h - (before.y + before.h - 5)) < 0.001,
+			"scroll moved the top of the caret by five points: %v -> %v, scroll %v", before, after, h.view.scroll_y)
+		testing.expect_value(t, fake.invalidations, 2)
+		h_scroll(nil, h, {x=20, y=20, dy=500, precise=true})
+		host_disposition(h, 4, true)
+		c := (^AK.TextInputClient)(f.view)
+		loc := c->markedRange().location
+		actual: NS._NSRange
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, uint(loc) != ime.NOT_FOUND && actual.location == loc && edge.size.height == 1 && f64(edge.origin.x) == before.x)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		host_disposition(h, 5, true)
+		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
+	}
 }
 
 }
