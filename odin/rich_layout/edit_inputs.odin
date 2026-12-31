@@ -47,7 +47,6 @@ edit_element :: proc(element: r.Rich_Element) -> Edit_Element {
 @(private)
 Edit_Inputs :: struct {
 	enabled: bool,
-	ambiguous_origin: bool,
 	starts: [dynamic]Line_Start,
 	spans: [dynamic]r.Rich_Span,
 	marks: [dynamic]dec.Mark,

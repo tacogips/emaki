@@ -325,7 +325,6 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		return err
 	}
 	stage.measures.complete = capture
-	stage.measures.edit.ambiguous_origin = w.fonts.ambiguous_origin
 	if source == nil {w.whole_counts = whole_counts(stage)}
 	return .None
 }
@@ -1368,7 +1367,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, &stage.face_ascents, b.a); err != .None {
 		return err
 	}
-	if len(b.options.previews) != 0 && !order_preview_faces(stage, b.a) {return .Out_Of_Memory}
+	if !order_plan_faces(stage, b.a) {return .Out_Of_Memory}
 	return publish_slices(stage, b.text, inputs, &b.w.audit)
 }
 

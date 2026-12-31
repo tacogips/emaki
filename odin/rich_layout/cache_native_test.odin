@@ -139,7 +139,7 @@ same :: proc(a, b: []$T) -> bool {
 	return true
 }
 
-views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #caller_location, faces_by_value := false) -> bool {
+views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #caller_location) -> bool {
 	ok := true
 	check :: proc(tt: ^testing.T, ok: ^bool, condition: bool, label, what: string, index: int, loc: runtime.Source_Code_Location) {
 		if !condition {
@@ -150,19 +150,17 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	check(tt, &ok, lhs.text == rhs.text, label, "text", 0, loc)
 	check(tt, &ok, lhs.paint_reach == rhs.paint_reach, label, "paint reach", 0, loc)
 	check(tt, &ok, inputs_equal(lhs.inputs, rhs.inputs), label, "inputs", 0, loc)
-	if !faces_by_value {
-		check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
-		check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
-		check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)
-		if len(lhs.details) == len(rhs.details) {
-			for index in 0 ..< len(lhs.details) {
-				check(tt, &ok, lhs.details[index] == rhs.details[index], label, "detail", index, loc)
-			}
+	check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
+	check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
+	check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)
+	if len(lhs.details) == len(rhs.details) {
+		for index in 0 ..< len(lhs.details) {
+			check(tt, &ok, lhs.details[index] == rhs.details[index], label, "detail", index, loc)
 		}
-		if len(lhs.faces) == len(rhs.faces) {
-			for index in 0 ..< len(lhs.faces) {
-				check(tt, &ok, lhs.faces[index] == rhs.faces[index], label, "face", index, loc)
-			}
+	}
+	if len(lhs.faces) == len(rhs.faces) {
+		for index in 0 ..< len(lhs.faces) {
+			check(tt, &ok, lhs.faces[index] == rhs.faces[index], label, "face", index, loc)
 		}
 	}
 	check(tt, &ok, same(lhs.heights, rhs.heights), label, "heights", 0, loc)
@@ -193,7 +191,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 		if len(a.pieces) == len(b.pieces) {
 			for piece in 0 ..< len(a.pieces) {
 				p, q := a.pieces[piece], b.pieces[piece]
-				check(tt, &ok, p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && (edit_glyphs_equal(p.glyphs, q.glyphs, lhs, rhs) if faces_by_value else same(p.glyphs, q.glyphs)), label, "piece", index * 1000 + piece, loc)
+				check(tt, &ok, p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && same(p.glyphs, q.glyphs), label, "piece", index * 1000 + piece, loc)
 			}
 		}
 	}

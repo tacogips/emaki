@@ -177,7 +177,7 @@ local_face :: proc(nf: ^Native_Fonts, faces: ^[dynamic]Native_Face, id: u32) -> 
 	}
 	face := nf.faces[id]
 	for known, index in faces^ {
-		if known.font == face.font {
+		if known.font == face.font && known.request == face.request {
 			return u32(index), true
 		}
 	}

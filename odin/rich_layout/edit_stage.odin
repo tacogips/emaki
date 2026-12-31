@@ -100,7 +100,7 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 		return err
 	}
 
-	if len(options.previews) != 0 && !order_preview_faces(stage, w.allocator) {return .Out_Of_Memory}
+	if !order_plan_faces(stage, w.allocator) {return .Out_Of_Memory}
 
 	// The source rectangles and backgrounds hold the builder's output for the
 	// window and the former frame's output for copied rows. Move them aside
@@ -278,12 +278,9 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	return true
 }
 
-// Retain the previous face indexes and append new values. The origin is the
-// first request for a resolved face. If two requests resolve to the same
-// identity, a whole build is needed to establish that first request again.
+// Retain the previous face indexes and append new font and request pairs.
 @(private)
 merge_edit_faces :: proc(stage, src: ^Plan_Data, fonts: ^Native_Fonts, first, end: Line_Start, a: A) -> Error {
-	if fonts.ambiguous_origin {return .Whole_Build}
 	if !copy_edit_slab(&stage.details, src.details[:]) || !copy_edit_slab(&stage.face_ascents, src.face_ascents[:]) {
 		return .Out_Of_Memory
 	}
@@ -307,8 +304,8 @@ merge_edit_faces :: proc(stage, src: ^Plan_Data, fonts: ^Native_Fonts, first, en
 	for face, i in window_faces {
 		id := len(stage.faces)
 		for known, j in stage.faces {
-			if known == face && stage.details[j].identity == details[i].identity {
-				if stage.details[j].origin != details[i].origin || stage.face_ascents[j] != ascents[i] {return .Whole_Build}
+			if known == face && stage.details[j] == details[i] {
+				if stage.face_ascents[j] != ascents[i] {return .Whole_Build}
 				id = j
 				break
 			}

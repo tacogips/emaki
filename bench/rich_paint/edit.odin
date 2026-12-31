@@ -23,13 +23,13 @@ Edit_Sample :: struct {
 
 run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
 	found := false
-	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048", "edit_source_2048"}
+	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048", "edit_source_2048", "edit_emoji_2048"}
 	for name, index in names {
 		if filter != "all" && filter != name {
 			continue
 		}
 		found = true
-		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples, source = index == 4) {
+		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples, source = index == 4, emoji = index == 5) {
 			fmt.eprintf("ERROR: edit workload %s failed\n", name)
 			return false
 		}
@@ -40,7 +40,7 @@ run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) ->
 	return found
 }
 
-edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false) -> bool {
+edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false, emoji := false) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
@@ -53,9 +53,9 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 	middle: Maybe(uint)
 	for line in 0 ..< lines {
 		from := uint(len(body))
-		if (media || source) && line == lines / 2 {
-			// ASCII rows, with each three-byte marker taking one UTF-16 unit.
-			middle = from - 2 * uint(len(elements))
+		if (media || source || emoji) && line == lines / 2 {
+			// Each media marker and each of the two emoji take two fewer UTF-16 units than bytes.
+			middle = from - 2 * uint(len(elements)) - (4 if emoji else 0)
 		}
 		if media && line % 64 == 1 {
 			item := r.Rich_Element{
@@ -79,7 +79,13 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 			}
 		} else {
 			line_text: string = "0123456789 12345678 0123456789 123456789"
+			if emoji && line == 1 {line_text = "😀 bold " + "0123456789 12345678 0123456789 123456789"}
+			if emoji && line == 2 {line_text = "plain 😀 " + "0123456789 12345678 0123456789 123456789"}
 			if _, err := append(&body, ..transmute([]u8)line_text); err != nil {return false}
+		}
+		if emoji && line == 1 {
+			added, err := r.add_span(&store, {from = from, to = from + len("😀"), bold = {true, true}}, uint(len(body)))
+			if !added || err != .None {return false}
 		}
 		if mixed && line % 32 == 0 {
 			// The first five bytes of the word end on a scalar boundary.
@@ -130,7 +136,7 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 		fmt.printf("EDIT_LINES\t%s\tinsert\t%d\n", name, counts[.Insert].lines)
 		fmt.printf("EDIT_LINES\t%s\tcompose_update\t%d\n", name, counts[.Compose_Update].lines)
 		insert_limit :: #config(EDIT_BENCH_MAX_INSERT_LINES, 2)
-		if (media || source) && (counts[.Insert].lines < 1 || counts[.Insert].lines > insert_limit) {
+		if (media || source || emoji) && (counts[.Insert].lines < 1 || counts[.Insert].lines > insert_limit) {
 			return false
 		}
 	}

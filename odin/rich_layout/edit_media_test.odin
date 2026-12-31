@@ -92,7 +92,7 @@ edited_media_matches_whole_after_refresh_and_composition :: proc(tt: ^testing.T)
 			   !testing.expect_value(tt, pending_commit(&pending, &plan), Error.None) ||
 			   !testing.expect_value(tt, build_with(&cold, &oracle, content(&commands), options, nil, capture = true), Error.None) {return}
 			label := fmt.tprintf("media sequence %d event %d", sequence, event)
-			if !views_equal(tt, view(&plan), view(&cold), label, faces_by_value = true) ||
+			if !views_equal(tt, view(&plan), view(&cold), label) ||
 			   !testing.expectf(tt, same(plan.data.measures.boxes[:], cold.data.measures.boxes[:]), "%s: boxes differ", label) {
 				return
 			}
