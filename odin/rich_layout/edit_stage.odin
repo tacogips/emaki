@@ -81,6 +81,8 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 		stage.scalar_bytes[:], stage.scalar_units[:], cache, nil, true)
 	if begin_err != .None {return begin_err}
 	if !copy_edit_lines(stage, src, 0, win.first, {}, &builder.y, false) {return .Out_Of_Memory}
+	// The edit window has no previews. The retained box measurements place them below.
+	builder.preview_next = len(options.previews)
 	builder.line = uint(win.first)
 	builder.line_units_hi = starts[win.first].scalars
 	line_from := first_byte
@@ -97,6 +99,8 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 	if err := merge_edit_faces(stage, src, &w.fonts, starts[win.first], window_end, w.allocator); err != .None {
 		return err
 	}
+
+	if len(options.previews) != 0 && !order_preview_faces(stage, w.allocator) {return .Out_Of_Memory}
 
 	// The source rectangles and backgrounds hold the builder's output for the
 	// window and the former frame's output for copied rows. Move them aside
@@ -180,6 +184,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
+	box_delta := out.boxes - a.boxes
 	if !copy_edit_slab(&stage.rows, src.rows[a.rows:b.rows]) ||
 	   !copy_edit_slab(&stage.offsets, src.offsets[a.rows:b.rows]) ||
 	   !copy_edit_slab(&stage.pieces, src.pieces[a.pieces:b.pieces]) ||
@@ -261,6 +266,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 			cut.bounds += bound_delta
 			cut.row_glyphs += row_g_delta
 			cut.row_runs += row_r_delta
+			cut.boxes += box_delta
 			cut.scalars += scalar_delta
 		}
 	}

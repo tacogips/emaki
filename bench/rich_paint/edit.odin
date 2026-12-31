@@ -9,6 +9,7 @@ import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import r "../../odin/rich"
 import re "../../odin/rich_editor"
+import rl "../../odin/rich_layout"
 import typography "../../odin/typography"
 
 // Compare binaries in at least five rounds, alternating execution order.
@@ -22,13 +23,13 @@ Edit_Sample :: struct {
 
 run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
 	found := false
-	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048"}
+	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048", "edit_source_2048"}
 	for name, index in names {
 		if filter != "all" && filter != name {
 			continue
 		}
 		found = true
-		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples) {
+		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples, source = index == 4) {
 			fmt.eprintf("ERROR: edit workload %s failed\n", name)
 			return false
 		}
@@ -39,7 +40,7 @@ run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) ->
 	return found
 }
 
-edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int) -> bool {
+edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
@@ -52,7 +53,7 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 	middle: Maybe(uint)
 	for line in 0 ..< lines {
 		from := uint(len(body))
-		if media && line == lines / 2 {
+		if (media || source) && line == lines / 2 {
 			// ASCII rows, with each three-byte marker taking one UTF-16 unit.
 			middle = from - 2 * uint(len(elements))
 		}
@@ -110,14 +111,14 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 		offset += count
 	}
 	path: Edit_Path
-	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, path = &path)
+	cold, ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, path = &path, source = source)
 	if !ok {return false}
 
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
 	counts: [Edit_Kind]Edit_Allocations
-	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, &track, &counts); !tracked_ok {
+	if _, tracked_ok := edit_pass(string(body[:]), &store, style, warmup, by_kind, middle, &track, &counts, source = source); !tracked_ok {
 		return false
 	}
 	fmt.printf("EDIT_COLD\t%s\t%d\n", name, cold)
@@ -129,7 +130,7 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 		fmt.printf("EDIT_LINES\t%s\tinsert\t%d\n", name, counts[.Insert].lines)
 		fmt.printf("EDIT_LINES\t%s\tcompose_update\t%d\n", name, counts[.Compose_Update].lines)
 		insert_limit :: #config(EDIT_BENCH_MAX_INSERT_LINES, 2)
-		if media && (counts[.Insert].lines < 1 || counts[.Insert].lines > insert_limit) {
+		if (media || source) && (counts[.Insert].lines < 1 || counts[.Insert].lines > insert_limit) {
 			return false
 		}
 	}
@@ -166,12 +167,33 @@ Edit_Allocations :: struct {
 
 Edit_Path :: [Edit_Kind]u64
 
-edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [Edit_Kind][]Edit_Sample, media_middle: Maybe(uint), track: ^mem.Tracking_Allocator = nil, counts: ^[Edit_Kind]Edit_Allocations = nil, path: ^Edit_Path = nil) -> (i64, bool) {
+// The three edit sites are outside the preview lines (1, 65, ...).
+// lifetime: the benchmark pass owns the returned slots until the panel is destroyed.
+benchmark_previews :: proc(user: rawptr, body: string) -> []rl.Line_Preview {
+	slots := (^[32]rl.Line_Preview)(user)
+	line, count := 0, 0
+	for i in 1 ..< len(body) {
+		if body[i-1] != '\n' {continue}
+		line += 1
+		if line % 64 == 1 && count < len(slots) {
+			slots[count] = {uint(i), 24}
+			count += 1
+		}
+	}
+	return slots[:count]
+}
+
+edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: int, results: [Edit_Kind][]Edit_Sample, media_middle: Maybe(uint), track: ^mem.Tracking_Allocator = nil, counts: ^[Edit_Kind]Edit_Allocations = nil, path: ^Edit_Path = nil, source := false) -> (i64, bool) {
 	allocator := context.allocator
 	if track != nil {allocator = mem.tracking_allocator(track)}
 	panel: re.Panel
-	// lifetime: the caller owns the store and allocator until the panel is destroyed.
-	if re.init(&panel, body, store, style, allocator) != .None {return 0, false}
+	preview_slots: [32]rl.Line_Preview
+	// lifetime: preview_slots outlives the panel; the caller owns store and allocator.
+	if source {
+		if re.init_source(&panel, body, style, allocator, {&preview_slots, benchmark_previews}) != .None {
+			return 0, false
+		}
+	} else if re.init(&panel, body, store, style, allocator) != .None {return 0, false}
 	defer assert(re.destroy(&panel) == .None)
 	box := gpu.Rect{10, 20, 540, 704}
 	vp := re.Viewport{

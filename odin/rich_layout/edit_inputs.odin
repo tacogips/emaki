@@ -56,6 +56,7 @@ Edit_Inputs :: struct {
 	formats: [dynamic]dec.Resolved_Line_Format,
 	blocks: [dynamic]r.Block_Entry,
 	elements: [dynamic]Edit_Element,
+	previews: [dynamic]Line_Preview,
 	names: [dynamic]u8,
 	palette: Maybe(dec.Palette),
 	font: t.Text_Style_Spec,
@@ -74,6 +75,7 @@ edit_inputs_init :: proc(e: ^Edit_Inputs, a: A) {
 	e.formats.allocator = a
 	e.blocks.allocator = a
 	e.elements.allocator = a
+	e.previews.allocator = a
 	e.names.allocator = a
 }
 
@@ -81,6 +83,7 @@ edit_inputs_init :: proc(e: ^Edit_Inputs, a: A) {
 edit_inputs_destroy :: proc(e: ^Edit_Inputs) {
 	if p, has := e.palette.?; has {delete(p.tokens)}
 	delete(e.names)
+	delete(e.previews)
 	delete(e.elements)
 	delete(e.blocks)
 	delete(e.formats)
@@ -93,8 +96,8 @@ edit_inputs_destroy :: proc(e: ^Edit_Inputs) {
 }
 
 @(private)
-edit_scope :: proc(data: Content, options: Options) -> bool {
-	return len(data.shifts) == 0 && len(data.pads) == 0 && len(options.previews) == 0
+edit_scope :: proc(data: Content) -> bool {
+	return len(data.shifts) == 0 && len(data.pads) == 0
 }
 
 @(private)
@@ -110,7 +113,7 @@ line_start :: proc(s: ^Plan_Data, scalar: int) -> Line_Start {
 // change. Reserve all name bytes first so their slices survive every append.
 @(private)
 capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) -> bool {
-	e.enabled = edit_scope(data, options)
+	e.enabled = edit_scope(data)
 	if !e.enabled {return true}
 	e.font, e.cursor, e.foreground, e.lead = options.font, options.cursor, options.foreground, data.lead
 
@@ -129,7 +132,8 @@ capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) ->
 	}
 	if !reserve_slab(&e.names, name_bytes, name_bytes) ||
 	   !append_all(&e.spans, data.spans) || !append_all(&e.marks, options.marks) ||
-	   !append_all(&e.blocks, data.blocks) || !append_all(&e.formats, options.formats) {
+	   !append_all(&e.blocks, data.blocks) || !append_all(&e.formats, options.formats) ||
+	   !append_all(&e.previews, options.previews) {
 		return false
 	}
 	if !reserve_slab(&e.elements, len(data.elements), len(data.elements)) {return false}
@@ -166,10 +170,4 @@ capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) ->
 		}
 	}
 	return true
-}
-
-when ODIN_TEST {
-	@(private)
-	@(thread_local)
-	edit_geometry_rows: int
 }

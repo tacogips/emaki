@@ -1368,6 +1368,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 	if err := native_faces(&b.w.fonts, &stage.faces, &stage.details, &stage.face_ascents, b.a); err != .None {
 		return err
 	}
+	if len(b.options.previews) != 0 && !order_preview_faces(stage, b.a) {return .Out_Of_Memory}
 	return publish_slices(stage, b.text, inputs, &b.w.audit)
 }
 
