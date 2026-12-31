@@ -107,8 +107,10 @@ class Formal(unittest.TestCase):
     def test_coverage(self):
         with redirect_stdout(io.StringIO()):
             formal_part.proved("odin/diagram_watch/Watch.lean")
-        with tempfile.TemporaryDirectory() as directory, patch.object(formal_part, "ROOT", Path(directory)):
-            root = Path(directory)
+        # macOS hands out /var/..., a link; the real ROOT is always resolved.
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(formal_part, "ROOT", Path(directory).resolve()):
+            root = formal_part.ROOT
             (root / "raven.json").write_text('{"skip": {"skipped": "reason"}}')
             mise = root / "mise.toml"
             mise.write_text('[tasks.test]\ndepends = ["verify:formal"]\n')
@@ -128,7 +130,7 @@ class Formal(unittest.TestCase):
     def model_fixture(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
+        root = Path(scratch.name).resolve()
         scope = patch.object(formal_part, "ROOT", root)
         scope.start()
         self.addCleanup(scope.stop)
