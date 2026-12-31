@@ -469,7 +469,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 	}
-	if !(h.reading != nil && h.offscreen && native.window == nil) && !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !(h.reading != nil && h.offscreen && native.window == nil) && !window.focus_content(native) {
 		h.err = .Native
 		h.failed = true
 		return false

@@ -401,7 +401,7 @@ send_input :: proc(a: ^App) -> bool {
 		return false
 	}
 	cv := (^NS.Object)(a.client.view)
-	if !bool(intrinsics.objc_send(bool, (^NS.Object)(window.native_window(w)), "makeFirstResponder:", cv)) {
+	if !window.focus_content(window.Native{window.native_window(w), window.native_view(w)}) {
 		fail("the hidden view refused first responder")
 		return false
 	}

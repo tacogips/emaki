@@ -373,7 +373,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 		intrinsics.objc_send(nil, (^NS.Object)(native.window), "setContentMinSize:", NS.Size{NS.Float(MIN_CONTENT_W), NS.Float(MIN_CONTENT_H)})
-		if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+		if !window.focus_content(native) {
 			fail(h, "the view refused first responder status")
 			return false
 		}

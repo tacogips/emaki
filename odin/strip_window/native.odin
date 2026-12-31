@@ -346,7 +346,7 @@ native_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, rend
 		return false
 	}
 	app.up_tp = true
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !window.focus_content(native) {
 		app_fail(app, "the view refused first responder status")
 		return false
 	}

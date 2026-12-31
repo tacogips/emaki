@@ -386,11 +386,7 @@ update_title :: proc(h: ^Host) {
 	}
 	copy(h.title[:len(title)], title)
 	h.title_len = len(title)
-	s := ns_string(title)
-	if s != nil {
-		intrinsics.objc_send(nil, (^NS.Object)(h.native.window), "setTitle:", s)
-		(^NS.Object)(s)->release()
-	}
+	window.set_title(h.native, title)
 }
 
 // ---- document ownership ------------------------------------------------------------------

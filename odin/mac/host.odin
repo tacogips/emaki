@@ -11,7 +11,6 @@ package main
 // session, destroy the Metal view, close the scene. The engine, path and file state are
 // destroyed by main after `run` returns.
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
@@ -240,11 +239,7 @@ update_title :: proc(h: ^Host) {
 	}
 	copy(h.title[:len(title)], title)
 	h.title_len = len(title)
-	s := ns_string(title)
-	if s != nil {
-		intrinsics.objc_send(nil, (^NS.Object)(h.native.window), "setTitle:", s)
-		ns_release(s)
-	}
+	window.set_title(h.native, title)
 }
 
 // The window title for the current host state, in the temp allocator.
@@ -418,7 +413,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	h.up += {.Attached}
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !window.focus_content(native) {
 		fail(h, "the view refused first responder status")
 		return false
 	}

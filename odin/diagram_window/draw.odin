@@ -11,7 +11,6 @@ package emaki_diagram_window
 // releases native frame objects. Every decision about slots, damage and obligations is made
 // by the lifecycle procedures in lifecycle.odin.
 
-import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import edit "../diagram_edit"
 import input "../diagram_input"
@@ -408,7 +407,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			h.failed = true
 			return false
 		}
-		if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+		if !window.focus_content(native) {
 			fail(h, "the view refused first responder status")
 			return false
 		}

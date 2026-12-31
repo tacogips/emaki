@@ -322,11 +322,7 @@ update_title :: proc(h: ^Host) {
 	}
 	copy(h.title[:len(title)], title)
 	h.title_len = len(title)
-	s := ns_string(title)
-	if s != nil {
-		intrinsics.objc_send(nil, (^NS.Object)(h.native.window), "setTitle:", s)
-		(^NS.Object)(s)->release()
-	}
+	window.set_title(h.native, title)
 }
 
 // ---- document ownership ------------------------------------------------------------------
@@ -592,7 +588,7 @@ dispatch :: proc(h: ^Host, cmd: g.Command) -> (res: g.Result, ran: bool) {
 	if .Request_Focus in res.events && !h.headless && h.native.window != nil && h.native.view != nil {
 		// Applied by host_leave through title_dirty-style deferral is unnecessary: makeFirstResponder
 		// does not drive display.
-		_ = intrinsics.objc_send(bool, (^NS.Object)(h.native.window), "makeFirstResponder:", (^NS.Object)(h.native.view))
+		_ = window.focus_content(h.native)
 	}
 	return res, true
 }

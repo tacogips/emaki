@@ -1,9 +1,7 @@
 #+build darwin
 package main
 
-import "base:intrinsics"
 import "core:time"
-import NS "core:sys/darwin/Foundation"
 import "../../../vendor/gekko/ime"
 import gm "../../../vendor/gekko/gpu"
 import window "../../../vendor/gekko/window"
@@ -51,7 +49,7 @@ h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer:
 		return false
 	}
 	h.up += {.Attached}
-	intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view))
+	window.focus_content(native)
 	if err := window.timer_start(&h.timer, TICK_INTERVAL, host_tick, h); err != .None {
 		host_fail(h, "could not start the service timer")
 		return false

@@ -114,7 +114,7 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
 // AppKit must accept the request and name exactly this view.
 @(private)
 acquire_responder :: proc(native: win.Native) -> bool {
- return intrinsics.objc_send(bool, native.window, "makeFirstResponder:", native.view) && intrinsics.objc_send(rawptr, native.window, "firstResponder") == rawptr(native.view)
+ return win.focus_content(native)
 }
 
 // The composer's focus request: forwards focus to the attached editor view.
