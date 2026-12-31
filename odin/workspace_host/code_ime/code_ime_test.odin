@@ -1,6 +1,8 @@
 #+test
 package emaki_code_ime
 
+import "../../document/edit_texts"
+import "core:slice"
 import "base:runtime"
 import "core:mem"
 import "core:strings"
@@ -273,43 +275,48 @@ projection_retains_snapshot_storage :: proc(t: ^testing.T) {
  defer stop(t, &e, &b)
  ok, err := ed.engine_insert_text(&e, "x")
  testing.expect(t, ok && err == .None)
- base, found := document.history_undo_at(ed.engine_history(&e), 0)
- testing.expect(t, found && len(base.before_doc) > 0)
+ base, found := document.edit_history_undo_at(ed.engine_history(&e), 0)
+ testing.expect(t, found && len(base.removed) > 0)
  testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None)
- projected, pfound := document.history_undo_at(ed.engine_history(visible(&b, &e)), 0)
- testing.expect(t, pfound && raw_data(base.before_doc) == raw_data(projected.before_doc), "projection copied retained snapshot")
+ projected, pfound := document.edit_history_undo_at(ed.engine_history(visible(&b, &e)), 0)
+ testing.expect(t, pfound && raw_data(base.removed) == raw_data(projected.removed), "projection copied retained edit bytes")
 }
 
-Seed_Step :: enum u8 {None, Entry, Push, Undo}
+Seed_Step :: enum u8 {None, Record, Unrecorded, Undo}
 
-// Pushes `count` small entries through `a` and undoes half of them. Stops at the first refusal and
-// releases an entry history did not take. `deny` refuses the first allocation of the first such step.
-seed_retained :: proc(h: ^document.History, count: int, f: ^Fault, a: mem.Allocator, deny: Seed_Step) -> (failed: Seed_Step, steps: int) {
+// Records an insertion and removes it unrecorded, then undoes half the entries.
+seed_retained :: proc(e: ^ed.Engine, count: int, f: ^Fault, deny: Seed_Step) -> (failed: Seed_Step, steps: int) {
 	refuse :: proc(f: ^Fault, on: bool) {if on {f.calls, f.fail_at = 0, 1}}
-	for i in 0 ..< count {
-		entry: document.History_Entry
+	for _ in 0 ..< count {
 		steps += 1
-		refuse(f, deny == .Entry)
-		if document.entry_init_with_bytes(&entry, "before", "after", {6, 1}, {5, 0}, uint(i + 1), a) != .None {return .Entry, steps}
+		refuse(f, deny == .Record)
+		sel := document.Selection{8, 5}
+		ok, err := ed.engine_apply_edit(e, {0, 0, "x"}, sel, .Programmatic, true)
+		if !ok || err != .None {return .Record, steps}
 		steps += 1
-		refuse(f, deny == .Push)
-		if document.history_push(h, &entry) != .None {document.entry_destroy(&entry); return .Push, steps}
+		refuse(f, deny == .Unrecorded)
+		ok, err = ed.engine_apply_edit(e, {0, 1, ""}, sel, .Programmatic, false)
+		if !ok || err != .None {return .Unrecorded, steps}
 	}
 	for _ in 0 ..< count / 2 {
-		entry: document.History_Entry
 		steps += 1
 		refuse(f, deny == .Undo)
-		found, err := document.history_undo(h, &entry)
-		document.entry_destroy(&entry)
+		found, err := ed.engine_undo(e)
 		if !found || err != .None {return .Undo, steps}
 	}
 	return
 }
 
+same_edit_view :: proc(a, b: document.Edit_View) -> bool {
+	return a.from == b.from && a.removed == b.removed && a.inserted == b.inserted &&
+	       a.before_sel == b.before_sel && a.after_sel == b.after_sel && a.bytes == b.bytes &&
+	       slice.equal(a.bridge, b.bridge) && slice.equal(a.bridge_text, b.bridge_text)
+}
+
 @(test)
 refused_retained_seed_stops_and_releases :: proc(t: ^testing.T) {
 	COUNT :: 2
-	for deny in ([3]Seed_Step{.Entry, .Push, .Undo}) {
+	for deny in ([3]Seed_Step{.Record, .Unrecorded, .Undo}) {
 		// lifetime: track and f outlive every engine and binding of this iteration.
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
@@ -320,18 +327,18 @@ refused_retained_seed_stops_and_releases :: proc(t: ^testing.T) {
 		e: ed.Engine
 		b: Binding
 		if !start(t, &e, &b, a, backing) {return}
-		failed, steps := seed_retained(ed.engine_history(&e), COUNT, &f, a, deny)
+		failed, steps := seed_retained(&e, COUNT, &f, deny)
 		f.fail_at = 0
 		stop(t, &e, &b)
 		testing.expect_value(t, failed, deny)
 		// No step follows the refused one.
-		want := 1 if deny == .Entry else 2 if deny == .Push else 2 * COUNT + 1
+		want := 1 if deny == .Record else 2 if deny == .Unrecorded else 2 * COUNT + 1
 		testing.expect_value(t, steps, want)
 		testing.expect_value(t, len(track.allocation_map), 0)
 		testing.expect_value(t, len(track.bad_free_array), 0)
 
 		if !start(t, &e, &b, a, backing) {return}
-		retried, _ := seed_retained(ed.engine_history(&e), COUNT, &f, a, .None)
+		retried, _ := seed_retained(&e, COUNT, &f, .None)
 		testing.expect_value(t, retried, Seed_Step.None)
 		testing.expect_value(t, depths(&e), [2]uint{1, 1})
 		stop(t, &e, &b)
@@ -350,35 +357,33 @@ projection_preserves_both_retained_stacks :: proc(t: ^testing.T) {
   if !start(t, &e, &b, a, context.allocator) {return}
   defer stop(t, &e, &b)
   h := ed.engine_history(&e)
-  seeded, _ := seed_retained(h, count, &f, a, .None)
+  seeded, _ := seed_retained(&e, count, &f, .None)
   if !testing.expect_value(t, seeded, Seed_Step.None) {return}
-  reference: document.History
+  reference: document.Edit_History
   // Released before stop: defers run in reverse order. A refused clone leaves it unready.
-  defer if reference.ready {document.history_destroy(&reference)}
-  if !testing.expect_value(t, document.history_clone(&reference, h, a), document.Error.None) {return}
+  defer if reference.ready {document.edit_history_destroy(&reference)}
+  if !testing.expect_value(t, document.edit_history_clone(&reference, h, a), document.Error.None) {return}
   if !testing.expect_value(t, mark(&b, capture(&b), "q", ime.MISSING, ime.MISSING), Refusal.None) {return}
   projected := ed.engine_history(visible(&b, &e))
   testing.expect_value(t, document.history_undo_depth(projected), document.history_undo_depth(h))
   testing.expect_value(t, document.history_redo_depth(projected), document.history_redo_depth(h))
   for i in 0 ..< count {
-   base, preview, deep: document.History_Entry_View
+   base, preview, deep: document.Edit_View
    found_base, found_preview, found_deep: bool
    if i < count / 2 {
-    base, found_base = document.history_redo_at(h, uint(i))
-    preview, found_preview = document.history_redo_at(projected, uint(i))
-    deep, found_deep = document.history_redo_at(&reference, uint(i))
+    base, found_base = document.edit_history_redo_at(h, uint(i))
+    preview, found_preview = document.edit_history_redo_at(projected, uint(i))
+    deep, found_deep = document.edit_history_redo_at(&reference, uint(i))
    } else {
     idx := uint(i - count / 2)
-    base, found_base = document.history_undo_at(h, idx)
-    preview, found_preview = document.history_undo_at(projected, idx)
-    deep, found_deep = document.history_undo_at(&reference, idx)
+    base, found_base = document.edit_history_undo_at(h, idx)
+    preview, found_preview = document.edit_history_undo_at(projected, idx)
+    deep, found_deep = document.edit_history_undo_at(&reference, idx)
    }
    testing.expect(t, found_base && found_preview && found_deep)
-   testing.expect(t, base == preview && base == deep)
-   testing.expect(t, raw_data(base.before_doc) == raw_data(preview.before_doc))
-   testing.expect(t, raw_data(base.after_doc) == raw_data(preview.after_doc))
-   testing.expect(t, raw_data(base.before_doc) != raw_data(deep.before_doc))
-   testing.expect(t, raw_data(base.after_doc) != raw_data(deep.after_doc))
+   testing.expect(t, same_edit_view(base, preview) && same_edit_view(base, deep))
+   testing.expect(t, raw_data(base.inserted) == raw_data(preview.inserted))
+   testing.expect(t, raw_data(base.inserted) != raw_data(deep.inserted))
   }
   testing.expect_value(t, ed.engine_selection(&e), document.Selection{8, 5})
   f.calls = 0
@@ -400,34 +405,24 @@ copy_watch_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment:
 	return w.backing.procedure(w.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-// Entry i of the populated history. The selections tell the entries apart while every snapshot
-// keeps the same size.
-populated_entry :: proc(before, after: string, i: int) -> document.History_Entry_View {
-	return {before, after, {uint(i) + 1, uint(i)}, {uint(i), uint(i) + 1}, document.ENTRY_OVERHEAD + OLD_BEFORE + OLD_AFTER}
+// The test's whole-text snapshots and charges are computed from the fixture.
+populated_entry :: proc(after: string, i: int) -> document.History_Entry_View {
+	bridge := uint(0 if i == 0 else 24 + OLD_AFTER)
+	return {SEED, after, {8, 5}, {8, 5}, document.ENTRY_OVERHEAD + OLD_AFTER + bridge}
 }
 
-snapshots :: proc(t: ^testing.T) -> (before, after: string, ok: bool) {
-	b, berr := strings.repeat("b", OLD_BEFORE, context.temp_allocator)
-	a, aerr := strings.repeat("a", OLD_AFTER, context.temp_allocator)
-	if !testing.expect(t, berr == nil && aerr == nil && len(b) == OLD_BEFORE && len(a) == OLD_AFTER) {return "", "", false}
-	return b, a, true
-}
-
-// Pushes `count` large entries and undoes half of them, so both stacks are populated.
-populate :: proc(t: ^testing.T, e: ^ed.Engine, count: int, a: mem.Allocator) -> bool {
-	before, after, ok := snapshots(t)
-	if !ok {return false}
-	h := ed.engine_history(e)
-	for i in 0 ..< count {
-		want := populated_entry(before, after, i)
-		entry: document.History_Entry
-		if !testing.expect_value(t, document.entry_init(&entry, want.before_doc, want.after_doc, want.before_sel, want.after_sel, a), document.Error.None) {return false}
-		if !testing.expect_value(t, document.history_push(h, &entry), document.Error.None) {document.entry_destroy(&entry); return false}
+populate :: proc(t: ^testing.T, e: ^ed.Engine, count: int) -> bool {
+	letters, lerr := strings.repeat("a", OLD_AFTER, context.temp_allocator)
+	if !testing.expect(t, lerr == nil) {return false}
+	for _ in 0 ..< count {
+		sel := document.Selection{8, 5}
+		ok, err := ed.engine_apply_edit(e, {0, 0, letters}, sel, .Programmatic, true)
+		if !testing.expect(t, ok && err == .None) {return false}
+		ok, err = ed.engine_apply_edit(e, {0, OLD_AFTER, ""}, sel, .Programmatic, false)
+		if !testing.expect(t, ok && err == .None) {return false}
 	}
 	for _ in 0 ..< count / 2 {
-		entry: document.History_Entry
-		found, err := document.history_undo(h, &entry)
-		document.entry_destroy(&entry)
+		found, err := ed.engine_undo(e)
 		if !testing.expect(t, found && err == .None) {return false}
 	}
 	return true
@@ -444,12 +439,13 @@ Side :: struct {
 	undo, redo:    [MOST_ENTRIES]document.History_Entry_View, // oldest first
 	undos, redos:  int,
 	reduced:       bool,
+	pending:       uint,
 }
 
 // A recorded edit appends one undo entry and clears redo.
-recorded_edit :: proc(t: ^testing.T, s: ^Side, before, after: string, before_sel, after_sel: document.Selection) {
+recorded_edit :: proc(t: ^testing.T, s: ^Side, before, after: string, before_sel, after_sel: document.Selection, bytes: uint) {
 	if !testing.expect(t, s.undos < MOST_ENTRIES) {return}
-	s.undo[s.undos] = {before, after, before_sel, after_sel, document.ENTRY_OVERHEAD + uint(len(before)) + uint(len(after))}
+	s.undo[s.undos] = {before, after, before_sel, after_sel, bytes}
 	s.undos += 1
 	s.redos = 0
 }
@@ -463,16 +459,17 @@ difference :: proc(e: ^ed.Engine, want: ^Side, start_revision: u64) -> string {
 	h := ed.engine_history(e)
 	if document.history_undo_depth(h) != uint(want.undos) {return "undo depth"}
 	if document.history_redo_depth(h) != uint(want.redos) {return "redo depth"}
-	total: uint
-	for i in 0 ..< want.undos {
-		got, found := document.history_undo_at(h, uint(i))
-		if !found || got != want.undo[i] {return "undo entry"}
-		total += want.undo[i].bytes
-	}
-	for i in 0 ..< want.redos {
-		got, found := document.history_redo_at(h, uint(i))
-		if !found || got != want.redo[i] {return "redo entry"}
-		total += want.redo[i].bytes
+	total := want.pending
+	for undo in ([2]bool{true, false}) {
+		entries, ok := edit_texts.stack(h, ed.engine_text(e), undo)
+		defer edit_texts.destroy(entries)
+		stack := want.undo[:want.undos] if undo else want.redo[:want.redos]
+		field := "undo entry" if undo else "redo entry"
+		if !ok || len(entries) != len(stack) {return field}
+		for entry, i in entries {
+			if entry != stack[i] {return field}
+			total += stack[i].bytes
+		}
 	}
 	if document.history_total_bytes(h) != total {return "total"}
 	if document.history_reduced(h) != want.reduced {return "reduced"}
@@ -539,10 +536,11 @@ selection_control_stops_on_refused_setup :: proc(t: ^testing.T) {
 		_, marked := control_step(&b, &e, .Mark)
 		if !testing.expect(t, marked) {return}
 		committed := Side{text = SEED, sel = {8, 5}}
-		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6})
+		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6}, 132)
 		committed.text, committed.sel, committed.revision = "A\U0001F600xZ", {6, 6}, 1
 		shown := committed
 		shown.text, shown.sel, shown.revision = "A\U0001F600xqZ", {7, 7}, 2
+		shown.pending = 25
 		expect_controls(t, &e, &b, &committed, &shown, revision)
 	}
 }
@@ -563,8 +561,10 @@ expect_state :: proc(t: ^testing.T, e: ^ed.Engine, b: ^Binding, committed, shown
 @(test)
 projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 	E :: document.ENTRY_OVERHEAD
-	before, after, ok := snapshots(t)
-	if !ok {return}
+	letters, lerr := strings.repeat("a", OLD_AFTER, context.temp_allocator)
+	if !testing.expect(t, lerr == nil) {return}
+	after, aerr := strings.concatenate({letters, SEED}, context.temp_allocator)
+	if !testing.expect(t, aerr == nil) {return}
 	for count in ([3]int{0, 2, 128}) {
 		// lifetime: watch outlives every engine and binding allocated through it.
 		watch := Copy_Watch{backing = context.allocator}
@@ -573,7 +573,7 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		b: Binding
 		if !start(t, &e, &b, a, context.allocator) {return}
 		defer stop(t, &e, &b)
-		if !populate(t, &e, count, a) {return}
+		if !populate(t, &e, count) {return}
 		ed.engine_set_viewport_height(&e, 4 * heightmap.line_height(&e.hm))
 		context.allocator = a
 		watch.old_copies = 0
@@ -583,24 +583,25 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		none := ime.MISSING
 
 		committed := Side{text = SEED, sel = {8, 5}, undos = count - count / 2, redos = count / 2}
-		for i in 0 ..< committed.undos {committed.undo[i] = populated_entry(before, after, i)}
+		for i in 0 ..< committed.undos {committed.undo[i] = populated_entry(after, i)}
 		// The newest entry was undone first, so it is the oldest of the redo stack.
-		for i in 0 ..< committed.redos {committed.redo[i] = populated_entry(before, after, count - 1 - i)}
+		for i in 0 ..< committed.redos {committed.redo[i] = populated_entry(after, count - 1 - i)}
 		// The preview keeps the history of its base and records nothing.
-		preview_of :: proc(base: ^Side, text: string, sel: document.Selection) -> (p: Side) {
+		preview_of :: proc(base: ^Side, text: string, sel: document.Selection, bytes: uint) -> (p: Side) {
 			p = base^
 			p.text, p.sel, p.revision = text, sel, base.revision + 1
+			if p.undos + p.redos != 0 {p.pending = 24 + bytes}
 			return
 		}
 
 		testing.expect_value(t, mark(&b, capture(&b), "か", ime.MISSING, ime.MISSING), Refusal.None)
 		steps += 1
-		shown := preview_of(&committed, "A\U0001F600かZ", {8, 8})
-		expect_state(t, &e, &b, &committed, &shown, {3, 1}, rev, steps, 0)
+		shown := preview_of(&committed, "A\U0001F600かZ", {8, 8}, 6)
+		expect_state(t, &e, &b, &committed, &shown, {3, 1}, rev, steps, 6 if count != 0 else 0)
 		testing.expect_value(t, mark(&b, capture(&b), "かな", ime.MISSING, ime.MISSING), Refusal.None)
 		steps += 1
-		shown = preview_of(&committed, "A\U0001F600かなZ", {11, 11})
-		expect_state(t, &e, &b, &committed, &shown, {3, 2}, rev, steps, 0)
+		shown = preview_of(&committed, "A\U0001F600かなZ", {11, 11}, 9)
+		expect_state(t, &e, &b, &committed, &shown, {3, 2}, rev, steps, 9 if count != 0 else 0)
 		testing.expect_value(t, cancel(&b, capture(&b)), Refusal.None)
 		steps += 1
 		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 0)
@@ -609,42 +610,42 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		inserted, insert_ok := control_step(&b, &e, .Insert)
 		if !testing.expectf(t, insert_ok, "direct insert: %v", inserted) {return}
 		steps += 1
-		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6})
+		recorded_edit(t, &committed, SEED, "A\U0001F600xZ", {8, 5}, {6, 6}, 132 if count == 0 else 6156)
 		committed.text, committed.sel, committed.revision = "A\U0001F600xZ", {6, 6}, 1
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 16)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 4 if count == 0 else 6004)
 
 		marked, mark_ok := control_step(&b, &e, .Mark)
 		if !testing.expectf(t, mark_ok, "preview mark: %v", marked) {return}
 		steps += 1
-		shown = preview_of(&committed, "A\U0001F600xqZ", {7, 7})
-		expect_state(t, &e, &b, &committed, &shown, {4, 1}, rev, steps, 0)
+		shown = preview_of(&committed, "A\U0001F600xqZ", {7, 7}, 1)
+		expect_state(t, &e, &b, &committed, &shown, {4, 1}, rev, steps, 1)
 		expect_controls(t, &e, &b, &committed, &shown, rev)
 
 		testing.expect_value(t, insert(&b, capture(&b), "漢", ime.MISSING), Refusal.None)
 		steps += 1
-		recorded_edit(t, &committed, "A\U0001F600xZ", "A\U0001F600x漢Z", {6, 6}, {9, 9})
+		recorded_edit(t, &committed, "A\U0001F600xZ", "A\U0001F600x漢Z", {6, 6}, {9, 9}, 131)
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢Z", {9, 9}, 2
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 17)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 3)
 
 		testing.expect_value(t, mark(&b, capture(&b), "に", ime.MISSING, ime.MISSING), Refusal.None)
 		steps += 1
-		shown = preview_of(&committed, "A\U0001F600x漢にZ", {12, 12})
-		expect_state(t, &e, &b, &committed, &shown, {5, 1}, rev, steps, 0)
+		shown = preview_of(&committed, "A\U0001F600x漢にZ", {12, 12}, 3)
+		expect_state(t, &e, &b, &committed, &shown, {5, 1}, rev, steps, 3)
 		testing.expect_value(t, unmark(&b, capture(&b)), Refusal.None)
 		steps += 1
-		recorded_edit(t, &committed, "A\U0001F600x漢Z", "A\U0001F600x漢にZ", {9, 9}, {12, 12})
+		recorded_edit(t, &committed, "A\U0001F600x漢Z", "A\U0001F600x漢にZ", {9, 9}, {12, 12}, 131)
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢にZ", {12, 12}, 3
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 23)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 3)
 		testing.expect_value(t, watch.old_copies, 0)
 
 		// A budget that holds one entry evicts every older one.
-		ed.engine_history(&e).budget = E + 13 + 14
+		ed.engine_history(&e).budget = E + 1
 		testing.expect_value(t, insert(&b, capture(&b), "y", ime.MISSING), Refusal.None)
 		steps += 1
 		committed.undos, committed.reduced = 0, true
-		recorded_edit(t, &committed, "A\U0001F600x漢にZ", "A\U0001F600x漢にyZ", {12, 12}, {13, 13})
+		recorded_edit(t, &committed, "A\U0001F600x漢にZ", "A\U0001F600x漢にyZ", {12, 12}, {13, 13}, 129)
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢にyZ", {13, 13}, 4
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 27)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 1)
 
 		// Undo moves the one entry to redo. The binding publishes nothing for it.
 		applied, uerr := ed.engine_undo(&e)
@@ -652,21 +653,23 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		committed.redo[0] = committed.undo[0]
 		committed.undos, committed.redos = 0, 1
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢にZ", {12, 12}, 5
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 27)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 0)
 
 		s := capture(&b)
 		testing.expect_value(t, mark(&b, s, "q", ime.MISSING, ime.MISSING), Refusal.None)
 		steps += 1
-		shown = preview_of(&committed, "A\U0001F600x漢にqZ", {13, 13})
-		expect_state(t, &e, &b, &committed, &shown, {6, 1}, rev, steps, 0)
+		shown = preview_of(&committed, "A\U0001F600x漢にqZ", {13, 13}, 1)
+		// The pending preview step uses the remaining budget on its clone.
+		shown.redos, shown.pending = 0, 0
+		expect_state(t, &e, &b, &committed, &shown, {6, 1}, rev, steps, 1)
 
 		// An external edit moves the committed engine only and clears its redo. The preview
 		// keeps the text and history of its base.
 		_, ierr := ed.engine_insert_text(&e, "Q")
 		testing.expect_value(t, ierr, ed.Error.None)
-		recorded_edit(t, &committed, "A\U0001F600x漢にZ", "A\U0001F600x漢にQZ", {12, 12}, {13, 13})
+		recorded_edit(t, &committed, "A\U0001F600x漢にZ", "A\U0001F600x漢にQZ", {12, 12}, {13, 13}, 129)
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢にQZ", {13, 13}, 6
-		expect_state(t, &e, &b, &committed, &shown, {6, 1}, rev, steps, 27)
+		expect_state(t, &e, &b, &committed, &shown, {6, 1}, rev, steps, 1)
 
 		// The base changed under the mark: settlement is refused and publishes nothing.
 		testing.expect_value(t, insert(&b, s, "z", ime.MISSING), Refusal.Rejected)
@@ -678,9 +681,9 @@ projection_and_settlement_match_hand_written_states :: proc(t: ^testing.T) {
 		ed.engine_history(&e).budget = document.DEFAULT_HISTORY_BYTES
 		testing.expect_value(t, insert(&b, capture(&b), "z", ime.MISSING), Refusal.None)
 		steps += 1
-		recorded_edit(t, &committed, "A\U0001F600x漢にQZ", "A\U0001F600x漢にQzZ", {13, 13}, {14, 14})
+		recorded_edit(t, &committed, "A\U0001F600x漢にQZ", "A\U0001F600x漢にQzZ", {13, 13}, {14, 14}, 129)
 		committed.text, committed.sel, committed.revision = "A\U0001F600x漢にQzZ", {14, 14}, 7
-		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 29)
+		expect_state(t, &e, &b, &committed, nil, none, rev, steps, 1)
 	}
 }
 
@@ -697,10 +700,10 @@ refused_settlement_keeps_populated_history :: proc(t: ^testing.T) {
 		b: Binding
 		if !start(t, &e, &b, a, context.allocator) {return}
 		defer stop(t, &e, &b)
-		if !populate(t, &e, 2, a) {return}
+		if !populate(t, &e, 2) {return}
 		h := ed.engine_history(&e)
-		undo_view, ufound := document.history_undo_at(h, 0)
-		redo_view, rfound := document.history_redo_at(h, 0)
+		undo_view, ufound := document.edit_history_undo_at(h, 0)
+		redo_view, rfound := document.edit_history_redo_at(h, 0)
 		if !testing.expect(t, ufound && rfound) {return}
 		s := capture(&b)
 		f.calls, f.fail_at = 0, n
@@ -716,9 +719,9 @@ refused_settlement_keeps_populated_history :: proc(t: ^testing.T) {
 		testing.expect(t, !b.candidate.ready && !b.preview.ready && !composing(&b))
 		testing.expect_value(t, ed.engine_text(&e), SEED)
 		testing.expect_value(t, depths(&e), [2]uint{1, 1})
-		after_undo, _ := document.history_undo_at(h, 0)
-		after_redo, _ := document.history_redo_at(h, 0)
-		testing.expect(t, after_undo == undo_view && after_redo == redo_view && raw_data(after_undo.before_doc) == raw_data(undo_view.before_doc) && raw_data(after_redo.before_doc) == raw_data(redo_view.before_doc))
+		after_undo, _ := document.edit_history_undo_at(h, 0)
+		after_redo, _ := document.edit_history_redo_at(h, 0)
+		testing.expect(t, same_edit_view(after_undo, undo_view) && same_edit_view(after_redo, redo_view) && raw_data(after_undo.inserted) == raw_data(undo_view.inserted) && raw_data(after_redo.inserted) == raw_data(redo_view.inserted))
 		testing.expect_value(t, insert(&b, s, "漢字", ime.MISSING), Refusal.None)
 		testing.expect_value(t, ed.engine_text(&e), "A\U0001F600漢字Z")
 		testing.expect_value(t, depths(&e), [2]uint{2, 0})
@@ -752,5 +755,38 @@ projection_keeps_scroll_until_the_caret_leaves_the_viewport :: proc(t: ^testing.
 		testing.expect_value(t, ed.engine_scroll_top(&e), 10 * height)
 		testing.expect_value(t, unmark(&b, capture(&b)), Refusal.None)
 		testing.expect_value(t, ed.engine_scroll_top(&e), want)
+	}
+}
+
+@(test)
+settles_in_a_file_above_half_the_budget :: proc(t: ^testing.T) {
+	source, serr := strings.repeat("a", 1024 * 1024)
+	if !testing.expect(t, serr == nil) {return}
+	defer delete(source)
+	for budget in ([3]uint{1024 * 1024, 130, 129}) {
+		e: ed.Engine
+		b: Binding
+		if !start(t, &e, &b, context.allocator, context.allocator) {return}
+		defer stop(t, &e, &b)
+		if !testing.expect_value(t, ed.engine_set_doc(&e, source), ed.Error.None) {return}
+		ed.engine_set_selection(&e, {0, 1})
+		h := ed.engine_history(&e)
+		h.budget = budget
+		publish(&b)
+		scope := capture(&b)
+		if !testing.expect_value(t, mark(&b, scope, "x", ime.MISSING, ime.MISSING), Refusal.None) {return}
+		revision := ed.engine_revision(&e)
+		got := unmark(&b, scope)
+		if budget == 129 {
+			testing.expect_value(t, got, Refusal.Rejected)
+			testing.expect(t, ed.engine_text(&e) == source && ed.engine_revision(&e) == revision && composing(&b))
+			testing.expect_value(t, document.history_undo_depth(h), uint(0))
+		} else {
+			testing.expect_value(t, got, Refusal.None)
+			live := ed.engine_text(&e)
+			testing.expect(t, len(live) == len(source) && live[:1] == "x" && live[1:] == source[1:])
+			testing.expect_value(t, document.history_undo_depth(h), uint(1))
+			testing.expect_value(t, document.history_total_bytes(h), uint(130))
+		}
 	}
 }

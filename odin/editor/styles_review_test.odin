@@ -130,10 +130,10 @@ style_borrowed_marker_text_and_redo_bytes_as_insert :: proc(t: ^testing.T) {
 	// stack the borrowed view points into.
 	applied, err = engine_undo(&e)
 	expect_ok(t, applied, err)
-	view, vok := document.history_redo_at(&e.history, 0)
+	view, vok := document.edit_history_redo_at(&e.history, 0)
 	testing.expect(t, vok)
-	expected := strings.concatenate({view.after_doc, engine_text(&e)}, context.temp_allocator)
-	applied, err = engine_apply_edit(&e, document.Edit{0, 0, view.after_doc}, document.selection_cursor(0), .Input_Type, true)
+	expected := strings.concatenate({view.inserted, engine_text(&e)}, context.temp_allocator)
+	applied, err = engine_apply_edit(&e, document.Edit{0, 0, view.inserted}, document.selection_cursor(0), .Input_Type, true)
 	expect_ok(t, applied, err)
 	testing.expect_value(t, engine_text(&e), expected)
 	testing.expect_value(t, document.history_redo_depth(&e.history), uint(0))

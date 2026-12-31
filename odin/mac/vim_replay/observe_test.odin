@@ -16,39 +16,36 @@ observer_reads_the_live_history :: proc(t: ^testing.T) {
 	if !testing.expect(t, apply_init(&s, Action{op = "init", iln = 3, iv = true})) {return}
 	defer cleanup(&s)
 	h := editor.engine_history(&s.eng)
-	document.history_destroy(h)
-	document.history_init(h, 500)
-	text := "abcdefghijklmnopqrstuvwxyz"
-	for i in 0 ..< 6 {
-		e: document.History_Entry
-		if !testing.expect_value(t, document.entry_init_with_bytes(&e, text[:i + 1], text[:i + 10], {}, {}, 100), document.Error.None) {return}
-		if !testing.expect_value(t, document.history_push(h, &e), document.Error.None) {document.entry_destroy(&e); return}
-	}
-	o := observe(&s, context.temp_allocator)
+	if !testing.expect_value(t, editor.engine_set_doc(&s.eng, "a"), editor.Error.None) {return}
+	editor.engine_set_selection(&s.eng, {1, 1})
+	h.budget = 5 * 129
+	for _ in 0 ..< 6 {
+		ok, err := editor.engine_insert_text(&s.eng, "x")
+		if !testing.expect(t, ok && err == .None) {return}
+	}	o := observe(&s, context.temp_allocator)
 	testing.expectf(t, slice.equal(o.us, []int{6, 5, 4, 3, 2}), "undo lengths %v", o.us)
 	testing.expect_value(t, len(o.rs), 0)
 
 	for _ in 0 ..< 4 {
-		out: document.History_Entry
-		found, err := document.history_undo(h, &out)
+		found, err := editor.engine_undo(&s.eng)
 		testing.expect(t, found && err == .None)
-		document.entry_destroy(&out)
 	}
-	h.budget = 300
-	document.history_trim(h)
+	h.budget = 3 * 129 + 25
+	ok, err := editor.engine_apply_edit(&s.eng, {0, 0, "z"}, {}, .Programmatic, false)
+	if !testing.expect(t, ok && err == .None) {return}
 	testing.expect(t, h.undone_head > 0, "the redo stack must hold a dead slot")
 	o = observe(&s, context.temp_allocator)
 	testing.expectf(t, len(o.us) == 0, "undo lengths %v", o.us)
-	// entries 2, 3, 4 remain (after lengths 12, 13, 14), the next redo first
-	testing.expectf(t, slice.equal(o.rs, []int{12, 13, 14}), "redo lengths %v", o.rs)
+	// entries 2, 3, 4 remain (after lengths 4, 5, 6), the next redo first
+	testing.expectf(t, slice.equal(o.rs, []int{4, 5, 6}), "redo lengths %v", o.rs)
 
 	// A compact clone is observed the same way.
-	compact: document.History
-	if !testing.expect_value(t, document.history_clone(&compact, h), document.Error.None) {return}
+	compact: document.Edit_History
+	if !testing.expect_value(t, document.edit_history_clone(&compact, h), document.Error.None) {return}
 	original := h^
 	h^ = compact
 	c := observe(&s, context.temp_allocator)
 	h^ = original
-	document.history_destroy(&compact)
+	document.edit_history_destroy(&compact)
 	testing.expect(t, slice.equal(o.us, c.us) && slice.equal(o.rs, c.rs), "the compact clone is observed differently")
 }

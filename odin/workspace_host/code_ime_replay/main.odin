@@ -3,11 +3,11 @@
 // the input record to drive them. The state record is used for comparison.
 package main
 
+import "../../document/edit_texts"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "../../document"
 import ed "../../editor"
 import ime "../../../vendor/gekko/ime"
 import code_ime "../code_ime"
@@ -205,23 +205,19 @@ byte_at :: proc(s: []rune, k: int) -> int {
 	return len(encode(s[:k]))
 }
 
-same_history :: proc(e: ^ed.Engine, row: q.Row) -> bool {
-	history := ed.engine_history(e)
+same_history :: proc(e: ^ed.Engine, row: q.Row, preview: bool) -> bool {
 	for undo in ([2]bool{true, false}) {
-		want, ok := row["undoStack" if undo else "redoStack"].(json.Array)
-		depth := document.history_undo_depth(history) if undo else document.history_redo_depth(history)
-		if !ok || depth != uint(len(want)) {return false}
+		key := "undoStack" if undo else "redoStack"
+		if preview {key = "previewUndo" if undo else "previewRedo"}
+		want, ok := row[key].(json.Array)
+		entries, valid := edit_texts.stack(ed.engine_history(e), ed.engine_text(e), undo)
+		defer edit_texts.destroy(entries)
+		if !ok || !valid || len(entries) != len(want) {return false}
 		for item, i in want {
 			entry := item.(q.Row)
-			view: document.History_Entry_View
-			found: bool
-			if undo {
-				view, found = document.history_undo_at(history, uint(i))
-			} else {
-				view, found = document.history_redo_at(history, uint(i))
-			}
+			view := entries[i]
 			before, after := scalars(entry["before"]), scalars(entry["after"])
-			if !found || view.before_doc != encode(before) || view.after_doc != encode(after) ||
+			if view.before_doc != encode(before) || view.after_doc != encode(after) ||
 			   int(view.before_sel.anchor) != byte_at(before, number(entry, "beforeAnchor")) ||
 			   int(view.before_sel.head) != byte_at(before, number(entry, "beforeHead")) ||
 			   int(view.after_sel.anchor) != byte_at(after, number(entry, "afterAnchor")) ||
@@ -260,7 +256,7 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	range, present := ed.engine_composition(visible)
 	if present != (lo >= 0) || code_ime.composing(&s.binding) != (lo >= 0) ||
 	   (present && (int(range.from) != byte_at(shown, lo) || int(range.to) != byte_at(shown, hi))) {return "mark"}
-	if !same_history(visible, want) || !same_history(&s.engine, want) {return "history"}
+	if !same_history(visible, want, present) || !same_history(&s.engine, want, false) {return "history"}
 	if u64(number(want, "effects")) != s.binding.projection {return "effects"}
 	// The production row decision on the displayed mark.
 	span := row["shownSpan"].(q.Row)

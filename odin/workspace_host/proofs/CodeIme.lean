@@ -338,10 +338,20 @@ theorem replacement_reconstructs (a z : List Nat) : spliced a (replacement a z) 
     omega
   rw [whole, List.take_append_drop]
 
-/-! Settlement under the undo byte budget. An entry is charged 128 bytes plus both documents.
+/-! Settlement under the undo byte budget. An entry is charged 128 bytes plus the removed and
+the inserted bytes of its one replacement.
 The history keeps the newest entries that fit and refuses a change whose own entry does not. -/
 
-def charge (before after : Nat) : Nat := 128 + before + after
+def charge (changed : Nat) : Nat := 128 + changed
+
+/-- Bytes that the replacement removes and inserts. -/
+def changed (a z : List Nat) : Nat :=
+  ((replacement a z).stop - (replacement a z).start) + (replacement a z).insert.length
+
+/-- The charge never exceeds the one of two whole documents, so no undo step is lost. -/
+theorem changed_le (a z : List Nat) : changed a z ≤ a.length + z.length := by
+  simp only [changed, replacement, List.length_take, List.length_drop]
+  omega
 
 /-- The newest-first entries that fit the budget. -/
 def keep {β : Type} (cost : β → Nat) : Nat → List β → List β
@@ -355,36 +365,36 @@ structure Budgeted (α : Type) where
   redo : List (α × α)
   effects : Nat
 
-def cost {α : Type} (size : α → Nat) (e : α × α) : Nat := charge (size e.1) (size e.2)
+def cost {α : Type} (size : α → α → Nat) (e : α × α) : Nat := charge (size e.1 e.2)
 
-def settleIn {α : Type} [DecidableEq α] (budget : Nat) (size : α → Nat) (d : Budgeted α) :
+def settleIn {α : Type} [DecidableEq α] (budget : Nat) (size : α → α → Nat) (d : Budgeted α) :
     Budgeted α :=
   match d.preview with
   | none => d
   | some x =>
     if x = d.committed then { d with preview := none, effects := d.effects + 1 }
-    else if charge (size d.committed) (size x) ≤ budget then
+    else if charge (size d.committed x) ≤ budget then
       { committed := x, preview := none, undo := keep (cost size) budget ((d.committed, x) :: d.undo),
         redo := [], effects := d.effects + 1 }
     else d
 
 /-- A change that cannot be undone is refused with the preview, both histories and the effect
 count as they were, so a later attempt or a cancellation starts from the same state. -/
-theorem refusal_preserves {α : Type} [DecidableEq α] (budget : Nat) (size : α → Nat)
+theorem refusal_preserves {α : Type} [DecidableEq α] (budget : Nat) (size : α → α → Nat)
     (d : Budgeted α) (x : α) (shown : d.preview = some x) (differs : x ≠ d.committed)
-    (over : budget < charge (size d.committed) (size x)) : settleIn budget size d = d := by
-  have not_fit : ¬ charge (size d.committed) (size x) ≤ budget := by omega
+    (over : budget < charge (size d.committed x)) : settleIn budget size d = d := by
+  have not_fit : ¬ charge (size d.committed x) ≤ budget := by omega
   simp [settleIn, shown, differs, not_fit]
 
 /-- An accepted change keeps its own entry newest; only older ones can be evicted. -/
-theorem accepted_retains_newest {α : Type} [DecidableEq α] (budget : Nat) (size : α → Nat)
+theorem accepted_retains_newest {α : Type} [DecidableEq α] (budget : Nat) (size : α → α → Nat)
     (d : Budgeted α) (x : α) (shown : d.preview = some x) (differs : x ≠ d.committed)
-    (fits : charge (size d.committed) (size x) ≤ budget) :
+    (fits : charge (size d.committed x) ≤ budget) :
     (settleIn budget size d).committed = x ∧ (settleIn budget size d).preview = none ∧
       (settleIn budget size d).effects = d.effects + 1 ∧
       (settleIn budget size d).undo =
         (d.committed, x) ::
-          keep (cost size) (budget - charge (size d.committed) (size x)) d.undo := by
+          keep (cost size) (budget - charge (size d.committed x)) d.undo := by
   simp [settleIn, shown, differs, fits, keep, cost]
 
 theorem keep_is_prefix {β : Type} (size : β → Nat) :
@@ -396,7 +406,7 @@ theorem keep_is_prefix {β : Type} (size : β → Nat) :
     · exact List.cons_prefix_cons.mpr ⟨rfl, keep_is_prefix size _ es⟩
     · exact List.nil_prefix
 
-theorem equal_adds_no_history {α : Type} [DecidableEq α] (budget : Nat) (size : α → Nat)
+theorem equal_adds_no_history {α : Type} [DecidableEq α] (budget : Nat) (size : α → α → Nat)
     (d : Budgeted α) (shown : d.preview = some d.committed) :
     (settleIn budget size d).undo = d.undo ∧ (settleIn budget size d).redo = d.redo ∧
       (settleIn budget size d).preview = none := by

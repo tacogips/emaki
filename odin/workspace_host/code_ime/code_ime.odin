@@ -257,7 +257,7 @@ project :: proc(c: ^ed.Engine, base: string, proposed: ime.View, settle: bool) -
 	if from != to || len(text) != 0 {
 		applied, err := ed.engine_apply_edit(c, {from, to, text}, sel, .Input_Type, settle)
 		if !applied || err != .None {return false, err}
-		if settle && !recorded(c, base, proposed.text) {return false, .None}
+		if settle && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}
 	} else {
 		lo, hi := ordered_selection(c)
 		if lo != proposed.sel_lo || hi != proposed.sel_hi {ed.engine_set_selection(c, sel)}
@@ -270,12 +270,12 @@ project :: proc(c: ^ed.Engine, base: string, proposed: ime.View, settle: bool) -
 
 // History may evict an oversized entry. Such an edit cannot be undone exactly.
 @(private)
-recorded :: proc(c: ^ed.Engine, before, after: string) -> bool {
+recorded :: proc(c: ^ed.Engine, from: uint, removed, inserted: string) -> bool {
 	history := ed.engine_history(c)
 	depth := document.history_undo_depth(history)
 	if depth == 0 {return false}
-	entry, ok := document.history_undo_at(history, depth - 1)
-	return ok && entry.before_doc == before && entry.after_doc == after
+	entry, ok := document.edit_history_undo_at(history, depth - 1)
+	return ok && entry.from == from && entry.removed == removed && entry.inserted == inserted
 }
 
 // The part of the marked bytes on one row, relative to the row start. Both
@@ -288,25 +288,7 @@ mark_span :: proc "contextless" (present: bool, mark_from, mark_to, row_from, ro
 	return lo - row_from, hi - row_from, true
 }
 
-// One replacement turning a into z, with both bounds on shared scalar starts.
-replacement :: proc(a, z: string) -> (from, to: uint, text: string) {
-	n := min(len(a), len(z))
-	head := 0
-	for head < n && a[head] == z[head] {head += 1}
-	for head > 0 && !(scalar_start(a, head) && scalar_start(z, head)) {head -= 1}
-	tail := 0
-	for tail < n - head && a[len(a)-1-tail] == z[len(z)-1-tail] {tail += 1}
-	for tail > 0 && !(scalar_start(a, len(a)-tail) && scalar_start(z, len(z)-tail)) {tail -= 1}
-	// Subtract as int before converting. A uint hint would also retype len.
-	end_a, end_z := len(a)-tail, len(z)-tail
-	return uint(head), uint(end_a), z[head:end_z]
-}
-
-@(private)
-scalar_start :: proc(s: string, i: int) -> bool {
-	// UTF-8 continuation bytes have the form 10xxxxxx.
-	return i == 0 || i == len(s) || s[i] & 0xC0 != 0x80
-}
+replacement :: document.text_replacement
 
 @(private)
 discard :: proc(e: ^ed.Engine) {

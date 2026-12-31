@@ -4,6 +4,7 @@
     "odin/recovery/recovery.qnt": {"runs": "Test$"},
     "odin/caret_follow/follow.qnt": {"runs": "Test$"},
     "odin/draw_gate/gate.qnt": {"runs": "Test$"},
+    "odin/editor/undo_cases.qnt": {"runs": "Test$", "init": "start", "step": "mix", "invariant": "safeCases"},
     "odin/document/history.qnt": {
       "verify": [
         "safe"
@@ -59,7 +60,7 @@
     "odin/document_view/replay": {"inputs": []},
     "odin/drawing_window/replay": {"inputs": []},
     "odin/editable_lasso/replay": {"inputs": []},
-    "odin/editor/replay": {"inputs": []},
+    "odin/editor/replay": {"inputs": [], "models": ["odin/editor/editor.qnt", "odin/editor/undo_cases.qnt"]},
     "odin/editor/style_replay": {"inputs": []},
     "odin/editor/vim_replay": {"inputs": []},
     "odin/element_host/replay": {"inputs": []},
