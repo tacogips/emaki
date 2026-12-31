@@ -5,28 +5,38 @@ import "core:math"
 
 import r "../rich"
 
+// baseline_at adds the center and ascent in the same order as the cold build.
+baseline_at :: proc(top: f32, offset: [2]f32) -> f32 {
+	return top + offset[0] + offset[1]
+}
+
+// pen_y converts an upward native pen ordinate and the piece rise to view y.
+pen_y :: proc(baseline, y, rise: f32) -> f32 {
+	return baseline - y - rise
+}
+
 // row_top returns the top in view coordinates of the frame this View was published for.
 row_top :: proc(view: View, row: int) -> f32 {
 	if row < 0 || row >= len(view.rows) {return 0}
-	return view.rows[row].y
+	return project_top(view.rows[row].content_top, view.translation)
 }
 
 // row_baseline returns the baseline in view coordinates of the frame this View was published for.
 row_baseline :: proc(view: View, row: int) -> f32 {
 	if row < 0 || row >= len(view.rows) {return 0}
-	return view.rows[row].baseline
+	r := &view.rows[row]
+	return baseline_at(row_top(view, row), r.baseline_offset)
 }
 
 // row_rect returns the integer row rectangle in view coordinates of the frame this View was published for.
 row_rect :: proc(view: View, row: int) -> IRect {
 	if row < 0 || row >= len(view.rows) {return {}}
-	return view.rows[row].visual.rect
+	return place_box(view.rows[row].visual.box, sat_i32(floor32(row_top(view, row))))
 }
 
 // row_ime_rect returns the IME rectangle in view coordinates of the frame this View was published for.
 row_ime_rect :: proc(view: View, row: int) -> IRect {
-	if row < 0 || row >= len(view.rows) {return {}}
-	return view.rows[row].ime.rect
+	return row_rect(view, row)
 }
 
 // row_caret returns the caret rectangle and its presence in view coordinates of the frame this View was published for.
@@ -39,7 +49,7 @@ row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 row_run_rect :: proc(view: View, row, item: int) -> IRect {
 	if row < 0 || row >= len(view.rows) {return {}}
 	if item < 0 || item >= len(view.rows[row].visual.runs) {return {}}
-	return view.rows[row].visual.runs[item].rect
+	return place_box(view.rows[row].visual.runs[item].box, sat_i32(floor32(row_top(view, row))))
 }
 
 // row_selection_rect returns the selection rectangle in view coordinates of the frame this View was published for.
@@ -60,7 +70,8 @@ row_marked_rect :: proc(view: View, row, item: int) -> Rect {
 piece_origin :: proc(view: View, row, item: int) -> Point {
 	if row < 0 || row >= len(view.rows) {return {}}
 	if item < 0 || item >= len(view.rows[row].pieces) {return {}}
-	return view.rows[row].pieces[item].origin
+	piece := &view.rows[row].pieces[item]
+	return {piece.pen.x, pen_y(row_baseline(view, row), piece.pen.y, piece.rise)}
 }
 
 // glyph_origin returns the glyph origin in view coordinates of the frame this View was published for.
@@ -68,7 +79,9 @@ glyph_origin :: proc(view: View, row, item, glyph: int) -> Point {
 	if row < 0 || row >= len(view.rows) {return {}}
 	if item < 0 || item >= len(view.rows[row].pieces) {return {}}
 	if glyph < 0 || glyph >= len(view.rows[row].pieces[item].glyphs) {return {}}
-	return view.rows[row].pieces[item].glyphs[glyph].origin
+	piece := &view.rows[row].pieces[item]
+	pen := piece.glyphs[glyph].pen
+	return {pen.x, pen_y(row_baseline(view, row), pen.y, piece.rise)}
 }
 
 // background_count returns the number of backgrounds in the published frame.
@@ -84,19 +97,19 @@ background :: proc(view: View, index: int) -> Background {
 
 // rows_reaching returns a half-open range of stacked rows intersecting the
 // inclusive band, in view coordinates of the frame this View was published for.
+// A reversed band or a NaN endpoint returns an empty range.
 rows_reaching :: proc(view: View, top, bottom: f32) -> [2]int {
 	if math.is_nan(top) || math.is_nan(bottom) || top > bottom {return {}}
 	lo, hi := 0, len(view.rows)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		row := view.rows[mid]
-		if row.y + row.height < top {
+		if row_top(view, mid) + view.rows[mid].height < top {
 			lo = mid + 1
 		} else {
 			hi = mid
 		}
 	}
 	end := lo
-	for end < len(view.rows) && view.rows[end].y <= bottom {end += 1}
+	for end < len(view.rows) && row_top(view, end) <= bottom {end += 1}
 	return {lo, end}
 }

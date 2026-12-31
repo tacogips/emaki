@@ -22,8 +22,8 @@ emoji_edit_workload_counts_native_lines :: proc(tt: ^testing.T) {
 
 // 2026-12-31 baseline from one tracked event of each kind, after one insertion.
 RETAINED_SLAB_CONTROL :: #config(EDIT_BENCH_RETAINED_SLAB_CONTROL, 0)
-RETAINED_ROWS_2048 :: Retained_Work{38, 13_110_665, 364_551 - RETAINED_SLAB_CONTROL, 12_878_792, 81_921, 2048, 2048, 83_968}
-RETAINED_ROWS_16384 :: Retained_Work{41, 104_631_689, 2_916_359, 103_023_560, 655_361, 16384, 16384, 671_744}
+RETAINED_ROWS_2048 :: Retained_Work{38, 13_110_665, 364_551 - RETAINED_SLAB_CONTROL, 12_878_792, 0, 2048, 2048, 83_968}
+RETAINED_ROWS_16384 :: Retained_Work{41, 104_631_689, 2_916_359, 103_023_560, 0, 16384, 16384, 671_744}
 
 @(test)
 retained_edit_workload_counts :: proc(tt: ^testing.T) {

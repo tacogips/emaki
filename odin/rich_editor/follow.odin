@@ -18,11 +18,13 @@ edge_caret :: proc(p: ^Panel, byte_offset: uint) -> (rl.Rect, bool) {
 	if !p.ready || !is_current(p) {return {}, false}
 	origin := window_origin(p)
 	clip := p.text_clip
-	for row in rl.view(&p.plan).rows {
+	view := rl.view(&p.plan)
+	for &row, i in view.rows {
 		// Use the same primary stops and point rounding as ime_bounds_window.
 		for stop in row.ime.stops {
 			if stop.offset != byte_offset {continue}
-			caret := ime.Rect{f64(origin.x + f32(stop.x)), f64(origin.y + f32(row.ime.rect.y)), 0, f64(row.ime.rect.h)}
+			rect := rl.row_ime_rect(view, i)
+			caret := ime.Rect{f64(origin.x + f32(stop.x)), f64(origin.y + f32(rect.y)), 0, f64(rect.h)}
 			r, ok := cf.clamp_visible(caret, {clip.x, clip.y, clip.width, clip.height})
 			return {f32(r.x), f32(r.y), f32(r.w), f32(r.h)}, ok
 		}

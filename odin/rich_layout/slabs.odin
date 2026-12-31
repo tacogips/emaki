@@ -34,8 +34,7 @@ Whole_Counts :: struct {
 	measure_boxes: int,
 	measure_stops: int,
 	measure_bounds: int,
-	measure_piece_y: int,
-	measure_glyph_y: int,
+	measure_pen_bounds: int,
 	measure_row_glyphs: int,
 	measure_row_runs: int,
 	measure_order: int,
@@ -83,8 +82,7 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		measure_boxes = len(stage.measures.boxes),
 		measure_stops = len(stage.measures.stops),
 		measure_bounds = len(stage.measures.bounds),
-		measure_piece_y = len(stage.measures.piece_y),
-		measure_glyph_y = len(stage.measures.glyph_y),
+		measure_pen_bounds = len(stage.measures.pen_bounds),
 		measure_row_glyphs = len(stage.measures.row_glyphs),
 		measure_row_runs = len(stage.measures.row_runs),
 		measure_order = len(stage.measures.order),
@@ -144,8 +142,7 @@ reserve_measures :: proc(measures: ^Measures, counts: Whole_Counts) -> bool {
 	       reserve_slab(&measures.boxes, counts.measure_boxes) &&
 	       reserve_slab(&measures.stops, counts.measure_stops) &&
 	       reserve_slab(&measures.bounds, counts.measure_bounds) &&
-	       reserve_slab(&measures.piece_y, counts.measure_piece_y) &&
-	       reserve_slab(&measures.glyph_y, counts.measure_glyph_y) &&
+	       reserve_slab(&measures.pen_bounds, counts.measure_pen_bounds) &&
 	       reserve_slab(&measures.row_glyphs, counts.measure_row_glyphs) &&
 	       reserve_slab(&measures.row_runs, counts.measure_row_runs) &&
 	       reserve_slab(&measures.order, counts.measure_order) &&

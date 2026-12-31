@@ -175,6 +175,64 @@ japanese_ime_2x :: proc(tt: ^testing.T) {
 }
 
 @(test)
+marked_edge_caret_follows_scroll :: proc(tt: ^testing.T) {
+	PREFIX :: "first\nsecond\n"
+	MARKED_ROW :: 2
+	f: Fixture
+	if !fixture_init(tt, &f, PREFIX + "third\nfourth\nfifth\nsixth\nseventh") {return}
+	defer fixture_destroy(tt, &f)
+
+	// Hide the marked stop horizontally, forcing bridge_caret to use the edge.
+	vp := test_viewport(1)
+	vp.clip.x += 100
+	vp.clip.width -= 100
+	vp.clip.y += 32
+	vp.clip.height -= 32
+	if !testing.expect_value(tt, configure(&f.p, vp, f.style).err, Error.None) {return}
+	// lifetime: sc outlives the bridge that borrows it for screen conversion.
+	sc := Screen_Test{ox = 100, oy = 50, h = 300}
+	b: Bridge
+	if !new_bridge(tt, &f, &sc, &b) {return}
+	defer testing.expect_value(tt, bridge_destroy(&b), Error.None)
+	set_sel(&f, len(PREFIX), len(PREFIX))
+	if !testing.expect_value(tt, bridge_sync(&b), Error.None) {return}
+	err, marked := bridge_mark(&b, "に", {0, 0}, ime.MISSING)
+	if !testing.expect_value(tt, err, ime.Error.None) ||
+	   !testing.expect_value(tt, marked.err, Error.None) {return}
+	v := ime.session_read(&b.session)
+	if !testing.expect(tt, v.has_mark, "the collapsed request is at the start of the mark") {return}
+
+	first_y: f64
+	for i in 0 ..< 2 {
+		scroll := dispatch(&f.p, Event{kind = .Scroll, x = PANEL_X + 110, y = PANEL_Y + 40, dy = -6.375, precise = true})
+		if !testing.expect_value(tt, scroll.err, Error.None) ||
+		   !testing.expect_value(tt, layout(&f.p), Error.None) {return}
+		view := rl.view(&f.p.plan)
+		testing.expect(tt, view.inputs.scroll_y > 0, "a scrolled layout was published")
+		_, _, found := bounds_for_range_ex(&f.p, {len(PREFIX), len(PREFIX)})
+		if !testing.expect(tt, !found, "regular bounds miss the hidden stop") {return}
+
+		screen, actual, ok := bridge_caret(&b, v, v.mark_lo, v.mark_lo)
+		if !testing.expect(tt, ok, "the marked edge caret answers the request") {return}
+		testing.expect_value(tt, actual, v.mark_lo)
+		rect := rl.row_ime_rect(view, MARKED_ROW)
+		clip := f.p.text_clip
+		y := f64(window_origin(&f.p).y + f32(rect.y))
+		top := max(y, clip.y)
+		bottom := min(y + f64(rect.h), clip.y + clip.height)
+		testing.expect(tt, bottom > top, "the marked row still overlaps the clip")
+		testing.expect_value(tt, screen.x, clip.x + sc.ox)
+		testing.expect_value(tt, screen.y, sc.h - bottom + sc.oy)
+		testing.expect_value(tt, screen.h, bottom - top)
+		if i == 0 {
+			first_y = screen.y
+		} else {
+			testing.expect(tt, screen.y != first_y, "the edge caret moved after the second scroll")
+		}
+	}
+}
+
+@(test)
 native_divergence_repairs_from_authority :: proc(tt: ^testing.T) {
 	f: Fixture
 	if !fixture_init(tt, &f, "abc") {

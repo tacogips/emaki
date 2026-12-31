@@ -304,7 +304,7 @@ glyph_positions_match_direct_coretext_line :: proc(tt: ^testing.T) {
 		defer delete(got)
 		for piece in v.rows[0].pieces {
 			for g in piece.glyphs {
-				append(&got, [2]f32{g.origin.x, g.advance.x})
+				append(&got, [2]f32{g.pen.x, g.advance.x})
 			}
 		}
 		want: [dynamic][2]f32
@@ -371,10 +371,10 @@ size_cuts_inside_shaped_runs_match_direct_coretext :: proc(tt: ^testing.T) {
 		}
 		runs := v.rows[0].visual.runs
 		for a, i in runs {
-			testing.expect(tt, a.rect.w > 0)
+			testing.expect(tt, a.box.w > 0)
 			for b, j in runs {
 				if i < j {
-					testing.expectf(tt, a.rect.x + a.rect.w <= b.rect.x || b.rect.x + b.rect.w <= a.rect.x, "%q runs %d and %d overlap", c.text, i, j)
+					testing.expectf(tt, a.box.x + a.box.w <= b.box.x || b.box.x + b.box.w <= a.box.x, "%q runs %d and %d overlap", c.text, i, j)
 				}
 			}
 		}
@@ -465,14 +465,19 @@ marked_tab_span_matches_direct_coretext_offsets :: proc(tt: ^testing.T) {
 			return
 		}
 		row := v.rows[0]
-		testing.expect_value(tt, row.visual.rect, IRect{0, 0, 400, 20})
+		testing.expect_value(tt, row_rect(v, 0), IRect{0, 0, 400, 20})
 		if !testing.expect_value(tt, len(row.visual.runs), 2) {
 			return
 		}
-		testing.expect_value(tt, row.visual.runs[0], Geom_Run{R{0, 1}, box_a, false})
-		testing.expect_value(tt, row.visual.runs[1], Geom_Run{R{2, 3}, box_b, pass == 1})
+		runs := [2]Geom_Run{}
+		for &run, i in runs {
+			source := row.visual.runs[i]
+			run = {source.bytes, row_run_rect(v, 0, i), source.composing}
+		}
+		testing.expect_value(tt, runs[0], Geom_Run{R{0, 1}, box_a, false})
+		testing.expect_value(tt, runs[1], Geom_Run{R{2, 3}, box_b, pass == 1})
 
-		targets, target_err := snapshot_to_targets([]Visual_Row{row.visual}, nil, []Block_Ref{{id = 7, start = 0}}, context.allocator)
+		targets, target_err := snapshot_to_targets([]Visual_Row{{row.visual.line, row.visual.wrap_index, row.visual.bytes, row_rect(v, 0), runs[:]}}, nil, []Block_Ref{{id = 7, start = 0}}, context.allocator)
 		defer delete(targets)
 		testing.expect_value(tt, target_err, Error.None)
 		if !testing.expect_value(tt, len(targets), 2 if pass == 0 else 1) {
@@ -547,11 +552,15 @@ partially_clipped_lines_match_direct_coretext_edges :: proc(tt: ^testing.T) {
 		return
 	}
 	raw: [3]Visual_Row
+	run_storage: [3]Geom_Run
 	ime_rows: [3]Ime_Row
 	for row, i in v.rows {
-		testing.expect_value(tt, row.visual.rect, IRect{0, i32(i) * 20 - 10, 400, 20})
-		raw[i] = row.visual
-		ime_rows[i] = row.ime
+		testing.expect_value(tt, row_rect(v, i), IRect{0, i32(i) * 20 - 10, 400, 20})
+		testing.expect_value(tt, len(row.visual.runs), 1)
+		run := row.visual.runs[0]
+		run_storage[i] = {run.bytes, row_run_rect(v, i, 0), run.composing}
+		raw[i] = {row.visual.line, row.visual.wrap_index, row.visual.bytes, row_rect(v, i), run_storage[i:i+1]}
+		ime_rows[i] = {row_ime_rect(v, i), row.ime.stops, row.ime.glyphs}
 	}
 	if !testing.expect_value(tt, len(v.visible), 2) {
 		return

@@ -188,17 +188,18 @@ wi_reference :: proc(view: rl.View, fonts: []rawptr, scale: f64, transparent := 
 	CG.ContextSetRGBFillColor(ctx, 0, 0, 0, 1)
 	CG.ContextScaleCTM(ctx, CG.Float(scale), CG.Float(scale))
 	n := 0
-	for row in view.rows {
-		for piece in row.pieces {
-			for g in piece.glyphs {
+	for &row, ri in view.rows {
+		for &piece, pi in row.pieces {
+			for g, gi in piece.glyphs {
+				pen := rl.glyph_origin(view, ri, pi, gi)
 				if n >= len(fonts) {
 					break
 				}
 				id := CG.Glyph(g.id)
-				x := math.floor(f64(g.origin.x) * scale * 4 + 0.5) / (4 * scale)
-				y := math.floor(f64(g.origin.y) * scale * 4 + 0.5) / (4 * scale)
-				pen := CG.Point{x, LOGICAL.y - y}
-				CT.FontDrawGlyphs(CT.FontRef(fonts[n]), &id, &pen, 1, ctx)
+				x := math.floor(f64(pen.x) * scale * 4 + 0.5) / (4 * scale)
+				y := math.floor(f64(pen.y) * scale * 4 + 0.5) / (4 * scale)
+				position := CG.Point{x, LOGICAL.y - y}
+				CT.FontDrawGlyphs(CT.FontRef(fonts[n]), &id, &position, 1, ctx)
 				n += 1
 			}
 		}
@@ -651,10 +652,10 @@ wi_diagnose :: proc(tt: ^testing.T, r: ^Rig, view: rl.View, fonts: []rawptr, sca
 			}
 		}
 		pen: [2]int
-		find: for row in only.rows {
-			for piece in row.pieces {
+		find: for &row, ri in only.rows {
+			for &piece, pi in row.pieces {
 				if len(piece.glyphs) > 0 {
-					origin := piece.glyphs[0].origin
+					origin := rl.glyph_origin(only, ri, pi, 0)
 					pen = {int(math.floor(f64(origin.x) * scale * 4 + 0.5)) %% 4, int(math.floor(f64(origin.y) * scale * 4 + 0.5)) %% 4}
 					break find
 				}

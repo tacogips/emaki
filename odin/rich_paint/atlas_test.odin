@@ -455,16 +455,17 @@ leading_block_row_gets_no_label_and_classes_skip_blocks :: proc(tt: ^testing.T) 
 	if !rig_init(tt, &rig) {return}
 	defer rig_destroy(tt, &rig)
 	block := rl.Row {
-		y      = 0,
 		height = 30,
 	}
 	block.block.present = true
 	block.block.value = 1
 	block.visual.line = 0
+	top, top_err := rl.content_top(30)
+	assert(top_err == .None)
 	line := rl.Row {
-		y      = 30,
+		content_top = top,
 		height = 20,
-		baseline = 45,
+		baseline_offset = {0, 15},
 	}
 	line.visual.line = 1
 	line.segment = rl.R{0, 0}
@@ -534,9 +535,8 @@ non_finite_row_geometry_and_gutter_fonts_are_rejected :: proc(tt: ^testing.T) {
 	// A NaN baseline under a composition strip must not be masked by min().
 	marked := []rl.Rect{{0, 0, 10, 20}}
 	row := rl.Row {
-		y        = 0,
 		height   = 20,
-		baseline = nan,
+		baseline_offset = {0, nan},
 		marked   = marked,
 	}
 	view := synthetic_view(rl.IRect{0, 0, 100, 20}, []rl.Row{row}, nil)
@@ -544,10 +544,10 @@ non_finite_row_geometry_and_gutter_fonts_are_rejected :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, err, Error.Bad_Input)
 	// A NaN row top under a visible gutter is a Bad_Input, not a skipped label.
 	labelled := rl.Row {
-		y      = nan,
 		height = 20,
 	}
 	view2 := synthetic_view(rl.IRect{40, 0, 100, 20}, []rl.Row{labelled}, nil)
+	view2.translation = f64(nan)
 	params := default_params(view2, logical)
 	params.gutter = Gutter{true, "Helvetica", 16, 20, Color{0.8, 0.8, 0.8, 1}, Color{0, 0, 0.6, 1}}
 	_, err = render_expect_prepare_error(tt, &rig, logical, 1, view2, params)
@@ -583,15 +583,15 @@ decorations_join_contiguous_f32_glyphs_but_not_real_gaps :: proc(tt: ^testing.T)
 		a := advances[i]
 		next := f32(f64(s) + f64(a)) // nearest f32 of the exact sum, possibly a ULP off
 		g1 := rl.Glyph {
-			origin  = rl.Point{s, 10},
+			pen     = rl.Point{s, 5},
 			advance = rl.Point{a, 0},
 		}
 		g2 := rl.Glyph {
-			origin  = rl.Point{next + 0.0000001 * next, 10}, // a few ULPs of slack
+			pen     = rl.Point{next + 0.0000001 * next, 5}, // a few ULPs of slack
 			advance = rl.Point{a, 0},
 		}
 		g3 := rl.Glyph { // a real gap: a whole advance of whitespace
-			origin  = rl.Point{next + 3 * a, 10},
+			pen     = rl.Point{next + 3 * a, 5},
 			advance = rl.Point{a, 0},
 		}
 		piece := rl.Piece{glyphs = []rl.Glyph{g1, g2, g3}}
@@ -599,7 +599,7 @@ decorations_join_contiguous_f32_glyphs_but_not_real_gaps :: proc(tt: ^testing.T)
 		piece.style.underline.value = deco
 		row := rl.Row {
 			height   = 20,
-			baseline = 15,
+			baseline_offset = {0, 15},
 			pieces   = []rl.Piece{piece},
 		}
 		view := synthetic_view(rl.IRect{0, 0, 2000, 40}, []rl.Row{row}, nil)

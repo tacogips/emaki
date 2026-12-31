@@ -29,14 +29,14 @@ shift_moves_glyphs_and_keeps_the_row :: proc(tt: ^testing.T) {
 		flat := Content{text = text, spans = spans[:]}
 		if !parity(tt, &rig, flat, shift_options(300), text) {return}
 		row := view(&rig.oracle_plan).rows[0]
-		base, height := row.baseline, row.height
-		y := row.pieces[len(row.pieces) - 1].glyphs[0].origin.y
+		base, height := row_baseline(view(&rig.oracle_plan), 0), row.height
+		y := glyph_origin(view(&rig.oracle_plan), 0, len(row.pieces) - 1, 0).y
 		flat.shifts = shifts[:]
 		if !parity(tt, &rig, flat, shift_options(300), text) {return}
 		row = view(&rig.oracle_plan).rows[0]
 		last := row.pieces[len(row.pieces) - 1]
-		testing.expect(tt, row.baseline == base && row.height == height && height == 20)
-		testing.expect(tt, abs(last.glyphs[0].origin.y - (y - 5.6)) < 0.001 && last.rise == 5.6)
+		testing.expect(tt, row_baseline(view(&rig.oracle_plan), 0) == base && row.height == height && height == 20)
+		testing.expect(tt, abs(glyph_origin(view(&rig.oracle_plan), 0, len(row.pieces) - 1, 0).y - (y - 5.6)) < 0.001 && last.rise == 5.6)
 	}
 }
 
@@ -51,7 +51,7 @@ shift_only_row_keeps_its_strut :: proc(tt: ^testing.T) {
 	if !parity(tt, &rig, {text = "22", spans = spans[:], shifts = shifts[:]}, shift_options(300), "strut") {return}
 	row := view(&rig.oracle_plan).rows[0]
 	testing.expect_value(tt, row.height, 20)
-	testing.expectf(tt, abs(row.baseline - 14.32) < 0.02, "baseline %v", row.baseline)
+	testing.expectf(tt, abs(row_baseline(view(&rig.oracle_plan), 0) - 14.32) < 0.02, "baseline %v", row_baseline(view(&rig.oracle_plan), 0))
 }
 
 // A shift needs no style boundary of its own.
@@ -66,7 +66,7 @@ shift_splits_an_unstyled_piece :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, len(row.pieces), 3) {return}
 	for piece, i in row.pieces {
 		testing.expect_value(tt, piece.rise, f32(4 if i == 1 else 0))
-		testing.expect(tt, abs(piece.glyphs[0].origin.y - (row.baseline - piece.rise)) < 0.001)
+		testing.expect(tt, abs(glyph_origin(view(&rig.oracle_plan), 0, i, 0).y - (row_baseline(view(&rig.oracle_plan), 0) - piece.rise)) < 0.001)
 	}
 }
 

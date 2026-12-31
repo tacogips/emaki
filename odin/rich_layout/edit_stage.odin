@@ -80,7 +80,7 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 	builder, begin_err := begin_layout(stage, w, data, options, text,
 		stage.scalar_bytes[:], stage.scalar_units[:], cache, nil, true)
 	if begin_err != .None {return begin_err}
-	if !copy_edit_lines(stage, src, 0, win.first, {}, &builder.y, false) {return .Out_Of_Memory}
+	if err := copy_edit_lines(stage, src, 0, win.first, {}, &builder.line_top, false); err != .None {return err}
 	// The edit window has no previews. The retained box measurements place them below.
 	builder.preview_next = len(options.previews)
 	builder.line = uint(win.first)
@@ -92,8 +92,8 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 		line_from = line_to + 1
 	}
 	window_end := line_start(stage, builder.line_units_hi)
-	if !copy_edit_lines(stage, src, win.old_end, len(previous.lines), win, &builder.y, true) {
-		return .Out_Of_Memory
+	if err := copy_edit_lines(stage, src, win.old_end, len(previous.lines), win, &builder.line_top, true); err != .None {
+		return err
 	}
 	if !push(&stage.measures.edit.starts, line_start(stage, len(stage.scalar_bytes)-1)) {return .Out_Of_Memory}
 	if err := merge_edit_faces(stage, src, &w.fonts, starts[win.first], window_end, w.allocator); err != .None {
@@ -170,8 +170,8 @@ copy_edit_slab :: proc(dst: ^[dynamic]$T, src: []T) -> bool {
 // Media rectangles are viewport projections of the retained box measurements;
 // placement rebuilds those rectangles after the boxes have moved.
 @(private)
-copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win: Edit_Window, y: ^f32, shifted: bool) -> bool {
-	if first == end {return true}
+copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win: Edit_Window, top: ^Content_Top, shifted: bool) -> Error {
+	if first == end {return .None}
 	m, old := &stage.measures, &src.measures
 	a, b := old.edit.starts[first], old.edit.starts[end]
 	scalar_delta := (count_less(stage.scalar_bytes[:], rebase_uint(old.lines[first].start, win.bytes)) - a.scalars) if shifted else 0
@@ -202,13 +202,12 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&m.boxes, old.boxes[a.boxes:b.boxes]) ||
 	   !copy_edit_slab(&m.stops, old.stops[a.stops:b.stops]) ||
 	   !copy_edit_slab(&m.bounds, old.bounds[a.bounds:b.bounds]) ||
-	   !copy_edit_slab(&m.piece_y, old.piece_y[a.pieces:b.pieces]) ||
-	   !copy_edit_slab(&m.glyph_y, old.glyph_y[a.glyphs:b.glyphs]) ||
+	   !copy_edit_slab(&m.pen_bounds, old.pen_bounds[a.pieces:b.pieces]) ||
 	   !copy_edit_slab(&m.row_glyphs, old.row_glyphs[a.row_glyphs:b.row_glyphs]) ||
 	   !copy_edit_slab(&m.row_runs, old.row_runs[a.row_runs:b.row_runs]) ||
 	   !copy_edit_slab(&m.order, old.order[a.row_runs:b.row_runs]) ||
 	   !copy_edit_slab(&m.edit.starts, old.edit.starts[first:end]) {
-		return false
+		return .Out_Of_Memory
 	}
 	if shifted {
 		// Row and piece slices are rebound by publish_slices. Their display and
@@ -271,11 +270,13 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 		}
 	}
 	for height in src.heights[first:end] {
-		if !push(&stage.line_offsets, stage.total_height) {return false}
+		if !push(&stage.line_offsets, stage.total_height) {return .Out_Of_Memory}
 		stage.total_height += height
-		y^ += height
+		next, err := offset_top(top^, f64(height))
+		if err != .None {return err}
+		top^ = next
 	}
-	return true
+	return .None
 }
 
 // Retain the previous face indexes and append new font and request pairs.
