@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import "../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
@@ -117,18 +118,23 @@ missing_range :: proc "contextless" () -> NS._NSRange {return {NS.UInteger(ime.N
 
 client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	ws := (^Workspace)(app.cfg.user)
-	if ws.closed || ws.failed || app.host.busy || dec.blocked(&ws.st) {return false}
 	key := win.Key{kind=.Down,key_code=intrinsics.objc_send(u16,obj,"keyCode"),
 	               modifiers=win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags")),
 	               is_repeat=intrinsics.objc_send(bool,obj,"isARepeat")}
 	if .Command not_in key.modifiers {return false}
+	letter := sw.event_shortcut(obj)
+	ev := sw.Key_In{code=key.key_code,mods=sw.mods_of_window(key.modifiers),is_repeat=key.is_repeat,shortcut=letter}
+	if ws.closed || ws.failed || app.host.busy || dec.blocked(&ws.st) {
+		return focus_digit(key) > 0 || marked_chord(ev)
+	}
 	clear_save_note(ws)
 	now := sw.now_ms(app)
-	letter := sw.layout_shortcut(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"))
-	ev := sw.Key_In{code=key.key_code,mods=sw.mods_of_window(key.modifiers),is_repeat=key.is_repeat,shortcut=letter}
-	if focus_digit(key) > 0 {return focus_command(ws,key,now)}
+	if focus_digit(key) > 0 {
+		focus_command(ws,key,now)
+		return true
+	}
 	if composing(ws) {
-		if letter == 'z' && .Shift not_in key.modifiers {
+		if letter == 'z' && ev.mods == {.Command} {
 			if b := ws.text_client.owner; b != nil && !text_pinned(b) {
 				#partial switch b.kind {
 				case .Code:
@@ -145,11 +151,30 @@ client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 			}
 			return true
 		}
-		if letter != 'v' {return save_chord(key, ev) && save_refused(ws)}
+		if letter != 'v' || ev.mods != {.Command} {
+			if save_chord(key, ev) {return save_refused(ws)}
+			return marked_chord(ev)
+		}
 		if !settle_mark(ws) {return true}
 	}
 	handled := sw.host_key(&app.host, ev, now)
 	return handled || (save_chord(key, ev) && save_refused(ws))
+}
+
+// Known workspace shortcuts are consumed even while an edit cannot run.
+marked_chord :: proc(ev: sw.Key_In) -> bool {
+	mods := ev.mods
+	if mods == {.Command, .Control} || mods == {.Command, .Control, .Shift} {
+		return ev.shortcut == 'j'
+	}
+	if mods != {.Command} && mods != {.Command, .Shift} {return false}
+	switch ev.code {
+	case 36, 76, 123, 124: return true
+	}
+	switch ev.shortcut {
+	case 'a', 'c', 'x', 'v', 'z', 's', 'h', 'j', 'k', 'l', 'r', 'f', 'o', ',', '.': return true
+	}
+	return false
 }
 
 client_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
@@ -160,7 +185,7 @@ client_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool
 	defer client_exit(w)
 	app := (^sw.App)(w.user)
 	if event == nil || !client_authorized(app,self,sel,event) {return false}
-	if client_shortcut(app,(^NS.Object)(event)) {return true}
+	if !key_rules.quit_key(event) && client_shortcut(app,(^NS.Object)(event)) {return true}
 	m := ObjC.class_getInstanceMethod(methods.superclass,auto_cast sel)
 	if m == nil {return false}
 	Equivalent :: #type proc "c" (rawptr,NS.SEL,rawptr) -> bool
@@ -172,20 +197,31 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	w := client_scope(self)
 	if w == nil {return}
 	context = w.ctx
-	defer client_exit(w)
+	closing := false
+	defer if closing {win.dispatch_end(w)} else {client_exit(w)}
 	app := (^sw.App)(w.user)
 	if event == nil || !client_authorized(app,self,sel,event) || app.host.busy {return}
+	if key_rules.quit_key(event) {
+		closing = true
+		win.perform_close(w)
+		return
+	}
 	obj := (^NS.Object)(event)
 	ws := (^Workspace)(app.cfg.user)
 	clear_save_note(ws)
 	mods := win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags"))
+	if .Command in mods && client_shortcut(app,obj) {return}
+	plain_command := false
+	if .Command in mods {
+		if r, ok := key_rules.command_character(event); ok {plain_command = key_rules.printable(r)}
+	}
 	b := client_owner(w,self)
 	// Losing permission rolls a Code composition back before ordinary routing.
 	if b != nil && b.kind == .Code && code_composing(b) && !ed.engine_allows_text_input(&b.eng) {
 		_ = code_rollback(b)
 		return // the key belonged to the composition that just ended
 	}
-	if b != nil && composing(b.ws) {
+	if !plain_command && b != nil && composing(b.ws) {
 		interpret_key(b,self,sel,event)
 		return
 	}
@@ -193,7 +229,7 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		k := sw.Key_In{code=intrinsics.objc_send(u16,obj,"keyCode"),mods=sw.mods_of_window(mods),
 		               is_repeat=intrinsics.objc_send(bool,obj,"isARepeat")}
 		if .Control in k.mods {
-			k.shortcut = sw.layout_shortcut(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"),true)
+			k.shortcut = sw.event_shortcut(obj,true)
 		}
 		chars := false
 		if b == nil {

@@ -1,6 +1,7 @@
 #+build darwin
 package composer_native
 
+import "../../key_rules"
 import cf "../../caret_follow"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -311,8 +312,11 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  code := u16(ev->keyCode())
  if flags & COMMAND_MASK == 0 {return false}
  if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {history_leave(a); _, _, _ = submit(a); return true}
- if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
- if code == win.KEY_Z {
+ letter, _ := key_rules.command_character(event)
+ if letter == 'c' || letter == 'a' || letter == 'j' {
+  return history_shortcut(a, letter) || composer.controller_marked(a.controller)
+ }
+ if letter == 'z' {
   if composer.controller_marked(a.controller) {
    at := a.controller.mark_from
    _ = cancel_mark(a)
@@ -332,14 +336,14 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
 // Command chords of the history of a windowed pane. Nothing is taken during a
 // composition, and Command-C and Command-A only while the history owns the keys.
 @(private)
-history_shortcut :: proc(a: ^Adapter, code: u16) -> bool {
+history_shortcut :: proc(a: ^Adapter, letter: rune) -> bool {
  if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
- switch code {
- case win.KEY_J:
+ switch letter {
+ case 'j':
   return history_hop_start(a)
- case win.KEY_A:
+ case 'a':
   return a.history.active && history_key(a, .Select_All, false)
- case win.KEY_C:
+ case 'c':
   if !history_can_copy(a) || a.clip_write == nil {return false}
   _, _ = history_copy(a, a.clip_user, a.clip_write)
   return true
@@ -373,13 +377,32 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
  case .Insert:
   a.text_receipts += 1
   if history_hop_text(a, m.text) || history_vim_key(a, 0, m.text, false, false, false) {return .Handled}
-  if deliver_outcome(a, embedded_insert(a, m.text, m.replacement)) {history_leave(a)}
+  outcome: Edit_Outcome
+  if c := key_rules.control_text(m.text); composer.controller_marked(a.controller) && c != .Text {
+   outcome = embedded_control(a, c)
+  } else {
+   outcome = embedded_insert(a, m.text, m.replacement)
+  }
+  if deliver_outcome(a, outcome) {history_leave(a)}
  case .Mark:
   if deliver_outcome(a, embedded_mark(a, m.text, m.selected, m.replacement)) {history_leave(a)}
  case .Unmark:
   marked := composer.controller_marked(a.controller)
   outcome := embedded_unmark(a)
   if marked {_ = deliver_outcome(a, outcome)}
+ case .Command:
+  if composer.controller_marked(a.controller) {
+   name := ime.selector_name(m.selector)
+   if name == "noop:" {return .Handled}
+   c := key_rules.Control.Other
+   if op, ok := ime.edit_command(name); ok {
+    #partial switch op.op {
+    case .Newline: c = .Newline
+    case .Tab: c = .Tab
+    }
+   }
+   _ = deliver_outcome(a, embedded_control(a, c))
+  }
  case .Cancel:
   composer.controller_cancel_preedit(a.controller)
   repaint(a)
@@ -393,10 +416,17 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
  a := route_adapter(user)
  if a.detach_pending {return .Consumed}
  a.key_receipts += 1
+ if key_rules.quit_key(event) {
+  if a.window != nil {win.perform_close(a.window)}
+  return .Consumed
+ }
  if native_shortcut(a, event) || !native_focused(a) {return .Consumed}
  ev := (^AK.Event)(event)
  code := u16(ev->keyCode())
  flags := transmute(u64)ev->modifierFlags()
+ if flags & COMMAND_MASK != 0 {
+  if letter, ok := key_rules.command_character(event); ok && key_rules.printable(letter) {return .Consumed}
+ }
  if history_route_key(a, code, flags) {return .Consumed}
  if history_vim_live(a) && flags & (COMMAND_MASK | CONTROL_MASK) == 0 {
   chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
@@ -427,7 +457,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
 @(private)
 route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
  a := route_adapter(user)
- return !a.detach_pending && native_shortcut(a, event)
+ return !a.detach_pending && !key_rules.quit_key(event) && native_shortcut(a, event)
 }
 
 @(private)

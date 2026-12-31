@@ -172,6 +172,12 @@ equivalent :: proc(code: u16, chars: string) -> bool {
 	return intrinsics.objc_send(bool, view(), "performKeyEquivalent:", event)
 }
 
+command_key :: proc(code: u16, chars: string) {
+	event := key_event(code, chars, 1 << 20)
+	authorize(event, intrinsics.objc_find_selector("keyDown:"))
+	intrinsics.objc_send(nil, view(), "keyDown:", event)
+}
+
 selected :: proc() -> NS._NSRange {return intrinsics.objc_send(NS._NSRange, view(), "selectedRange")}
 marked :: proc() -> NS._NSRange {return intrinsics.objc_send(NS._NSRange, view(), "markedRange")}
 has_mark :: proc() -> bool {return intrinsics.objc_send(bool, view(), "hasMarkedText")}
@@ -416,6 +422,32 @@ check_marked_shortcuts :: proc() {
 	mark("かな")
 	_ = equivalent(9, "v")
 	expect(!has_mark() && draft() == "AかなP" && discard_probe.calls == 2)
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		set_draft("A")
+		mark("かな", 0, 1)
+		w := probe.app.win
+		key_before := w.native_state.focus.key
+		defer w.native_state.focus.key = key_before
+		w.native_state.focus.key = false
+		host.workspace_focus(w, probe.app, false)
+		w.native_state.focus.key = true
+		host.workspace_focus(w, probe.app, true)
+		expect(has_mark())
+		if value == "" {command(intrinsics.objc_find_selector("insertNewline:"))} else {insert(value)}
+		expect(!has_mark() && draft() == ("Aかな" if value == "\x01" else "Aかな\n"))
+		if value != "\x01" {
+			expect(equivalent(6, "z") && draft() == "Aかな")
+		}
+		expect(equivalent(6, "z") && draft() == "A")
+	}
+	set_draft("A")
+	mark("かな")
+	before_keys := probe.interpreted
+	command_key(0, "a")
+	command_key(8, "c")
+	command_key(16, "y")
+	expect(probe.interpreted == before_keys && has_mark() && draft() == "A")
+	cancel()
 	set_draft("A")
 	discard_probe.calls = 0
 	mark("かな")

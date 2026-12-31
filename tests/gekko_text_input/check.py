@@ -29,6 +29,9 @@ import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "vendor/gekko/tests/command_keys"))
+from check_key_reads import audit
+
 CLIENT_SELECTORS = (
     "insertText:replacementRange:", "setMarkedText:selectedRange:replacementRange:", "unmarkText",
     "doCommandBySelector:", "selectedRange", "markedRange", "hasMarkedText",
@@ -79,6 +82,7 @@ REPLACED = {
 ADDED = {"performKeyEquivalent:"}
 # label: (file, appended text)
 PLANTED = {
+    "plain-key-read": ("odin/planted/plain.odin", 'package planted\nREAD :: "charactersIgnoringModifiers"\n'),
     "private-discard": ("odin/mac/native.odin", "\nextra_discard :: proc(view: rawptr) {ime.discard_marked_text(view)}\n"),
     "private-activation": ("odin/workspace_host/schedule.odin", "\nactivate :: proc(app: ^AK.Application) {app->activateIgnoringOtherApps(true)}\n"),
     "outside-follow": ("odin/mac/host.odin", "\nextra_invalidation :: proc(view: rawptr) {ime.invalidate_coordinates(view)}\n"),
@@ -120,6 +124,9 @@ def scan(root, allowed=ALLOWED):
                 replaced |= set(re.findall(r'"([^"]+)"', group))
             added = set(re.findall(r'class_addMethod\(cls,ObjC\.sel_registerName\("([^"]+)"\)', text))
     problems = []
+    for subtree in ("odin", "examples"):
+        _, reads = audit(root / subtree)
+        problems.extend(f"{subtree}/{site}: plain key read needs a reason" for site in reads)
     for key, count in sorted(found.items()):
         want = allowed.get(key, (0, ""))[0]
         if count != want:
@@ -157,7 +164,7 @@ def planted(out):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             with (root / rel).open("a", encoding="utf-8") as stream:
                 stream.write(text)
-        if not any(p.startswith(rel) for p in scan(root)[0]):
+        if not any(p.startswith(rel + ":") for p in scan(root)[0]):
             fail(f"planted {label}: the scan accepted it")
         print(f"control planted-{label}: rejected")
     stale = dict(ALLOWED)

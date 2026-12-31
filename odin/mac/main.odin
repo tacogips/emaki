@@ -17,6 +17,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "../editor"
+import "../recovery"
 import rh "../recovery_host"
 import window "../../vendor/gekko/window"
 
@@ -248,6 +249,7 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 
 	result := window.run(config, hooks, h)
 	// A failed startup may have returned before entering the close hook.
+	recovery.record_destroy(&h.recovery.pending)
 	rh.end(&h.recovery.guard)
 	if !rh.guard_close(&h.recovery.guard) { h.leaked = true }
 

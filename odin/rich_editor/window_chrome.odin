@@ -4,8 +4,10 @@ package rich_editor
 // Fixed controls above the panel in the editor window. Main thread only. The chrome draws
 // with its own GPU resources into the frame of the panel and may own host state of its own.
 
+import "../key_rules"
 import "base:intrinsics"
 import "core:strings"
+import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/gpu"
@@ -67,20 +69,51 @@ chrome_route :: proc(h: ^Host, event: rawptr, state: ime.Key_State) -> (owned: b
 	   !h.bridge.inited || ime.has_marked_text(&h.bridge.session) {
 		return false
 	}
-	chars := event_characters(event)
+	mods := window.modifiers_from_flags(state.flags)
+	chars: string
+	bytes: [4]u8
+	if .Command in mods || .Control in mods {
+		if r, ok := key_rules.command_character(event); ok {
+			encoded, width := utf8.encode_rune(r)
+			bytes = encoded
+			chars = string(bytes[:width])
+		}
+	} else {
+		chars = event_characters(event)
+	}
 	name := chrome_key_name(state.key_code, chars)
 	if name == "" {return false}
 	resample(h)
-	taken, r := h.chrome.key(h.chrome.user, name, window.modifiers_from_flags(state.flags), state.is_repeat)
+	taken, r := h.chrome.key(h.chrome.user, name, mods, state.is_repeat)
 	if !taken {return false}
 	settle(h, r)
 	return true
 }
 
-// The key without its modifiers, the same selector the other routes read.
+// The plain key for unmodified chrome input.
 @(private)
 event_characters :: proc(event: rawptr) -> string {
 	if event == nil {return ""}
+	// plain key: chrome receives the plain layout without Command or Control.
 	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
 	return chars->odinString() if chars != nil else ""
+}
+
+@(private)
+window_command_name :: proc(event: rawptr, code: u16) -> string {
+	if code == window.KEY_RETURN || code == window.KEY_KEYPAD_ENTER {return "enter"}
+	r, ok := key_rules.command_character(event)
+	if !ok {return ""}
+	switch r {
+	case 's': return "s"
+	case 'b': return "b"
+	case 'i': return "i"
+	case 'u': return "u"
+	case 'a': return "a"
+	case 'c': return "c"
+	case 'x': return "x"
+	case 'v': return "v"
+	case 'z': return "z"
+	}
+	return ""
 }

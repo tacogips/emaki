@@ -9,6 +9,7 @@ package emaki_strip_window
 // Teardown order: the close hook (timers, completions, host destroy, painter) while Gekko
 // still owns the renderer; after window.run only memory is freed.
 
+import "../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -468,11 +469,10 @@ native_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 
 // Decode the active keyboard layout without allocating an NSString copy.
 // An unmapped character must not fall back to the physical US key at the same position.
-layout_shortcut :: proc(chars: ^NS.String, control := false) -> rune {
-	if chars == nil || chars->length() != 1 {return -1}
-	r := rune(intrinsics.objc_send(u16,chars,"characterAtIndex:",NS.UInteger(0)))
-	if 'A' <= r && r <= 'Z' {return r + ('a'-'A')}
-	if 'a' <= r && r <= 'z' || control && r == '[' || !control && (r == ',' || r == '.') {return r}
+event_shortcut :: proc(event: rawptr, control := false) -> rune {
+	if event == nil {return 0}
+	r, ok := key_rules.command_character(event)
+	if ok && ('a' <= r && r <= 'z' || control && r == '[' || !control && (r == ',' || r == '.')) {return r}
 	return -1
 }
 
@@ -500,8 +500,7 @@ event_key :: proc(k: window.Key) -> Key_In {
 		text      = event_chars(k.event),
 	}
 	if .Command in ki.mods && k.event != nil {
-		chars := intrinsics.objc_send(^NS.String,(^NS.Object)(k.event),"charactersIgnoringModifiers")
-		ki.shortcut = layout_shortcut(chars)
+		ki.shortcut = event_shortcut(k.event)
 	}
 	return ki
 }

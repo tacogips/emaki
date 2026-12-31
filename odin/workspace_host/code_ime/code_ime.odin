@@ -7,6 +7,7 @@
 // base and an owned clone holds the visible projection.
 package emaki_code_ime
 
+import "../../key_rules"
 import "base:runtime"
 import "../../document"
 import ed "../../editor"
@@ -144,6 +145,21 @@ insert :: proc(b: ^Binding, s: Scope, text: string, repl: ime.Range) -> Refusal 
 	if !range_well_formed(repl) {return .Invalid_Range}
 	err := ime.insert_text(&b.session, text, repl)
 	return refusal_of(b, err)
+}
+
+// Commit the whole mark, then apply the control at its end as a separate edit.
+control :: proc(b: ^Binding, s: Scope, c: key_rules.Control) -> Refusal {
+	if r := admit(b, s); r != .None {return r}
+	if composing(b) {
+		end := ime.session_read(&b.session).mark_hi
+		if r := commit_preview(b); r != .None {return r}
+		ed.engine_set_selection(b.engine, document.selection_cursor(uint(end)))
+		if _, err := sync(b); err != .None {return refusal_of(b, err)}
+	}
+	if text := key_rules.control_value(c); text != "" {
+		return insert(b, s, text, ime.MISSING)
+	}
+	return .None
 }
 
 // An idle unmark is quiet, even on a read-only document.

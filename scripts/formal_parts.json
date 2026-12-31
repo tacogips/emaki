@@ -895,9 +895,14 @@
     ]
   },
   "odin/workspace_host/code_ime.qnt": {
-    "min_runs": 27,
+    "min_runs": 32,
     "replay": "odin/workspace_host/code_ime_replay",
     "runs": [
+      "staleReturnTest",
+      "staleControlTest",
+      "refusedReturnTest",
+      "digitFocusTest",
+      "refusedDigitTest",
       "pressTest",
       "refusedPressTest",
       "keyRoundTripTest",

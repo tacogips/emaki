@@ -44,6 +44,7 @@ vim_read_event :: proc(event: rawptr) -> (ev: vr.Key_Event, owned: []u8) {
 	ev.option = .Option in mods
 	ev.shift = .Shift in mods
 	ev.key_code = intrinsics.objc_send(u16, obj, "keyCode")
+	// plain key: Vim uses the typed layout for modal keys.
 	chars := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers")
 	if chars != nil {
 		bytes, err := ime.ns_to_utf8(chars, context.allocator)

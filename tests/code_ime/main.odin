@@ -135,6 +135,12 @@ equivalent :: proc(code: u16, chars: string) -> bool {
 	return intrinsics.objc_send(bool, view(), "performKeyEquivalent:", event)
 }
 
+command_key :: proc(code: u16, chars: string) {
+	event := key_event(code, chars, 1 << 20)
+	authorize(event, intrinsics.objc_find_selector("keyDown:"))
+	intrinsics.objc_send(nil, view(), "keyDown:", event)
+}
+
 selected :: proc() -> NS._NSRange {return intrinsics.objc_send(NS._NSRange, view(), "selectedRange")}
 marked :: proc() -> NS._NSRange {return intrinsics.objc_send(NS._NSRange, view(), "markedRange")}
 has_mark :: proc() -> bool {return intrinsics.objc_send(bool, view(), "hasMarkedText")}
@@ -376,6 +382,35 @@ check_read_only :: proc() {
 	ed.engine_set_read_only(e, false)
 }
 
+blur_mark :: proc() {
+	w := probe.app.win
+	key_before := w.native_state.focus.key
+	defer w.native_state.focus.key = key_before
+	w.native_state.focus.key = false
+	host.workspace_focus(w, probe.app, false)
+	w.native_state.focus.key = true
+	host.workspace_focus(w, probe.app, true)
+	expect(has_mark())
+}
+
+check_rich_controls :: proc() {
+	scenario("rich_stale_controls")
+	original, err := strings.clone(rich_text(), context.allocator)
+	if err != nil {expect(false); return}
+	defer delete(original)
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		expect(equivalent(0, "a"))
+		mark_object(string_object("かな"), nsrange(0, 1), missing())
+		blur_mark()
+		if value == "" {command(intrinsics.objc_find_selector("insertNewline:"))} else {insert(value)}
+		expect(!has_mark() && rich_text() == ("かな" if value == "\x01" else "かな\n"))
+		if value != "\x01" {
+			expect(equivalent(6, "z") && rich_text() == "かな")
+		}
+		expect(equivalent(6, "z") && rich_text() == original)
+	}
+}
+
 check_keys :: proc() {
 	scenario("printable_once")
 	reset()
@@ -403,6 +438,29 @@ check_keys :: proc() {
 	key(53, "\x1b")
 	expect(probe.interpreted == interpreted+1 && text() == SEED && shown() == SEED && !composing())
 
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		reset()
+		mark_object(string_object("かな"), nsrange(0, 1), missing())
+		blur_mark()
+		if value == "" {command(intrinsics.objc_find_selector("insertNewline:"))} else {insert(value)}
+		expect(!has_mark() && text() == ("A\U0001F600かなZ" if value == "\x01" else "A\U0001F600かな\nZ"))
+		if value != "\x01" {
+			expect(equivalent(6, "z") && text() == "A\U0001F600かなZ")
+		}
+		expect(equivalent(6, "z") && text() == SEED)
+	}
+	reset()
+	mark("かな")
+	interpreted = probe.interpreted
+	for row in ([5]struct {code: u16, chars: string}{{0, "a"}, {8, "c"}, {38, "j"}, {1, "s"}, {36, "\r"}}) {
+		command_key(row.code, row.chars)
+	}
+	expect(probe.interpreted == interpreted && has_mark() && shown() == visible)
+	command_key(16, "y")
+	expect(probe.interpreted == interpreted && has_mark() && shown() == visible)
+	command_key(19, "2")
+	expect(probe.interpreted == interpreted && !composing() && text() == "A\U0001F600かなZ")
+	reset()
 	scenario("handled_newline")
 	reset()
 	mark("かん")
@@ -448,8 +506,8 @@ check_hop :: proc() {
 	start_hop()
 	mark("x")
 	expect(!host.code_hop_active(box(CODE)) && composing())
-	// A composition keeps Command chords away from the pane.
-	expect(!equivalent(38, "j") && !host.code_hop_active(box(CODE)) && composing())
+	// The equivalent is consumed during composition without activating Hop.
+	expect(equivalent(38, "j") && !host.code_hop_active(box(CODE)) && composing())
 	cancel()
 }
 
@@ -799,6 +857,7 @@ advance :: proc() -> bool {
 		scenario("rich_code_rich")
 		focus_pane(RICH)
 	case 4:
+		check_rich_controls()
 		rich := strings.clone(rich_text(), context.temp_allocator)
 		discard_probe.armed, discard_probe.calls = true, 0
 		mark("かな")
@@ -937,6 +996,14 @@ advance :: proc() -> bool {
 	return true
 }
 
+quit_probe :: proc(w: ^win.Window, user: rawptr, request: win.Close_Request) -> win.Close_Answer {
+	expect(!probe.finished && composing() && !probe.ws.st.panes[CODE].ime_pinned)
+	answer := host.workspace_close_request(w, user, request)
+	expect(answer == .Allow && !composing() && text() == "A😀かなZ")
+	probe.finished = true
+	return answer
+}
+
 tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 	probe.ws, probe.app = ws, app
 	if now > 60000 || ws.failed || app.host.failed || probe.failed {
@@ -959,6 +1026,19 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		expect(app.win.stopped && queries_miss())
 		return false
 	}
+	if probe.mode == "quit" {
+		scenario("quit_without_menu")
+		reset()
+		mark("かな")
+		w := app.win
+		w.hooks.close_request = quit_probe
+		expect(!equivalent(12, "q") && !probe.finished && has_mark())
+		before := probe.interpreted
+		command_key(12, "q")
+		expect(w.stopped && probe.finished && probe.interpreted == before)
+		if !w.stopped {win.request_close(w)}
+		return false
+	}
 	more := advance()
 	probe.step += 1
 	return more
@@ -973,16 +1053,16 @@ verdict :: proc(ws: ^host.Workspace, app: ^sw.App, r: win.Result) -> bool {
 }
 
 main :: proc() {
-	if len(os.args) != 2 || os.args[1] != "full" && os.args[1] != "never" {os.exit(2)}
+	if len(os.args) != 2 || os.args[1] != "full" && os.args[1] != "never" && os.args[1] != "quit" {os.exit(2)}
 	probe.mode = os.args[1]
-	probe.want = CODE if probe.mode == "full" else -1
+	probe.want = CODE if probe.mode != "never" else -1
 	specs := [?]host.Pane_Spec{
 		{kind=.Draw, title="Sketch", width=strip.proportion(1, 3)},
 		{kind=.Code, title="Code", code_text=SEED, width=strip.proportion(1, 3)},
 		{kind=.Rich, title="Notes", rich_text=RICH_SEED, width=strip.proportion(1, 3)},
 	}
 	ws: host.Workspace
-	title := "Code" if probe.mode == "full" else "Sketch"
+	title := "Code" if probe.mode != "never" else "Sketch"
 	clip := re.Clipboard{read=proc(_: rawptr) -> (string, bool, bool) {return "P", true, true}}
 	if host.init(&ws, {requested_title=title, clipboard=clip}, specs[:]) != .None {os.exit(1)}
 	r, ok := host.run_window(&ws, {title="Emaki code IME", width=1200, height=600, smoke=true,

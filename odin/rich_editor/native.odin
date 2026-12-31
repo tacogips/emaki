@@ -15,6 +15,7 @@ package rich_editor
 // The route in window.odin and the offscreen tests call the bridge_* procedures, which perform
 // the bracket around the ime.Session functions.
 
+import "../key_rules"
 import "base:runtime"
 import cf "../caret_follow"
 import "core:strings"
@@ -681,6 +682,9 @@ bridge_mark :: proc(b: ^Bridge, payload: string, selected, repl: ime.Range) -> (
 // bridge_insert is insertText:replacementRange:. A multiline payload cannot enter the
 // single-line session: it goes straight through the panel and the session is reprojected.
 bridge_insert :: proc(b: ^Bridge, payload: string, repl: ime.Range) -> (ime.Error, Result) {
+	if b != nil && b.inited && b.panel.comp.active {
+		if c := key_rules.control_text(payload); c != .Text {return bridge_control(b, c)}
+	}
 	if strings.contains_rune(payload, '\n') {
 		if b == nil || !b.inited || b.dead || !input_open(b.panel) || b.panel.input_dead {
 			return .Not_Ready, {}
@@ -744,6 +748,28 @@ bridge_unmark :: proc(b: ^Bridge) -> (ime.Error, Result) {
 	return err, end_native(b)
 }
 
+// Settle the mark and move behind it before executing the separate edit.
+bridge_control :: proc(b: ^Bridge, c: key_rules.Control) -> (ime.Error, Result) {
+	if b == nil || !b.inited {return .Not_Ready, {}}
+	r: Result
+	if b.panel.comp.active {
+		end := rc.byte_to_utf16(rc.text(owner(b.panel)), b.panel.comp.ins.to)
+		err, unmarked := bridge_unmark(b)
+		if err != .None {return err, unmarked}
+		r = unmarked
+		merge_result(&r, dispatch(b.panel, {kind = .Select, target = {true, {end, end}}}, b.clipboard))
+	}
+	name := "enter" if c == .Newline else "tab" if c == .Tab else ""
+	if name != "" {
+		merge_result(&r, dispatch(b.panel, {kind = .Key, key = name}, b.clipboard))
+	}
+	err := bridge_sync(b)
+	if err != .None {return .Rejected, r}
+	if r.err == .Allocation {return .Allocation, r}
+	if r.err != .None {return .Rejected, r}
+	return .None, r
+}
+
 bridge_cancel :: proc(b: ^Bridge) -> (ime.Error, Result) {
 	if e := begin_native(b, .Cancel, ime.MISSING, ime.MISSING, ""); e != .None {
 		return e, {}
@@ -754,6 +780,23 @@ bridge_cancel :: proc(b: ^Bridge) -> (ime.Error, Result) {
 
 // bridge_do_command is doCommandBySelector: (and cancelOperation: when is_cancel).
 bridge_do_command :: proc(b: ^Bridge, sel: rawptr, is_cancel: bool) -> (handled: bool, r: Result) {
+	if !is_cancel && b != nil && b.inited && b.panel.comp.active {
+		name := ime.selector_name(sel)
+		if name == "noop:" {return true, {}}
+		c := key_rules.Control.Other
+		if command, ok := ime.edit_command(name); ok {
+			#partial switch command.op {
+			case .Newline: c = .Newline
+			case .Tab: c = .Tab
+			}
+		}
+		err, settled := bridge_control(b, c)
+		b.session.last = err
+		if err != .None || c != .Other {return true, settled}
+		taken, result := bridge_do_command(b, sel, false)
+		merge_result(&settled, result)
+		return taken, settled
+	}
 	op := Op.Cancel if is_cancel else Op.Command
 	if begin_native(b, op, ime.MISSING, ime.MISSING, "") != .None {
 		return false, {}

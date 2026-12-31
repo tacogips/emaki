@@ -213,8 +213,8 @@ rich_submit_composition_routes :: proc(t: ^testing.T) {
 	marked := re.dispatch(&b.panel, re.Event{kind = .Mark, text = "に"})
 	if !testing.expect(t, marked.err == .None && b.panel.comp.active && composing(&ws)) {return}
 
-	// The native hook suppresses Command chords while composing.
-	testing.expect(t, !workspace_key(nil, &app, native))
+	// The native hook consumes Command-Return while composing without submitting.
+	testing.expect(t, workspace_key(nil, &app, native))
 	testing.expect_value(t, rec.rich, 0)
 	testing.expect(t, b.panel.comp.active)
 

@@ -10,11 +10,14 @@ package main
 // Every text message goes through one synchronizer transaction. A command selector is
 // run directly, outside any transaction.
 
+import "../key_rules"
 import "base:intrinsics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import pb "../../vendor/gekko/pasteboard"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
+import "../document"
+import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
 import msync "sync"
@@ -127,6 +130,10 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 	context = h.ctx
 	switch m.kind {
 	case .Insert:
+		if c := key_rules.control_text(m.text); c != .Text && msync.composing(s) {
+			control_over_mark(h, c)
+			return .Handled
+		}
 		err, ok := msync.native_insert(s, m.text, m.replacement)
 		note_refusal(h, err, ok)
 	case .Mark:
@@ -143,7 +150,18 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		if !hop_text_gate(h) || s.in_native || s.in_hook || s.dead {
 			return .Refused
 		}
-		req := command_of_selector(ime.selector_name(m.selector))
+		name := ime.selector_name(m.selector)
+		req := command_of_selector(name)
+		if msync.composing(s) {
+			switch name {
+			case "noop:": return .Handled
+			}
+			#partial switch req.cmd {
+			case .Newline: control_over_mark(h, .Newline); return .Handled
+			case .Insert_Tab: control_over_mark(h, .Tab); return .Handled
+			case: if !commit_control_mark(h) {return .Handled}
+			}
+		}
 		h.sess.last = .None if run_command(h, req, true) else .Rejected
 		return .Handled
 	case .Query:
@@ -152,6 +170,30 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		fail(h, "the text client session died")
 	}
 	return .Handled
+}
+
+@(private = "file")
+commit_control_mark :: proc(h: ^Host) -> bool {
+	mark, active := editor.engine_composition(&h.eng)
+	if !finish_mark(h) {
+		note_refusal(h, h.sess.last, false)
+		return false
+	}
+	if active {
+		editor.engine_set_selection(&h.eng, document.selection_cursor(mark.to))
+		return after_engine_change(h, false)
+	}
+	return true
+}
+
+@(private = "file")
+control_over_mark :: proc(h: ^Host, c: key_rules.Control) {
+	if !commit_control_mark(h) {return}
+	switch c {
+	case .Newline: note_refusal(h, .None, run_command(h, {.Newline, false}, true))
+	case .Tab: note_refusal(h, .None, run_command(h, {.Insert_Tab, false}, true))
+	case .Text, .Other:
+	}
 }
 
 // Gekko reads session.last after the delivery to learn that the document refused the text.
@@ -179,7 +221,21 @@ route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Rout
 		return .Consumed // recursive delivery, even when the outer route bypassed the input method
 	}
 	h.in_key, h.key_open = true, true
+	if key_rules.quit_key(event) {
+		if h.sync.in_native || h.sync.in_hook || h.sess.busy != 0 {
+			h.quit_pending = true
+		} else if h.win != nil {
+			window.perform_close(h.win)
+		}
+		return .Consumed
+	}
 	if hop_route_event(h, s, event, false) != .Pass {
+		return .Consumed
+	}
+	if req, repeat := shortcut_request(event); req.cmd != .None {
+		if !h.failed && !s.dead && !(repeat && req.cmd == .Save) {
+			run_command(h, req, true)
+		}
 		return .Consumed
 	}
 	if editor.engine_vim_enabled(&h.eng) && !vim_key_down_inner(h, s, event) {
@@ -201,6 +257,10 @@ route_settled :: proc(user: rawptr) {
 		vim_refresh_status(h) // the input method has run since the route was chosen
 	}
 	delivery_unwind(h)
+	if h.quit_pending {
+		h.quit_pending = false
+		if h.win != nil {window.perform_close(h.win)}
+	}
 }
 
 // ---- Command shortcuts and responder actions --------------------------------------------------
@@ -215,17 +275,19 @@ shortcut_request :: proc(event: rawptr) -> (req: Cmd_Req, repeat: bool) {
 	flags := intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags")
 	mods := window.modifiers_from_flags(flags)
 	if .Command in mods && mods - {.Command, .Shift, .Caps_Lock, .Function, .Numeric_Pad} == {} {
-		chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
-		if chars != nil {
-			// Checked, explicit-length conversion; a failure is not a shortcut (the Hop route
-			// has already consumed such a Command event before this mapping runs).
-			if b, err := ime.ns_to_utf8(chars, context.allocator); err == .None {
-				defer delete(b, context.allocator)
-				req = req_of_shortcut(string(b), .Shift in mods)
-				if req.cmd != .None {
-					repeat = intrinsics.objc_send(bool, (^NS.Object)(event), "isARepeat")
-				}
-			}
+		key: rune
+		switch intrinsics.objc_send(u16, (^NS.Object)(event), "keyCode") {
+		case 123: key = 0xf702
+		case 124: key = 0xf703
+		case 125: key = 0xf701
+		case 126: key = 0xf700
+		case:
+			key, _ = key_rules.command_character(event)
+		}
+		bytes, width := utf8.encode_rune(key)
+		req = req_of_shortcut(string(bytes[:width]), .Shift in mods)
+		if req.cmd != .None {
+			repeat = intrinsics.objc_send(bool, (^NS.Object)(event), "isARepeat")
 		}
 	}
 	return
@@ -251,6 +313,7 @@ route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool 
 		return false
 	}
 	context = h.ctx
+	if key_rules.quit_key(event) {return false}
 	// Hop chords are matched first (the Command mapping excludes Control) and consumed
 	// even when the start is refused. Another Command key cancels an active session and
 	// then takes the ordinary path below once.

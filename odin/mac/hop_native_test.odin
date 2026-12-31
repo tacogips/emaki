@@ -13,6 +13,7 @@ package main
 // One test procedure runs both editor modes because the view class (and the saved IMP table)
 // is registered once per process. Run with -define:ODIN_TEST_THREADS=1.
 
+import events "../../vendor/gekko/tests/command_keys/events"
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -533,9 +534,9 @@ test_native_hop_conversion_failure_fails_closed :: proc(t: ^testing.T) {
 		}
 		defer h.allocator = real
 
-		// Idle Command key: consumed, not interpreted, nothing started.
+		// An idle unknown shortcut with a failed conversion is consumed.
 		fo.armed = true
-		h_key(view, "q", 12, H_CMD)
+		h_key(view, "y", 16, H_CMD)
 		testing.expect_value(t, fo.failed, 1)
 		testing.expect_value(t, h.hop_stats.conv_failures, 1)
 		testing.expect_value(t, h_probe.interprets, 0)
@@ -2046,5 +2047,128 @@ routed_equal_reconversion :: proc(t: ^testing.T) {
 		testing.expect_value(t, document.history_redo_depth(&h.eng.history), uint(0))
 		testing.expect(t, !bool(c->hasMarkedText()))
 		testing.expect_value(t, fake.calls, 1 if action == "transfer" else 0)
+	}
+}
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	plain := ns_string("つ")
+	if !testing.expect(t, plain != nil) {return}
+	defer ns_release(plain)
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 6, plain = (^NS.String)(plain), command = NS.AT("z")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	req, _ := shortcut_request(event)
+	testing.expect_value(t, req.cmd, Command.Undo)
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+	if !ok {return}
+	defer fixture_destroy(f)
+	h := f.h
+	edits_before := h_probe.interprets
+	c := (^AK.TextInputClient)(f.view)
+	peek := ns_string("かな")
+	if !testing.expect(t, peek != nil) {return}
+	defer ns_release(peek)
+	c->setMarkedText(NS.id(peek), {0, 1}, H_NF)
+	testing.expect(t, msync.composing(&h.sync))
+	closes := 0
+	// lifetime: the test owns the close counter, backend, and window until Quit returns.
+	backend := window.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^window.Backend, _: ^window.Window) -> bool {return false},
+		close_now = proc(b: ^window.Backend, _: ^window.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^window.Backend, _: ^window.Window) {},
+	}
+	w := window.Window{b = &backend, ctx = context, user = h, phase = .Live, callbacks = true,
+		hooks = {close_request = host_close_request}}
+	h.win = &w
+	defer h.win = nil
+	testing.expect(t, !h_equivalent(f.view, "q", 12, H_CMD))
+	testing.expect_value(t, closes, 0)
+	h_key(f.view, "q", 12, H_CMD)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !msync.composing(&h.sync))
+	testing.expect_value(t, editor.engine_text(&h.eng), "かなZ")
+	testing.expect_value(t, h_probe.interprets, edits_before)
+}
+
+@(test)
+stale_return :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+		if !ok {return}
+		defer fixture_destroy(f)
+		c := (^AK.TextInputClient)(f.view)
+		mark := ns_string("かな")
+		if !testing.expect(t, mark != nil) {return}
+		defer ns_release(mark)
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			text := ns_string(value)
+			if !testing.expect(t, text != nil) {return}
+			defer ns_release(text)
+			c->insertText(NS.id(text), H_NF)
+		}
+		testing.expect(t, !msync.composing(&f.h.sync))
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ" if value == "\x01" else "かな\nZ")
+		if value != "\x01" {
+			testing.expect(t, run_command(f.h, {.Undo, false}))
+			testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ")
+		}
+		testing.expect(t, run_command(f.h, {.Undo, false}))
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "Z")
+	}
+}
+
+@(test)
+kana_vim_keeps_plain :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), true, "a\nb\n")
+	if !ok {return}
+	defer fixture_destroy(f)
+	if !testing.expect_value(t, vim_mode(f.h), vim.Mode.Normal) {return}
+	ev := events.Answers{type = events.DOWN, code = 38, plain = NS.AT("j"), command = NS.AT("k")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	// Hop also asks for the typed payload when inspecting a key.
+	cls := ObjC.object_getClass(ObjC.id(event))
+	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("characters"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> ^NS.String {
+		return NS.AT("j")
+	}, "@@:"))) {return}
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect_value(t, editor.engine_selection(&f.h.eng).head, uint(2))
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+	if !ok {return}
+	defer fixture_destroy(f)
+	mark := ns_string("かな")
+	if !testing.expect(t, mark != nil) {return}
+	defer ns_release(mark)
+	c := (^AK.TextInputClient)(f.view)
+	for row in ([?]struct {letter: string, code: u16, extra: u64}{
+		{"a", 0, 0}, {"s", 1, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"x", 7, 0},
+		{"c", 8, 0}, {"v", 9, 0}, {"j", 38, 0}, {"j", 38, events.SHIFT},
+		{"", 123, 0}, {"", 124, 0}, {"", 125, 0}, {"", 126, 0},
+		{"", 123, events.SHIFT}, {"", 124, events.SHIFT}, {"", 125, events.SHIFT}, {"", 126, events.SHIFT},
+	}) {
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if !testing.expect(t, msync.composing(&f.h.sync)) {return}
+		before := h_probe.interprets
+		h_key(f.view, row.letter, row.code, H_CMD | row.extra)
+		testing.expectf(t, h_probe.interprets == before, "Command key code %d bypasses interpretation", row.code)
+		c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
 	}
 }

@@ -10,6 +10,7 @@ package rich_editor
 // buffer, the render pass and the color attachment, reserves a completion slot before any
 // work, and reconciles encoded against submitted outside draw.
 
+import "../key_rules"
 import cf "../caret_follow"
 import retry_gate "../draw_gate"
 import "base:intrinsics"
@@ -1329,19 +1330,9 @@ readline_key :: proc(h: ^Host, event: rawptr) -> bool {
 	if .Control not_in mods || .Command in mods || .Option in mods {
 		return false
 	}
-	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
-	if chars == nil {
-		return false
-	}
-	key: string
-	switch chars->odinString() {
-	case "w", "W":
-		key = "w" // Caps Lock and Shift change the case, never the binding
-	case "u", "U":
-		key = "u"
-	case:
-		return false
-	}
+	letter, _ := key_rules.command_character(event)
+	key := "w" if letter == 'w' else "u" if letter == 'u' else ""
+	if key == "" {return false}
 	resample(h)
 	r := dispatch(h.panel, Event{kind = .Key, key = key, mods = mods}, h.bridge.clipboard)
 	if !r.handled {
@@ -1355,7 +1346,13 @@ readline_key :: proc(h: ^Host, event: rawptr) -> bool {
 route_key :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> ime.Key_Route {
 	h := route_host(user)
 	context = h.ctx
-	if h.detach_pending || chrome_route(h, event, state) || readline_key(h, event) {
+	if h.detach_pending {return .Consumed}
+	if key_rules.quit_key(event) {
+		if h.win != nil {window.perform_close(h.win)}
+		return .Consumed
+	}
+	if route_equivalent(user, event, state) || readline_key(h, event) ||
+	   .Command in window.modifiers_from_flags(state.flags) && window_command_name(event, state.key_code) != "" {
 		return .Consumed
 	}
 	return .Interpret
@@ -1369,25 +1366,18 @@ route_equivalent :: proc(user: rawptr, event: rawptr, state: ime.Key_State) -> b
 	if h.detach_pending || h.bridge.in_delivery || h.failed {
 		return false
 	}
+	if key_rules.quit_key(event) {return false}
 	if chrome_route(h, event, state) {return true}
-	mods := window.modifiers_from_flags(intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags"))
-	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
-	if .Command not_in mods || chars == nil {
-		return false
-	}
-	name := chars->odinString()
-	if name == "\r" {
-		name = "enter"
-	}
-	if name == "" {
-		return false
-	}
+	mods := window.modifiers_from_flags(state.flags)
+	if .Command not_in mods {return false}
+	name := window_command_name(event, state.key_code)
+	if name == "" {return false}
 	resample(h)
 	r := dispatch(h.panel, Event{kind = .Key, key = name, mods = mods}, h.bridge.clipboard)
 	if r.handled {
 		settle(h, r)
 	}
-	return r.handled
+	return r.handled || h.panel.comp.active
 }
 
 // Responder actions (Edit menu) run the same Command shortcuts through dispatch.

@@ -6,6 +6,7 @@ package main
 // a window that is never ordered. AppKit windows need the main thread, so these run
 // only inline. No process runs and the clipboard is memory.
 
+import events "../../../vendor/gekko/tests/command_keys/events"
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
@@ -26,6 +27,7 @@ _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: strings.Builder
 _ :: testing.T
+_ :: events.Answers
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -52,6 +54,19 @@ fake_object: rawptr
 real_input_context: rawptr
 @(private = "file")
 undo_calls: int
+@(private = "file")
+interprets: int
+@(private = "file")
+observe_interpretation: bool
+
+@(private = "file")
+imp_interpret :: proc "c" (self: rawptr, sel: NS.SEL, events: rawptr) {
+	interprets += 1
+	if observe_interpretation {return}
+	next := cast(proc "c" (rawptr, NS.SEL, rawptr))ObjC.class_getMethodImplementation(
+		intrinsics.objc_find_class("NSView"), sel)
+	next(self, sel, events)
+}
 
 @(private = "file")
 imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
@@ -108,6 +123,7 @@ classes :: proc(t: ^testing.T) -> (view_cls: NS.Class) {
 	testing.expect(t, install_class(cls))
 	real_input_context = rawptr(ObjC.class_getMethodImplementation(intrinsics.objc_find_class("NSView"), ObjC.sel_registerName("inputContext")))
 	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")))
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("interpretKeyEvents:"), auto_cast imp_interpret, "v@:@")))
 	ObjC.objc_registerClassPair(cls)
 
 	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiTerminalFakeInputContext", 0)
@@ -138,6 +154,8 @@ hold :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_R
 open :: proc(t: ^testing.T, f: ^Fixture) {
 	cls := classes(t)
 	fake = {}
+	interprets = 0
+	observe_interpretation = false
 	if !host_init(&f.h, .Smoke, "/work/proj", "/work", 1) {
 		testing.fail_now(t, "host_init failed")
 	}
@@ -462,6 +480,114 @@ routed_paste_while_composing :: proc(t: ^testing.T) {
 	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
 	testing.expect(t, !bool(c->hasMarkedText()) && fake.calls == 0, "input method ends without discard")
 	testing.expect_value(t, input(&f), "echo hi")
+}
+
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 8, plain = ns("そ"), command = NS.AT("c")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, equivalent(f.view, (^AK.Event)(event)))
+	testing.expect_value(t, f.h.mem.writes, 1)
+}
+
+@(test)
+stale_return_terminal :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(ns("かな")), {0, 1}, {NS.UInteger(ime.NOT_FOUND), 0})
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			send_insert(f.view, value)
+		}
+		testing.expect(t, !f.h.view.proj.composing)
+		testing.expect_value(t, input(&f), "echo hiかな")
+	}
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	// lifetime: the fixture host borrows the test window and close counter through Quit.
+	closes := 0
+	backend := window.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^window.Backend, _: ^window.Window) -> bool {return false},
+		close_now = proc(b: ^window.Backend, _: ^window.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^window.Backend, _: ^window.Window) {},
+	}
+	w := window.Window{b = &backend, ctx = context, user = &f.h, phase = .Live, callbacks = true,
+		hooks = {close_request = h_close_request}}
+	f.h.win = &w
+	defer f.h.win = nil
+	send_mark(f.view, "かな")
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	event := key_down(f.view, "q", 12, COMMAND, false, 1)
+	testing.expect(t, !equivalent(f.view, event))
+	testing.expect(t, closes == 0 && f.h.view.proj.composing)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hiかな")
+	testing.expect_value(t, interprets, 0)
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	send_mark(f.view, "かな")
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	for row in ([?]struct {letter: string, code: u16}{{"a", 0}, {"c", 8}, {"x", 7}, {"v", 9}, {"z", 6}}) {
+		event := key_down(f.view, row.letter, row.code, COMMAND, false, 1)
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+		testing.expectf(t, interprets == 0, "Command-%q bypasses interpretation", row.letter)
+		testing.expect(t, f.h.view.proj.composing)
+	}
+}
+
+@(test)
+kana_vim_keeps_plain :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	term.session_enter_normal(&f.h.sess)
+	term.session_select(&f.h.sess, 0, 0)
+	host_after(&f.h)
+	// This chosen key supplies the typed character and a different Command translation.
+	ev := events.Answers{type = events.DOWN, code = 38, plain = NS.AT("j"), command = NS.AT("k")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	cls := ObjC.object_getClass(ObjC.id(event))
+	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("characters"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> ^NS.String {
+		return NS.AT("j")
+	}, "@@:"))) {return}
+	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("timestamp"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> f64 {
+		return 1
+	}, "d@:"))) {return}
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect(t, term.session_selection(&f.h.sess).head > 0)
+	testing.expect_value(t, interprets, 0)
 }
 
 }

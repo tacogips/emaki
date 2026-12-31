@@ -12,6 +12,8 @@ as a selection in a page, and Bukko chooses how to use the selection.
 Keep native GPU calls, shaders and GPU test instrumentation inside Gekko.
 This boundary applies to tests and benchmarks throughout the migration.
 
+`odin/key_rules` classifies text controls and delegates Darwin shortcut translation to Gekko.
+
 ## Platform selection
 
 macOS is the only implemented target. Keep product behavior in Odin packages

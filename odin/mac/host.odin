@@ -22,6 +22,7 @@ import "../editor"
 import "../editor_scene"
 import hop "../hop"
 import "../metalview"
+import "../recovery"
 import rh "../recovery_host"
 import "../vim"
 import vs "../vim_status"
@@ -149,6 +150,7 @@ Host :: struct {
 	// Vim (opt-in). `in_key` guards one whole keyDown: delivery, separately from
 	// in_command, sync.in_native, sync.in_hook and the Gekko busy counter.
 	in_key:          bool,
+	quit_pending:    bool, // retry a close after the key delivery settles
 	key_open:        bool, // this in_key is the text route's and ends when the delivery settles
 	blur_deferred:   bool,
 	focus_deferred:  bool, // window deactivation reported inside a delivery: cleanup runs after it
@@ -434,6 +436,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
 	if !finish_mark(h) && !h.sync.dead {_, _ = msync.native_cancel(&h.sync)}
+	recovery.record_destroy(&h.recovery.pending)
 	rh.end(&h.recovery.guard)
 	window.timer_invalidate(&h.timer)
 	rh.guard_stop(&h.recovery.guard)

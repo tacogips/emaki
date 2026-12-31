@@ -13,6 +13,7 @@ package main
 // Repeated teardown and partial initialization follow the same acquisition flags.
 
 import cf "../../caret_follow"
+import "../../key_rules"
 import "base:runtime"
 import "core:strings"
 import "core:time"
@@ -34,7 +35,7 @@ Key_Input :: struct {
 	key_code:   u16,
 	modifiers:  window.Modifiers,
 	is_repeat:  bool,
-	chars:      string, // charactersIgnoringModifiers
+	chars:      string, // plain Vim keys or decoded Control chords
 	typed:      string, // characters (shift applied)
 	timestamp:  f64,
 	identity:   rawptr, // the native event, for duplicate detection
@@ -519,7 +520,7 @@ single_printable :: proc(s: string) -> (value: rune, ok: bool) {
 	if w != len(s) || (r == utf8.RUNE_ERROR && w <= 1) {
 		return 0, false
 	}
-	if r < 0x20 || r == 0x7F || (r >= 0xF700 && r <= 0xF8FF) || (r >= 0x80 && r < 0xA0) {
+	if !key_rules.printable(r) {
 		return 0, false
 	}
 	return r, true
@@ -559,6 +560,9 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		return .Consumed
 	}
 	if owner == .Composing || h.view.proj.composing {
+		if .Command in mods {
+			if _, printable := single_printable(ev.chars); printable {return .Consumed}
+		}
 		return .Forward // the IME owns the key, Return and Escape included
 	}
 	snap := term.session_vim_snapshot(s)

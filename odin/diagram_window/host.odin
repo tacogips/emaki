@@ -16,6 +16,7 @@ package emaki_diagram_window
 // Teardown order: close hook (timer, completions, view, painters) while Gekko still owns
 // the renderer; after run presenter, controller, session, catalog, file state, strings.
 
+import "../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -955,6 +956,10 @@ host_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
 			h.space_up_pending = true
 		}
 		return false
+	}
+	if k.kind == .Down && key_rules.quit_key(k.event) {
+		window.perform_close(w)
+		return true
 	}
 	drafting := h.ctrl.draft.active
 	chars := ""

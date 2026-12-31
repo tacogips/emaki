@@ -3,6 +3,7 @@
 // the input record to drive them. The state record is used for comparison.
 package main
 
+import "../../key_rules"
 import "../../document/edit_texts"
 import "core:encoding/json"
 import "core:fmt"
@@ -140,6 +141,18 @@ cancel_text :: proc(s: ^Run, row: q.Row) -> bool {
 press_text :: proc(s: ^Run, row: q.Row) -> bool {
 	s.refused = code_ime.settle(&s.binding) != .None
 	return true
+}
+
+control_text :: proc(s: ^Run, row: q.Row) -> bool {
+	value := "\r" if number(row["input"].(q.Row), "payload") == 6 else "\x01"
+	s.refused = code_ime.control(&s.binding, s.scope, key_rules.control_text(value)) != .None
+	return true
+}
+
+digit_focus :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.settle(&s.binding) != .None
+	if s.refused {return true}
+	return handoff(s, row)
 }
 
 undo_marked :: proc(s: ^Run, row: q.Row) -> bool {
@@ -324,6 +337,7 @@ main :: proc() {
 	m.actions["handoff"], m.actions["returnFocus"], m.actions["rebind"] = handoff, return_focus, rebind
 	m.actions["closeCode"], m.actions["toggleLock"] = close_code, toggle_lock
 	m.actions["showRow"] = show_row
+	m.actions["controlText"], m.actions["digitFocus"] = control_text, digit_focus
 	m.actions["pressText"], m.actions["undoMarked"] = press_text, undo_marked
 	m.actions["windowLost"], m.actions["windowBack"] = window_lost, window_back
 	m.actions["setBudget"] = set_budget

@@ -1,7 +1,9 @@
 #+build darwin
 package emaki_workspace_host
 
+import "../key_rules"
 import "core:time"
+import NS "core:sys/darwin/Foundation"
 import strip "../strip"
 import "core:os"
 import gm "../../vendor/gekko/gpu"
@@ -209,7 +211,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 }
 
 // Only the top-row number keys are workspace commands. No strip
-// controller chord uses these key codes. Resolve them outside host_key,
+// controller chord uses these key codes. On French layouts, digits need Shift. Resolve them outside host_key,
 // which holds the host borrow while dispatching a focused pane event.
 focus_digit :: proc(key: win.Key) -> int {
 	if key.kind != .Down || key.is_repeat || (key.modifiers - {.Caps_Lock} != {.Command}) {return 0}
@@ -236,9 +238,10 @@ composing :: proc(ws: ^Workspace) -> bool {
 
 focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	digit := focus_digit(key)
-	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil {return false}
 	h := &ws.app.host
 	if !h.active || h.busy || !sw.host_accepting(h) {return false}
+	if !settle_mark(ws) {return false}
 	if ws.cfg.title_for_digit == nil {
 		return digit <= ws.nboxes && focus(ws, ws.dec_keys[digit-1], now) == .None
 	}
@@ -312,6 +315,14 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) || ws.closed || ws.failed {return false}
+	if key.kind == .Down && key_rules.quit_key(key.event) {
+		win.perform_close(w)
+		return true
+	}
+	if focus_digit(key) != 0 {
+		focus_command(ws, key, sw.now_ms(app))
+		return true
+	}
 	defer service_ensure(ws)
 	if key.kind == .Up && key.key_code == 49 {return space_up(ws)}
 	if dec.blocked(&ws.st) {return false}
@@ -321,10 +332,11 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	if key.kind == .Down do clear_save_note(ws)
 	ev := sw.event_key(key)
 	if .Command in key.modifiers {
-		if composing(ws) {return save_chord(key, ev) && save_refused(ws)}
-		if focus_digit(key) != 0 {
-			handled := focus_command(ws, key, sw.now_ms(app))
-			return handled
+		if composing(ws) {
+			if key.kind != .Down {return false}
+			if key.event != nil {return client_shortcut(app, (^NS.Object)(key.event))}
+			if save_chord(key, ev) {return save_refused(ws)}
+			return marked_chord(ev)
 		}
 	}
 	if key.kind != .Down {return false}

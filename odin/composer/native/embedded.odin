@@ -6,6 +6,7 @@ package composer_native
 // never call a window, take the responder or open an encoder. Coordinates are
 // window points with y down. See docs/migration/emaki-stream-pane.md.
 
+import "../../key_rules"
 import "core:math"
 import "core:unicode/utf8"
 import composer ".."
@@ -394,6 +395,20 @@ embedded_insert :: proc(a: ^Adapter, value: string, r: ime.Range) -> Edit_Outcom
  if uint(len(value)) > max(uint) - from {return .Failed}
  ok, e := composer.controller_replace(c, document.Edit{from, to, value}, document.selection_cursor(from + uint(len(value))))
  return edit_outcome(a, ok, e)
+}
+
+// Ends preedit before inserting the control, with the caret beyond any selected clause.
+embedded_control :: proc(a: ^Adapter, c: key_rules.Control) -> Edit_Outcome {
+	if a == nil || a.controller == nil || a.busy || !composer.controller_focused(a.controller) {return .Refused}
+	if _, end, marked := composer.controller_mark_range(a.controller); marked {
+		outcome := embedded_unmark(a)
+		if outcome != .Applied {return outcome}
+		composer.controller_set_selection(a.controller, document.selection_cursor(end))
+	}
+	if text := key_rules.control_value(c); text != "" {
+		return embedded_insert(a, text, ime.MISSING)
+	}
+	return .Applied
 }
 
 // selected is relative to value and r is a preview range, both in UTF-16 units.

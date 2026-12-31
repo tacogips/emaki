@@ -6,6 +6,7 @@ package emaki_workspace_host
 // the strip canvas, so it takes no ticket and owes no lease. See
 // docs/migration/emaki-stream-pane.md.
 
+import "../key_rules"
 import cf "../caret_follow"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
@@ -379,24 +380,36 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 			stream_damage(ws)
 			return
 		}
+		if c := key_rules.control_text(m.text); m.kind == .Insert && marked && c != .Text {
+			outcome = cn.embedded_control(a, c)
+			break
+		}
 		outcome = cn.embedded_mark(a, m.text, m.selected, m.replacement) if m.kind == .Mark else cn.embedded_insert(a, m.text, m.replacement)
 	case .Unmark:
 		outcome = cn.embedded_unmark(a)
 	case .Cancel:
 		changed = cn.embedded_cancel(a, false)
 	case .Command:
-		if cn.history_vim_live(a) {return}
+		if cn.history_vim_live(a) || !stream_admitted(b, self) {return}
 		name := ime.selector_name(m.selector)
-		switch {
-		case !marked && name == "insertNewline:": outcome = cn.embedded_insert(a, "\n", ime.MISSING)
-		case !marked && name == "insertTab:": outcome = cn.embedded_insert(a, "\t", ime.MISSING)
-		case: forward_command(self, m.selector)
+		if name == "noop:" {return}
+		c := key_rules.Control.Other
+		if op, ok := ime.edit_command(name); ok {
+			#partial switch op.op {
+			case .Newline: c = .Newline
+			case .Tab: c = .Tab
+			}
 		}
+		if marked || c != .Other {
+			outcome = cn.embedded_control(a, c)
+			if outcome != .Applied || c != .Other {break}
+		}
+		forward_command(self, m.selector)
 	case .Query:
 		return
 	}
 	if outcome != .Applied && a.session.last == .None &&
-	   (outcome == .Failed || m.kind == .Mark || m.kind == .Insert || m.kind == .Unmark && marked) {
+	   (outcome == .Failed || m.kind == .Mark || m.kind == .Insert || (m.kind == .Unmark || m.kind == .Command) && marked) {
 		a.session.last = .Allocation if outcome == .Failed else .Rejected
 	}
 	if outcome == .Failed {

@@ -6,6 +6,7 @@ package composer_native
 // in a window that is never ordered. AppKit windows need the main thread, so these
 // run only inline.
 
+import events "../../../vendor/gekko/tests/command_keys/events"
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
@@ -24,6 +25,7 @@ _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: strings.Builder
 _ :: testing.T
+_ :: events.Answers
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -39,7 +41,7 @@ fake: struct {
 	view:  rawptr,
 	calls, invalidations: int,
 	escape_probe, pending_mark: bool,
-	escape_interprets: int,
+	escape_interprets, interprets: int,
 }
 @(private = "file")
 fake_object: rawptr
@@ -68,6 +70,7 @@ imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 @(private = "file")
 imp_interpret :: proc "c" (self: rawptr, sel: NS.SEL, events: rawptr) {
 	context = runtime.default_context()
+	fake.interprets += 1
 	if fake.escape_probe {
 		fake.escape_interprets += 1
 		(^AK.TextInputClient)(self)->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
@@ -532,6 +535,102 @@ routed_equal_reconversion :: proc(t: ^testing.T) {
 			testing.expect(t, undone && err == .None && draft(&f) == "")
 		}
 	}
+}
+
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_insert(f.view, "ab")
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 0, plain = ns("ち"), command = NS.AT("z")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", event))
+	testing.expect_value(t, draft(&f), "")
+}
+
+@(test)
+stale_return :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(ns("かな")), {0, 1}, {NS.UInteger(ime.NOT_FOUND), 0})
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			send_insert(f.view, value)
+		}
+		testing.expect(t, !composer.controller_marked(&f.c))
+		testing.expect_value(t, draft(&f), "かな" if value == "\x01" else "かな\n")
+		if value != "\x01" {
+			ok, err := composer.controller_undo(&f.c)
+			testing.expect(t, ok && err == .None)
+			testing.expect_value(t, draft(&f), "かな")
+		}
+		ok, err := composer.controller_undo(&f.c)
+		testing.expect(t, ok && err == .None)
+		testing.expect_value(t, draft(&f), "")
+	}
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	// lifetime: the fixture window borrows the backend and close counter during the test.
+	closes := 0
+	backend := win.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^win.Backend, _: ^win.Window) -> bool {return false},
+		close_now = proc(b: ^win.Backend, _: ^win.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^win.Backend, _: ^win.Window) {},
+	}
+	f.w.b, f.w.ctx, f.w.user = &backend, context, &f.a
+	f.w.phase, f.w.callbacks = .Live, true
+	f.w.hooks.close_request = route_close_request
+	defer f.w.b = nil
+	send_mark(f.view, "かな")
+	if !testing.expect(t, composer.controller_marked(&f.c)) {return}
+	event := key_down("q", 12, COMMAND, false)
+	testing.expect(t, !intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", event))
+	testing.expect(t, closes == 0 && composer.controller_marked(&f.c))
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !composer.controller_marked(&f.c))
+	testing.expect_value(t, draft(&f), "かな")
+	testing.expect_value(t, fake.interprets, 0)
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	fake.escape_probe = true // An accidental interpretation stays within the fixture.
+	c := (^AK.TextInputClient)(f.view)
+	for row in ([?]struct {letter: string, code: u16, extra: u64}{
+		{"a", 0, 0}, {"c", 8, 0}, {"j", 38, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"\r", 36, 0},
+	}) {
+		send_mark(f.view, "かな")
+		if !testing.expect(t, composer.controller_marked(&f.c)) {return}
+		ev := events.Answers{type = events.DOWN, flags = events.COMMAND | row.extra,
+			code = row.code, plain = ns("つ"), command = ns(row.letter)}
+		event := events.event(&ev)
+		defer events.dispose(event)
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+		testing.expectf(t, fake.interprets == 0, "Command-%q bypasses interpretation", row.letter)
+		c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	}
+	testing.expect_value(t, f.submitted, 0)
 }
 
 }

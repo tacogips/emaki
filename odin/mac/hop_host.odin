@@ -16,6 +16,7 @@ package main
 // One owner per delivery. A Hop-owned key never reaches Gekko, Vim or a command; the first
 // ordinary key after the session ends belongs to the editor again.
 
+import "../key_rules"
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import hop "../hop"
@@ -228,10 +229,15 @@ hop_read_event :: proc(h: ^Host, event: rawptr) -> (ev: hr.Key_Event, chars_buf,
 	ev.extra = .Function in mods || .Numeric_Pad in mods
 	ev.key_code = intrinsics.objc_send(u16, obj, "keyCode")
 	ev.repeat = intrinsics.objc_send(bool, obj, "isARepeat")
-	if c := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers"); c != nil {
+	if ev.command {
+		if key, ok := key_rules.command_character(event); ok && key == 'j' {
+			ev.chars = "j"
+		}
+	}
+	if c := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers"); c != nil { // plain key: non-Command Hop input uses the typed layout.
 		if b, err := ime.ns_to_utf8(c, h.allocator); err == .None {
 			chars_buf = b
-			ev.chars = string(b)
+			if !ev.command {ev.chars = string(b)}
 		} else {
 			chars_err = true
 		}

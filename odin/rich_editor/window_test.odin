@@ -12,6 +12,7 @@ package rich_editor
 // system input method. The class is registered once per process, so one test procedure runs the
 // scenarios sequentially.
 
+import events "../../vendor/gekko/tests/command_keys/events"
 import "base:intrinsics"
 import "core:strings"
 import "core:testing"
@@ -112,7 +113,16 @@ win_nf :: proc() -> NS._NSRange {
 
 win_key_event :: proc(chars: string, flags: u64) -> ^AK.Event {
 	cs := win_str(chars)
-	return AK.Event.keyEventWithType(.KeyDown, NS.Point{0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(flags), 0, 0, nil, cs, cs, false, 0)
+	code: u16
+	switch chars {
+	case "w": code = 13
+	case "u", "U": code = 32
+	case "x", "X": code = 7
+	case "s": code = 1
+	case "q": code = 12
+	case "\r": code = 36
+	}
+	return AK.Event.keyEventWithType(.KeyDown, NS.Point{0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(flags), 0, 0, nil, cs, cs, false, code)
 }
 
 FLAG_CAPS :: u64(1 << 16)
@@ -806,4 +816,98 @@ layer_run_refused_off_the_main_thread_unpins_the_panel :: proc(t: ^testing.T) {
 	fixture_destroy(t, f)
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Win_Rig
+	if !win_rig_init(t, &r, "かな") {return}
+	defer win_rig_destroy(t, &r)
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 0, plain = win_str("ち"), command = NS.AT("a")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(r.view), "performKeyEquivalent:", event))
+	a, b := endpoints(&r.f)
+	testing.expect(t, a == 0 && b == len("かな"))
+}
+
+@(test)
+stale_return :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		r: Win_Rig
+		if !win_rig_init(t, &r, "Z") {return}
+		defer win_rig_destroy(t, &r)
+		win_select(&r, 0, 0)
+		c := (^AK.TextInputClient)(r.view)
+		c->setMarkedText(NS.id(win_str("かな")), win_range(0, 1), win_nf())
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			c->insertText(NS.id(win_str(value)), win_nf())
+		}
+		testing.expect(t, !r.f.p.comp.active)
+		testing.expect_value(t, panel_text(&r.f), "かなZ" if value == "\x01" else "かな\nZ")
+		if value != "\x01" {
+			intrinsics.objc_send(nil, (^NS.Object)(r.view), "undo:", rawptr(nil))
+			testing.expect_value(t, panel_text(&r.f), "かなZ")
+		}
+		intrinsics.objc_send(nil, (^NS.Object)(r.view), "undo:", rawptr(nil))
+		testing.expect_value(t, panel_text(&r.f), "Z")
+	}
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Win_Rig
+	if !win_rig_init(t, &r, "Z") {return}
+	defer win_rig_destroy(t, &r)
+	// lifetime: r borrows the test window and close counter through the key route.
+	closes := 0
+	backend := window.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^window.Backend, _: ^window.Window) -> bool {return false},
+		close_now = proc(b: ^window.Backend, _: ^window.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^window.Backend, _: ^window.Window) {},
+	}
+	w := window.Window{b = &backend, ctx = context, user = r.h, phase = .Live, callbacks = true,
+		hooks = {close_request = host_close_request}}
+	r.h.win = &w
+	defer r.h.win = nil
+	win_select(&r, 0, 0)
+	(^AK.TextInputClient)(r.view)->setMarkedText(NS.id(win_str("かな")), win_range(0, 1), win_nf())
+	if !testing.expect(t, r.f.p.comp.active) {return}
+	before := win_interprets
+	event := win_key_event("q", FLAG_COMMAND)
+	testing.expect(t, !intrinsics.objc_send(bool, (^NS.Object)(r.view), "performKeyEquivalent:", event))
+	testing.expect(t, closes == 0 && r.f.p.comp.active)
+	intrinsics.objc_send(nil, (^NS.Object)(r.view), "keyDown:", event)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !r.f.p.comp.active)
+	testing.expect_value(t, panel_text(&r.f), "かなZ")
+	testing.expect_value(t, win_interprets, before)
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for row in ([?]struct {letter: string, code: u16, extra: u64}{
+		{"s", 1, 0}, {"b", 11, 0}, {"i", 34, 0}, {"u", 32, 0}, {"a", 0, 0}, {"c", 8, 0},
+		{"x", 7, 0}, {"v", 9, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"\r", 36, 0},
+	}) {
+		r: Win_Rig
+		if !win_rig_init(t, &r, "Z") {return}
+		defer win_rig_destroy(t, &r)
+		(^AK.TextInputClient)(r.view)->setMarkedText(NS.id(win_str("かな")), win_range(0, 1), win_nf())
+		if !testing.expect(t, r.f.p.comp.active) {return}
+		ev := events.Answers{type = events.DOWN, flags = events.COMMAND | row.extra,
+			code = row.code, plain = win_str("つ"), command = win_str(row.letter)}
+		event := events.event(&ev)
+		defer events.dispose(event)
+		before := win_interprets
+		intrinsics.objc_send(nil, (^NS.Object)(r.view), "keyDown:", event)
+		testing.expectf(t, win_interprets == before, "Command-%q bypasses interpretation", row.letter)
+	}
 }

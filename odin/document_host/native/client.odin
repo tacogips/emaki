@@ -5,6 +5,7 @@ package document_host_native
 // no document: every query reads the committed Host state and every edit attempt
 // is rejected through the Host, so marked text never exists. Main thread only.
 
+import "../../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -138,6 +139,7 @@ client_surface :: proc(c: ^Client) -> ^Surface {
 @(private)
 event_first_rune :: proc(event: rawptr) -> rune {
 	ev := (^AK.Event)(event)
+	// plain key: non-Command editing and Vim use the typed layout.
 	chars := ev->charactersIgnoringModifiers()
 	if chars == nil {
 		return 0
@@ -198,8 +200,8 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 		case 119:
 			return surface_key(s, {special = .End, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
 		}
-		r := event_first_rune(event)
-		if r == 0 {
+		r, ok := key_rules.command_character(event)
+		if !ok {
 			return false
 		}
 		res := surface_key(s, {rune = r, cmd = true, ctrl = ctrl, alt = alt, shift = shift})

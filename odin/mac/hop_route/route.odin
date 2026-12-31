@@ -37,7 +37,7 @@ PRIVATE_LAST :: rune(0xF8FF)
 PROMPT_CHAR :: "Hop · type a character"
 PROMPT_ROW :: "Hop · type a character on this row"
 
-// What the host reads from an NSEvent. `chars` is charactersIgnoringModifiers and `typed` is
+// What the host reads from an NSEvent. `chars` is the Command chord key or the plain character and `typed` is
 // characters; both are borrowed for the call. Caps Lock is never recorded: it never changes
 // a decision. `extra` is Function or Numeric_Pad.
 Key_Event :: struct {

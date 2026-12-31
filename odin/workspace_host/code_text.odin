@@ -5,6 +5,7 @@ package emaki_workspace_host
 // ./code_ime. This file supplies the view binding, admission observations,
 // NSString conversion and geometry. See code-ime.md.
 
+import "../key_rules"
 import cf "../caret_follow"
 import ime "../../vendor/gekko/ime"
 import "../document"
@@ -171,7 +172,7 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 		if m.kind == .Mark {
 			refusal = code_ime.mark(&b.ime,scope,m.text,m.selected,m.replacement)
 		} else {
-			refusal = code_ime.insert(&b.ime,scope,m.text,m.replacement)
+			refusal = code_insert_message(b, scope, m)
 		}
 	case .Unmark:
 		refusal = code_ime.unmark(&b.ime,scope)
@@ -180,6 +181,20 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 		if cancel && ime.has_marked_text(session) {
 			refusal = code_ime.cancel(&b.ime,scope)
 			break
+		}
+		if !code_admitted(b, self, scope) {return}
+		if marked {
+			name := ime.selector_name(m.selector)
+			if name == "noop:" {return}
+			c := key_rules.Control.Other
+			if op, ok := ime.edit_command(name); ok {
+				#partial switch op.op {
+				case .Newline: c = .Newline
+				case .Tab: c = .Tab
+				}
+			}
+			refusal = code_ime.control(&b.ime, scope, c)
+			if refusal != .None || c != .Other {break}
 		}
 		revision := ed.engine_revision(&b.eng)
 		handled := ime.command(session,m.selector,cancel)
@@ -191,7 +206,7 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 		return
 	}
 	if refusal != .None && session.last == .None &&
-	   (m.kind == .Mark || m.kind == .Insert || m.kind == .Unmark && marked) {
+	   (m.kind == .Mark || m.kind == .Insert || (m.kind == .Unmark || m.kind == .Command) && marked) {
 		session.last = .Allocation if refusal == .Allocation || refusal == .Overflow else .Rejected
 	}
 	if refusal == .Allocation || refusal == .Native || refusal == .Overflow {
@@ -203,6 +218,14 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 	if code_projected(b,before) {
 		sw.host_damage(&ws.app.host)
 	}
+}
+
+@(private)
+code_insert_message :: proc(b: ^Pane_Box, scope: code_ime.Scope, m: ime.Message) -> code_ime.Refusal {
+	if c := key_rules.control_text(m.text); code_composing(b) && c != .Text {
+		return code_ime.control(&b.ime, scope, c)
+	}
+	return code_ime.insert(&b.ime, scope, m.text, m.replacement)
 }
 
 // A newline or tab that an input method passes through after committing.

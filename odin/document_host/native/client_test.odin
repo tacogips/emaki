@@ -6,6 +6,7 @@ package document_host_native
 // NSView subclass in a window that is never ordered: no application
 // activation, no system clipboard. The class is registered once per process.
 
+import events "../../../vendor/gekko/tests/command_keys/events"
 import "base:intrinsics"
 import "base:runtime"
 import "core:testing"
@@ -34,6 +35,7 @@ client_range :: proc(loc, length: u64) -> NS._NSRange {
 _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: testing.T
+_ :: events.Answers
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -297,7 +299,7 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	// performKeyEquivalent: consumes focused Cmd+C once (recording sink is
 	// nil here, copy still reports consumed without touching a pasteboard)
 	// and refuses plain keys and unfocused Escape.
-	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
+	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 8)
 	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", cmd_c)))
 	plain_x := AK.Event.keyEventWithType(.KeyDown, {0, 0}, {}, 0, 0, nil, NS.AT("x"), NS.AT("x"), false, 7)
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", plain_x)))
@@ -623,6 +625,21 @@ follow_lent_field :: proc(t: ^testing.T) {
 	prior = lent_invalidations
 	viewer_disposition(&a, 5, true)
 	testing.expect(t, !a.follow.valid && lent_invalidations == prior)
+}
+
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {return}
+	defer client_fixture_close(t, &f)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.window), "makeFirstResponder:", f.view))
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 8, plain = client_str("そ"), command = NS.AT("c")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", event))
+	testing.expect_value(t, f.copies, 1)
 }
 
 }

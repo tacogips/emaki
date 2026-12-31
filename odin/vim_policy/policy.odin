@@ -77,7 +77,7 @@ KEY_BACKSPACE :: u16(51)
 KEY_ESCAPE :: u16(53)
 KEY_KEYPAD_ENTER :: u16(76)
 
-// What the host reads from an NSEvent. `chars` is charactersIgnoringModifiers, borrowed.
+// What the host reads from an NSEvent. `chars` is the plain layout character, borrowed.
 Key_Event :: struct {
 	chars:    string,
 	key_code: u16,

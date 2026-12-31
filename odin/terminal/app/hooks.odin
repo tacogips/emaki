@@ -30,6 +30,7 @@ host_hooks :: proc() -> window.Hooks {
 		draw = h_draw,
 		disposition = host_disposition,
 		close = h_close,
+		close_request = h_close_request,
 	}
 }
 
@@ -59,6 +60,16 @@ h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer:
 	}
 	h.up += {.Timer}
 	return true
+}
+
+h_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
+	h := (^Host)(user)
+	if h.in_native != 0 || h.in_command {return .Refuse}
+	if .Proj in h.up {
+		session := tv.view_ime_session(&h.view)
+		if ime.has_marked_text(session) && ime.unmark(session) != .None {return .Refuse}
+	}
+	return .Allow
 }
 
 h_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {

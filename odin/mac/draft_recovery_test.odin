@@ -9,6 +9,7 @@ import "core:time"
 
 import "../document"
 import "../editor"
+import "../metalview"
 import "../recovery"
 import rh "../recovery_host"
 import ime "../../vendor/gekko/ime"
@@ -105,4 +106,110 @@ mac_recovery_process :: proc(t: ^testing.T) {
 		time.sleep(100 * time.Millisecond)
 	}
 	testing.expect(t, false, "the parent never killed its child")
+}
+
+@(test)
+restore_on_first_start :: proc(t: ^testing.T) {
+	restore_fixture(t, false, false, false)
+}
+
+@(test)
+restore_marked_copy :: proc(t: ^testing.T) {
+	restore_fixture(t, true, false, false)
+}
+
+@(test)
+restore_waits :: proc(t: ^testing.T) {
+	restore_fixture(t, false, true, false)
+}
+
+@(test)
+restore_pending_released :: proc(t: ^testing.T) {
+	restore_fixture(t, false, false, true)
+}
+
+@(private = "file")
+restore_fixture :: proc(t: ^testing.T, marked, wait, close_pending: bool) {
+	root := os.get_env("RAVEN_RUN_DIR", context.temp_allocator)
+	if !testing.expect(t, root != "") {return}
+	dir, err := os.make_directory_temp(root, "hand4-restore-XXXXXX", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/doc.json", dir)
+	if !testing.expect_value(t, os.write_entire_file(path, "seed"), nil) {return}
+	{
+		writer := Host{allocator = context.allocator}
+		rh.guard_open(&writer.recovery.guard, {base = dir, below = "records"})
+		if !testing.expect(t, host_load(&writer, {mode = .Edit, path = path})) {
+			rh.guard_close(&writer.recovery.guard)
+			return
+		}
+		defer {
+			rh.guard_close(&writer.recovery.guard)
+			editor.engine_destroy(&writer.eng)
+			file_state_destroy(&writer.fs)
+			delete(writer.path)
+		}
+		editor.engine_set_selection(&writer.eng, document.selection_cursor(4))
+		_, edit_err := editor.engine_insert_text(&writer.eng, "!")
+		if !testing.expect_value(t, edit_err, editor.Error.None) {return}
+		if marked {
+			msync.init(&writer.sync, &writer.eng, &writer.sess)
+			defer msync.destroy(&writer.sync)
+			if !testing.expect_value(t, msync.start(&writer.sync, {}), ime.Error.None) {return}
+			defer ime.session_destroy(&writer.sess)
+			mark_err, ok := msync.native_mark(&writer.sync, "かな", {0, 1}, ime.MISSING)
+			if !testing.expect(t, ok && mark_err == .None) {return}
+			if !testing.expect_value(t, recovery.flush(&writer.recovery.guard.keeper, 2_000_000_000), recovery.Error.None) {return}
+		} else {
+			if !testing.expect_value(t, recovery.flush(&writer.recovery.guard.keeper, 2_000_000_000), recovery.Error.None) {return}
+		}
+	}
+
+	h := Host{allocator = context.allocator}
+	asks := 0
+	// lifetime: the fixture's counter outlives the recovery guard.
+	rh.guard_open(&h.recovery.guard, {base = dir, below = "records", user = &asks,
+		ask = proc(user: rawptr, _: rh.Question, _: rh.Facts) -> rh.Answer {
+			(^int)(user)^ += 1
+			return .Restore
+		}})
+	defer rh.guard_close(&h.recovery.guard)
+	if !testing.expect(t, host_load(&h, {mode = .Edit, path = path})) {return}
+	defer {
+		recovery.record_destroy(&h.recovery.pending)
+		editor.engine_destroy(&h.eng)
+		file_state_destroy(&h.fs)
+		delete(h.path)
+	}
+	h.view.ready, h.view.eng = true, &h.eng
+	if !testing.expect_value(t, metalview.syntax_bind(&h.view, h.path), metalview.Error.None) {return}
+	msync.init(&h.sync, &h.eng, &h.sess)
+	defer msync.destroy(&h.sync)
+	if !testing.expect_value(t, msync.start(&h.sync, {}), ime.Error.None) {return}
+	defer ime.session_destroy(&h.sess)
+	if !testing.expect_value(t, recovery.flush(&h.recovery.guard.keeper, 2_000_000_000), recovery.Error.None) {return}
+	code_recovery_offer(&h)
+	code_recovery_offer(&h)
+	if !testing.expect_value(t, asks, 1) {return}
+	if close_pending {
+		host_close(nil, &h, {}, .Requested)
+		testing.expect_value(t, h.recovery.pending.ref.len, 0)
+		return
+	}
+	if wait {
+		mark_err, ok := msync.native_mark(&h.sync, "unsettled", {0, 0}, ime.MISSING)
+		if !testing.expect(t, ok && mark_err == .None) {return}
+		before := editor.engine_text(&h.eng)
+		code_recovery_apply(&h)
+		testing.expect_value(t, editor.engine_text(&h.eng), before)
+		testing.expect_value(t, h.recovery.guard.message, rh.WAITING)
+		_, _ = msync.native_cancel(&h.sync)
+		if !testing.expect_value(t, recovery.flush(&h.recovery.guard.keeper, 2_000_000_000), recovery.Error.None) {return}
+	}
+	code_recovery_apply(&h)
+	testing.expect_value(t, editor.engine_text(&h.eng), "seed!かな" if marked else "seed!")
+	undone, undo_err := editor.engine_undo(&h.eng)
+	testing.expect(t, undone && undo_err == .None)
+	testing.expect_value(t, editor.engine_text(&h.eng), "seed")
 }
