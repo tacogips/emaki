@@ -594,13 +594,7 @@ def stage_quint_replay(enabled=True):
     binaries = {}
     for mode, flags in MODES:
         binaries[mode] = build_replay(base_tree, f"replay-{mode}", flags)
-    run(RAVEN, "quint", "check", MODEL, label="raven quint check")
-    run("quint", "typecheck", model, label="quint typecheck")
-    proc = run("quint", "run", model, "--backend", "rust", "--invariant=safe",
-               "--max-samples=2000", "--max-steps=40", f"--seed={SEED}", "--verbosity=1",
-               label="quint safe")
-    if "[ok] No violation found" not in proc.stdout:
-        fail("Quint did not confirm safe")
+    formal_part.modelled(MODEL)
     directed = OUT / "directed"
     directed.mkdir()
     run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",

@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tests/markup_djot"))
 import compare  # noqa: E402
 sys.path.append(str(ROOT / "scripts"))
 import fault_controls
+import formal_part
 import check_modes  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -102,7 +103,7 @@ def model(out):
     """Proves nothing: searches the invariants, reaches each witness, writes the traces."""
     traces = out / "traces"
     traces.mkdir()
-    run(["quint", "typecheck", MODEL], out / "typecheck.log")
+    formal_part.modelled(MODEL)
     text = run(["quint", "test", MODEL, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
                 "--out-itf", traces / "d-{test}.itf.json"], out / "directed.log")
     if f"{len(DIRECTED)} passing" not in text:

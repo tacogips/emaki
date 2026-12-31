@@ -205,13 +205,12 @@ def check_traces(path, stages, failures, missing):
     spec = "odin/widgets/widgets.qnt"
     itf = path / "itf"
     commands = [
-        base + [str(raven_home.raven()), "quint", "check", spec],
-        base + ["quint", "test", spec, "--backend", "rust", "--match", "_run$"],
+        base + ["python", "-B", "scripts/formal_part.py", spec],
         base + ["python", "-B", "odin/widgets/tests/export_traces.py", str(itf)],
     ]
     ok = run_stage("quint", commands, path, timeout=1800)
     traces = sorted(str(p) for p in itf.glob("*.itf.json") if p.is_file() and not p.is_symlink())
-    if not ok or len(traces) != 221 or "21 passing" not in (path / "quint.log").read_text():
+    if not ok or len(traces) != 221:
         print("FAIL: incomplete widget scenarios or traces", file=sys.stderr)
         failures.append("quint")
         return
@@ -283,8 +282,8 @@ def main():
                         RAVEN_LEAN_OLEAN=str(modules), LEAN_PATH=str(modules))
         base = ["mise", "exec", "--"]
         lean_commands = [
-            base + [str(raven_home.raven()), "lean", op, "odin/widgets/proofs/Verified.lean"]
-            for op in ("prove", "audit", "olean")
+            base + ["python", "-B", "scripts/formal_part.py", "odin/widgets/proofs/Verified.lean"],
+            base + [str(raven_home.raven()), "lean", "olean", "odin/widgets/proofs/Verified.lean"],
         ]
         lean_commands.append(base + ["python", "-B", "odin/widgets/tests/vectors/audit.py"])
         lean_ok = run_stage("lean", lean_commands, path, lean_env, timeout=900)

@@ -381,12 +381,7 @@ def quint_and_replay(vectors):
         runners[mode] = OUT / f"replay-{mode}"
         build(PKG / "replay", flags, runners[mode], "-vet-packages:main")
     model = (ROOT / MODEL).resolve()
-    run(RAVEN, "quint", "check", MODEL, label="raven quint check")
-    run("quint", "typecheck", model)
-    proc = run("quint", "run", model, "--backend", "rust", "--invariant=safe", "--max-samples=2000", "--max-steps=40",
-               f"--seed={SEED}", "--verbosity=1", label="quint safe")
-    if "[ok] No violation found" not in proc.stdout:
-        fail("Quint did not confirm safe")
+    formal_part.modelled(MODEL)
     directed = OUT / "directed"
     directed.mkdir()
     run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",

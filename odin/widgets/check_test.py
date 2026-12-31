@@ -111,7 +111,7 @@ class GateTest(unittest.TestCase):
             self.assertIn("debug, speed, lean, vectors, deps", result.stderr)
             for name in ("lean", "deps", "debug", "speed"):
                 log = (evidence / (name + ".log")).read_text()
-                count = 4 if name == "lean" else 7 if name == "deps" else 4
+                count = 3 if name == "lean" else 7 if name == "deps" else 4
                 self.assertEqual(log.count("intentional command failure"), count)
                 self.assertEqual(log.count("exit status: 23"), count)
             self.assertIn("tests/gpu_boundary.py", (evidence / "deps.log").read_text())
@@ -142,7 +142,7 @@ class GateTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("debug, speed, lean, vectors, deps", result.stderr)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps", 7)):
+                                ("lean", 3), ("vectors", 1), ("deps", 7)):
                 with self.subTest(stage=name):
                     log = (evidence / (name + ".log")).read_text()
                     self.assertEqual(log.count("command could not start:"), count)
@@ -371,13 +371,13 @@ class GateTest(unittest.TestCase):
                             speed.index("odin run odin/widgets/example"))
             self.assertFalse((evidence / "manifest.json").exists())
 
-    def test_example_and_audit_failures_are_both_reported(self):
+    def test_example_and_olean_failures_are_both_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             evidence = root / "evidence"
             evidence.mkdir()
             fake = root / "mise"
-            fake.write_text("#!/bin/sh\ncase \"$*\" in *'run odin/widgets/example -o:speed'*) exit 22;; *'lean audit'*) exit 24;; esac\nexit 0\n")
+            fake.write_text("#!/bin/sh\ncase \"$*\" in *'run odin/widgets/example -o:speed'*) exit 22;; *'lean olean'*) exit 24;; esac\nexit 0\n")
             fake.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
@@ -390,13 +390,13 @@ class GateTest(unittest.TestCase):
             self.assertEqual((evidence / "deps.log").read_text().count("exit status: 0"), 7)
             self.assertFalse((evidence / "manifest.json").exists())
 
-    def test_failed_proof_does_not_skip_axiom_audit_or_dependency_checks(self):
+    def test_failed_proof_guard_does_not_skip_olean_or_dependency_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             evidence = root / "evidence"
             evidence.mkdir()
             fake = root / "mise"
-            fake.write_text('#!/bin/sh\ncase "$*" in *"lean prove"*) exit 29;; esac\nexit 0\n')
+            fake.write_text('#!/bin/sh\ncase "$*" in *"scripts/formal_part.py odin/widgets/proofs/Verified.lean"*) exit 29;; esac\nexit 0\n')
             fake.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
@@ -404,8 +404,8 @@ class GateTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("lean: exit 29", result.stderr)
             log = (evidence / "lean.log").read_text()
-            self.assertLess(log.index("exit status: 29"), log.index("lean audit"))
-            self.assertEqual(log.count("exit status: 0"), 3)
+            self.assertLess(log.index("exit status: 29"), log.index("lean olean"))
+            self.assertEqual(log.count("exit status: 0"), 2)
             self.assertIn("lean olean", log)
             self.assertIn("vectors/audit.py", log)
             self.assertEqual((evidence / "deps.log").read_text().count("exit status: 0"), 7)
@@ -469,7 +469,7 @@ class GateTest(unittest.TestCase):
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps", 7)):
+                                ("lean", 3), ("vectors", 1), ("deps", 7)):
                 log = (evidence / (name + ".log")).read_text()
                 self.assertEqual(log.count("exit status: 37"), count)
                 self.assertEqual(log.count("exit status: 0"), count)
@@ -898,7 +898,7 @@ class GateTest(unittest.TestCase):
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps", 7)):
+                                ("lean", 3), ("vectors", 1), ("deps", 7)):
                 log = (evidence / (name + ".log")).read_text()
                 self.assertEqual(log.count("command could not start:"), count)
                 self.assertEqual(log.count("exit status: 127"), count)
@@ -940,7 +940,7 @@ class DefaultModes(unittest.TestCase):
 
         def stage(name, stage_commands, evidence, *args, **kwargs):
             commands.extend(stage_commands)
-            (evidence / (name + ".log")).write_text("21 passing\n")
+            (evidence / (name + ".log")).write_text("fixture\n")
             if name == "quint":
                 (evidence / "itf").mkdir()
                 for index in range(221):

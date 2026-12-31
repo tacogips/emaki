@@ -148,7 +148,7 @@ def unit_tests(gate):
 
 def model(gate):
     enabled = fault_controls.wanted("verify:workspace-video", [(name, PKG / "decisions/decisions.odin", old) for name, old, *_ in MUTATIONS])
-    gate.run([RAVEN, "quint", "check", MODEL])
+    formal_part.modelled(MODEL)
     traces = gate.run_dir / "traces"
     traces.mkdir()
     gate.run(["quint", "test", MODEL, "--backend", "rust", "--seed=12345", "--match", "Test$",

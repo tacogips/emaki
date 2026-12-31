@@ -701,7 +701,7 @@ def build_replay(tree, tag, mode="none"):
 def model_traces(model, itf, names, seed):
     itf.mkdir()
     spec = (ROOT / model).resolve()
-    run(RAVEN, "quint", "check", spec, cwd=ROOT, label=f"{model} typecheck")
+    formal_part.modelled(model)
     run("quint", "test", spec, "--backend", "rust", "--match", "Test$", f"--seed={seed}",
         "--out-itf", "{test}.itf.json", cwd=itf, label=f"{model} focused")
     focused = [itf / (name + ".itf.json") for name in names]
@@ -910,7 +910,7 @@ def draw_traces():
     q = (ROOT / PKG / "settlement.qnt").resolve()
     d = OUT / "draw-itf"
     d.mkdir()
-    run("quint", "typecheck", q, label="draw typecheck")
+    formal_part.modelled(q)
     run("quint", "test", q, "--backend", "rust", "--out-itf", "{test}.itf.json",
         cwd=d, label="draw focused traces")
     run("quint", "run", q, "--backend", "rust", "--invariant", "safe", "--max-samples", "100",

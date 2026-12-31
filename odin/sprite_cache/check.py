@@ -64,12 +64,12 @@ def log(text):
         f.write(text + "\n")
 
 
-def run(*args, expect_fail=False, **env):
+def run(*args, expect_fail=False, count_output=False, **env):
     args = [str(a) for a in args]
     log("$ " + " ".join(args))
     proc = subprocess.run(args, env={**BASE_ENV, **QUINT_ENV, **env}, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
-    log(proc.stdout)
+    log(f"{len(proc.stdout.splitlines())} output lines" if count_output and proc.returncode == 0 else proc.stdout)
     log(f"exit {proc.returncode}")
     if not expect_fail and proc.returncode != 0:
         raise SystemExit(f"FAILED ({proc.returncode}): {' '.join(args)}; log {LOG}")
@@ -182,16 +182,18 @@ def odin_tests():
     sources = source_digest()
     for mode in check_modes.modes():
         o = f"-o:{mode}"
+        exe = out / f"strip-{mode}"
+        run("odin", "build", strip, "-build-mode:test", "-vet", o, FAIL_BAD, ONE, f"-out:{exe}")
+        if not exe.is_file():
+            raise SystemExit(f"strip {o}: no test binary was built")
+        BINARIES["strip", mode] = (exe, hashlib.sha256(exe.read_bytes()).hexdigest(), sources)
         for label, target, extra in (
             ("library", package, ()),
             ("library+instr", package, ("-define:SPRITE_CACHE_INSTRUMENT=true",)),
             ("consumer", package / "consumer", ()),
             ("replay", package / "replay", ()),
-            ("strip", strip, ()),
             # Counters on: strip slot hits must show bounded candidates and no scans.
             ("strip+instr", strip, ("-define:SPRITE_CACHE_INSTRUMENT=true",)),
-            ("strip/consumer", strip / "consumer", ()),
-            ("strip/example", strip / "example", ()),
         ):
             # Real Metal tests run in the dedicated validated pass below.
             exe = out / f"{label.replace('/', '-')}-{mode}"
@@ -339,11 +341,7 @@ DIRECTED = ("slotLifecycle slotBusy slotCrossSlot slotRollback slotEvictOrder fr
 def quint():
     runner = out / "replay"
     run("odin", "build", package / "replay", "-vet", "-vet-packages:main", f"-out:{runner}")
-    run("quint", "typecheck", model)
-    proc = run("quint", "run", model, "--backend", "rust", "--invariant=safe", "--max-samples=2000",
-               "--max-steps=40", f"--seed={SEED}", "--verbosity=1")
-    if "[ok] No violation found" not in proc.stdout:
-        raise SystemExit("Quint did not confirm the safe invariant")
+    formal_part.modelled(model)
     run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
         "--out-itf", out / "{test}.itf.json")
     traces = sorted(out.glob("*Test.itf.json"))
@@ -439,7 +437,7 @@ def lean_and_oracle():
         raise SystemExit("Verified.lean has no theorems, a sorry or an axiom")
     formal_part.proved(lean)
     log(f"lean: {theorems} theorem declarations")
-    vec = run("mise", "x", "--", "lean", "--run", lean).stdout
+    vec = run("mise", "x", "--", "lean", "--run", lean, count_output=True).stdout
     lines = [l for l in vec.splitlines() if l.startswith(("fits ", "pix "))]
     if not any(l.startswith("fits ") for l in lines) or not any(l.startswith("pix ") for l in lines):
         raise SystemExit("Lean vector generator produced no fits/pix vectors")

@@ -145,7 +145,7 @@ def main():
     package_checks()
     formal_part.proved(P / 'proofs/Verified.lean')
     SUMMARY.append('lean: Verified.lean accepted (abstract selection and weight decisions only)')
-    run(RAVEN, 'quint', 'check', MODEL)
+    formal_part.modelled(MODEL)
     run('quint', 'test', MODEL, '--backend', 'rust', '--seed=12345', '--match', '_run$',
         '--out-itf', D / '{test}.itf.json')
     traces = sorted(D.glob('*_run.itf.json'))
@@ -174,8 +174,6 @@ def main():
     for seed in ('17', '693747'):
         run(RAVEN, 'quint', 'test', MODEL, 'safe', '100', '30', seed, env=env)
         SUMMARY.append(f'seeded replay: seed {seed}, 100 walks, depth 30')
-    run('quint', 'run', MODEL, '--invariant=safe', '--max-samples=1000', '--max-steps=30',
-        '--seed=12345', '--backend', 'rust')
     odin_tests()
     require_unchanged(before, snapshot())
     print('font_catalog summary')

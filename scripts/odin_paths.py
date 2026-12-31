@@ -9,6 +9,19 @@ def _root():
     return Path(os.environ.get("ODIN_BUILD_ROOT") or Path.home() / ".builds" / "odin").expanduser()
 
 
+def in_checkout(path, root):
+    """True when the path is reached through the checkout (or an alias of it) and also ends in it.
+
+    A link that leads out fails the first test. A package that a mutant tree links back to the checkout
+    fails the second: Odin resolves its `../` imports in the mutant tree."""
+    root = Path(root).resolve()
+    # Keep '..' until resolving links; collapsing it first can change the target.
+    path = Path.cwd() / path
+    if ".." in path.parts and path.resolve() != Path(os.path.abspath(path)).resolve():
+        return False  # Raven normalizes the operand before starting Odin.
+    return path.resolve().is_relative_to(root) and any(p.resolve() == root for p in (path, *path.parents))
+
+
 def build_dir(package):
     package = Path(package).resolve()
     name = package.stem if package.is_file() and package.suffix == ".odin" else package.name

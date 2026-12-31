@@ -476,15 +476,13 @@ class Gate:
         self.model = model
         self.itf = self.run / "itf"
         self.itf.mkdir()
-        self.run_step("quint-typecheck", ["quint", "typecheck", model])
+        formal_part.modelled(model)
         _, text = self.run_step(
             "quint-random",
             ["quint", "run", model, "--backend=rust", "--invariant=safe", "--max-samples=2000", "--max-steps=40",
              f"--n-traces={RANDOM_TRACES}", f"--seed={SEED}", f"--out-itf={self.itf}/random_{{seq}}.itf.json"],
         )
         self.need("[ok] No violation found" in text, name, "random run reported no invariant summary")
-        _, lease_text = self.run_step("quint-leasestable", ["quint", "run", model, "--backend=rust", "--invariant=leaseStable", "--max-samples=2000", "--max-steps=40", f"--seed={SEED}"])
-        self.need("[ok] No violation found" in lease_text, name, "leaseStable run reported no invariant summary")
         self.run_step(
             "quint-directed",
             ["quint", "test", model, "--backend=rust", "--match=Test$", "--max-samples=1", f"--seed={SEED}", f"--out-itf={self.itf}/directed_{{test}}_{{seq}}.itf.json"],

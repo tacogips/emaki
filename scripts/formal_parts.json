@@ -1,0 +1,969 @@
+{
+  "odin/bento_grid/grid.qnt": {
+    "min_runs": 8,
+    "replay": "odin/bento_grid/replay",
+    "runs": [
+      "pointerTest",
+      "keyboardTest",
+      "cancelTest",
+      "staleTest",
+      "hiddenTest",
+      "fullTest",
+      "resizeTest",
+      "rejectTest"
+    ]
+  },
+  "odin/bento_view/view.qnt": {
+    "replay": "odin/bento_view/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    },
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 60
+      }
+    ]
+  },
+  "odin/chart_view/chart.qnt": {
+    "min_runs": 10,
+    "replay": "odin/chart_view/replay",
+    "runs": [
+      "refresh_run",
+      "pin_run",
+      "hover_run",
+      "click_run",
+      "edge_run",
+      "cancel_run",
+      "tooltip_run",
+      "whole_run",
+      "none_run",
+      "resize_run"
+    ],
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 60
+      }
+    ]
+  },
+  "odin/code_editor/code_editor.qnt": {
+    "min_runs": 5,
+    "replay": "odin/code_editor/replay",
+    "runs": [
+      "printableDeferNoDoubleInsertTest",
+      "readOnlyBlocksEditTest",
+      "formatDiagnosticPreservesTextTest",
+      "historyOrderAndRedoClearTest",
+      "hopLifecycleAndStaleClearTest"
+    ]
+  },
+  "odin/diagram/camera.qnt": {
+    "min_runs": 1,
+    "replay": "odin/diagram/camera_replay",
+    "runs": [
+      "limitsTest"
+    ]
+  },
+  "odin/diagram_command/command.qnt": {
+    "min_runs": 10,
+    "replay": "odin/diagram_command/replay",
+    "runs": [
+      "late_failure_run",
+      "first_op_failure_run",
+      "empty_keeps_redo_run",
+      "failure_keeps_redo_run",
+      "branch_discards_redo_run",
+      "undo_redo_round_trip_run",
+      "reload_then_undo_run",
+      "reload_keeps_redo_run",
+      "camera_across_history_run",
+      "unavailable_run"
+    ]
+  },
+  "odin/diagram_edit/reducer.qnt": {
+    "tested": [
+      "late_failure_run",
+      "first_op_failure_run",
+      "empty_keeps_redo_run",
+      "failure_keeps_redo_run",
+      "branch_discards_redo_run",
+      "undo_redo_round_trip_run",
+      "clear_both_stacks_run",
+      "clear_empty_run",
+      "unavailable_run"
+    ]
+  },
+  "odin/diagram_input/input.qnt": {
+    "min_runs": 1,
+    "replay": "odin/diagram_input/replay",
+    "runs": [
+      "flippedLabelTest"
+    ]
+  },
+  "odin/diagram_watch/watch.qnt": {},
+  "odin/diagram_window/consumer.qnt": {
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 60
+      }
+    ]
+  },
+  "odin/diagram_window/window.qnt": {
+    "min_runs": 14,
+    "replay": "odin/diagram_window/replay",
+    "runs": [
+      "reload_empty_undo_run",
+      "reload_read_only_run",
+      "reload_pending_frame_run",
+      "reload_preserves_dirty_run",
+      "busy_edit_wake_run",
+      "stale_completion_run",
+      "close_pending_deferred_run",
+      "close_after_encode_run",
+      "close_timeout_run",
+      "read_only_run",
+      "save_undo_run",
+      "suspend_resume_run",
+      "busy_draw_wake_run",
+      "completion_error_run"
+    ],
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 60
+      }
+    ]
+  },
+  "odin/diff/diff.qnt": {
+    "min_runs": 15,
+    "replay": "odin/diff/replay",
+    "runs": [
+      "limit_miss_run",
+      "limit_hit_run",
+      "huge_budget_run",
+      "identical_zero_budget_run",
+      "gap_run",
+      "apply_ok_run",
+      "reject_wrong_equal_run",
+      "reject_wrong_delete_run",
+      "reject_missing_input_run",
+      "reject_trailing_input_run",
+      "reject_bad_final_op_run",
+      "accept_empty_run",
+      "align_example_run",
+      "align_reversed_run",
+      "align_max_run"
+    ]
+  },
+  "odin/document_blocks/players/players.qnt": {
+    "min_runs": 6,
+    "replay": "odin/document_blocks/players/replay",
+    "runs": [
+      "scrollAwayTest",
+      "returnWhileDrainingTest",
+      "replaceWhileLiveTest",
+      "wantEvictsOneTest",
+      "failDoesNotRestartTest",
+      "closeWhileDrainingTest"
+    ]
+  },
+  "odin/document_host/input.qnt": {},
+  "odin/document_host/interaction.qnt": {},
+  "odin/document_host/native/viewer_focus.qnt": {
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 30
+      }
+    ]
+  },
+  "odin/document_host/publication.qnt": {},
+  "odin/document_host/settlement.qnt": {},
+  "odin/document_pdf/host.qnt": {
+    "simulate": [
+      {
+        "samples": 200,
+        "seed": 20261222,
+        "steps": 20
+      }
+    ],
+    "tested": [
+      "delayedCompletionTest",
+      "hideShowAndGestureTest",
+      "editDeleteUndoTest",
+      "releaseTest",
+      "inputBeforeDocumentTest"
+    ]
+  },
+  "odin/document_view/document_view.qnt": {},
+  "odin/drawing/drawing.qnt": {
+    "min_runs": 5,
+    "replay": "odin/drawing/replay",
+    "runs": [
+      "restore_run",
+      "bounds_run",
+      "overlap_run",
+      "history_run",
+      "camera_run"
+    ]
+  },
+  "odin/drawing_input/input.qnt": {
+    "min_runs": 9,
+    "replay": "odin/drawing_input/replay",
+    "runs": [
+      "corners_run",
+      "pen_run",
+      "tools_run",
+      "history_run",
+      "readonly_run",
+      "camera_run",
+      "toolbar_run",
+      "capture_run",
+      "order_run"
+    ]
+  },
+  "odin/drawing_view/frame.qnt": {
+    "min_runs": 3,
+    "replay": "odin/drawing_view/replay",
+    "runs": [
+      "lifecycle_run",
+      "failure_run",
+      "overlap_run"
+    ]
+  },
+  "odin/drawing_window/window.qnt": {
+    "min_runs": 14,
+    "replay": "odin/drawing_window/replay",
+    "runs": [
+      "first_resize_run",
+      "preview_commit_run",
+      "readonly_pan_run",
+      "dirty_close_run",
+      "save_conflict_run",
+      "save_verified_run",
+      "two_busy_wake_run",
+      "late_error_abandon_run",
+      "reverse_completion_run",
+      "stale_reuse_run",
+      "overflow_run",
+      "baseline_ceiling_run",
+      "clean_save_is_not_attempted_run",
+      "close_timeout_run"
+    ]
+  },
+  "odin/editor/styles.qnt": {
+    "min_runs": 6,
+    "replay": "odin/editor/style_replay",
+    "runs": [
+      "rustSlashTest",
+      "markDropTest",
+      "formatDropTest",
+      "rustLineCommentTest",
+      "rustBlockCommentTest",
+      "rustMultiRowBlockCommentTest"
+    ]
+  },
+  "odin/editor/vim_binding.qnt": {
+    "min_runs": 3,
+    "replay": "odin/editor/vim_replay",
+    "runs": [
+      "unicodePasteTest",
+      "countedMoveTest",
+      "equalTextRestoreTest"
+    ]
+  },
+  "odin/element_host/host.qnt": {},
+  "odin/ffmpeg_source/stream.qnt": {},
+  "odin/font_catalog/catalog.qnt": {
+    "simulate": [
+      {
+        "samples": 1000,
+        "steps": 30
+      }
+    ]
+  },
+  "odin/history_cursor/history.qnt": {
+    "min_runs": 1,
+    "replay": "odin/history_cursor/replay",
+    "runs": [
+      "wrapTest"
+    ]
+  },
+  "odin/hop/session.qnt": {
+    "min_runs": 42,
+    "replay": "odin/hop/replay",
+    "runs": [
+      "immediateSingletonJumpTest",
+      "zeroTargetsCancelTest",
+      "wordDepthTwoTest",
+      "wordDepthTwoPendingTest",
+      "depthThreeTest",
+      "charQueryTest",
+      "charSingletonTest",
+      "missCancelTest",
+      "partialSingletonTest",
+      "partialSingletonJumpTest",
+      "escapeTest",
+      "escapeAwaitTest",
+      "idleFeedTest",
+      "staleChoosingTest",
+      "staleAwaitTest",
+      "invalidInputTest",
+      "restartReplacesTest",
+      "lineKindTest",
+      "docFourCTest",
+      "docFourBTest",
+      "docFourSpaceTest",
+      "rustShortPrefixTest",
+      "rustLiveNarrowTest",
+      "rustJaTest",
+      "rustJsTest",
+      "rustMissTest",
+      "rustSpaceMissTest",
+      "rustRestartTest",
+      "rustStaleTest",
+      "rustInvalidTest",
+      "rustEmptyTest",
+      "rustCancelTest",
+      "rustSingleKeyLabelsTest",
+      "rustAbcLabelsTest",
+      "rustAbcNarrowTest",
+      "rustAbcShortATest",
+      "rustAbcShortBTest",
+      "rustAbcCaTest",
+      "rustAbcCbTest",
+      "rustAbcCcMissTest",
+      "rustAbcUnknownMissTest",
+      "docZeroBTest"
+    ]
+  },
+  "odin/lasso/retained.qnt": {
+    "min_runs": 1,
+    "replay": "tests/lasso_retained",
+    "runs": [
+      "retryTest"
+    ]
+  },
+  "odin/lasso/session.qnt": {
+    "min_runs": 10,
+    "replay": "odin/lasso/replay",
+    "runs": [
+      "immediate_run",
+      "publish_retry_run",
+      "missing_block_run",
+      "mismatch_run",
+      "last_tick_run",
+      "deadline_run",
+      "escape_run",
+      "replacement_run",
+      "invalid_run",
+      "duplicate_run"
+    ]
+  },
+  "odin/list_nav/list_nav.qnt": {},
+  "odin/mac/hop_route.qnt": {
+    "min_runs": 14,
+    "replay": "odin/mac/hop_replay",
+    "runs": [
+      "wordJumpTest",
+      "lineImmediateTest",
+      "charQueryTest",
+      "rowOnlyTest",
+      "restartMissTest",
+      "escapeRepeatTest",
+      "markedVimTest",
+      "shortcutOnceTest",
+      "unavailableOwnTest",
+      "blurResizeTest",
+      "staleFeedTest",
+      "deferredCancelTest",
+      "abandonTest",
+      "rustNarrowTest"
+    ]
+  },
+  "odin/mac/input.qnt": {
+    "min_runs": 3,
+    "replay": "odin/mac/replay",
+    "runs": [
+      "joinedCancelTest",
+      "surrogateTest",
+      "undoBranchTest"
+    ]
+  },
+  "odin/mac/vim_route.qnt": {
+    "min_runs": 1,
+    "replay": "odin/mac/vim_replay",
+    "runs": [
+      "finishMarkOnceTest"
+    ]
+  },
+  "odin/machine/machine.qnt": {
+    "codegen": "odin/machine/replay/raven.model.json",
+    "replay": "odin/machine/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    }
+  },
+  "odin/markup/blocks.qnt": {},
+  "odin/markup/markup.qnt": {
+    "simulate": [
+      {
+        "samples": 2000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/markup_cache/cache.qnt": {
+    "simulate": [
+      {
+        "samples": 2000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/metalview/styles.qnt": {
+    "min_runs": 16,
+    "replay": "odin/metalview/style_replay",
+    "runs": [
+      "headroomTest",
+      "boundaryBindTest",
+      "reuseTest",
+      "storeOnlyTest",
+      "ownedEditTest",
+      "precedenceTest",
+      "precedenceClearTest",
+      "loadScrollTest",
+      "windowTest",
+      "failedWindowTest",
+      "holdFailTest",
+      "holdRetryTest",
+      "lateCompletionTest",
+      "latestCompletionTest",
+      "failedCompletionTest",
+      "pendingLimitTest"
+    ]
+  },
+  "odin/page_catalog/gesture.qnt": {},
+  "odin/page_images/images.qnt": {
+    "simulate": [
+      {
+        "invariant": "leaseStable",
+        "samples": 2000,
+        "seed": 165,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/pdf_bridge/window.qnt": {
+    "min_runs": 6,
+    "replay": "odin/pdf_bridge/window_replay",
+    "runs": [
+      "publicationTest",
+      "exhaustedTest",
+      "resetTest",
+      "acquireTest",
+      "staleTest",
+      "abandonTest"
+    ]
+  },
+  "odin/pdf_embed/embed.qnt": {
+    "simulate": [
+      {
+        "samples": 200,
+        "seed": 20261221,
+        "steps": 12
+      }
+    ],
+    "tested": [
+      "captureLifecycleTest",
+      "lassoSaturationTest",
+      "revisionAndUndoTest",
+      "hideShowAndChoiceTest",
+      "failuresAndRetryTest",
+      "framesAndDelayedCompletionTest",
+      "twoInstancesTest",
+      "staleCaptureAcrossStatesTest"
+    ]
+  },
+  "odin/rich/rich.qnt": {
+    "min_runs": 5,
+    "replay": "odin/rich/replay",
+    "runs": [
+      "anchors_run",
+      "prefix_run",
+      "styles_run",
+      "playback_run",
+      "failure_resume_run"
+    ]
+  },
+  "odin/rich_codec/codec.qnt": {
+    "min_runs": 16,
+    "replay": "odin/rich_codec/replay",
+    "runs": [
+      "lifecycle_run",
+      "unknown_fields_run",
+      "invalid_syntax_run",
+      "invalid_schema_run",
+      "invalid_utf8_run",
+      "duplicate_canvas_run",
+      "nesting_limit_run",
+      "invalid_run",
+      "failure_run",
+      "reuse_after_failure_run",
+      "decode_oom_run",
+      "encode_oom_run",
+      "destroy_doc_first_run",
+      "destroy_enc_first_run",
+      "replace_document_run",
+      "restore_run"
+    ],
+    "tested": [
+      "restore_without_document_refusal",
+      "encode_without_document_refusal"
+    ]
+  },
+  "odin/rich_commands/commands.qnt": {
+    "min_runs": 5,
+    "replay": "odin/rich_commands/replay",
+    "runs": [
+      "mixed_format_branch_run",
+      "ime_supplementary_run",
+      "anchor_movement_run",
+      "empty_edit_run",
+      "no_history_run"
+    ]
+  },
+  "odin/rich_editor/editor.qnt": {
+    "min_runs": 9,
+    "replay": "odin/rich_editor/replay",
+    "runs": [
+      "ime_copy_run",
+      "ime_cancel_run",
+      "ime_commit_undo_run",
+      "shift_drag_blur_run",
+      "clipboard_failure_run",
+      "scroll_reveal_run",
+      "stale_layout_run",
+      "abandon_retry_run",
+      "frame_reuse_run"
+    ]
+  },
+  "odin/rich_images/cache.qnt": {
+    "min_runs": 2,
+    "runs": [
+      "repeatTest",
+      "retireTest"
+    ],
+    "simulate": [
+      {
+        "samples": 500,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/rich_media/loader.qnt": {
+    "min_runs": 5,
+    "replay": "odin/rich_media/replay",
+    "runs": [
+      "lateResultAfterDropTest",
+      "askAgainAfterDropTest",
+      "readyLimitReleasesTest",
+      "closeWhileLoadingTest",
+      "failureKeepsReasonTest"
+    ]
+  },
+  "odin/rich_paint/paint.qnt": {
+    "min_runs": 5,
+    "replay": "odin/rich_paint/replay",
+    "runs": [
+      "lifecycle_run",
+      "reset_run",
+      "write_run",
+      "face_run",
+      "poison_run"
+    ]
+  },
+  "odin/scan_reader/scan.qnt": {},
+  "odin/sprite_cache/cache.qnt": {
+    "simulate": [
+      {
+        "samples": 2000,
+        "seed": 12345,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/stream/stream.qnt": {
+    "min_runs": 5,
+    "replay": "odin/stream/replay",
+    "runs": [
+      "boundary_run",
+      "empty_run",
+      "nav_persist_run",
+      "interleaved_run",
+      "stale_run"
+    ]
+  },
+  "odin/stream_history/history.qnt": {
+    "min_runs": 5,
+    "replay": "odin/stream_history/replay",
+    "runs": [
+      "selectWhileStreamingTest",
+      "dragHoldsViewTest",
+      "releaseAfterOutputStopsFollowTest",
+      "submitScrolledUpTest",
+      "hopHoldsViewTest"
+    ]
+  },
+  "odin/strip/strip.qnt": {
+    "min_runs": 6,
+    "replay": "odin/strip/replay",
+    "runs": [
+      "duplicateTest",
+      "donorTest",
+      "closeLastTest",
+      "overviewTest",
+      "resizeTest",
+      "eventsTest"
+    ]
+  },
+  "odin/strip_controller/controller.qnt": {
+    "min_runs": 18,
+    "replay": "odin/strip_controller/replay",
+    "runs": [
+      "registryTest",
+      "capacityTest",
+      "keysTest",
+      "wheelFrameTest",
+      "owedReleaseTest",
+      "overlappingReleaseTest",
+      "wheelTest",
+      "staleTimerTest",
+      "overviewTest",
+      "dividerTest",
+      "captureTest",
+      "replayClickTest",
+      "glideTest",
+      "deactivateTest",
+      "headerClickTest",
+      "chromeEndsTest",
+      "staleHeaderPressTest",
+      "visibilityTest"
+    ]
+  },
+  "odin/strip_gesture/gesture.qnt": {
+    "min_runs": 11,
+    "replay": "odin/strip_gesture/replay",
+    "runs": [
+      "ownershipTest",
+      "eligibilityTest",
+      "replayClipTest",
+      "stickyTest",
+      "thresholdTest",
+      "cancelTest",
+      "scaleTest",
+      "velocityTest",
+      "snapTest",
+      "wheelTest",
+      "glideTest"
+    ]
+  },
+  "odin/strip_layout/layout.qnt": {
+    "min_runs": 11,
+    "replay": "odin/strip_layout/replay",
+    "runs": [
+      "stackTest",
+      "dragJoinTest",
+      "transitionTest",
+      "cameraTest",
+      "overviewExitTest",
+      "tiersTest",
+      "snapWheelTest",
+      "keyedTest",
+      "interruptTest",
+      "tierChangeTest",
+      "failureTest"
+    ]
+  },
+  "odin/strip_window/window.qnt": {
+    "min_runs": 16,
+    "replay": "odin/strip_window/replay",
+    "runs": [
+      "busyWakeTest",
+      "cacheRetryTest",
+      "staleCompletionTest",
+      "closePendingTest",
+      "closeAfterEncodeTest",
+      "closeTimeoutTest",
+      "suspendResumeTest",
+      "busyDrawWakeTest",
+      "earlyCompletionTest",
+      "abandonTest",
+      "reopenTest",
+      "completionErrorTest",
+      "wheelDeadlineTest",
+      "replayInvalidationTest",
+      "replayPanTest",
+      "replayCloseTest"
+    ]
+  },
+  "odin/terminal/emphasis/cache.qnt": {},
+  "odin/typeset/grammar.qnt": {
+    "simulate": [
+      {
+        "samples": 3000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/typeset/typeset.qnt": {
+    "simulate": [
+      {
+        "samples": 3000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/viewer_blocks/lease.qnt": {
+    "replay": "odin/viewer_blocks/replay",
+    "simulate": [
+      {
+        "samples": 1000,
+        "seed": 17,
+        "steps": 60
+      },
+      {
+        "samples": 1000,
+        "seed": 41,
+        "steps": 60
+      },
+      {
+        "samples": 1000,
+        "seed": 97,
+        "steps": 60
+      }
+    ]
+  },
+  "odin/viewer_source/viewer_source.qnt": {
+    "replay": "tests/viewer_source/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    }
+  },
+  "odin/vim/vim.qnt": {
+    "min_runs": 12,
+    "replay": "odin/vim/replay",
+    "runs": [
+      "yankMessageTest",
+      "exLineTest",
+      "searchHitAndNohTest",
+      "searchMissTest",
+      "exCommandTest",
+      "countCapTest",
+      "staleAnchorTest",
+      "hostEditFloorTest",
+      "lineDeleteTest",
+      "visualDeleteTest",
+      "pasteMidScalarTest",
+      "insertEscapeTest"
+    ]
+  },
+  "odin/widgets/widgets.qnt": {
+    "min_runs": 21,
+    "replay": "odin/widgets/replay",
+    "runs": [
+      "dragBack_run",
+      "outside_run",
+      "clipLoss_run",
+      "reorder_run",
+      "disable_run",
+      "remove_run",
+      "replaceAction_run",
+      "deactivate_run",
+      "cancel_run",
+      "nonfinite_run",
+      "duplicate_run",
+      "rollback_run",
+      "staging_run",
+      "closeArmed_run",
+      "edge_run",
+      "staleRelease_run",
+      "empty_run",
+      "stationary_run",
+      "clipEdge_run",
+      "transfer_run",
+      "invalidId_run"
+    ]
+  },
+  "odin/window_commands/commands.qnt": {
+    "min_runs": 7,
+    "replay": "odin/window_commands/replay",
+    "runs": [
+      "writer_order_run",
+      "json_first_run",
+      "branch_after_undo_run",
+      "camera_interrupt_run",
+      "close_during_capture_run",
+      "read_only_run",
+      "detach_run"
+    ],
+    "tested": [
+      "writer_order_run",
+      "json_first_run",
+      "branch_after_undo_run",
+      "duplicate_key_run",
+      "camera_interrupt_run",
+      "close_during_capture_run",
+      "read_only_run",
+      "detach_run"
+    ]
+  },
+  "odin/workspace_host/canvas.qnt": {
+    "min_runs": 8,
+    "replay": "odin/workspace_host/canvas_replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 40,
+      "traces": 100
+    },
+    "runs": [
+      "blurTest",
+      "isolationTest",
+      "undoInDragTest",
+      "toolTest",
+      "panTest",
+      "emptyUndoTest",
+      "escapeTest",
+      "otherTest"
+    ],
+    "simulate": [
+      {
+        "samples": 2000,
+        "seed": 12345,
+        "steps": 40
+      }
+    ]
+  },
+  "odin/workspace_host/clipboard.qnt": {
+    "min_runs": 2,
+    "replay": "odin/workspace_host/clipboard_replay",
+    "runs": [
+      "blockedCutTest",
+      "crossPaneTest"
+    ]
+  },
+  "odin/workspace_host/code_ime.qnt": {
+    "min_runs": 21,
+    "replay": "odin/workspace_host/code_ime_replay",
+    "runs": [
+      "japaneseTest",
+      "cancelTest",
+      "replaceTest",
+      "emptyMarkTest",
+      "invalidTest",
+      "handoffTest",
+      "abaTest",
+      "busyCloseTest",
+      "lockedTest",
+      "scopeCaptureTest",
+      "lockOnlyTest",
+      "closeAfterHandoffTest",
+      "budgetRetryTest",
+      "budgetCancelTest",
+      "budgetEvictTest",
+      "budgetEqualTest",
+      "rowContactTest",
+      "rowPartialTest",
+      "rowReplaceTest",
+      "rowScrollTest",
+      "rowSettleTest"
+    ]
+  },
+  "odin/workspace_host/video/mount.qnt": {},
+  "odin/workspace_host/workspace.qnt": {
+    "min_runs": 44,
+    "replay": "odin/workspace_host/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    },
+    "runs": [
+      "captureRepliesTest",
+      "syntheticActivationTest",
+      "syntheticEndpointsTest",
+      "releaseAfterDetachTest",
+      "releaseAfterLastFrameTest",
+      "lastFrameBeforeDetachTest",
+      "busyMiddleUpTest",
+      "distinctRawOtherUpTest",
+      "foreignUpWithPrimaryLossTest",
+      "upBeforeForeignLossTest",
+      "lossBeforeUpTest",
+      "blurBeforeDrainTest",
+      "replacementBeforeDrainTest",
+      "resizeBeforeDrainTest",
+      "focusOnlyThenFreshPressTest",
+      "controllerPhaseUpTest",
+      "controllerPhaseLossOnlyTest",
+      "controllerPhaseLossThenUpTest",
+      "paneRemovalBeforeDrainTest",
+      "shutdownBeforeDrainTest",
+      "intervalExhaustionTest",
+      "ticketExhaustionTest",
+      "lifecycleDuringTerminalDispatchTest",
+      "busyRevocationDuringUpTest",
+      "pendingUpInputGateTest",
+      "pendingLossCancelInputGateTest",
+      "revokedProvisionalDownTest",
+      "sameButtonRecoveryTest",
+      "confirmedResizeSettlementTest",
+      "confirmedBusyBlurTest",
+      "confirmedBusyCloseTest",
+      "permissionBeforeCancelTest",
+      "permissionBeforeExpiryTest",
+      "expiryBeforeLastRetirementTest",
+      "confirmedOffscreenSettlementTest",
+      "confirmedBlurThenResizeTest",
+      "permissionBeforeDownReplyTest",
+      "lastRetirementDuringDownCleanupTest",
+      "revokedDownReentryTest",
+      "confirmedDownReentryTest",
+      "missingCancelAfterDownReturnTest",
+      "withheldDownReplyTest",
+      "wrongDownReplyTest",
+      "revokedMissingDownReplyTest"
+    ]
+  },
+  "tests/catalog-view/turns.qnt": {},
+  "tests/file_editor/file_editor.qnt": {},
+  "tests/file_window/file_window.qnt": {},
+  "tests/reading_session/session.qnt": {
+    "replay": "tests/reading_session/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    }
+  },
+  "tests/silent_editor/silent.qnt": {
+    "replay": "tests/silent_editor/replay",
+    "replayed": {
+      "samples": 100,
+      "steps": 60,
+      "traces": 100
+    }
+  }
+}

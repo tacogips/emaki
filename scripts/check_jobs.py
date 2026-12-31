@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from odin_paths import build_dir
+from odin_paths import build_dir, in_checkout
 
 LIMIT = 2
 TIMEOUT = 1800
@@ -73,15 +73,32 @@ def workers():
     return min(LIMIT, int(value)) if value.isdigit() and int(value) > 0 else LIMIT
 
 
-def test_binary(package, binary, tests, flags, **options):
+def test_binary(package, binary, tests, flags, *, keep=False, **options):
     """Compile the package once with one thread, then select the tests when the binary runs.
 
     Returns the exit code and the combined output as text. A failed build does not run."""
     options = dict(options, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                    text=True, errors="replace", timeout=TIMEOUT)
+    selected = ["-tests:" + ",".join(tests)] if tests else []
+    cwd = Path(options.get("cwd") or Path.cwd())
+    collections = [flag.split("=", 1)[1] for flag in flags
+                   if flag.startswith("-collection:") and "=" in flag]
+    env = options.get("env")
+    if env is None:
+        env = os.environ
+    if (not keep and env.get("CHECK_ODIN_DIRECT") != "1"
+            and all(in_checkout(cwd / path, ROOT) for path in (package, *collections))):
+        seed_prefix = "-define:ODIN_TEST_RANDOM_SEED="
+        compiler_flags = [flag for flag in flags if not flag.startswith(seed_prefix)]
+        runtime_seed = ["-seed:" + flag.removeprefix(seed_prefix) for flag in flags
+                        if flag.startswith(seed_prefix)]
+        result = run_limited([ROOT / "bin/raven", "builds", "odin", "test", str(package),
+                              "-thread-count:1", *compiler_flags, "--", "-threads:1",
+                              *selected, *runtime_seed], units=max(1, UNITS // 2), **options)
+        return result.returncode, result.stdout
     build = run_limited(["odin", "build", str(package), "-build-mode:test", "-thread-count:1", *flags,
                             "-define:ODIN_TEST_THREADS=1", f"-out:{binary}"], **options)
     if build.returncode:
         return build.returncode, build.stdout
-    run = run_limited([str(binary), *(["-tests:" + ",".join(tests)] if tests else [])], **options)
+    run = run_limited([str(binary), *selected], **options)
     return run.returncode, build.stdout + run.stdout

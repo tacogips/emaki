@@ -64,6 +64,7 @@ def run_suite(out, mode, suite):
     code, report = check_jobs.test_binary(
         package, binary, [f"{module}.{test}" for test in tests],
         ["-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"], cwd=ROOT,
+        keep=check_modes.controls(),
     )
     log.write_text(report + f"\nexit={code}\n")
     expected = "The test was successful" if len(tests) == 1 else "All tests were successful"

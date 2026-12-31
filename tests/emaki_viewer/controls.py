@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import fault_controls
+import formal_part
 import raven_home
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,12 +117,7 @@ def main(work):
     logs = Path(tempfile.mkdtemp(prefix="run.", dir=log_root))
     print(f"Complete child logs: {logs}", flush=True)
     model = "odin/document_host/native/viewer_focus.qnt"
-    if child([raven_home.raven(), "quint", "check", model], ROOT, logs / "quint.log") != 0:
-        return 1
-    if child(["quint", "run", model, "--invariant=safe", "--max-samples=1000",
-              "--max-steps=30", "--seed=12345", "--backend", "rust"],
-             ROOT, logs / "focus-model.log") != 0:
-        return 1
+    formal_part.modelled(model)
     with ThreadPoolExecutor(max_workers=check_jobs.workers()) as workers:
         for mode in check_modes.modes():
             cases = ((NATIVE, NATIVE_TESTS), (VIEWER, ()), (CONSUMER, ()))

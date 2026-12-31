@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""The `odin` that mise tasks find first: equal programs compile once, through `raven builds odin`.
+
+Tests still run on every call. What Raven cannot build, and every copy of the source outside this
+checkout, goes to the real compiler. CHECK_ODIN_DIRECT=1 sends everything there.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts"))
+from odin_paths import in_checkout  # noqa: E402
+
+RAVEN = ROOT / "bin/raven"
+# Raven cannot store a build with -warnings-as-errors, and the checks that use it audit the exact compiler output.
+PRIVATE = ("-build-mode", "-overlay", "-keep-", "-export-", "-show-", "-print-linker-flags", "-file", "-warnings-as-errors")
+RUNTIME = {"NAMES": "tests", "THREADS": "threads", "RANDOM_SEED": "seed"}
+
+
+def inside(path):
+    return in_checkout(path, ROOT)
+
+
+def shared(verb, package, flags):
+    """True when Raven may build this program and share it."""
+    collections = [f.split("=", 1)[1] for f in flags if f.startswith("-collection:") and "=" in f]
+    return (os.environ.get("CHECK_ODIN_DIRECT") != "1" and RAVEN.is_file()
+            and inside(package) and Path(package).is_dir()
+            and Path(package).resolve() != (ROOT / "vendor/raven/cli").resolve()
+            and all(map(inside, collections))
+            and not any(f.startswith(PRIVATE) for f in flags)
+            and (verb == "test" or any(f.startswith("-out:") for f in flags)))
+
+
+def plan(verb, package, rest):
+    """The optional vet command and the Raven command."""
+    cut = rest.index("--") if "--" in rest else len(rest)
+    flags, program = [], []
+    for flag in rest[:cut]:
+        if verb == "test":
+            if flag.startswith("-out:"):
+                continue
+            name, _, value = flag.removeprefix("-define:ODIN_TEST_").partition("=")
+            if flag.startswith("-define:ODIN_TEST_") and name in RUNTIME:
+                program.append(f"-{RUNTIME[name]}:{value}")
+                continue
+        flags.append(flag)
+    vet = None
+    # Odin check does not load test-only sources. Keep scoped vet on the
+    # actual test compilation even when Raven cannot cache those flags.
+    if verb == "build" and any(f.startswith("-vet-packages:") for f in flags):
+        # Raven cannot store a build with this flag, so the checker applies it first.
+        vet = ["check", package, *(f for f in flags if not f.startswith(("-out:", "-o:", "-debug")))]
+        flags = [f for f in flags if not f.startswith("-vet")]
+    program += rest[cut + 1:]
+    return vet, ["builds", "odin", verb, package, *flags, *(["--", *program] if program else [])]
+
+
+def compiler():
+    paths = [p for p in os.environ.get("PATH", "").split(os.pathsep) if Path(p or ".").resolve() != HERE]
+    os.environ["PATH"] = os.pathsep.join(paths)
+    found = os.environ.get("RAVEN_TOOL_ODIN") or shutil.which("odin")
+    if not found:
+        sys.exit("odin: the compiler is not on PATH; run through `mise exec --` or `mise run`")
+    return found
+
+
+def main(argv):
+    real = compiler()
+    if len(argv) < 2 or argv[0] not in ("build", "test"):
+        os.execv(real, [real, *argv])
+    verb, package, rest = argv[0], argv[1], argv[2:]
+    cut = rest.index("--") if "--" in rest else len(rest)
+    if not shared(verb, package, rest[:cut]):
+        os.execv(real, [real, *argv])
+    os.environ["RAVEN_TOOL_ODIN"] = real
+    vet, command = plan(verb, package, rest)
+    if vet:
+        code = subprocess.run([real, *vet]).returncode
+        if code:
+            sys.exit(code if code > 0 else 128 - code)
+    if verb == "build":
+        # Raven prints the output path on success; Odin build is silent.
+        with open(os.devnull, "wb") as quiet:
+            os.dup2(quiet.fileno(), 1)
+    os.execv(RAVEN, [str(RAVEN), *command])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

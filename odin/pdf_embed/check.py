@@ -59,7 +59,6 @@ CHECKS = ("-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TES
           "-define:ODIN_TEST_THREADS=1")
 MODES = check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
 CONTROL_MODE = MODES[0][1]
-SEED = 20261221
 TIMEOUT = 3600
 STEP_TIMEOUT_REPLAY = 7200
 VECTOR_ROWS = 280
@@ -384,11 +383,7 @@ def proofs():
 
 
 def model():
-    need(PKG / "embed.qnt")
-    run(RAVEN, "quint", "check", PKG / "embed.qnt", label="quint check")
-    run("quint", "test", PKG / "embed.qnt", "--backend", "rust", "--match", "Test$", f"--seed={SEED}", label="quint directed")
-    run("quint", "run", PKG / "embed.qnt", "--invariant=safe", "--max-steps=12", "--max-samples=200", f"--seed={SEED}",
-        label="quint safe")
+    formal_part.modelled(PKG / "embed.qnt")
 
 
 def script_run(script, label, timeout):

@@ -857,7 +857,7 @@ def turn_rows(data, number, scenario=None):
 
 
 def stage_turns(g):
-    g.run("turn-check", [raven_home.raven(), "quint", "check", TURN_MODEL])
+    formal_part.modelled(TURN_MODEL)
     named, random = g.evidence / "turn-named", g.evidence / "turn-random"
     named.mkdir()
     random.mkdir()

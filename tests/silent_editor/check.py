@@ -128,7 +128,7 @@ def stage_lean() -> Stage:
 
 def stage_quint(traces: Path) -> Stage:
     st = Stage("quint")
-    st.run([RAVEN, "quint", "check", QNT], timeout=600)
+    st.run([sys.executable, "-B", ROOT / "scripts/formal_part.py", "tests/silent_editor/silent.qnt"], timeout=1800)
     traces.mkdir(parents=True, exist_ok=True)
     st.run(["mise", "exec", "--", "quint", "test", QNT, "--match", "Test$", "--backend", "rust",
             "--seed=12345", "--out-itf", str(traces / "{test}.itf.json")], timeout=600)
@@ -169,10 +169,8 @@ def stage_replay(traces: Path, scratch: Path) -> Stage:
             if not (proj / name).exists():
                 (proj / name).symlink_to(ROOT / name)
         shutil.copyfile(ROOT / "mise.toml", proj / "mise.toml")
-        env = {"MISE_TRUSTED_CONFIG_PATHS": str(proj), **owned_scratch.raven_env(scratch),
-               "RAVEN_RUNNER": "tests/silent_editor/replay"}
-        st.run([RAVEN, "quint", "test", "tests/silent_editor/silent.qnt", "safe", "100", "60", "12345"],
-               cwd=proj, env=env, timeout=1200)
+        env = {"MISE_TRUSTED_CONFIG_PATHS": str(proj), **owned_scratch.raven_env(scratch)}
+        st.run([RAVEN, "home", "--create"], cwd=proj, env=env, timeout=1800)
         problem = owned_scratch.link_problem(proj, scratch)
         if problem:
             st.ok = False

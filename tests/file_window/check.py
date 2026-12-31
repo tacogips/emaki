@@ -302,7 +302,7 @@ def controls(exe, directed, mode):
 
 
 def quint_and_replay():
-    run(RAVEN, "quint", "check", ROOT / QNT, label="raven quint check")
+    formal_part.modelled(QNT)
     directed = OUT / "itf-directed"
     directed.mkdir()
     run("quint", "test", ROOT / QNT, "--backend", "rust", "--match", "Test$", f"--seed={SEED}",

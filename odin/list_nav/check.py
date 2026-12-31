@@ -500,7 +500,7 @@ def stage_lean(g, cases, allp):
 
 def stage_quint(g):
     spec = "odin/list_nav/list_nav.qnt"
-    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
+    formal_part.modelled(spec)
     itf = g.evidence / "itf"
     (itf / "test").mkdir(parents=True)
     (itf / "run").mkdir()

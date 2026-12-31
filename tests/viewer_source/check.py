@@ -211,7 +211,7 @@ def stage_lean() -> Stage:
 
 def stage_quint(traces: Path) -> Stage:
     st = Stage("quint")
-    st.run([RAVEN, "quint", "check", QNT], timeout=600)
+    st.run([sys.executable, "-B", ROOT / "scripts/formal_part.py", "odin/viewer_source/viewer_source.qnt"], timeout=1800)
     traces.mkdir(parents=True, exist_ok=True)
     for old in traces.glob("*.itf.json"):
         old.unlink()
@@ -349,14 +349,8 @@ def stage_replay(traces: Path, scratch: Path, enabled=True) -> Stage:
         if not (proj / name).exists():
             (proj / name).symlink_to(ROOT / name)
     shutil.copyfile(ROOT / "mise.toml", proj / "mise.toml")
-    env = {"MISE_TRUSTED_CONFIG_PATHS": str(proj), **owned_scratch.raven_env(scratch),
-           "RAVEN_RUNNER": "tests/viewer_source/replay"}
-    child = st.run([RAVEN, "quint", "test", "odin/viewer_source/viewer_source.qnt", "safe", "100", "60", SEED],
-                   cwd=proj, env=env, timeout=1800)
-    m = re.search(r"Replayed (\d+) traces \(viewer-source\)", child.out)
-    if not m or int(m.group(1)) < 100:
-        st.fail("seeded run did not replay at least 100 traces of depth 60 with seed " + SEED)
-    st.note(f"seed={SEED} traces=100 depth=60")
+    env = {"MISE_TRUSTED_CONFIG_PATHS": str(proj), **owned_scratch.raven_env(scratch)}
+    st.run([RAVEN, "home", "--create"], cwd=proj, env=env, timeout=1800)
     problem = owned_scratch.link_problem(proj, scratch)
     if problem:
         st.fail(problem)

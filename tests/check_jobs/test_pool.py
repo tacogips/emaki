@@ -16,6 +16,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
+import check_jobs
 import check_modes  # noqa: E402
 
 
@@ -111,7 +112,7 @@ class Budget(unittest.TestCase):
 class Commands(unittest.TestCase):
     """One compile at one thread per source, then the tests are selected when the binary runs."""
 
-    def record(self, call):
+    def record(self, call, shared):
         commands = []
 
         def fake(argv, **options):
@@ -122,6 +123,17 @@ class Commands(unittest.TestCase):
 
         with mock.patch.object(subprocess, "run", fake):
             call()
+        if shared:
+            self.assertEqual(len(commands), 1)
+            argv, options = commands[0]
+            self.assertEqual(argv[:4], [str(ROOT / "bin/raven"), "builds", "odin", "test"])
+            self.assertIn("-thread-count:1", argv)
+            self.assertIn("-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", argv)
+            self.assertGreaterEqual(options["timeout"], 1800)
+            split = argv.index("--")
+            self.assertFalse(any(flag.startswith("-define:ODIN_TEST_RANDOM_SEED=") for flag in argv[:split]))
+            self.assertEqual(argv[split + 1], "-threads:1")
+            return argv[split + 2:]
         build, run = commands
         self.assertEqual(build[0][:2], ["odin", "build"])
         self.assertIn("-build-mode:test", build[0])
@@ -135,13 +147,26 @@ class Commands(unittest.TestCase):
 
     def test_checks(self):
         out = Path(tempfile.mkdtemp(prefix="check-jobs."))
-        run = self.record(lambda: geometry.test(ROOT, "odin/terminal/app", ("main.a", "main.b"), "none", out, "g"))
-        self.assertEqual(run, [str(out / "g"), "-tests:main.a,main.b"])
-        run = self.record(lambda: text_input.test(ROOT, "odin/mac", ("a", "b"), "none", out, "t"))
-        self.assertEqual(run, [str(out / "t"), "-tests:main.a,main.b"])
+        run = self.record(lambda: geometry.test(ROOT, "odin/terminal/app", ("main.a", "main.b"), "none", out, "g"), shared=True)
+        self.assertEqual(run, ["-tests:main.a,main.b"])
+        run = self.record(lambda: text_input.test(ROOT, "odin/mac", ("a", "b"), "none", out, "t"), shared=True)
+        self.assertEqual(run, ["-tests:main.a,main.b", "-seed:12345"])
         gate = image_codec.Gate()
-        run = self.record(lambda: gate.tests("one", ROOT, test="test_x"))
-        self.assertEqual(run, [str(gate.run / "one"), "-tests:page_images.test_x"])
+        run = self.record(lambda: gate.tests("one", ROOT, test="test_x"), shared=True)
+        self.assertEqual(run, ["-tests:page_images.test_x"])
+
+    def test_private_builds(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            link = out / "linked-package"
+            link.symlink_to(ROOT / "odin/mac", target_is_directory=True)
+            binary = out / "test"
+            for package, keep in ((out, False), (link, False), (ROOT / "odin/mac", True)):
+                with self.subTest(package=package, keep=keep):
+                    run = self.record(lambda: check_jobs.test_binary(
+                        package, binary, ("main.a",), ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"],
+                        keep=keep), shared=False)
+                    self.assertEqual(run, [str(binary), "-tests:main.a"])
 
 
 if __name__ == "__main__":

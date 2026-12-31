@@ -57,7 +57,8 @@ def aliases_linked(dest):
 def build(dest, stamp, patterns, command, install, wanted):
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".build-") as private:
         staged = Path(private) / dest.name
-        code = subprocess.run([arg.replace("{out}", str(staged)) for arg in command]).returncode
+        code = subprocess.run([arg.replace("{out}", str(staged)) for arg in command],
+                              env={**os.environ, "CHECK_ODIN_DIRECT": "1"}).returncode
         if code:
             return code
         if not staged.is_file():

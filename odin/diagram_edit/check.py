@@ -35,8 +35,8 @@ def steps():
                 "-vet-packages:main,emaki_diagram_edit", '-out:' + str((raven_home.output_dir() / 'diagram-edit-replay')),
             ],
         ),
-        ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_edit/Reducer.lean"]),
-        ("quint-typecheck", lambda: ["quint", "typecheck", QNT]),
+        ("lean", lambda: [sys.executable, "-B", "scripts/formal_part.py", "odin/diagram_edit/Reducer.lean"]),
+        ("quint-model", lambda: [sys.executable, "-B", "scripts/formal_part.py", QNT]),
         (
             "quint-run",
             lambda: [
@@ -46,7 +46,6 @@ def steps():
                 "--out-itf", f"{TRACE_DIR}/{{seq}}.itf.json", "--verbosity", "1",
             ],
         ),
-        ("quint-witnesses", lambda: ["quint", "test", QNT, "--main", "reducer", "--match", "_run$"]),
         ("replay", lambda: [str((raven_home.output_dir() / 'diagram-edit-replay')), *sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))]),
     ]
 

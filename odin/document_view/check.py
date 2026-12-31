@@ -423,8 +423,7 @@ def need(c, keys, what):
 
 
 def quint_and_replay():
-    run(RAVEN, "quint", "check", ROOT / QNT, label="raven quint check")
-    run("quint", "typecheck", ROOT / QNT, label="quint typecheck")
+    formal_part.modelled(QNT)
     # Directed cases on the Rust evaluator, one ITF per named run.
     directed = OUT / "itf-directed"
     directed.mkdir()

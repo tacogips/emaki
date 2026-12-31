@@ -713,7 +713,7 @@ def stage_quint(g):
     spec = "odin/page_catalog/gesture.qnt"
     runner = {"RAVEN_RUNNER": "odin/page_catalog/replay"}
     g.facts["quint_spec_sha256"] = file_sha(ROOT / spec)
-    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
+    formal_part.modelled(spec)
     itf = g.evidence / "itf" / "test"
     itf.mkdir(parents=True)
     directed_seed = 12345 if g.seed == 20261216 else g.seed

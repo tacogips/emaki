@@ -2,9 +2,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 from itertools import product
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,7 @@ import check_modes
 import fault_controls
 import formal_part
 import suite_times
+from test_compiler import Compiler
 
 
 def flags(controls=None, release=None):
@@ -120,6 +123,68 @@ class Formal(unittest.TestCase):
             (root / "proof.lean").write_text(theorem)
             with self.assertRaisesRegex(ValueError, "verify:formal"):
                 formal_part.proved("proof.lean")
+
+
+    def model_fixture(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        scope = patch.object(formal_part, "ROOT", root)
+        scope.start()
+        self.addCleanup(scope.stop)
+        (root / "scripts").mkdir()
+        (root / "mise.toml").write_text('[tasks.test]\ndepends = ["verify:formal"]\n')
+        model = root / "model.qnt"
+        model.write_text("run one = true\nrun two = true\nrun refusal = true\n")
+        row = {"replay": "replay", "replayed": {"samples": 1000, "steps": 60, "traces": 100},
+               "simulate": [{"samples": 1000, "steps": 60}], "runs": ["one"], "min_runs": 2,
+               "tested": ["refusal"]}
+        table = root / formal_part.TABLE
+        table.write_text(json.dumps({model.name: row}))
+        config = root / "raven.json"
+        config.write_text("{}")
+        return model, row, table, config
+
+    def test_models(self):
+        model, row, table, config = self.model_fixture()
+        formal_part.modelled(model.name, report=lambda _: None)
+        for overrides in (
+            {"skip": {"model.qnt": "skipped"}}, {"skip": {"replay": "skipped"}},
+            *({"models": {model.name: weak}} for weak in (
+                {"samples": 999}, {"steps": 59}, {"traces": 99}, {"seed": 17},
+                {"invariant": "wrong"}, {"init": "other"}, {"step": "other"}, [{"traces": 99}, {}], {"runs": "^(two|refusal)$"},
+                {"runs": "^one$"}, {"runs": "^(one|two)$"},
+            )),
+        ):
+            with self.subTest(overrides=overrides):
+                config.write_text(json.dumps(overrides))
+                with self.assertRaises(ValueError):
+                    formal_part.modelled(model.name)
+        config.write_text("{}")
+        for change in ({"runs": ["missing"]}, {"min_runs": 4}, {"tested": ["missing"]}):
+            table.write_text(json.dumps({model.name: row | change}))
+            with self.assertRaises(ValueError):
+                formal_part.modelled(model.name)
+        table.write_text("{}")
+        with self.assertRaises(ValueError):
+            formal_part.modelled(model.name)
+        table.write_text(json.dumps({model.name: row}))
+        source = model.read_text()
+        model.unlink()
+        with self.assertRaises(ValueError):
+            formal_part.modelled(model.name)
+        model.write_text(source)
+        (model.parent / "mise.toml").write_text("[tasks.test]\n")
+        with self.assertRaisesRegex(ValueError, "verify:formal"):
+            formal_part.modelled(model.name)
+
+    def test_plan(self):
+        self.model_fixture()
+        model = "model  model.qnt (simulate 1000x60 safe)\n"
+        replay = "replay replay (model.qnt)\n"
+        self.assertEqual(formal_part.planned(model + replay), [])
+        self.assertEqual(len(formal_part.planned(model)), 1)
+        self.assertEqual(len(formal_part.planned(model.replace("1000", "999") + replay)), 1)
 
 
 class JobLimit(unittest.TestCase):
@@ -239,6 +304,21 @@ MUTATION_PLANS = (
     ("shared-unit-lock", "scripts/check_jobs.py", "fcntl.LOCK_EX | fcntl.LOCK_NB",
      "fcntl.LOCK_SH | fcntl.LOCK_NB", "JobLimit.test_processes"),
     ("ignore-minutes", "scripts/suite_times.py", '"m": 60', '"m": 0', "Times.test_parse"),
+    ('weaker-model', 'scripts/formal_part.py', 'config[name] >= need[name]',
+     'config[name] >= 0', 'Formal.test_models'),
+    ('second-config-replay', 'scripts/formal_part.py', 'not covers(have[0], row.get("replayed", {}))',
+     'not any(covers(c, row.get("replayed", {})) for c in have)', 'Formal.test_models'),
+    ('ignore-plan', 'scripts/formal_part.py', 'not in replays',
+     'in ()', 'Formal.test_plan'),
+    ('share-mutants', 'scripts/compiler/odin', 'and inside(package) and',
+     'and', 'Compiler.test_outside'),
+    ('share-audited', 'scripts/compiler/odin', ', "-warnings-as-errors"', '', 'Compiler.test_direct'),
+    ('share-link-out', 'scripts/odin_paths.py', 'path.resolve().is_relative_to(root) and ',
+     '', 'Compiler.test_links'),
+    ('share-linked-mutant', 'scripts/odin_paths.py', ' and any(p.resolve() == root for p in (path, *path.parents))',
+     '', 'Compiler.test_links'),
+    ('ignore-vet', 'scripts/compiler/odin', 'if code:',
+     'if False:', 'Compiler.test_vet'),
 )
 
 
@@ -279,6 +359,11 @@ def verify_mutants():
         script = root / "tests/check_modes/test_controls.py"
         script.parent.mkdir(parents=True)
         script.write_bytes(Path(__file__).read_bytes())
+        for name in ("tests/check_modes/test_compiler.py", "scripts/compiler/odin"):
+            target = root / name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        (root / formal_part.TABLE).write_text("{}")
         for label, file, old, replacement, test in MUTATION_PLANS:
             path = root / file
             pristine = path.read_text()

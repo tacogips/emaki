@@ -48,7 +48,6 @@ COLL = "-collection:emaki=odin"
 CHECKS = ("-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
           "-define:ODIN_TEST_THREADS=1")
 MODES = check_modes.select(("checked", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
-SEED = 20261222
 TIMEOUT = 3600
 
 EXPECTED_TESTS = {
@@ -329,10 +328,7 @@ def proofs():
 
 
 def model():
-    run(RAVEN, "quint", "check", MODEL, label="quint check")
-    run("quint", "test", MODEL, "--backend", "rust", "--match", "Test$", f"--seed={SEED}", label="quint directed")
-    run("quint", "run", MODEL, "--invariant=safe", "--max-steps=20", "--max-samples=200", f"--seed={SEED}",
-        label="quint safe")
+    formal_part.modelled(MODEL)
 
 
 # ---------------------------------------------------------------------------

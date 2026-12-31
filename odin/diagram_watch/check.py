@@ -88,8 +88,8 @@ def steps():
         ("lean", lambda: [sys.executable, "-B", "scripts/formal_part.py", "odin/diagram_watch/Watch.lean"]),
         ("lean-vectors", lambda: [sys.executable, "-B", "odin/diagram_watch/check.py", "--vectors"]),
         ("lean-window", lambda: [sys.executable, "-B", "scripts/formal_part.py", "odin/diagram_window/Window.lean"]),
-        ("quint-check", lambda: [RAVEN, "quint", "check", QNT]),
-        ("quint-check-window", lambda: [RAVEN, "quint", "check", WINDOW_QNT]),
+        ("quint-check", lambda: [sys.executable, "-B", "scripts/formal_part.py", QNT]),
+        ("quint-check-window", lambda: [sys.executable, "-B", "scripts/formal_part.py", WINDOW_QNT]),
         (
             "quint-witnesses",
             lambda: [
@@ -101,13 +101,6 @@ def steps():
             "quint-witnesses-window",
             lambda: ["quint", "test", WINDOW_QNT, "--main", "window", "--backend", "rust", "--match", "_run$",
                      "--seed", SEED, "--out-itf", f"{WINDOW_TRACES}/{{test}}.itf.json"],
-        ),
-        (
-            "quint-run-window",
-            lambda: [
-                "quint", "run", WINDOW_QNT, "--main", "window", "--invariant", "safe", "--backend", "rust",
-                "--max-samples", "1000", "--max-steps", "60", "--seed", SEED,
-            ],
         ),
         (
             "window-replay-build",
@@ -127,18 +120,11 @@ def steps():
                 WINDOW_QNT, "safe", "100", "60", SEED,
             ],
         ),
-        ("quint-check-consumer", lambda: [RAVEN, "quint", "check", CONSUMER_QNT]),
+        ("quint-check-consumer", lambda: [sys.executable, "-B", "scripts/formal_part.py", CONSUMER_QNT]),
         (
             "quint-witnesses-consumer",
             lambda: ["quint", "test", CONSUMER_QNT, "--main", "consumer", "--backend", "rust", "--match", "_run$",
                      "--seed", SEED, "--out-itf", f"{CONSUMER_TRACES}/{{test}}.itf.json"],
-        ),
-        (
-            "quint-run-consumer",
-            lambda: [
-                "quint", "run", CONSUMER_QNT, "--main", "consumer", "--invariant", "safe", "--backend", "rust",
-                "--max-samples", "1000", "--max-steps", "60", "--seed", SEED,
-            ],
         ),
         (
             "consumer-replay-build",

@@ -24,7 +24,17 @@
       {
         "runs": "_run$"
       }
-    ]
+    ],
+    "odin/sprite_cache/cache.qnt": {"samples": 2000},
+    "odin/workspace_host/canvas.qnt": {"samples": 2000},
+    "odin/markup/markup.qnt": [{}, {"seed": 194, "samples": 2000}],
+    "odin/markup_cache/cache.qnt": [{}, {"seed": 194, "samples": 2000}],
+    "odin/typeset/typeset.qnt": [{}, {"seed": 194, "samples": 3000}],
+    "odin/typeset/grammar.qnt": [{}, {"seed": 194, "samples": 3000}],
+    "odin/page_images/images.qnt": [{}, {"seed": 165, "samples": 2000, "invariant": "leaseStable"}],
+    "odin/pdf_embed/embed.qnt": [{}, {"seed": 20261221, "samples": 200}],
+    "odin/document_pdf/host.qnt": [{}, {"seed": 20261222, "samples": 200}],
+    "odin/viewer_blocks/lease.qnt": [{}, {"seed": 17, "samples": 1000}, {"seed": 41, "samples": 1000}, {"seed": 97, "samples": 1000}]
   },
   "replays": {
     "odin/bento_view/replay": {"inputs": []},

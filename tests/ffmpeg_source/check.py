@@ -441,7 +441,7 @@ class Gate:
         traces = self.run / "itf"
         traces.mkdir()
         self.step("quint-typecheck", [quint, "typecheck", model])
-        self.step("quint-check", [self.raven, "quint", "check", model])
+        formal_part.modelled(model)
         text = self.step("quint-directed", [quint, "test", model, "--backend=rust", "--match=Test$",
                                             f"--seed={SEED}", "--max-samples=1",
                                             f"--out-itf={traces}/directed_{{test}}_{{seq}}.itf.json"])

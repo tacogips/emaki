@@ -90,8 +90,7 @@ def main():
 
     formal_part.proved(P / 'Machine.lean')
     model = P / 'machine.qnt'
-    run('bin/raven-quint', 'check', model)
-    run('bin/raven-quint', 'check-codegen', P / 'replay/raven.model.json')
+    formal_part.modelled(model)
 
     names = ('rolloverTest', 'effectsTest')
     run('quint', 'test', model, '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(names) + ')$',
@@ -119,8 +118,7 @@ def main():
         replays[label] = replay
     tamper_controls(replays['checked'], traces)
     env = dict(os.environ, RAVEN_RUNNER=str(P / 'replay'))
-    for seed in ('12345', '4242'):
-        run(str(raven_home.raven()), 'quint', 'test', model, 'safe', '100', '60', seed, env=env)
+    run(str(raven_home.raven()), 'quint', 'test', model, 'safe', '100', '60', '4242', env=env)
 
     for label, flag in check_modes.select(('none', '-o:none'), ('speed', '-o:speed')):
         run('odin', 'test', P, '-vet', flag, '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',

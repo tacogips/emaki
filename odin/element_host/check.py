@@ -482,8 +482,7 @@ def declared_actions():
 
 
 def quint_and_replay(enabled=True):
-    run(RAVEN, "quint", "check", ROOT / QNT, label="raven quint check")
-    run("quint", "typecheck", ROOT / QNT, label="quint typecheck")
+    formal_part.modelled(QNT)
     text = (ROOT / QNT).read_text()
     declared = re.findall(r"^\s*run\s+(\w+Test)\b", text, re.M)
     if not set(REQUIRED_DIRECTED) <= set(declared):

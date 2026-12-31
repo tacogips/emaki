@@ -441,7 +441,7 @@ def trace_ops(path):
 
 def stage_quint(g):
     spec = "odin/terminal/emphasis/cache.qnt"
-    g.run("quint-check", [raven_home.raven(), "quint", "check", spec])
+    formal_part.modelled(spec)
     itf = g.evidence / "itf"
     (itf / "test").mkdir(parents=True)
     (itf / "run").mkdir()

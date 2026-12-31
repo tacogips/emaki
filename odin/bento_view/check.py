@@ -125,7 +125,7 @@ def verify():
     run(sys.executable, deps, package / "example", "--require", "vendor/gekko/window",
         "--require", package / "interaction", "--forbid-tests-under", "odin")
     run("odin", "check", package, "-no-entry-point", "-vet")
-    run(raven, "quint", "check", model)
+    formal_part.modelled(model)
     run("quint", "test", model, "--match", "Test$", "--backend", "rust", "--seed=12345",
         "--out-itf", out / "{test}.itf.json")
     required = ("wheelRetarget blurRetarget hideClamp capture keyboard visibility visibilityDrag "
@@ -140,10 +140,6 @@ def verify():
     check_linkage(runner, ("Metal.framework", "AppKit.framework", "QuartzCore.framework",
                            "CoreText.framework"))
     check_mutations(runner)
-    run(raven, "quint", "test", model, "safe", "100", "60", "12345",
-        RAVEN_RUNNER=str(package / "replay"))
-    run("quint", "run", model, "--backend", "rust", "--invariant=safe",
-        "--max-samples=1000", "--max-steps=60", "--seed=12345", "--verbosity=1")
     for mode in check_modes.modes():
         for sub in (".", "interaction", "tests/consumer", "tests/render_consumer", "example",
                     "replay"):

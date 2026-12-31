@@ -403,7 +403,7 @@ class Gate:
         self.model = model
         self.itf = self.run / "itf"
         self.itf.mkdir()
-        self.run_step("quint-typecheck", ["quint", "typecheck", model])
+        formal_part.modelled(model)
         _, text = self.run_step(
             "quint-random",
             ["quint", "run", model, "--backend=rust", "--invariant=safe", "--max-samples=2000", "--max-steps=30", f"--n-traces={RANDOM_TRACES}", f"--seed={SEED}", f"--out-itf={self.itf}/random_{{seq}}.itf.json"],

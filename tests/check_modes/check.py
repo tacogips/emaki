@@ -34,6 +34,7 @@ USER_BUILD = "a product that users start; no check depends on it"
 MEASUREMENT = "a person starts it to measure optimized code; not in the suite"
 HARNESS = "harness test that uses text or fakes and compiles nothing"
 ALLOWED_TASKS = {
+    "build:cli": "the tool every check starts; it is not code under test",
     "build:mac": USER_BUILD,
     "build:strip-window": USER_BUILD,
     "build:drawing-window": USER_BUILD,
@@ -49,7 +50,7 @@ ALLOWED_FILES = {
     "odin/font_catalog/test_native_check.py": HARNESS,
     "tests/catalog-view/test_gate.py": HARNESS,
 }
-TEST_RELEASE_RUN = f"{ENV}=1 mise run test"
+TEST_RELEASE_RUN = f"{ENV}=1 RAVEN_VERIFY_FRESH=1 mise run test"
 
 
 def helper_call(node, name=None):
@@ -230,7 +231,7 @@ def scan_mise(path, text, findings, used_tasks):
     data = tomllib.loads(text).get("tasks", {})
     if data:
         if data.get("test:release", {}).get("run") != TEST_RELEASE_RUN:
-            findings.append((path, 1, "test:release must set the variable and run `mise run test`"))
+            findings.append((path, 1, "test:release must enable release mode and fresh Raven verification and run `mise run test`"))
         if "verify:check-modes" not in data.get("test", {}).get("depends", []):
             findings.append((path, 1, "test must depend on verify:check-modes"))
 

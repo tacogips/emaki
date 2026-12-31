@@ -243,7 +243,7 @@ def stage_vectors(scratch: Path, proj: Path) -> Stage:
 def stage_quint(scratch: Path) -> Stage:
     st = Stage("quint")
     qnt = HERE / "session.qnt"
-    st.run([raven_bin(), "quint", "check", qnt], timeout=300)
+    st.run([sys.executable, "-B", ROOT / "scripts/formal_part.py", "tests/reading_session/session.qnt"], timeout=1800)
     trace_dir = scratch / "quint-traces"
     trace_dir.mkdir(parents=True, exist_ok=True)
     st.run(
@@ -274,16 +274,9 @@ def stage_replay(scratch: Path, proj: Path) -> Stage:
     elif exe.exists():
         st.ok = False
         st.note("no named traces from the quint stage")
-    if exe.exists():
-        st.run(
-            [raven_bin(), "quint", "test", "tests/reading_session/session.qnt",
-             "safe", "100", "60", "12345"],
-            cwd=proj,
-            env=proj_env(scratch, proj, RAVEN_RUNNER="tests/reading_session/replay"),
-            timeout=1200,
-        )
-        if st.ok:
-            check_link(st, scratch, proj)
+    if exe.exists() and st.ok:
+        st.run([raven_bin(), "home", "--create"], cwd=proj, env=proj_env(scratch, proj), timeout=1800)
+        check_link(st, scratch, proj)
     return st
 
 

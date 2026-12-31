@@ -68,17 +68,22 @@ class Recorder:
 
 class SharedSuiteBinaries(unittest.TestCase):
     def check_modes_run(self, release, recorder, then=None):
-        with tempfile.TemporaryDirectory(prefix="sprite-counts.", dir=raven_home.output_dir()) as directory, \
-                patch.object(check, "run", recorder), patch.object(check, "out", Path(directory)), \
-                patch.object(check, "LOG", None), patch.object(check.check_modes, "release", lambda: release), \
-                patch.dict(getattr(check, "BINARIES", {}), clear=True), patch("builtins.print"):
-            check.odin_tests()
-            check.reference_tests()
-            check.gpu_tests()
-            if then:
-                then()
+        with tempfile.TemporaryDirectory(prefix="sprite-counts.", dir=raven_home.output_dir()) as directory:
+            root = Path(directory)
+            source = root / "odin" / check.package.name / "fixture.odin"
+            source.parent.mkdir(parents=True)
+            source.write_text("package fixture\nvalue :: 1\n")
+            with patch.object(check, "run", recorder), patch.object(check, "out", root), \
+                    patch.object(check, "ROOT", root), patch.object(check, "LOG", None), \
+                    patch.object(check.check_modes, "release", lambda: release), \
+                    patch.dict(check.BINARIES, clear=True), patch("builtins.print"):
+                check.odin_tests()
+                check.reference_tests()
+                check.gpu_tests()
+                if then:
+                    then()
 
-    def test_eight_builds_serve_suites_references_and_gpu_cases(self):
+    def test_six_builds_serve_suites_references_and_gpu_cases(self):
         for release in (False, True):
             with patch.object(check.check_modes, "release", lambda: release):
                 modes = check.check_modes.modes()
@@ -86,12 +91,20 @@ class SharedSuiteBinaries(unittest.TestCase):
                 self.assertEqual(len(modes), 1 + release)
                 recorder = Recorder()
                 self.check_modes_run(release, recorder)
-                self.assertEqual(len(recorder.builds), 8 * len(modes))
-                self.assertEqual(len({exe for _, exe, *_ in recorder.builds}), 8 * len(modes))
+                self.assertEqual(len(recorder.builds), 6 * len(modes))
+                self.assertEqual(len({exe for _, exe, *_ in recorder.builds}), 6 * len(modes))
                 self.assertFalse(any(names for *_, names in recorder.builds), "tests are selected at run time")
                 instrumented = [argv for _, _, argv, _ in recorder.builds
                                 if "-define:SPRITE_CACHE_INSTRUMENT=true" in argv]
                 self.assertEqual(len(instrumented), 2 * len(modes))
+                strip_builds = [(exe, argv) for target, exe, argv, _ in recorder.builds
+                                if "-build-mode:test" in argv and target == str(check.strip)]
+                self.assertEqual(len(strip_builds), len(modes))
+                self.assertEqual({flag for _, argv in strip_builds for flag in argv if flag.startswith("-o:")},
+                                 {f"-o:{mode}" for mode in modes})
+                unselected = [exe for exe, test, _ in recorder.runs if not test]
+                self.assertEqual(len(unselected), 5 * len(modes))
+                self.assertTrue(set(unselected).isdisjoint(exe for exe, _ in strip_builds))
                 selected = [r for r in recorder.runs if r[1]]
                 self.assertEqual(len(selected), 12 * len(modes))
                 builds = {exe: (target, argv) for target, exe, argv, _ in recorder.builds}
@@ -124,12 +137,12 @@ class SharedSuiteBinaries(unittest.TestCase):
                     for mode in modes:
                         exe, digest, _ = check.BINARIES["consumer", mode]
                         retained.append((mode, exe.is_file() and hashlib.sha256(exe.read_bytes()).hexdigest() == digest))
-                    self.assertEqual(first, 8 * len(modes))
+                    self.assertEqual(first, 6 * len(modes))
 
                 self.check_modes_run(release, recorder, consumer)
-                tests = [b for b in recorder.builds if b[2][1] == "test"]
-                apps = [b for b in recorder.builds if b[2][1] == "build"]
-                self.assertEqual((len(tests), len(apps)), (8 * len(modes), len(modes)))
+                apps = [b for b in recorder.builds if b[2][1] == "build" and "-build-mode:test" not in b[2]]
+                tests = [b for b in recorder.builds if b not in apps]
+                self.assertEqual((len(tests), len(apps)), (6 * len(modes), len(modes)))
                 self.assertEqual(sum("-define:SPRITE_CACHE_INSTRUMENT=true" in argv for _, _, argv, _ in tests),
                                  2 * len(modes))
                 outputs = [exe for _, exe, *_ in recorder.builds]
@@ -142,9 +155,18 @@ class SharedSuiteBinaries(unittest.TestCase):
 
     def test_a_changed_binary_is_not_reused(self):
         def tamper(r):
-            if len(r.builds) == 8 and len(r.runs) == 8:
+            if len(r.builds) == 6 and len(r.runs) == 5:
                 for _, exe, *_ in r.builds:
                     Path(exe).write_text("replaced\n")
+        with self.assertRaisesRegex(SystemExit, "drifted"):
+            self.check_modes_run(False, Recorder(tamper))
+
+    def test_a_changed_source_prevents_binary_reuse(self):
+        def tamper(recorder):
+            if len(recorder.builds) == 6 and len(recorder.runs) == 5:
+                (check.ROOT / "odin" / check.package.name / "fixture.odin").write_text(
+                    "package fixture\nvalue :: 2\n")
+
         with self.assertRaisesRegex(SystemExit, "drifted"):
             self.check_modes_run(False, Recorder(tamper))
 
