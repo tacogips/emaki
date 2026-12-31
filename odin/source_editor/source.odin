@@ -237,11 +237,11 @@ scroll :: proc(s: ^Source, e: window.Scroll) -> (owned: bool, result: ed.Result)
 }
 
 @(private)
-first_visible_row :: proc(rows: []rl.Row) -> int {
-	lo, hi := 0, len(rows)
+first_visible_row :: proc(view: rl.View) -> int {
+	lo, hi := 0, len(view.rows)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		if rows[mid].y + rows[mid].height <= 0 {lo = mid + 1} else {hi = mid}
+		if rl.row_top(view, mid) + view.rows[mid].height <= 0 {lo = mid + 1} else {hi = mid}
 	}
 	return lo
 }
@@ -255,7 +255,7 @@ set_wrap :: proc(s: ^Source, wrap: bool) -> ed.Result {
 	if err := ed.layout(p); err != .None {return {err = err}}
 	v, ok := ed.view(p)
 	if !ok {return {err = .Stale}}
-	top_row := first_visible_row(v.rows)
+	top_row := first_visible_row(v)
 	top := v.rows[top_row].visual.line if top_row < len(v.rows) else 0
 	old_vp, old_style, old_scroll := p.vp, p.style, ed.state(p).scroll_y
 	old_measures := s.measures

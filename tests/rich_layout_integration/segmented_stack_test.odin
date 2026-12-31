@@ -107,7 +107,7 @@ native_duplicate_anchor_stack :: proc(test: ^testing.T) {
 		ys := [3]f32{5,17,36}
 		for row, i in result.rows {
 			testing.expect_value(test, row.segment, ranges[i])
-			testing.expect_value(test, row.y, ys[i])
+			testing.expect_value(test, l.row_top(result, i), ys[i])
 		}
 		for index in ([2]int{0,2}) {
 			row := result.rows[index]
@@ -135,7 +135,7 @@ native_duplicate_anchor_stack :: proc(test: ^testing.T) {
 				testing.expect_value(test,pos.offset,byte)
 				testing.expect_value(test,pos.units,unit)
 				x := x0+(x1-x0)*(0.25+0.5*f32(i))
-				hit, ok := l.hit_test(&p,result.inputs,{x,row.y+6})
+				hit, ok := l.hit_test(&p,result.inputs,{x,l.row_top(result, index)+6})
 				testing.expect(test,ok && !hit.media.present)
 				testing.expect_value(test,hit.row,uint(index))
 				testing.expect_value(test,hit.position.offset,byte)

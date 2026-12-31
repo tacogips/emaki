@@ -5,6 +5,7 @@ package emaki_workspace_host
 import "core:testing"
 import dh "../document_host"
 import native_doc "../document_host/native"
+import rl "../rich_layout"
 import strip "../strip"
 
 @(test)
@@ -36,7 +37,7 @@ document_measured_selection :: proc(t: ^testing.T) {
 			if pos.offset == off {xs[i] = DOC_PAD + f64(pos.x)}
 		}
 	}
-	y := f64(row.y + row.height / 2)
+	y := f64(rl.row_top(panels[0].view, 0) + row.height / 2)
 	if !testing.expect(t, xs[1]-xs[0] > xs[2]-xs[1] && xs[2] < xs[3] && xs[3] < xs[4]) {return}
 	testing.expect(t, document_pointer(b, .Down, {xs[2], y}, false).capture == .Acquire)
 	testing.expect(t, document_pointer(b, .Move, {xs[4], y}, false).handled)
@@ -47,7 +48,7 @@ document_measured_selection :: proc(t: ^testing.T) {
 	testing.expect(t, ue == .None && u.location == 4 && u.length == 4)
 	if !testing.expect(t, document_prepare(b) && s.shaped_lines == shaped) {return}
 	selected, se := native_doc.surface_published_panels(s)
-	testing.expect(t, se == .None && len(selected) > 0 && len(selected[0].view.backgrounds) > 0)
+	testing.expect(t, se == .None && len(selected) > 0 && rl.background_count(selected[0].view) > 0)
 	_ = document_pointer(b, .Down, {xs[0], y}, true)
 	_ = document_pointer(b, .Up, {xs[0], y}, true)
 	sel, ok = dh.selection_bytes(&b.doc_host)
@@ -66,7 +67,7 @@ document_measured_selection :: proc(t: ^testing.T) {
 	second := wrapped[0].view.rows[1]
 	if !testing.expect(t, len(second.positions) > 1 && len(second.pieces) > 0 && second.pieces[0].style.color == DOC_HEADING) {return}
 	stop := second.positions[1]
-	at := [2]f64{DOC_PAD + f64(stop.x), f64(second.y + second.height/2)}
+	at := [2]f64{DOC_PAD + f64(stop.x), f64(rl.row_top(wrapped[0].view, 1) + second.height/2)}
 	_ = document_pointer(b, .Down, at, false)
 	_ = document_pointer(b, .Up, at, false)
 	sel, ok = dh.selection_bytes(&b.doc_host)

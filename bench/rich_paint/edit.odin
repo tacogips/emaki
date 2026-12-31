@@ -40,7 +40,8 @@ run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) ->
 	return found
 }
 
-edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false, emoji := false) -> bool {
+// lifetime: retained_bounds is borrowed from the caller for this workload.
+edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false, emoji := false, retained_bounds: ^[Edit_Kind]Retained_Work = nil) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
@@ -154,6 +155,25 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 			fmt.printf("EDIT_PATH\t%s\t%s\t%d\t%d\n", name, kind, path[k], u64(samples) - path[k])
 			fmt.printf("EDIT_ALLOC\t%s\t%s\t%d\t%d\t%d\t%d\n", name, kind, samples, counts[k].calls, counts[k].layout_calls, counts[k].bytes)
 		}
+		if k == .Right || k == .Scroll {
+			when ODIN_TEST {
+				work := counts[k].first
+				fmt.printf("RETAINED_WORK\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", name, kind,
+					work.calls, work.bytes, work.slab, work.slab_bytes, work.glyphs, work.rows, work.published_rows, work.compared)
+				if retained_bounds != nil {
+					bound := retained_bounds[k]
+					if work.calls > bound.calls || work.bytes > bound.bytes || work.slab > bound.slab ||
+					   work.slab_bytes > bound.slab_bytes || work.glyphs > bound.glyphs || work.rows > bound.rows ||
+					   work.published_rows > bound.published_rows || work.compared > bound.compared {
+						fmt.eprintf("retained work exceeded %s %s bounds: got %v, limit %v\n", name, kind, work, bound)
+						return false
+					}
+				}
+			} else {
+				fmt.printf("RETAINED_ALLOC\t%s\t%s\t%d\t%d\t%d\n", name, kind, retained_samples,
+					counts[k].calls / i64(retained_samples), counts[k].bytes / i64(retained_samples))
+			}
+		}
 		times := layout_times[:len(by_kind[k])]
 		for result, i in by_kind[k] {
 			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result.dispatch_ns, result.layout_ns)
@@ -169,6 +189,18 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 Edit_Allocations :: struct {
 	calls, layout_calls, bytes, peak, cold_bytes: i64,
 	lines: int,
+	using retained: Retained_Sample,
+}
+
+when ODIN_TEST {
+	Retained_Sample :: struct {first: Retained_Work}
+} else {
+	Retained_Sample :: struct {}
+}
+
+Retained_Work :: struct {
+	calls, bytes: i64,
+	slab, slab_bytes, glyphs, rows, published_rows, compared: int,
 }
 
 Edit_Path :: [Edit_Kind]u64
@@ -252,7 +284,12 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 // lifetime: edit_pass owns the panel and borrows the caller-owned counters and samples.
 edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, results: []Edit_Sample,
 	track: ^mem.Tracking_Allocator, counts: ^[Edit_Kind]Edit_Allocations, path: ^Edit_Path) -> bool {
-	count := i >= 0 && (kind == .Insert || kind >= .Compose_Start)
+	retained := kind == .Right || kind == .Scroll
+	count := i >= 0
+	when ODIN_TEST {
+		before: rl.Work_Audit
+		if retained && i == 0 && track != nil {before = panel.work.audit}
+	}
 	calls_before, calls_layout, bytes_before: i64
 	if track != nil && count {
 		calls_before = track.total_allocation_count
@@ -271,13 +308,22 @@ edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, 
 	}
 	err := re.layout(panel)
 	if track == nil && i >= 0 {results[i] = {dispatch_ns, time.duration_nanoseconds(time.tick_since(start))}}
-	if reply.err != .None || err != .None || (count && !reply.changed) {return false}
+	if reply.err != .None || err != .None || (count && !retained && !reply.changed) {return false}
 	if count && path != nil {path[kind] += re.edit_layout_count(panel) - edited_before}
 	if count && track != nil {
 		stats := &counts[kind]
 		when ODIN_TEST {
 			passes := panel.work.audit_editor_pass_lines
 			stats.lines = max(stats.lines, passes[0] + passes[1])
+			if retained && i == 0 {
+				after := panel.work.audit
+				stats.first = {
+					track.total_allocation_count - calls_before, track.total_memory_allocated - bytes_before,
+					after.slab - before.slab, after.slab_bytes - before.slab_bytes,
+					after.glyphs - before.glyphs, after.rows - before.rows,
+					after.published_rows - before.published_rows, after.compared - before.compared,
+				}
+			}
 		}
 		stats.calls += track.total_allocation_count - calls_before
 		stats.layout_calls += track.total_allocation_count - calls_layout

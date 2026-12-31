@@ -185,8 +185,8 @@ check_view :: proc(t: ^testing.T, view: l.View, rows: []Want_Row) {
 			descent = max(descent, cell.control.descent)
 		}
 		close_to(t, row.height, want.height, "height", i)
-		close_to(t, row.y, top, "top", i)
-		close_to(t, row.baseline, top + (want.height - ascent - descent) / 2 + ascent, "baseline", i)
+		close_to(t, l.row_top(view, i), top, "top", i)
+		close_to(t, l.row_baseline(view, i), top + (want.height - ascent - descent) / 2 + ascent, "baseline", i)
 		top += want.height
 
 		seen: [8]bool

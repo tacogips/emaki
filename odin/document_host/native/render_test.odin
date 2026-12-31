@@ -242,7 +242,7 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 		testing.expect_value(t, surface_resize(&s, i32(LOGICAL.x), i32(LOGICAL.y), 1), Error.None)
 		stamp1, e1 := surface_prepare_published(&s)
 		testing.expect_value(t, e1, Error.None)
-		testing.expect(t, len(s.layout.sel_bgs) > 0 && len(s.layout.sel_bgs[0]) > len(rl.view(&s.layout.plans[0]).backgrounds),
+		testing.expect(t, len(s.layout.sel_bgs) > 0 && len(s.layout.sel_bgs[0]) > rl.background_count(rl.view(&s.layout.plans[0])),
 			"published line carries selection backgrounds")
 		img, ok := render_surface(t, &fixture, &s, 200, 100, 1)
 		if ok {

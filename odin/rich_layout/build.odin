@@ -1397,6 +1397,7 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^
 	paint_bottom := f64(inputs.viewport.y) + f64(inputs.viewport.h) + margin + 1
 	paint_first, paint_end := len(stage.rows), 0
 	for index in 0 ..< len(stage.rows) {
+		when ODIN_TEST {audit.published_rows += 1}
 		row := &stage.rows[index]
 		reach = max(reach, add_i32(row.visual.rect.y, row.visual.rect.h))
 		stage.offsets[index].reach = reach

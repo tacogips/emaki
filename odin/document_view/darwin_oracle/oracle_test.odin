@@ -222,7 +222,7 @@ text_surface_queries_are_untouched_by_publication_and_plan_destruction :: proc(t
 		return
 	}
 	pos := row.positions[len(row.positions) / 2]
-	at := rl.Point{pos.x, row.y + row.height / 2}
+	at := rl.Point{pos.x, rl.row_top(view, 0) + row.height / 2}
 	ime_before, ime_before_ok := rl.ime_bounds_window(&p, live, {1, 3}, rl.Point{})
 	hit_before, hit_before_ok := rl.hit_test(&p, live, at)
 	testing.expect(t, ime_before_ok)

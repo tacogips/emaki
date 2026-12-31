@@ -30,9 +30,9 @@ place_round_trip :: proc(t: ^testing.T) {
 	for &b in long {b = 'a'}
 	testing.expect_value(t, dh.bind(&h, dv.Text_Source{text = string(long[:])}).err, dh.Error.None)
 	if _, err := surface_prepare_published(&s); !testing.expect_value(t, err, Error.None) {return}
-	rows := rl.view(&s.layout.plans[0]).rows
-	if !testing.expect(t, len(rows) > 16) {return}
-	top := rows[12].y + 7
+	view := rl.view(&s.layout.plans[0])
+	if !testing.expect(t, len(view.rows) > 16) {return}
+	top := rl.row_top(view, 12) + 7
 	testing.expect_value(t, dh.scroll_to(&h, top), dh.Error.None)
 	if _, err := surface_prepare_published(&s); !testing.expect_value(t, err, Error.None) {return}
 	original, found := surface_place(&s)
