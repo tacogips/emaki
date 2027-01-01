@@ -23,9 +23,10 @@ quit_key :: proc(event: rawptr) -> bool {
 }
 
 // Translate an unmodified or shifted modal command using the ASCII input layout.
+// One ASCII character is the command already, whatever key it was sent with.
 // lifetime: the caller owns event, plain and buf. The result borrows plain or buf.
 command_text :: proc(event: rawptr, plain: string, buf: ^[4]u8) -> string {
-	if event == nil {return plain}
+	if event == nil || len(plain) == 1 {return plain}
 	flags := intrinsics.objc_send(AK.EventModifierFlags, (^NS.Object)(event), "modifierFlags")
 	if flags & {.Option, .Control, .Command} != {} {return plain}
 	key, ok := ime.ascii_key(event)

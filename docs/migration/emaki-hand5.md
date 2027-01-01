@@ -538,7 +538,9 @@ argument. Insert mode does not change.
    // what the event typed. The result borrows plain or buf.
    command_text :: proc(event: rawptr, plain: string, buf: ^[4]u8) -> string
    ```
-   Return `plain` when Option is held, when `ime.ascii_key` has no value, or when
+   Return `plain` when it is one ASCII character: screen sharing, input tools and
+   programs made for another keyboard send a character with a key that gives another
+   one here. Return it too when Option is held, when `ime.ascii_key` has no value, or when
    `plain` is one rune equal to the ASCII one after `unicode.to_lower`. Otherwise
    encode the ASCII rune into `buf`. The Option rule keeps `{` and `[` of a German
    keyboard. The case rule keeps Caps Lock.
