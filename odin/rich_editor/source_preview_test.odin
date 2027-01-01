@@ -36,9 +36,9 @@ source_previews_keep_byte_offsets :: proc(t: ^testing.T) {
 		testing.expect_value(t,layout(&f.p),Error.None)
 		testing.expect_value(t,slot.calls,1)
 		v,current := view(&f.p)
-		if !testing.expect(t,current && len(v.media)==1 && len(v.heights)==3) {return}
+		if !testing.expect(t,current && len(v.media)==1 && rl.line_count(v)==3) {return}
 		testing.expect_value(t,v.text,body)
-		testing.expect(t,v.heights[1] == v.heights[2]+32)
+		testing.expect(t,rl.line_height(v, 1) == rl.line_height(v, 2)+32)
 		box := v.media[0].rect
 		base := window_origin(&f.p)
 		at,hit := media_hit(&f.p,{base.x+f32(box.x)+2,base.y+f32(box.y)+2})

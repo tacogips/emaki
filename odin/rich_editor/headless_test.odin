@@ -694,15 +694,15 @@ audit_scroll_height_index :: proc(tt: ^testing.T) {
  v, fresh := view(&f.p)
  testing.expect(tt, fresh)
  reference: f32
- for h in v.heights[:64] {
+ for i in 0 ..< 64 {
   f.p.work.audit_height_visits += 1
-  reference += h
+  reference += rl.line_height(v, i)
  }
  expected, target: f32
- for h, i in v.heights {
-  testing.expect_value(tt, v.line_offsets[i], expected)
+ for i in 0 ..< rl.line_count(v) {
+  testing.expect_value(tt, rl.line_top(v, i), expected)
   if i == 64 {target = expected}
-  expected += h
+  expected += rl.line_height(v, i)
  }
  testing.expect_value(tt, v.total_height, expected)
  testing.expect_value(tt, f.p.work.audit_height_visits, 64)
@@ -1124,7 +1124,7 @@ audit_retained_preview_and_pointer :: proc(tt: ^testing.T) {
  testing.expect_value(tt, layout(&p), Error.None)
  testing.expect_value(tt, bindings.calls, 1)
  initial, initial_ok := view(&p)
- testing.expect(tt, initial_ok && len(initial.heights) == 2 && initial.heights[0] == initial.heights[1] + 16)
+ testing.expect(tt, initial_ok && rl.line_count(initial) == 2 && rl.line_height(initial, 0) == rl.line_height(initial, 1) + 16)
  p.work.audit_passes, p.work.audit_bytes, p.work.audit_decodes, p.work.audit_tables = 0, 0, 0, 0
  testing.expect(tt, dispatch(&p, key("right")).handled)
  testing.expect_value(tt, layout(&p), Error.None)
@@ -1142,7 +1142,7 @@ audit_retained_preview_and_pointer :: proc(tt: ^testing.T) {
  testing.expect_value(tt, layout(&p), Error.None)
  testing.expect(tt, bindings.calls > calls && p.work.audit_bytes > 0 && p.work.audit_decodes > 0 && p.work.audit_tables == 2)
  rebound, rebound_ok := view(&p)
- testing.expect(tt, rebound_ok && rebound.text == "pxreview\nline" && len(rebound.heights) == 2 && rebound.heights[0] == rebound.heights[1] + 32)
+ testing.expect(tt, rebound_ok && rebound.text == "pxreview\nline" && rl.line_count(rebound) == 2 && rl.line_height(rebound, 0) == rl.line_height(rebound, 1) + 32)
  for published in 0 ..< 2 {
   before_text := rc.text(&p.cmds)
   selection := rc.selection(&p.cmds)

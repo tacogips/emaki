@@ -323,7 +323,7 @@ Work_Audit_Base :: struct {
 when ODIN_TEST {
 	Work_Audit :: struct {
 		using work: Work_Audit_Base,
-		slab_bytes, published_rows: int,
+		slab_bytes, published_rows, shifted_rows: int,
 	}
 } else {
 	Work_Audit :: Work_Audit_Base

@@ -37,9 +37,13 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 	ran := 0
 	widths := [?]i32{45, 180, 400}
 	replacements := [?]string{"x", "", "😀", "\n", "ab", "界", " ", "\nx"}
-	for seq in 0 ..< 300 {
+	large, large_err := strings.repeat("012345 abc def\n", 600)
+	if !testing.expect_value(tt, large_err, nil) {return}
+	defer delete(large)
+	for seq in 0 ..= 300 {
+		long := seq == 300
 		fixture := seq % len(fixtures)
-		body, body_err := strings.concatenate({"top\nanchor\n", fixtures[fixture], "\nextra\nlast\n"})
+		body, body_err := strings.concatenate({"top\nanchor\n", large if long else fixtures[fixture], "\nextra\nlast\n"})
 		if !testing.expect_value(tt, body_err, nil) {return}
 		defer delete(body)
 		commands: c.Rich_Commands
@@ -48,8 +52,11 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 		options := test_options(widths[(seq/len(fixtures))%3])
 		options.inputs.wrap = (seq / (len(fixtures)*3)) % 2 == 0
 		formats := [1]dec.Resolved_Line_Format{{line = 2, style = {background = Color{1, 0.5, 0, 1}}}}
-		if fixture == 10 {options.formats = formats[:]}
-		if fixture == 0 {
+		if fixture == 10 || long {options.formats = formats[:]}
+		if long {
+			if !testing.expect_value(tt, r.set_block(&commands.store, 310, {align = .Center, space_before = 1.375}), r.Error.None) {return}
+		}
+		if fixture == 0 && !long {
 			storage: Corpus_Storage
 			rich_corpus := corpus_data(&storage, corpus)
 			for span in rich_corpus.spans {
@@ -81,8 +88,12 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 			text := c.text(&commands)
 			from := rand.int_max(len(text)+1, gen)
 			for from < len(text) && text[from] & 0xc0 == 0x80 {from += 1}
+			if long {
+				from = int(edited.data.measures.lines[300+step].start)
+				if step % 2 != 0 {from += strings.index_byte(text[from:], '\n')}
+			}
 			to := from
-			if step % 2 != 0 && to < len(text) {
+			if step % 2 != 0 && to < len(text) && !long {
 				to += 1
 				for to < len(text) && text[to] & 0xc0 == 0x80 {to += 1}
 			}
@@ -92,7 +103,11 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 			c.set_selection(&commands, {uint(from), uint(to)})
 			applied, apply_err := c.insert(&commands, replacement)
 			if !testing.expect(tt, applied && apply_err == .None) {return}
-			if step % 3 == 1 {c.set_selection(&commands, {1, uint(len(c.text(&commands)))})}
+			if long && step % 3 == 1 {
+				next := strings.index_byte(c.text(&commands)[from:], '\n')
+				if !testing.expect(tt, next >= 0) {return}
+				c.set_selection(&commands, {uint(from - 1), uint(from + next + 1)})
+			} else if step % 3 == 1 {c.set_selection(&commands, {1, uint(len(c.text(&commands)))})}
 			options.inputs.scroll_y = f32(step) * 3.25
 			stamp := edited.revision
 			invalidate(&edited)
@@ -367,4 +382,83 @@ edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
 	}
 	fmt.printf("Edit stages after committed refresh: %d whole: %d\n", ran, whole)
 	testing.expect(tt, ran >= 600)
+}
+
+@(test)
+edited_stage_places_only_changed_rows :: proc(tt: ^testing.T) {
+	body := [2048 * 21 - 1]u8{}
+	for i in 0 ..< 2048 {copy(body[i*21:], "01234567890123456789\n")}
+	work: Workspace
+	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
+	defer workspace_destroy(&work)
+	options := test_options(540)
+	formats := [2]dec.Resolved_Line_Format{
+		{line = 1, style = {background = Color{1, 0.5, 0, 1}}},
+		{line = 1024, style = {background = Color{0, 0.5, 0, 1}}},
+	}
+	options.formats = formats[:]
+	for replacement, i in ([3]string{"x", "\n", "x"}) {
+		commands: c.Rich_Commands
+		if !testing.expect_value(tt, c.init(&commands, string(body[:])), c.Error.None) {return}
+		defer c.destroy(&commands)
+		plan, oracle: Plan
+		defer plan_destroy(&plan)
+		defer plan_destroy(&oracle)
+		if !testing.expect_value(tt, build_commands(&plan, &work, &commands, options), Error.None) {return}
+		start := uint(1023 * 21 + 9)
+		c.set_selection(&commands, {start, start})
+		applied, err := c.insert(&commands, replacement)
+		if !testing.expect(tt, applied && err == .None) {return}
+		if i == 2 {c.set_selection(&commands, {2, uint(len(c.text(&commands)))})}
+		invalidate(&plan)
+		pending: Pending_Build
+		defer pending_discard(&pending)
+		work.audit = {}
+		if !testing.expect_value(tt, stage_edited_commands(&pending, &plan, plan.revision, &work, &commands, options), Error.None) {return}
+		audit := work.audit
+		fmt.printf("Edit case %d: rows=%d markers=%d shifted=%d validated=%d\n",
+			i, audit.rows, audit.markers, audit.shifted_rows, audit.validated)
+		if !testing.expect_value(tt, build_commands(&oracle, &work, &commands, options), Error.None) {return}
+		if !views_equal(tt, pending_view(&pending), view(&oracle), fmt.tprintf("edit case %d", i)) {return}
+		switch i {
+		case 0:
+			testing.expect_value(tt, audit.rows, 0)
+			testing.expect_value(tt, audit.shifted_rows, 0)
+			testing.expect(tt, audit.markers <= 3)
+			testing.expect(tt, audit.validated > 0 && audit.validated <= 22)
+		case 1:
+			testing.expect(tt, audit.rows <= 3 && audit.markers <= 3)
+			testing.expect(tt, audit.shifted_rows > 0 && audit.shifted_rows <= 1024)
+		case 2:
+			testing.expect_value(tt, audit.rows, 2047)
+			testing.expect_value(tt, audit.markers, 2047)
+		}
+	}
+}
+
+@(test)
+edited_stage_refuses_invalid_utf8 :: proc(tt: ^testing.T) {
+	const_body :: "first\nmiddle\nlast"
+	state := Fail_State{backing = context.allocator}
+	work: Workspace
+	if !testing.expect_value(tt, workspace_init(&work, fail_allocator(&state)), Error.None) {return}
+	defer workspace_destroy(&work)
+	plan: Plan
+	defer plan_destroy(&plan)
+	options := test_options()
+	if !testing.expect_value(tt, build_with(&plan, &work, Content{text = const_body}, options, nil, capture = true), Error.None) {return}
+	old_rows := raw_data(view(&plan).rows)
+	stamp := plan.revision
+	invalidate(&plan)
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	bad := Content{text = "first\nmid\xffdle\nlast"}
+	// The UTF-8 error must precede staging allocation, even when a later
+	// text shaper would also reject the malformed bytes.
+	state.count, state.fail_at = 0, 1
+	err := stage_edited_content(&pending, &plan, stamp, &work, bad, options, nil)
+	state.fail_at = 0
+	testing.expect_value(tt, err, Error.Invalid_Utf8)
+	testing.expect_value(tt, state.count, 0)
+	testing.expect(tt, pending.source == nil && plan.revision == stamp && raw_data(view(&plan).rows) == old_rows)
 }

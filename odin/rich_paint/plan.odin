@@ -718,28 +718,29 @@ build_media :: proc(b: ^Build) -> Error {
 // lifetime: build_panel owns b. The layout plan owns the returned rows.
 @(private)
 panel_rows :: proc(b: ^Build, text_rect, gutter_rect: gpu.Rect) -> (window: [2]int, accepted: bool) {
-	rows := b.view.rows
-	hint, known := b.view.paint_reach.?
-	if !known || len(b.view.face_ascents) != len(b.view.faces) || len(b.view.details) != len(b.view.faces) || hint.viewport != b.view.inputs.viewport || hint.row_count != len(rows) {return {0, len(rows)}, false}
-	lo, hi := hint.rows[0], hint.rows[1]
-	if lo < 0 || hi < lo || hi > len(rows) || !finite64(b.origin.x) || !(abs(b.origin.y) <= f64(1 << 32)) {
-		return {0, len(rows)}, false
+	rows, known := rl.paint_rows(b.view)
+	hint, _ := b.view.paint_reach.?
+	all_rows := [2]int{0, len(b.view.rows)}
+	if !known || len(b.view.face_ascents) != len(b.view.faces) ||
+	   len(b.view.details) != len(b.view.faces) ||
+	   !finite64(b.origin.x) || !(abs(b.origin.y) <= f64(1 << 32)) {
+		return all_rows, false
 	}
 
 	if !mask_contained(b.text_mask, text_rect) {
-		return {0, len(rows)}, false
+		return all_rows, false
 	}
 	g := b.params.gutter
 	if g.enabled && (!(rl.paint_gutter_reach(g.size, g.line_height) <= hint.margin) ||
 	                 !mask_contained(b.gutter_mask, gutter_rect)) {
-		return {0, len(rows)}, false
+		return all_rows, false
 	}
 	for face in b.view.faces {
 		if !(f64(face.size) * GLYPH_REACH <= hint.margin) {
-			return {0, len(rows)}, false
+			return all_rows, false
 		}
 	}
-	return {lo, hi}, true
+	return rows, true
 }
 
 // Check in target coordinates. Compare extents with the same edge subtraction

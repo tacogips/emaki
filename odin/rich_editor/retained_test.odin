@@ -212,9 +212,11 @@ audit_retained_searches_match_linear_reference :: proc(tt: ^testing.T) {
 // Every field of two published views.
 audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_location, faces_by_value := false) -> bool {
 	if !testing.expect(tt, got.text == want.text && got.inputs == want.inputs, "text or inputs differ", loc = loc) {return false}
-	same := slice.equal(got.heights, want.heights) &&
-		slice.equal(got.line_offsets, want.line_offsets) && got.total_height == want.total_height &&
+	same := rl.line_count(got) == rl.line_count(want) && got.total_height == want.total_height &&
 		slice.equal(got.media, want.media) && slice.equal(got.raw_media, want.raw_media) && rl.background_count(got) == rl.background_count(want)
+	for i in 0 ..< rl.line_count(got) {
+		same = same && rl.line_height(got, i) == rl.line_height(want, i) && rl.line_top(got, i) == rl.line_top(want, i)
+	}
 	for i in 0 ..< rl.background_count(got) {same = same && rl.background(got, i) == rl.background(want, i)}
 	if !faces_by_value {
 		same = same && slice.equal(got.faces, want.faces) && slice.equal(got.details, want.details) &&
@@ -342,7 +344,7 @@ audit_matches_cold :: proc(tt: ^testing.T, f: ^Fixture, anchor, head: uint, star
 	other, other_present, other_err := rl.plan_frame(&oracle, want.inputs, context.allocator)
 	defer rl.frame_destroy(&other)
 	testing.expect(tt, ferr == .None && other_err == .None && present == other_present && slice.equal(frame.targets, other.targets), "frame targets differ", loc = loc)
-	lines := u64(len(want.heights))
+	lines := u64(rl.line_count(want))
 	for id in 0 ..= lines {
 		a, a_ok := line_text(&f.p, f.p.plan.revision, id)
 		b, b_ok := rl.line_text(&oracle, want.inputs, oracle.revision, id)

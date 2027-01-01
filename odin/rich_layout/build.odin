@@ -75,9 +75,17 @@ audit_inputs :: proc(w: ^Workspace, data: Content) {
 
 @(private)
 validate :: proc(data: Content, options: Options) -> Error {
-	if !t.valid_utf8(data.text) {
-		return .Invalid_Utf8
-	}
+	if err := validate_utf8(data.text); err != .None {return err}
+	return validate_inputs(data, options)
+}
+
+@(private)
+validate_utf8 :: proc(text: string) -> Error {
+	return .None if t.valid_utf8(text) else .Invalid_Utf8
+}
+
+@(private)
+validate_inputs :: proc(data: Content, options: Options) -> Error {
 	if err := preflight(data, options); err != .None {
 		return err
 	}

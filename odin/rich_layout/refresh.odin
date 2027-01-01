@@ -223,53 +223,81 @@ stage_retained_frame :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, 
 	return err
 }
 
-// Reposition copied rows of an edited document and compute their selection.
-// lifetime: m and the cold selection of the fresh rows are borrowed for this call.
+// lifetime: stage owns the copied rows and fixed backgrounds; w owns the audit.
 @(private)
-place_edited_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, m: ^Measures,
-	fresh_rows: [2]int, fresh: ^Selection_Part) -> Error {
+shift_edited_suffix :: proc(stage: ^Plan_Data, w: ^Workspace, first: int, line_top: Content_Top) -> Error {
+	if first == len(stage.rows) {return .None}
+	measure := stage.measures.rows[first]
+	top, err := offset_top(line_top, f64(measure.stack_h) + f64(measure.hsf))
+	if err != .None {return err}
+	// Both row tops are nonnegative. Every retained top (including a lead
+	// background) is a sum of fixed-point line heights plus an unchanged
+	// local offset, so the difference at this row applies to the whole suffix.
+	delta := top - stage.rows[first].content_top
+	if delta == 0 {return .None}
+	for i in first ..< len(stage.rows) {
+		when ODIN_TEST {w.audit.shifted_rows += 1}
+		shifted, row_err := add_top(stage.rows[i].content_top, delta)
+		if row_err != .None {return row_err}
+		stage.rows[i].content_top = shifted
+		span := stage.offsets[i].fixed
+		for j in span[0] ..< span[1] {
+			y, bg_err := add_top(stage.fixed_backgrounds[j].top, delta)
+			if bg_err != .None {return bg_err}
+			stage.fixed_backgrounds[j].top = y
+		}
+	}
+	return .None
+}
+
+// lifetime: stage owns the rows and replacement selection; fresh is borrowed
+// from the builder and w owns the marker scratch.
+@(private)
+place_edited_selection :: proc(stage: ^Plan_Data, w: ^Workspace, placement: Selection_Placement,
+	options: Options, win: Edit_Window, fresh: ^Selection_Part) -> Error {
+	m := &stage.measures
+	lines, cuts := m.lines[:], m.edit.starts[:]
+	if len(lines) != len(stage.heights) || len(cuts) != len(lines) + 1 ||
+	   cuts[len(lines)].rows != len(stage.rows) {return .Invalid_Data}
 	part := &stage.selection_part
-	part.placement = selection_placement(data, options)
-	line_top: Content_Top
-	row_next, fresh_next := 0, 0
-	for height, line in stage.heights {
-		first := row_next
-		for row_next < len(stage.rows) && stage.rows[row_next].visual.line == uint(line) {row_next += 1}
-		if err := selection_markers(w, stage.rows[first:row_next]); err != .None {return err}
-		owner := caret_owner(data.selection.head, w.markers[:])
+	part.placement = placement
+	anchor, head := placement.selection.anchor, placement.selection.head
+	first := edit_line_at(lines, min(anchor, head))
+	last := edit_line_at(lines, max(anchor, head))
+	// Expanded text and marker ranges belong to their logical line, so a
+	// collapsed selection cannot place a caret on either neighbouring line.
+	if anchor != head {
+		first = max(0, first - 1)
+		last = min(len(lines) - 1, last + 1)
+	}
+	if err := place_edited_selection_lines(stage, w, options, first, min(last + 1, win.first)); err != .None {return err}
+	for entry in fresh.rows {
+		start := len(part.rects)
+		if !append_all(&part.rects, fresh.rects[entry.rects[0]:entry.rects[1]]) ||
+		   !record_selection_row(part, entry.row, start) {return .Out_Of_Memory}
+	}
+	return place_edited_selection_lines(stage, w, options, max(first, win.new_end), last + 1)
+}
+
+// lifetime: stage owns the rows and selection; w owns the marker scratch.
+@(private)
+place_edited_selection_lines :: proc(stage: ^Plan_Data, w: ^Workspace, options: Options, first, end: int) -> Error {
+	if first >= end {return .None}
+	m := &stage.measures
+	part := &stage.selection_part
+	for line in first ..< end {
+		lo, hi := m.edit.starts[line].rows, m.edit.starts[line + 1].rows
+		if err := selection_markers(w, stage.rows[lo:hi]); err != .None {return err}
+		owner := caret_owner(part.placement.selection.head, w.markers[:])
 		marker_index: uint
-		for index in first ..< row_next {
-			row := &stage.rows[index]
-			if fresh_rows[0] <= index && index < fresh_rows[1] {
-				if fresh_next < len(fresh.rows) && fresh.rows[fresh_next].row == index {
-					entry := fresh.rows[fresh_next]
-					start := len(part.rects)
-					if !append_all(&part.rects, fresh.rects[entry.rects[0]:entry.rects[1]]) ||
-					   !record_selection_row(part, index, start) {return .Out_Of_Memory}
-					fresh_next += 1
-				}
-				continue
-			}
+		for i in lo ..< hi {
 			when ODIN_TEST {w.audit.rows += 1}
-			rm := m.rows[index]
-			top, top_err := offset_top(line_top, f64(rm.stack_h) + f64(rm.hsf))
-			if top_err != .None {return top_err}
-			row.content_top = top
-			span := stage.offsets[index].fixed
-			for i in span[0] ..< span[1] {stage.fixed_backgrounds[i].top = top}
-			if rm.lead_bg {
-				lead, lead_err := offset_top(line_top, f64(rm.stack_h))
-				if lead_err != .None {return lead_err}
-				stage.fixed_backgrounds[span[0]].top = lead
-			}
-			if err := place_selection_row(part, row, index, m, options, owner, marker_index); err != .None {return err}
+			row := &stage.rows[i]
+			if err := place_selection_row(part, row, i, m, options, owner, marker_index); err != .None {return err}
 			if row.block.present {marker_index += 1}
 		}
-		next, err := offset_top(line_top, f64(height))
-		if err != .None {return err}
-		line_top = next
 	}
-	return .None if row_next == len(stage.rows) else .Invalid_Data
+	return .None
 }
 
 // lifetime: w owns the marker scratch, and the current layout owns rows.

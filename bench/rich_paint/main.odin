@@ -1420,7 +1420,7 @@ run_info_mode :: proc(rig: ^Rig, workloads: []Workload) {
 		total_bgs := 0
 		for p in wl.panels {
 			total_rows += len(p.view.rows)
-			total_heights += len(p.view.heights)
+			total_heights += rl.line_count(p.view)
 			total_bgs += rl.background_count(p.view)
 			for row in p.view.rows {
 				for pc in row.pieces {

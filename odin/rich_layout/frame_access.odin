@@ -166,3 +166,37 @@ rows_reaching :: proc(view: View, top, bottom: f32) -> [2]int {
 	for end < len(view.rows) && row_top(view, end) <= bottom {end += 1}
 	return {lo, end}
 }
+
+// The number of logical lines in the layout.
+line_count :: proc(view: View) -> int {
+	return len(view.heights)
+}
+
+line_height :: proc(view: View, line: int) -> f32 {
+	if line < 0 || line >= line_count(view) {return 0}
+	return view.heights[line]
+}
+
+// The document offset before line, or the full height at the end sentinel.
+line_top :: proc(view: View, line: int) -> f32 {
+	if line == line_count(view) {return view.total_height}
+	if line < 0 || line >= line_count(view) || line >= len(view.line_offsets) {return 0}
+	return view.line_offsets[line]
+}
+
+// Find the first line whose end is strictly above offset. A nonempty layout
+// always yields a line, including at EOF or for an unordered offset.
+line_at :: proc(view: View, offset: f32) -> (line: int, ok: bool) {
+	count := line_count(view)
+	if count == 0 {return 0, false}
+	lo, hi := 0, count - 1
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if offset < line_top(view, mid) + line_height(view, mid) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo, true
+}
