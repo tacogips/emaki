@@ -93,7 +93,6 @@ View :: struct {
 	selection_rows:        []Selection_Row,
 	selection_rects:       []Rect,
 	caret:                 Maybe(Row_Caret),
-	caret_hidden:          bool,
 	text:                  string,
 	translation:           f64,
 	inputs:                Inputs,
@@ -199,9 +198,14 @@ record_selection_row :: proc(part: ^Selection_Part, row, first: int) -> bool {
 
 // lifetime: the plan or stage owns part for this call.
 @(private)
-record_caret :: proc(part: ^Selection_Part, row: int, rect: Rect, bar := false) {
+record_caret :: #force_inline proc(part: ^Selection_Part, row: int, rect: Rect, bar := false) -> Error {
+	when ODIN_TEST {
+		prior, present := part.caret.?
+		if present && prior != (Row_Caret{row, rect, bar}) {return .Invalid_Data}
+	}
 	part.caret = Row_Caret{row, rect, bar}
 	part.caret_distance = abs(f64(rect.y)) + abs(f64(rect.h)) + 1
+	return .None
 }
 
 @(private)
@@ -321,7 +325,7 @@ Work_Audit_Base :: struct {
 when ODIN_TEST {
 	Work_Audit :: struct {
 		using work: Work_Audit_Base,
-		slab_bytes, published_rows: int,
+		slab_bytes, published_rows, shifted_rows: int,
 	}
 } else {
 	Work_Audit :: Work_Audit_Base

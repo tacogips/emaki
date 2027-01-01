@@ -25,12 +25,17 @@ fixed_top :: proc(points: f64) -> (Content_Top, Error) {
 offset_top :: proc(line: Content_Top, points: f64) -> (Content_Top, Error) {
 	offset, err := fixed_top(points)
 	if err != .None {return 0, err}
+	return add_top(line, offset)
+}
+
+@(private)
+add_top :: proc(line, offset: Content_Top) -> (Content_Top, Error) {
 	if (offset > 0 && line > max(Content_Top) - offset) ||
 	   (offset < 0 && line < min(Content_Top) - offset) {return 0, .Overflow}
 	return line + offset, .None
 }
 
-@(private)
+// frame_translation projects document Y into the viewport at the frame pixel scale.
 frame_translation :: proc(inputs: Inputs) -> f64 {
 	scroll := f64(inputs.scroll_y)
 	scale := f64(inputs.pixel_scale)

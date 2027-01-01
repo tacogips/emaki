@@ -49,32 +49,16 @@ row_ime_rect :: proc(view: View, row: int) -> IRect {
 row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 	caret, ok := view.caret.?
 	if !ok || row < 0 || row >= len(view.rows) || caret.row != row {return {}}
-	return {!view.caret_hidden, place_caret(view.rows[row].block.present, caret.rect, row_top(view, row))}
+	return {true, place_caret(view.rows[row].block.present, caret.rect, row_top(view, row))}
 }
 
 // caret_row returns the row of the currently shown caret.
 caret_row :: proc(view: View) -> (row: int, ok: bool) {
 	caret, present := view.caret.?
-	if !present || view.caret_hidden {return 0, false}
+	if !present {return 0, false}
 	index := caret.row
 	if index < 0 || index >= len(view.rows) {return 0, false}
 	return index, true
-}
-
-// caret_hide suppresses the published caret for an encode. Any publication,
-// including a frame-only commit, shows the caret again.
-// lifetime: p owns the current view.
-caret_hide :: proc(p: ^Plan) -> (was_shown: bool) {
-	if p == nil {return false}
-	_, shown := caret_row(p.data.view)
-	if shown {p.data.view.caret_hidden = true}
-	return shown
-}
-
-// caret_restore restores the caret suppressed by caret_hide.
-// lifetime: p owns the current view.
-caret_restore :: proc(p: ^Plan, was_shown: bool) {
-	if p != nil && was_shown {p.data.view.caret_hidden = false}
 }
 
 @(private)
@@ -198,4 +182,38 @@ row_extent :: proc(view: View, row: int) -> (lo, hi: f32, ok: bool) {
 		return r.positions[0].x, r.positions[len(r.positions) - 1].x, true
 	}
 	return
+}
+
+// The number of logical lines in the layout.
+line_count :: proc(view: View) -> int {
+	return len(view.heights)
+}
+
+line_height :: proc(view: View, line: int) -> f32 {
+	if line < 0 || line >= line_count(view) {return 0}
+	return view.heights[line]
+}
+
+// The document offset before line, or the full height at the end sentinel.
+line_top :: proc(view: View, line: int) -> f32 {
+	if line == line_count(view) {return view.total_height}
+	if line < 0 || line >= line_count(view) || line >= len(view.line_offsets) {return 0}
+	return view.line_offsets[line]
+}
+
+// Find the first line whose end is strictly above offset. A nonempty layout
+// always yields a line, including at EOF or for an unordered offset.
+line_at :: proc(view: View, offset: f32) -> (line: int, ok: bool) {
+	count := line_count(view)
+	if count == 0 {return 0, false}
+	lo, hi := 0, count - 1
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if offset < line_top(view, mid) + line_height(view, mid) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo, true
 }

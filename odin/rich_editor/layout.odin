@@ -382,9 +382,9 @@ scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
 	if p.busy != 0 || p.comp.active {return .Busy}
 	if !is_current(p) {return .Stale}
 	v := rl.view(&p.plan)
-	if line >= uint(len(v.heights)) {return .Invalid}
+	if line >= uint(rl.line_count(v)) {return .Invalid}
 	when ODIN_TEST {p.work.audit_height_index_reads += 1}
-	return scroll_to_offset(p,v.line_offsets[line])
+	return scroll_to_offset(p,rl.line_top(v, int(line)))
 }
 
 // Restore a saved vertical position after a document swap. Clamp against

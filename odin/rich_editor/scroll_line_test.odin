@@ -3,6 +3,7 @@
 package rich_editor
 
 import "core:testing"
+import rl "../rich_layout"
 
 @(test)
 scroll_to_logical_line :: proc(t: ^testing.T) {
@@ -15,8 +16,8 @@ scroll_to_logical_line :: proc(t: ^testing.T) {
 	testing.expect_value(t, scroll_to_line(p, 2), Error.Stale)
 	if !testing.expect_value(t, layout(p), Error.None) {return}
 	v,ok := view(p)
-	if !testing.expect(t, ok && len(v.heights) == 5 && v.heights[0] > v.heights[2]) {return}
-	want := v.heights[0] + v.heights[1]
+	if !testing.expect(t, ok && rl.line_count(v) == 5 && rl.line_height(v, 0) > rl.line_height(v, 2)) {return}
+	want := rl.line_height(v, 0) + rl.line_height(v, 1)
 	before := state(p)
 	testing.expect_value(t, scroll_to_line(p, 5), Error.Invalid)
 	testing.expect(t, state(p).current && state(p).scroll_y == 0)

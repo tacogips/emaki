@@ -35,7 +35,7 @@ published_ime_geometry_outlives_controller :: proc(test: ^testing.T) {
 			if !testing.expect_value(test,result,l.Error.None) {return}
 			frozen := l.view(&plan)
 			testing.expect_value(test, frozen.text, "変換"+body)
-			testing.expect_value(test, len(frozen.heights),3)
+			testing.expect_value(test, l.line_count(frozen),3)
 			testing.expect(test, len(frozen.faces) > 0 && len(frozen.rows) >= 3)
 			marked, glyphs := 0,0
 			for row in frozen.rows {

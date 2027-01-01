@@ -128,7 +128,7 @@ alive :: proc(s: ^Source) -> bool {
 @(private)
 measure :: proc(s: ^Source, v: rl.View) {
 	if s.measures.known && s.measures.key == v.inputs.content_key {return}
-	m := Measures{known = true, key = v.inputs.content_key, lines = len(v.heights)}
+	m := Measures{known = true, key = v.inputs.content_key, lines = rl.line_count(v)}
 	if !v.inputs.wrap {
 		for row, i in v.rows {
 			if row.block.present {continue}

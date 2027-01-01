@@ -101,7 +101,7 @@ native_duplicate_anchor_stack :: proc(test: ^testing.T) {
 		testing.expect_value(test, result.raw_media[0].id, u64(7))
 		testing.expect_value(test, result.raw_media[0].rect, l.IRect{10,17,80,19})
 	}
-	if testing.expect_value(test, len(result.heights), 1) {testing.expect_value(test, result.heights[0], f32(43))}
+	if testing.expect_value(test, l.line_count(result), 1) {testing.expect_value(test, l.line_height(result, 0), f32(43))}
 	if testing.expect_value(test, len(result.rows), 3) {
 		ranges := [3]l.R{{0,1},{1,4},{4,5}}
 		ys := [3]f32{5,17,36}

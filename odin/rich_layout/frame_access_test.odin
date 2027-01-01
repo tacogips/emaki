@@ -3,6 +3,7 @@
 package rich_layout
 
 import "core:math"
+import "core:strings"
 import "core:testing"
 import d "../document"
 import r "../rich"
@@ -52,15 +53,6 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 					if row.block.present {expected_caret.y = f32(row_rect(v, i).y)}
 				}
 				testing.expect_value(tt, transmute([4]u32)got_caret.value, transmute([4]u32)expected_caret)
-				if got_caret.present {
-					was_shown := caret_hide(&p)
-					testing.expect(tt, was_shown)
-					hidden := row_caret(view(&p), i)
-					caret_restore(&p, was_shown)
-					testing.expect_value(tt, row_caret(view(&p), i), got_caret)
-					testing.expect(tt, !hidden.present)
-					testing.expect_value(tt, transmute([4]u32)hidden.value, transmute([4]u32)got_caret.value)
-				}
 				if row_selection_count(v, i) > 0 {selected_rows += 1}
 				for local, j in selection_rects_for_row(v, i) {
 					rect := local
@@ -89,11 +81,6 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			if collapsed {
 				testing.expect(tt, caret, "collapsed selection must have a caret")
 			} else {
-				was_shown := caret_hide(&p)
-				testing.expect(tt, !was_shown)
-				_, hidden := caret_row(view(&p))
-				testing.expect(tt, !hidden)
-				caret_restore(&p, was_shown)
 				_, shown := caret_row(view(&p))
 				testing.expect(tt, !shown)
 				testing.expect(tt, selected_rows >= 3 && background_count(v) > 0, "selection must span at least three rows and publish backgrounds")
@@ -221,4 +208,79 @@ FRAME_ACCESS_BASE_BITS :: [2][246]u32{
 		0x00000000, 0x00000068, 0x00000019, 0x00000014, 0x00000000, 0x42f15800, 0x00000000, 0x42f15800,
 		0x406f0000, 0x42f15800, 0x41440000, 0x42f15800, 0x41a1e000, 0x42f15800,
 	},
+}
+
+@(test)
+line_access_matches_the_tables :: proc(tt: ^testing.T) {
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	p: Plan
+	defer plan_destroy(&p)
+	fixture :: "one two three four five six seven eight\n"
+	body: [256 * len(fixture)]u8
+	for i in 0 ..< 256 {copy(body[i*len(fixture):], fixture)}
+	text, err := strings.concatenate({string(body[:]), "\n￼\npreview"})
+	if !testing.expect_value(tt, err, nil) {return}
+	defer delete(text)
+	options := test_options(100)
+	blocks := [1]r.Block_Entry{{line = 20, layout = {align = .Justify}}}
+	previews := [1]Line_Preview{{at = uint(len(text) - len("preview")), height = 37.125}}
+	options.previews = previews[:]
+	if !testing.expect_value(tt, build(&p, &w, Content{text = text, blocks = blocks[:]}, options), Error.None) {return}
+	v := view(&p)
+	testing.expect_value(tt, line_count(v), len(v.heights))
+	testing.expect(tt, len(v.rows) > line_count(v))
+	testing.expect_value(tt, line_height(v, -1), 0)
+	testing.expect_value(tt, line_height(v, line_count(v)), 0)
+	testing.expect_value(tt, line_top(v, -1), 0)
+	testing.expect_value(tt, line_top(v, line_count(v)+1), 0)
+	_, empty := line_at({}, 0)
+	testing.expect(tt, !empty)
+	top: f32
+	for height, i in v.heights {
+		testing.expect_value(tt, transmute(u32)line_top(v, i), transmute(u32)top)
+		testing.expect_value(tt, line_height(v, i), height)
+		for edge in ([2]f32{top, top + height}) {
+			for offset in ([3]f32{math.nextafter(edge, math.inf_f32(-1)), edge, math.nextafter(edge, math.inf_f32(1))}) {
+				expect_line_at(tt, v, offset)
+			}
+		}
+		top += height
+	}
+	testing.expect_value(tt, transmute(u32)line_top(v, line_count(v)), transmute(u32)top)
+	for offset in ([3]f32{-1, top + 100, math.nan_f32()}) {expect_line_at(tt, v, offset)}
+}
+
+expect_line_at :: proc(tt: ^testing.T, v: View, offset: f32) {
+	top: f32
+	expected := len(v.heights) - 1
+	for height, index in v.heights {
+		top += height
+		if offset < top {
+			expected = index
+			break
+		}
+	}
+	line, ok := line_at(v, offset)
+	testing.expectf(tt, ok && line == expected, "offset %v: line %d, want %d", offset, line, expected)
+}
+
+@(test)
+paint_rows_checks_hint :: proc(tt: ^testing.T) {
+	rows: [3]Row
+	v := View{rows = rows[:]}
+	hint := Paint_Reach{rows = {1, 2}, row_count = len(rows)}
+	v.paint_reach = hint
+	band, known := paint_rows(v)
+	testing.expect(tt, known && band == [2]int{1, 2})
+	for invalid in ([3]Paint_Reach{
+		{rows = {1, 2}, row_count = 2},
+		{rows = {1, 4}, row_count = len(rows)},
+		{rows = {1, 2}, row_count = len(rows), viewport = {x = 1}},
+	}) {
+		v.paint_reach = invalid
+		band, known = paint_rows(v)
+		testing.expect(tt, !known && band == [2]int{0, len(rows)})
+	}
 }

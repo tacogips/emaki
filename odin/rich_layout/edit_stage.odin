@@ -25,15 +25,27 @@ stage_edited :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, w: ^Work
 	   owner.allocator.procedure != w.allocator.procedure || owner.allocator.data != w.allocator.data {
 		return .Invalid_Data
 	}
-	data := content(commands)
+	return stage_edited_content(pending, owner, stamp, w, content(commands), options, cache)
+}
+
+// lifetime: the caller holds the validated stage owners and the source of data.
+@(private)
+stage_edited_content :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, w: ^Workspace,
+	data: Content, options: Options, cache: ^Text_Store) -> Error {
 	src := &owner.data
 	win, reuse := edit_window(src, data, options)
 	if !reuse {return .Whole_Build}
+	// The text comparison matched both retained ends against validated text
+	// and cut them at line boundaries. Input-only edits matched every byte.
+	changed := ""
+	if win.head <= uint(len(src.text)) {changed = data.text[win.head:win.new_tail]}
 	when ODIN_TEST {
 		w.audit_passes += 1
-		audit_inputs(w, data)
+		w.audit.validated += len(changed)
+		if data.marked.present {w.audit.utf16 += len(data.text)}
 	}
-	if err := validate(data, options); err != .None {return err}
+	if err := validate_utf8(changed); err != .None {return err}
+	if err := validate_inputs(data, options); err != .None {return err}
 	stage: Plan_Data
 	plan_data_init(&stage, w.allocator)
 	err := build_edited_stage(&stage, w, src, win, data, options, cache)
@@ -92,6 +104,7 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 		line_from = line_to + 1
 	}
 	window_end := line_start(stage, builder.line_units_hi)
+	suffix_top := builder.line_top
 	if err := copy_edit_lines(stage, src, win.old_end, len(previous.lines), win, &builder.line_top, true); err != .None {
 		return err
 	}
@@ -109,8 +122,8 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 	stage.selection_part.caret_distance = fresh.caret_distance
 	defer selection_part_destroy(&fresh)
 	inputs := layout_inputs(data, options)
-	if err := place_edited_rows(stage, w, data, options, &stage.measures,
-		{starts[win.first].rows, window_end.rows}, &fresh); err != .None {return err}
+	if err := shift_edited_suffix(stage, w, window_end.rows, suffix_top); err != .None {return err}
+	if err := place_edited_selection(stage, w, selection_placement(data, options), options, win, &fresh); err != .None {return err}
 	stage.measures.complete = true
 	return publish_slices(stage, text, inputs, stage.measures.pen_bounds[:], stage.measures.boxes[:], &w.audit)
 }

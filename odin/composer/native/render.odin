@@ -593,7 +593,7 @@ layout_rich :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, w, h: i32) -> 
  if rl.build_commands(&r.plan, &r.work, o, options) != .None {return {}, 0, false}
  view := rl.view(&r.plan)
  total: f64
- for height in view.heights {total += f64(height)}
+ for line in 0 ..< rl.line_count(view) {total += f64(rl.line_height(view, line))}
  return view, total, true
 }
 

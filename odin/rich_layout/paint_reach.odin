@@ -23,6 +23,17 @@ Paint_Reach :: struct {
 	row_count: int,
 }
 
+// Validate the published row hint against the view. The painter can still
+// refuse this range for its masks, gutter or face sizes.
+paint_rows :: proc(view: View) -> (rows: [2]int, known: bool) {
+	count := len(view.rows)
+	hint, present := view.paint_reach.?
+	lo, hi := hint.rows[0], hint.rows[1]
+	if !present || hint.row_count != count || hint.viewport != view.inputs.viewport ||
+	   lo < 0 || hi < lo || hi > count {return {0, count}, false}
+	return hint.rows, true
+}
+
 // Bounds of the actual f32 pen positions as emitted or replayed. Include the
 // baseline so an empty row has valid bounds. Unbounded rows are always kept.
 @(private)
