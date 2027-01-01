@@ -3,7 +3,13 @@
 ## Decision
 
 Two defects in the Rich lasso are repaired by two separate changes, in this
-order. Both were found by reading the source and neither has been executed.
+order. Both were found by reading the source.
+
+Status at `c7752ca18a65d3a70f9b4f3459f48e354cd1b444`: the O1 change is committed.
+Its painted position check passes at 2×. At 1× it stops while measuring the last
+full stop, before any stroke, so there is no O1 result at 1× yet. The cause is the
+measurement, described under [Painted position](#painted-position). The O1
+detector and F1 have not been run.
 
 * **O1, horizontal origin (P1, older than F1).** The published boxes lie 8
   points left of the painted text. A stroke over the end of one sentence
@@ -198,11 +204,14 @@ so they repeat the shift and pass. The new strokes come from pixels.
 * Settle a frame without an open stroke and with the caret away from both
   full stops. Ask `rich_editor.bounds_for_range` for the window rectangle of
   the full stop, UTF-16 range 4–5 for the first and 10–11 for the last. Use
-  this only as the search area. Inside it, find the readback pixels that
-  differ from the pane background.
-* Require ink with blank columns on both sides and a height below a quarter of
-  the row. This identifies the full stop and rules out a neighbouring letter. Convert
-  the ink box to window points with the native scale.
+  this only as the search area.
+* Measure the first full stop directly. Inside its search area, find the
+  readback pixels that differ from the pane background. Require ink with blank
+  columns on both sides and a height below a quarter of the row.
+* Measure the last full stop with the paired frame below, at both scales.
+  There is no fallback from one method to the other.
+* Convert each ink box to window points with the native scale. Record the
+  search area, the ink box and both widths in device pixels.
 * Draw a closed stroke one point around that ink. Never derive it from a
   published box. Require exactly one emitted event per stroke, with the
   literal text in the sentence table and the matching line-local range:
@@ -211,6 +220,59 @@ so they repeat the shift and pass. The new strokes come from pixels.
   stop's byte. Require every box to lie inside the effective text clip.
 * Run the first two sentence cases at scroll zero and again after the pixel
   step below. At 2× the row is then half a point off the whole-point grid.
+
+#### Paired frame for the last full stop
+
+The last full stop follows a `t`. At 1× its search area is x 85–89, and the
+antialiased edge of the `t` also paints column 85, at y 75 and 76. Column 85 is
+painted at y 82 and 83 too, beside the full stop, where one frame cannot show
+which glyph painted it. So the direct check correctly refuses this sample: there
+is no blank column on the left. The first full stop has blank columns on both
+sides at 1×.
+
+A second frame without the full stop separates the two glyphs.
+
+1. **Reference.** Before the sample scene, open a scene that differs only in the
+   last byte of the sample line: a space instead of the full stop,
+   `Aé猫. Next ` for `Aé猫. Next.`. Byte and UTF-16 lengths stay equal. Use the
+   same scale, pane, filler, focus, caret, attachment and overlay setting. Take
+   a settled frame at scroll zero, send the same wheel event at the same window
+   point, and take the second settled frame. Draw no stroke in this scene. Keep
+   the two owned readbacks until the sample scene has used them and free them on
+   every path.
+2. **Same placement.** For each pair require equal metrics, body, text clip,
+   raw scroll and translation, and the literal block text of each line. The
+   first full stop, measured directly, must have the same ink box in both. Its
+   centre is the wheel point in both scenes.
+3. **Difference.** Compare the two readbacks by exact colour over the whole row
+   of the sample line, for the full width of the text clip. Use no tolerance.
+   The ink box is the smallest box around all differing pixels. Any shift of the
+   `t` or another glyph therefore enlarges the box and fails the next step.
+4. **Full stop.** Widen the search area of range 10–11, taken from the sample
+   scene, by one point to the left and right. It must stay inside the text clip.
+   Require all of the following:
+   * The ink box is not empty. At least one unchanged column separates it from
+     each side edge of the widened area.
+   * It is no wider than the unwidened area, and its height is below a quarter
+     of the row.
+   * Every differing pixel in the sample differs from the pane background.
+   * The column to the right of the ink is background over the whole row in both
+     frames. On the left the column must be equal in both frames, because the
+     `t` may paint it.
+   * At least one column of the ink box is background over the whole row in the
+     reference. The mark is then new ink on blank paper and not a changed edge
+     of the `t`.
+   * Range 9–10 still contains ink in both frames, so the `t` is present.
+5. **Refusals.** The measurement returns a result and does not report test
+   failures itself. In every run it must refuse the sample paired with itself,
+   the two frames in swapped order, and the correct pair with range 9–10, the
+   `t`, as its search area.
+
+Kerning may move the full stop, but not the `t` before it. That the space leaves
+all other pixels of the row unchanged is an expectation, not a measured fact.
+Step 3 tests it. If a pair fails, keep both readbacks' row pixels and return to
+this design. Do not add a tolerance, narrow the compared row, change the sample
+or leave out a scale. A published box never takes part in the measurement.
 
 ### Fractional scroll
 
@@ -243,8 +305,9 @@ so they repeat the shift and pass. The new strokes come from pixels.
 * Keep edit, IME, resize, revoke and detach cases. Exercise a changed body
   origin and a changed clip independently with unchanged translation.
   Require rejection of the old stamp, then repeat the painted position check
-  on the new frame. With a clip that cuts the line, require the remaining
-  boxes to end at the visible text.
+  on the new frame. The reference scene makes the same changes in the same
+  order, because a pair must have the same geometry. With a clip that cuts the
+  line, require the remaining boxes to end at the visible text.
 
 ## Detectors
 
@@ -255,6 +318,11 @@ a successful build and the named failure at both scales.
 | --- | --- | --- |
 | O1 | drop the added inset | first full stop emits ` Next.` instead of `Aé猫.` |
 | F1 | restore the raw-scroll expression | immediate liveness and text query fail after the adoption witnesses pass |
+
+The O1 control counts only after the ordinary check passes at both scales. In the
+control copy the measurement must succeed with the same ink boxes as in that
+run, because the inset moves no painted pixel. A failed measurement is not a
+detected fault.
 
 A missing test, clamped wheel, failed setup, timeout, unavailable Metal or
 other failure is inconclusive. If O1 fails with other text, correct the
