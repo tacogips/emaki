@@ -35,6 +35,8 @@ encode_document :: proc(
 Panel_View :: struct {
 	view:   rl.View,
 	origin: [2]f64,
+	// lifetime: caller owns the metadata slices until encode returns.
+	meta: rp.Paint_Meta,
 }
 
 // encode_document_media is encode_document with an explicit rich_paint media
@@ -58,7 +60,18 @@ Panel_Frame :: struct {
 	origin:   [2]f64,
 	clip:     gpu.Rect,
 	has_clip: bool,
+	// An alpha of zero suppresses the caret. Ink set by surface_set_ink wins.
 	caret: Maybe(rp.Color),
+	// lifetime: caller owns swaps and the mark source until encode returns.
+	swaps: []rp.Color_Swap,
+	under: Line_Under,
+}
+
+Line_Under :: struct {
+	// lifetime: caller owns user until encode returns.
+	user: rawptr,
+	// lifetime: caller owns the returned backgrounds until encode returns.
+	marks: proc(user: rawptr, line: int, view: rl.View) -> []rl.Background,
 }
 
 Overlay_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool
@@ -100,7 +113,8 @@ encode_document_panels :: proc(
 		rp.abort(painter, frame)
 	}
 	bounds := gpu.Rect{0, 0, dst.logical.x, dst.logical.y}
-	handles := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
+	handles, alloc_err := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
+	if alloc_err != nil {return {}, .Out_Of_Memory}
 	for pv, i in panels {
 		params := rp.Panel_Params {
 			origin      = pv.origin,
@@ -111,6 +125,7 @@ encode_document_panels :: proc(
 			content_key = pv.view.inputs.content_key,
 			font_key    = pv.view.inputs.font_key,
 			media       = media,
+			meta        = pv.meta,
 		}
 		panel, perr := rp.prepare_panel(painter, frame, pv.view, &params)
 		if perr != .None {

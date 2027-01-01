@@ -89,7 +89,6 @@ Row_Caret :: struct {
 View :: struct {
 	// lifetime: the plan owns these selection slices until the next publication.
 	selection_rows:        []Selection_Row,
-	document_rows:         []Row,
 	selection_rects:       []Rect,
 	caret:                 Maybe(Row_Caret),
 	caret_hidden:          bool,
@@ -97,6 +96,7 @@ View :: struct {
 	translation:           f64,
 	inputs:                Inputs,
 	faces:                 []Face,
+	// lifetime: the plan owns the published rows. Consumers keep this slice intact.
 	rows:                  []Row,
 	paint_reach:           Maybe(Paint_Reach),
 	// Native ascents in faces order. Empty for manually assembled views.

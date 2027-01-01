@@ -1062,7 +1062,8 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 		fail_published(s)
 		return nil, .Limit
 	}
-	panels := make([dynamic]Panel_View, 0, panel_count, scratch)
+	panels, alloc_err := make([dynamic]Panel_View, 0, panel_count, scratch)
+	if alloc_err != nil {return nil, .Limit}
 	for li in vf ..< vl {
 		top := s.layout.tops[li]
 		l_off := top - f64(scroll)
@@ -1079,7 +1080,11 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 		y0 := i32(y0f)
 		y1 := i32(y1f)
 		view.inputs.viewport = {0, y0, s.width, y1 - y0}
-		append(&panels, Panel_View{view = view, origin = {frame.origin.x, frame.origin.y + l_off}})
+		meta := rp.Paint_Meta{swaps = frame.swaps}
+		if frame.under.marks != nil {meta.under = frame.under.marks(frame.under.user, li, view)}
+		if _, err := append(&panels, Panel_View{view = view, origin = {frame.origin.x, frame.origin.y + l_off}, meta = meta}); err != nil {
+			return nil, .Limit
+		}
 	}
 	if has_media_panel {
 		media_view := rl.View {
@@ -1087,7 +1092,9 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 			media = s.pub_clip,
 			raw_media = s.pub_raw,
 		}
-		append(&panels, Panel_View{view = media_view, origin = frame.origin})
+		if _, err := append(&panels, Panel_View{view = media_view, origin = frame.origin}); err != nil {
+			return nil, .Limit
+		}
 	}
 	if len(panels) == 0 {
 		return nil, .Layout
@@ -1113,7 +1120,7 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	}
 	s.media_ctx.renderer = dst.renderer
 	if s.has_ink {frame.caret = rp.Color(s.ink.caret)}
-	s.overlay_frame = frame
+	s.overlay_frame = {origin = frame.origin, clip = frame.clip, has_clip = frame.has_clip}
 	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare, frame)
 	if err != .None {
 		if err == .Busy {

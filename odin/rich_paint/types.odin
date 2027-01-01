@@ -98,6 +98,10 @@ Selection_Mode :: enum u8 {
 }
 
 Color_Swap :: struct {from, to: Color}
+Tint :: struct {
+	bytes: rl.R,
+	color: Color,
+}
 
 // Information the View alone cannot carry. See design.md "Information missing from View".
 Paint_Meta :: struct {
@@ -112,8 +116,10 @@ Paint_Meta :: struct {
 	// lifetime: the caller owns swaps until prepare_panel returns. The first
 	// match wins, and glyphs are cached under the color actually drawn.
 	swaps: []Color_Swap,
-	// The caller has already resolved the glyph colors (for example, syntax tokens).
-	keep_glyph_colors: bool,
+	// lifetime: caller owns these sorted, nonoverlapping ranges until prepare_panel
+	// returns. Offsets match Glyph.bytes in View.text (raw source for a source
+	// panel, the layout's input text for Markdown, before display expansion).
+	tints: []Tint,
 }
 
 // Stable placement data. All rectangles are target-space logical points.

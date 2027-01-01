@@ -13,7 +13,10 @@ Dress :: struct {
 	under: []rl.Background,
 	// lifetime: the caller owns swaps until prepare returns.
 	swaps: []rp.Color_Swap,
-	caret, composition: Maybe(rl.Color),
+	// An unset value keeps the panel's caret color. Blur can still hide it.
+	caret: Maybe(rl.Color),
+	// An unset value keeps the panel's composition color.
+	composition: Maybe(rl.Color),
 }
 
 // prepare builds the panel's draw data from the current layout. The returned panel handle is

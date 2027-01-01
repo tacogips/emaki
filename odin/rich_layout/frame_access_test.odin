@@ -222,32 +222,3 @@ FRAME_ACCESS_BASE_BITS :: [2][246]u32{
 		0x406f0000, 0x42f15800, 0x41440000, 0x42f15800, 0x41a1e000, 0x42f15800,
 	},
 }
-
-@(test)
-selection_access_follows_a_copied_row_band :: proc(tt: ^testing.T) {
-	w: Workspace
-	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
-	defer workspace_destroy(&w)
-	p: Plan
-	defer plan_destroy(&p)
-	data := Content{text = "one\ntwo\nthree\nfour\nfive", selection = {14, 14}}
-	options := test_options()
-	if !testing.expect_value(tt, build(&p, &w, data, options), Error.None) {return}
-	band: [2]Row
-	full_view := view(&p)
-	copy(band[:], full_view.rows[2:4])
-	partial := full_view
-	partial.rows = band[:]
-	index, shown := caret_row(partial)
-	testing.expect(tt, shown && index == 1)
-	testing.expect_value(tt, row_caret(partial, 1), row_caret(full_view, 3))
-
-	data.selection = {9, 17}
-	if !testing.expect_value(tt, build(&p, &w, data, options), Error.None) {return}
-	full_view = view(&p)
-	copy(band[:], full_view.rows[2:4])
-	partial = full_view
-	partial.rows = band[:]
-	testing.expect_value(tt, row_selection_count(partial, 1), 1)
-	testing.expect_value(tt, row_selection_rect(partial, 1, 0), row_selection_rect(full_view, 3, 0))
-}

@@ -107,3 +107,74 @@ swaps_match_recolored_pieces_and_backgrounds :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(a.quads[:], b.quads[:]), "background and decoration quads must match")
 	testing.expect(t, slice.equal(a.draws[:], b.draws[:]), "the glyph draw must use the drawn color's cache entry")
 }
+
+@(test)
+tints_match_recut_pieces :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	lay: Layout
+	if !layout_init(t, &lay) {return}
+	defer layout_destroy(&lay)
+	logical := [2]f64{100, 140}
+	body := "\t名 e\u0301\r\nabc abc abc abc abc abc"
+	view, built := layout_build(t, &lay, body, 0, 100, 140)
+	if !built || !testing.expect(t, len(view.rows) > 2) {return}
+
+	black := Color{0, 0, 0, 1}
+	green := Color{0, 1, 0, 1}
+	blue := Color{0, 0, 1, 1}
+	tints := [?]Tint{{{1, 4}, green}, {{5, 8}, black}, {{10, uint(len(body))}, green}}
+	swap := [1]Color_Swap{{black, blue}}
+	for themed in ([2]bool{false, true}) {
+		params := default_params(view, logical)
+		params.meta.tints = tints[:]
+		if themed {params.meta.swaps = swap[:]}
+		actual, ok := open_frame(t, &rig, logical, 2)
+		if !ok {return}
+		defer close_frame(&rig, actual)
+		_, err := prepare_panel(&rig.painter, actual.frame, view, &params)
+		if !testing.expect_value(t, err, Error.None) {return}
+
+		rows, re := slice.clone(view.rows, context.temp_allocator)
+		if !testing.expect_value(t, re, nil) {return}
+		for &row in rows {
+			pieces: [dynamic]rl.Piece
+			pieces.allocator = context.temp_allocator
+			for piece in row.pieces {
+				for glyph, i in piece.glyphs {
+					part := piece
+					part.glyphs = piece.glyphs[i:i+1]
+					at := glyph.bytes.from
+					if themed {part.style.color = blue}
+					switch {
+					case (1 <= at && at < 4) || at >= 10: part.style.color = green
+					case 5 <= at && at < 8: part.style.color = black
+					}
+					if _, ae := append(&pieces, part); !testing.expect_value(t, ae, nil) {return}
+				}
+			}
+			row.pieces = pieces[:]
+		}
+		reference := view
+		reference.rows = rows
+		params.meta = {}
+		expected, ref_ok := open_frame(t, &rig, logical, 2)
+		if !ref_ok {return}
+		defer close_frame(&rig, expected)
+		_, err = prepare_panel(&rig.painter, expected.frame, reference, &params)
+		if !testing.expect_value(t, err, Error.None) {return}
+		a, b := frame_slabs(&rig, actual), frame_slabs(&rig, expected)
+		testing.expect(t, len(a.draws) > 10)
+		testing.expectf(t, slice.equal(a.draws[:], b.draws[:]), "tint-witness: glyphs must use source bytes and keep token colors under swaps (themed %v)", themed)
+		testing.expect(t, slice.equal(a.quads[:], b.quads[:]))
+
+		bad := [2]Tint{{{5, 8}, black}, {{1, 6}, green}}
+		params.meta.tints = bad[:]
+		_, err = prepare_panel(&rig.painter, expected.frame, reference, &params)
+		testing.expect_value(t, err, Error.Bad_Meta)
+		bad[0], bad[1] = bad[1], bad[0]
+		_, err = prepare_panel(&rig.painter, expected.frame, reference, &params)
+		testing.expect_value(t, err, Error.Bad_Meta)
+	}
+}

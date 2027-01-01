@@ -48,7 +48,7 @@ row_ime_rect :: proc(view: View, row: int) -> IRect {
 // row_caret returns the caret rectangle and its presence in view coordinates of the frame this View was published for.
 row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 	caret, ok := view.caret.?
-	if !ok || row < 0 || row >= len(view.rows) || caret.row != selection_row_base(view) + row {return {}}
+	if !ok || row < 0 || row >= len(view.rows) || caret.row != row {return {}}
 	return {!view.caret_hidden, place_caret(view.rows[row].block.present, caret.rect, row_top(view, row))}
 }
 
@@ -56,7 +56,7 @@ row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 caret_row :: proc(view: View) -> (row: int, ok: bool) {
 	caret, present := view.caret.?
 	if !present || view.caret_hidden {return 0, false}
-	index := caret.row - selection_row_base(view)
+	index := caret.row
 	if index < 0 || index >= len(view.rows) {return 0, false}
 	return index, true
 }
@@ -100,39 +100,18 @@ row_run_rect :: proc(view: View, row, item: int) -> IRect {
 	return place_box(view.rows[row].visual.runs[item].box, sat_i32(floor32(row_top(view, row))))
 }
 
-// A consumer can replace the rows with a contiguous copy when decorating
-// a frame. Its first row identifies the corresponding document interval.
-@(private = "file")
-selection_row_base :: proc(view: View) -> int {
-	rows := view.document_rows
-	if len(rows) == 0 || len(view.rows) == 0 || raw_data(view.rows) == raw_data(rows) {return 0}
-	first := view.rows[0].visual
-	lo, hi := 0, len(rows)
-	for lo < hi {
-		mid := lo + (hi - lo) / 2
-		visual := rows[mid].visual
-		if visual.line < first.line || (visual.line == first.line && visual.wrap_index < first.wrap_index) {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	if lo == len(rows) || rows[lo].visual.line != first.line ||
-	   rows[lo].visual.wrap_index != first.wrap_index {return len(rows)}
-	return lo
-}
-
+// View.rows retains the published row order, so caret and selection use
+// the same indices as the view.
 // selection_rects_for_row borrows the selection rectangles of one row.
 @(private)
 selection_rects_for_row :: proc(view: View, row: int) -> []Rect {
 	if row < 0 || row >= len(view.rows) {return nil}
-	index := selection_row_base(view) + row
 	lo, hi := 0, len(view.selection_rows)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		if view.selection_rows[mid].row < index {lo = mid + 1} else {hi = mid}
+		if view.selection_rows[mid].row < row {lo = mid + 1} else {hi = mid}
 	}
-	if lo == len(view.selection_rows) || view.selection_rows[lo].row != index {return nil}
+	if lo == len(view.selection_rows) || view.selection_rows[lo].row != row {return nil}
 	span := view.selection_rows[lo].rects
 	return view.selection_rects[span[0]:span[1]]
 }
