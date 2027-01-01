@@ -220,6 +220,18 @@ def scan_mise(path, text, findings, used_tasks):
                 findings.append((path, number, f"{rule} in task {task}"))
         if ENV in line and not (task == "test:release" and line == f'run = "{TEST_RELEASE_RUN}"'):
             findings.append((path, number, f"variable outside helper in task {task}"))
+    for task in ("build:mac", "build:mac-check"):
+        commands = [(n, line) for n, line in tasks.get(task, [])
+                    if re.search(r"\bodin build odin/mac\s", line)]
+        if len(commands) != 1:
+            findings.append((path, 1, f"expected one editor build in task {task}"))
+            continue
+        number, command = commands[0]
+        defines = re.findall(r"-define:EMAKI_SMOKE(?:=[^\s'\"]+)?", command)
+        expected = ["-define:EMAKI_SMOKE=true"] if task == "build:mac-check" else []
+        if defines != expected:
+            rule = "EMAKI_SMOKE must be enabled" if expected else "EMAKI_SMOKE must be absent"
+            findings.append((path, number, f"{rule} in task {task}"))
     for task, lines in tasks.items():
         only = [(n, line) for n, line in lines if RELEASE_ONLY in line]
         for number, line in only:
@@ -320,6 +332,10 @@ def controls():
         ("private shell list", "mise.toml", "for mode in $modes", loop, "private mode list"),
         ("hidden helper failure", "mise.toml", "for mode in $modes",
          "for mode in $(python3 -B scripts/check_modes.py)", "hidden helper failure"),
+        ("shipped smoke enabled", "mise.toml", "odin build odin/mac -vet -o:",
+         "odin build odin/mac -vet -define:EMAKI_SMOKE=true -o:", "EMAKI_SMOKE must be absent"),
+        ("check smoke disabled", "mise.toml", "odin build odin/mac -vet -define:EMAKI_SMOKE=true ",
+         "odin build odin/mac -vet ", "EMAKI_SMOKE must be enabled"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -455,6 +471,8 @@ CONTROLS_ANCHORS = [
     ("private-mode-tuple", "tests/justify_oracle/check.py", "check_modes.modes()"),
     ("private-shell-list", "mise.toml", "for mode in $modes", 32),
     ("hidden-helper-failure", "mise.toml", "for mode in $modes", 32),
+    ("shipped-smoke-enabled", "mise.toml", "odin build odin/mac -vet -o:"),
+    ("check-smoke-disabled", "mise.toml", "odin build odin/mac -vet -define:EMAKI_SMOKE=true "),
     ("helper-accepts-true", HELPER, 'value not in ("", "1")'),
     ("helper-defaults-to-both", HELPER, "if release() else (checked,)"),
 ]

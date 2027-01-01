@@ -34,8 +34,10 @@ test_cli_accepts_documented_forms :: proc(t: ^testing.T) {
 	c = parse_cli([]string{"emaki", "--", "-odd name"})
 	testing.expect(t, c.ok && c.path == "-odd name", "path after --")
 
-	c = parse_cli([]string{"emaki", "--smoke"})
-	testing.expect(t, c.ok && c.mode == .Smoke && c.path == "", "smoke")
+	when EMAKI_SMOKE {
+		c = parse_cli([]string{"emaki", "--smoke"})
+		testing.expect(t, c.ok && c.mode == .Smoke && c.path == "", "smoke")
+	}
 }
 
 @(test)
@@ -58,19 +60,21 @@ test_cli_rejects_before_io :: proc(t: ^testing.T) {
 	}
 }
 
-@(test)
-test_smoke_fixture_has_scrollable_rows :: proc(t: ^testing.T) {
-	f, made := smoke_fixture()
-	testing.expect(t, made)
-	defer delete(f)
-	rows := 0
-	for b in transmute([]u8)f {
-		if b == '\n' {
-			rows += 1
+when EMAKI_SMOKE {
+	@(test)
+	test_smoke_fixture_has_scrollable_rows :: proc(t: ^testing.T) {
+		f, made := smoke_fixture()
+		testing.expect(t, made)
+		defer delete(f)
+		rows := 0
+		for b in transmute([]u8)f {
+			if b == '\n' {
+				rows += 1
+			}
 		}
+		testing.expect_value(t, rows, SMOKE_LINES)
+		testing.expect(t, len(f) > 7 && f[:7] == "a😀b\n", "first row has the 4-byte emoji")
 	}
-	testing.expect_value(t, rows, SMOKE_LINES)
-	testing.expect(t, len(f) > 7 && f[:7] == "a😀b\n", "first row has the 4-byte emoji")
 }
 
 @(test)
@@ -114,7 +118,8 @@ test_cli_boundaries :: proc(t: ^testing.T) {
 				want = true
 			case 1:
 				a := args[1]
-				want = a == "--smoke" || (a != "" && a != "--" && a[0] != '-')
+				want = a != "" && a[0] != '-'
+				when EMAKI_SMOKE {want = want || a == "--smoke"}
 			case 2:
 				want = args[1] == "--" && args[2] != ""
 			}
@@ -122,5 +127,25 @@ test_cli_boundaries :: proc(t: ^testing.T) {
 				return
 			}
 		}
+	}
+}
+
+when !EMAKI_SMOKE {
+	@(test)
+	test_cli_shipped_refuses_smoke_flags :: proc(t: ^testing.T) {
+		for flag in ([]string{"--smoke", "--smoke-vim", "--smoke-hop"}) {
+			for args in ([][]string{
+				{"emaki", flag},
+				{"emaki", "--vim", flag},
+				{"emaki", flag, "file"},
+				{"emaki", "file", flag},
+			}) {
+				c := parse_cli(args)
+				testing.expectf(t, !c.ok && c.mode == .Edit && !c.vim && c.path == "", "%v must carry nothing", args)
+				testing.expect_value(t, c.msg, "unknown switch")
+			}
+		}
+		c := parse_cli([]string{"emaki", "--", "--smoke"})
+		testing.expect(t, c.ok && c.mode == .Edit && c.path == "--smoke")
 	}
 }

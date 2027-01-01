@@ -341,7 +341,7 @@ command_permitted :: proc(h: ^Host, cmd: Command, from_selector: bool) -> bool {
 // ---- clipboard and file commands -------------------------------------------------------
 
 do_copy :: proc(h: ^Host) -> bool {
-	if h.mode == .Smoke {
+	if smoke_mode(h) {
 		set_status(h, "clipboard disabled in smoke")
 		return false
 	}
@@ -365,7 +365,7 @@ do_paste :: proc(h: ^Host) {
 			read = proc(h: ^Host) -> ([]u8, bool) {return h.test_paste(h.allocator)}
 		}
 	}
-	if h.mode == .Smoke && read == pasteboard_read {
+	if smoke_mode(h) && read == pasteboard_read {
 		set_status(h, "clipboard disabled in smoke")
 		return
 	}
@@ -399,7 +399,7 @@ do_paste :: proc(h: ^Host) {
 
 do_save :: proc(h: ^Host) -> bool {
 	code_recovery_retry(h)
-	if h.mode == .Smoke {
+	if smoke_mode(h) {
 		set_status(h, "save disabled in smoke")
 		return true
 	}

@@ -66,5 +66,7 @@ unchecked_mac_fixtures_report_a_refused_setup :: proc(t: ^testing.T) {
 	expect_setup_refusal(t, "service_timer_parks_in_its_tick_and_restarts", size_of(Host), service_timer_parks_in_its_tick_and_restarts)
 	expect_setup_refusal(t, "load_refused_off_the_main_thread_frees_the_host", 0, load_refused_off_the_main_thread_frees_the_host)
 	expect_setup_refusal(t, "test_title_reserves_space_for_the_hop_segment", size_of(Host), test_title_reserves_space_for_the_hop_segment)
-	expect_setup_refusal(t, "test_native_vim_key_ownership", size_of(Host), test_native_vim_key_ownership)
+	when EMAKI_SMOKE {
+		expect_setup_refusal(t, "test_native_vim_key_ownership", size_of(Host), test_native_vim_key_ownership)
+	}
 }

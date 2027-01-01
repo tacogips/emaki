@@ -5,7 +5,8 @@ package main
 //
 //   emaki                 empty editable scratch buffer (no destination, cannot save)
 //   emaki [--] PATH       open an existing UTF-8 regular file; Cmd+S saves to it only
-//   emaki --smoke         self-driving native check on an in-memory fixture, then exit
+//   emaki --smoke, --smoke-vim, --smoke-hop require build:mac-check (EMAKI_SMOKE),
+//   show a window and run outside the verification gates.
 //
 // Arguments are validated before any IO. The Host is heap allocated once and never
 // moved while `window.run` blocks. Teardown inside the run is done by `host_close`;
@@ -22,21 +23,28 @@ import rh "../recovery_host"
 import window "../../vendor/gekko/window"
 
 WINDOW_TITLE :: "Emaki"
+EMAKI_SMOKE :: #config(EMAKI_SMOKE, false)
+
+when EMAKI_SMOKE {
+	Smoke_Args :: struct {
+		smoke_vim: bool,
+		smoke_hop: bool,
+	}
+} else {
+	Smoke_Args :: struct {}
+}
 
 Cli :: struct {
 	mode:       Mode,
 	path:       string, // borrowed from os.args
-	vim:        bool, // --vim (or --smoke-vim): the opt-in Vim binding, off by default
-	smoke_vim:  bool, // --smoke-vim: the Vim smoke script (mode is .Smoke)
-	smoke_hop:  bool, // --smoke-hop: the Hop smoke script (mode is .Smoke, Vim off)
+	vim:        bool, // --vim is opt-in
+	using smoke_args: Smoke_Args,
 	ok:         bool,
 	msg:        string,
 }
 
 // Pure argument validation, kept separate so tests can exercise it without a process.
 //   emaki [--vim] [[--] PATH]     --vim only as the first argument, at most once
-//   emaki --smoke                 standalone
-//   emaki --smoke-vim             standalone, Vim enabled
 parse_cli :: proc(args: []string) -> (cli: Cli) {
 	cli.mode = .Edit
 	rest := args
@@ -47,14 +55,14 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 		cli.vim = true
 		rest = rest[1:]
 		if len(rest) > 0 {
-			switch rest[0] {
-			case "--vim":
+			if rest[0] == "--vim" {
 				cli.vim = false
 				cli.msg = "duplicate --vim"
 				return
-			case "--smoke", "--smoke-vim", "--smoke-hop":
+			}
+			if retired_smoke_switch(rest[0]) {
 				cli.vim = false
-				cli.msg = "--smoke takes no other arguments"
+				cli.msg = smoke_argument_error()
 				return
 			}
 		}
@@ -64,19 +72,10 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 		cli.ok = true
 	case 1:
 		a := rest[0]
+		when EMAKI_SMOKE {
+			if parse_smoke_flag(&cli, a) {return}
+		}
 		switch {
-		case a == "--smoke":
-			cli.mode = .Smoke
-			cli.ok = true
-		case a == "--smoke-vim":
-			cli.mode = .Smoke
-			cli.vim = true
-			cli.smoke_vim = true
-			cli.ok = true
-		case a == "--smoke-hop":
-			cli.mode = .Smoke
-			cli.smoke_hop = true
-			cli.ok = true
 		case a == "--":
 			cli.msg = "expected a path after --"
 		case len(a) > 0 && a[0] == '-':
@@ -91,22 +90,27 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 		if rest[0] == "--" && len(rest[1]) > 0 {
 			cli.path = rest[1]
 			cli.ok = true
-		} else if rest[0] == "--smoke" || rest[1] == "--smoke" || rest[0] == "--smoke-vim" || rest[1] == "--smoke-vim" || rest[0] == "--smoke-hop" || rest[1] == "--smoke-hop" {
-			cli.msg = "--smoke takes no other arguments"
 		} else {
 			cli.msg = "too many arguments"
+			if retired_smoke_switch(rest[0]) || retired_smoke_switch(rest[1]) {
+				cli.msg = smoke_argument_error()
+			}
 		}
 	case:
 		cli.msg = "too many arguments"
 	}
 	if !cli.ok {
-		cli.vim, cli.smoke_vim, cli.smoke_hop, cli.path = false, false, false, "" // a rejection carries nothing
+		cli.vim, cli.path = false, "" // a rejection carries nothing
 	}
 	return
 }
 
 usage :: proc() {
-	fmt.eprintln("usage: emaki [--vim] [[--] PATH] | emaki --smoke | emaki --smoke-vim | emaki --smoke-hop")
+	when EMAKI_SMOKE {
+		fmt.eprintln("usage: emaki [--vim] [[--] PATH] | emaki --smoke | emaki --smoke-vim | emaki --smoke-hop")
+	} else {
+		fmt.eprintln("usage: emaki [--vim] [[--] PATH]")
+	}
 }
 
 main :: proc() {
@@ -131,8 +135,9 @@ run_app :: proc(args: []string) -> int {
 	h.ctx = context
 	h.allocator = context.allocator
 	h.mode = cli.mode
-	h.smoke_vim = cli.smoke_vim
-	h.smoke_hop = cli.smoke_hop
+	when EMAKI_SMOKE {
+		h.smoke_args = cli.smoke_args
+	}
 	h.fs.dirfd = -1
 
 	if cli.mode == .Edit {
@@ -169,37 +174,33 @@ host_load :: proc(h: ^Host, cli: Cli) -> bool {
 	cfg := editor.config_default()
 	cfg.vim_enabled = cli.vim // before either file or scratch initialization; default off
 	loaded: []u8 // the file's bytes, owned here
-	fixture := "" // owned here
+	when EMAKI_SMOKE {fixture := ""} // owned here in a smoke run
 	text := ""
-	switch cli.mode {
-	case .Smoke:
-		made: bool
-		if cli.smoke_hop {
-			fixture, made = hop_smoke_fixture(h.allocator)
-		} else {
-			fixture, made = smoke_fixture(h.allocator)
-		}
-		if !made {
-			fmt.eprintln("emaki: out of memory")
-			file_state_destroy(&h.fs)
-			return false
-		}
-		text = fixture
-	case .Edit:
-		if cli.path != "" {
-			data, ferr := file_open(&h.fs, cli.path, h.allocator)
-			if ferr != .None {
-				fmt.eprintfln("emaki: %s: %s", cli.path, file_error_text(ferr))
+	when EMAKI_SMOKE {
+		if cli.mode == .Smoke {
+			made: bool
+			fixture, made = smoke_load_fixture(h, cli)
+			if !made {
+				fmt.eprintln("emaki: out of memory")
+				file_state_destroy(&h.fs)
 				return false
 			}
-			loaded = data
-			text = string(loaded)
+			text = fixture
 		}
+	}
+	if cli.mode == .Edit && cli.path != "" {
+		data, ferr := file_open(&h.fs, cli.path, h.allocator)
+		if ferr != .None {
+			fmt.eprintfln("emaki: %s: %s", cli.path, file_error_text(ferr))
+			return false
+		}
+		loaded = data
+		text = string(loaded)
 	}
 	eerr := editor.engine_init(&h.eng, text, cfg, h.allocator)
 	defer delete(loaded, h.allocator)
-	if fixture != "" {
-		delete(fixture, h.allocator)
+	when EMAKI_SMOKE {
+		if fixture != "" {delete(fixture, h.allocator)}
 	}
 	if eerr != .None {
 		fmt.eprintfln("emaki: cannot create the document: %v", eerr)
@@ -231,7 +232,7 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 		title     = WINDOW_TITLE,
 		width     = WINDOW_WIDTH,
 		height    = WINDOW_HEIGHT,
-		activate  = h.mode != .Smoke,
+		activate  = !smoke_mode(h),
 		key_mode  = .Text_Client,
 		installer = install_class,
 	}
@@ -268,8 +269,8 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 	if h.failed {
 		status = 1
 	}
-	if h.mode == .Smoke {
-		if !smoke_verdict(h, result) {
+	when EMAKI_SMOKE {
+		if smoke_mode(h) && !smoke_verdict(h, result) {
 			status = 1
 		}
 	}
@@ -278,7 +279,7 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 		return 1
 	}
 
-	smoke_destroy(h)
+	when EMAKI_SMOKE {smoke_destroy(h)}
 	editor.engine_destroy(&h.eng)
 	if h.path != "" {
 		delete(h.path, h.allocator)
@@ -288,41 +289,76 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 	return status
 }
 
-// A smoke run passes only if every phase finished, it closed by its own request, no file
-// or pasteboard call was made and the GPU drained.
-smoke_verdict :: proc(h: ^Host, result: window.Result) -> bool {
-	ok := true
-	if h.smoke.phase != .Done || !h.smoke.done {
-		fmt.eprintfln("emaki: smoke did not finish (stopped in %v)", h.smoke.phase)
-		ok = false
+// Recognize the retired switch names only to preserve the diagnostic precedence
+// for malformed invocations. A name after -- remains a path.
+retired_smoke_switch :: proc(a: string) -> bool {
+	if !strings.has_prefix(a, "--") {return false}
+	name := a[2:]
+	return name == "smoke" || name == "smoke-vim" || name == "smoke-hop"
+}
+
+smoke_argument_error :: proc() -> string {
+	when EMAKI_SMOKE {
+		return "--smoke takes no other arguments"
+	} else {
+		return "unknown switch"
 	}
-	if h.smoke_vim && (h.vsmoke.step != .Finish || h.vsmoke.keys == 0) {
-		fmt.eprintfln("emaki: smoke-vim script stopped at %v after %d keys", h.vsmoke.step, h.vsmoke.keys)
-		ok = false
+}
+
+when EMAKI_SMOKE {
+	// lifetime: parse_cli owns cli and its arguments for this call.
+	parse_smoke_flag :: proc(cli: ^Cli, a: string) -> bool {
+		if !retired_smoke_switch(a) {return false}
+		cli.mode = .Smoke
+		cli.ok = true
+		cli.smoke_vim = a == "--smoke-vim"
+		cli.smoke_hop = a == "--smoke-hop"
+		cli.vim = cli.smoke_vim
+		return true
 	}
-	if h.smoke_hop && !hop_smoke_verdict(h) {
-		ok = false
+
+	// lifetime: the loaded Host owns the allocator. The caller owns the returned fixture.
+	smoke_load_fixture :: proc(h: ^Host, cli: Cli) -> (string, bool) {
+		if cli.smoke_hop {return hop_smoke_fixture(h.allocator)}
+		return smoke_fixture(h.allocator)
 	}
-	if result.reason != .Requested {
-		fmt.eprintfln("emaki: smoke closed with reason %v", result.reason)
-		ok = false
+
+	// A smoke run passes only if every phase finished, it closed by its own request, no file
+	// or pasteboard call was made and the GPU drained.
+	smoke_verdict :: proc(h: ^Host, result: window.Result) -> bool {
+		ok := true
+		if h.smoke.phase != .Done || !h.smoke.done {
+			fmt.eprintfln("emaki: smoke did not finish (stopped in %v)", h.smoke.phase)
+			ok = false
+		}
+		if h.smoke_vim && (h.vsmoke.step != .Finish || h.vsmoke.keys == 0) {
+			fmt.eprintfln("emaki: smoke-vim script stopped at %v after %d keys", h.vsmoke.step, h.vsmoke.keys)
+			ok = false
+		}
+		if h.smoke_hop && !hop_smoke_verdict(h) {
+			ok = false
+		}
+		if result.reason != .Requested {
+			fmt.eprintfln("emaki: smoke closed with reason %v", result.reason)
+			ok = false
+		}
+		if h.io_calls != 0 {
+			fmt.eprintfln("emaki: smoke performed %d file or pasteboard operations", h.io_calls)
+			ok = false
+		}
+		if h.pending_frames != 0 || h.frame_errors != 0 || h.frames_ok + h.smoke.abandoned != h.frames_encoded {
+			fmt.eprintfln(
+				"emaki: smoke frame accounting: pending %d, errors %d, ok %d of %d",
+				h.pending_frames,
+				h.frame_errors,
+				h.frames_ok,
+				h.frames_encoded,
+			)
+			ok = false
+		}
+		if ok {
+			fmt.printfln("emaki: smoke passed (%d steps, %d frames)", h.smoke.steps, h.frames_encoded)
+		}
+		return ok
 	}
-	if h.io_calls != 0 {
-		fmt.eprintfln("emaki: smoke performed %d file or pasteboard operations", h.io_calls)
-		ok = false
-	}
-	if h.pending_frames != 0 || h.frame_errors != 0 || h.frames_ok + h.smoke.abandoned != h.frames_encoded {
-		fmt.eprintfln(
-			"emaki: smoke frame accounting: pending %d, errors %d, ok %d of %d",
-			h.pending_frames,
-			h.frame_errors,
-			h.frames_ok,
-			h.frames_encoded,
-		)
-		ok = false
-	}
-	if ok {
-		fmt.printfln("emaki: smoke passed (%d steps, %d frames)", h.smoke.steps, h.frames_encoded)
-	}
-	return ok
 }

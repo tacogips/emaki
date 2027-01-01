@@ -8,11 +8,14 @@ import "../editor"
 @(test)
 test_cli_vim_default_off_and_opt_in :: proc(t: ^testing.T) {
 	c := parse_cli([]string{"emaki"})
-	testing.expect(t, c.ok && !c.vim && !c.smoke_vim, "Vim is off by default")
+	testing.expect(t, c.ok && !c.vim, "Vim is off by default")
+	when EMAKI_SMOKE {testing.expect(t, !c.smoke_vim, "Vim smoke is off by default")}
 	c = parse_cli([]string{"emaki", "notes.txt"})
 	testing.expect(t, c.ok && !c.vim && c.path == "notes.txt", "a path does not enable Vim")
-	c = parse_cli([]string{"emaki", "--smoke"})
-	testing.expect(t, c.ok && !c.vim && c.mode == .Smoke && !c.smoke_vim, "--smoke is unchanged")
+	when EMAKI_SMOKE {
+		c = parse_cli([]string{"emaki", "--smoke"})
+		testing.expect(t, c.ok && !c.vim && c.mode == .Smoke && !c.smoke_vim, "--smoke is unchanged")
+	}
 
 	c = parse_cli([]string{"emaki", "--vim"})
 	testing.expect(t, c.ok && c.vim && c.path == "" && c.mode == .Edit, "--vim scratch")
@@ -22,8 +25,10 @@ test_cli_vim_default_off_and_opt_in :: proc(t: ^testing.T) {
 	testing.expect(t, c.ok && c.vim && c.path == "-odd", "--vim -- PATH")
 	c = parse_cli([]string{"emaki", "--", "--vim"})
 	testing.expect(t, c.ok && !c.vim && c.path == "--vim", "--vim after -- is a literal path")
-	c = parse_cli([]string{"emaki", "--smoke-vim"})
-	testing.expect(t, c.ok && c.vim && c.smoke_vim && c.mode == .Smoke && c.path == "", "--smoke-vim")
+	when EMAKI_SMOKE {
+		c = parse_cli([]string{"emaki", "--smoke-vim"})
+		testing.expect(t, c.ok && c.vim && c.smoke_vim && c.mode == .Smoke && c.path == "", "--smoke-vim")
+	}
 }
 
 @(test)
@@ -45,7 +50,8 @@ test_cli_vim_rejections_before_io :: proc(t: ^testing.T) {
 	}
 	for args in cases {
 		c := parse_cli(args)
-		testing.expectf(t, !c.ok && c.msg != "" && !c.vim && !c.smoke_vim, "%v must be rejected", args)
+		testing.expectf(t, !c.ok && c.msg != "" && !c.vim, "%v must be rejected", args)
+		when EMAKI_SMOKE {testing.expectf(t, !c.smoke_vim, "%v must not retain Vim smoke", args)}
 		testing.expectf(t, c.path == "", "%v must not retain a path", args)
 	}
 }

@@ -24,7 +24,7 @@ directory or git state was modified. Generated output belongs under `.raven`.
 
 * `emaki`, `emaki [--] PATH` and `emaki --smoke` are the only accepted forms. Unknown switches,
   an empty path, extra arguments and `--smoke` with anything else exit with status 2 before any
-  IO.
+  IO. The `--smoke` flag requires `build:mac-check` (`EMAKI_SMOKE=true`).
 * The `Host` is heap allocated once (`new`) and is never copied. For a path, `file_open`
   validates and reads the file through a retained directory descriptor, `engine_init` copies the
   bytes, and `host_load` frees the load buffer and the smoke fixture there, before the window

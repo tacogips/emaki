@@ -123,8 +123,10 @@ drain_slots :: proc(h: ^Host, in_draw_seq: u32 = 0) {
 				}
 				release_slot(h, s)
 				h.deferred_damage = true
-				if h.mode == .Smoke {
-					h.smoke.abandoned += 1
+				when EMAKI_SMOKE {
+					if smoke_mode(h) {
+						h.smoke.abandoned += 1
+					}
 				}
 			}
 		}
@@ -242,13 +244,17 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	drain_slots(h, f.sequence)
 	// Exercise a skipped first drawable on every native smoke run. A retry
 	// must receive the same sequence, with no completion for the skipped one.
-	if h.mode == .Smoke && h.smoke.deferred_seq == 0 {
-		h.smoke.deferred_seq = f.sequence
-		return retain_damage(h) && window.defer_frame(w)
+	when EMAKI_SMOKE {
+		if smoke_mode(h) && h.smoke.deferred_seq == 0 {
+			h.smoke.deferred_seq = f.sequence
+			return retain_damage(h) && window.defer_frame(w)
+		}
 	}
-	if h.mode == .Smoke && h.frames_encoded == 0 && f.sequence != h.smoke.deferred_seq {
-		smoke_fail(h, "skipping a drawable advanced the submission sequence")
-		return false
+	when EMAKI_SMOKE {
+		if smoke_mode(h) && h.frames_encoded == 0 && f.sequence != h.smoke.deferred_seq {
+			smoke_fail(h, "skipping a drawable advanced the submission sequence")
+			return false
+		}
 	}
 	if h.pending_frames >= pending_limit(h) {
 		return retain_damage(h) && window.defer_frame(w)

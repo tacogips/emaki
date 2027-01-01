@@ -102,6 +102,23 @@ Completed :: struct {
 }
 COMPLETED_RING :: 32
 
+when EMAKI_SMOKE {
+	Smoke_State :: struct {
+		using smoke_args: Smoke_Args,
+		smoke:  Smoke,
+		vsmoke: Vim_Smoke,
+		hsmoke: Hop_Smoke,
+	}
+} else {
+	Smoke_State :: struct {}
+}
+
+// lifetime: the caller owns h for this read.
+smoke_mode :: proc(h: ^Host) -> bool {
+	when EMAKI_SMOKE {return h.mode == .Smoke}
+	return false
+}
+
 Host :: struct {
 	follow: cf.Follow,
 	ctx:             runtime.Context,
@@ -158,8 +175,6 @@ Host :: struct {
 	vim_seg:         [VIM_SEG_MAX]u8,
 	vim_seg_len:     int,
 	vim_blocked:     int, // text callbacks and text selectors refused by the permission gate
-	smoke_vim:       bool,
-	vsmoke:          Vim_Smoke,
 	// Hop (hop_host.odin). `hop_in` marks a Hop-owned delivery; `hop_own` is the physical key
 	// whose first press Hop consumed (its auto-repeats are swallowed until a fresh press).
 	hop:             hop.Controller,
@@ -170,8 +185,6 @@ Host :: struct {
 	hop_in:          bool,
 	hop_own:         hr.Own,
 	hop_stats:       Hop_Stats,
-	smoke_hop:       bool,
-	hsmoke:          Hop_Smoke,
 	// frames
 	slots:           [MAX_SLOTS]Frame_Slot,
 	pending_frames:  int,
@@ -185,8 +198,7 @@ Host :: struct {
 	completed_n:     int,
 	// service timer
 	timer:           window.Service_Timer, // the Host must not move until it is released
-	// smoke
-	smoke:           Smoke,
+	using smoke_state: Smoke_State,
 }
 
 // ---- diagnostics and failure -------------------------------------------------------
@@ -254,7 +266,7 @@ update_title :: proc(h: ^Host) {
 // The window title for the current host state, in the temp allocator.
 compose_title :: proc(h: ^Host) -> string {
 	name := "scratch"
-	if h.mode == .Smoke {
+	if smoke_mode(h) {
 		name = "smoke"
 	} else if h.path != "" {
 		name = basename(h.path)
@@ -417,11 +429,13 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	metalview.activate(&h.view)
 	h.active = true
 	vim_refresh_status(h)
-	if h.mode == .Smoke {
-		smoke_begin(h) // starts before the first display so a missing first frame fails
-		if !timer_start(h) {
-			fail(h, "cannot start the smoke timer")
-			return false
+	when EMAKI_SMOKE {
+		if smoke_mode(h) {
+			smoke_begin(h) // starts before the first display so a missing first frame fails
+			if !timer_start(h) {
+				fail(h, "cannot start the smoke timer")
+				return false
+			}
 		}
 	}
 	refresh_dirty(h)
@@ -497,8 +511,10 @@ release_render :: proc(h: ^Host) {
 
 host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	h := (^Host)(user)
-	if h.smoke_hop && h.have_metrics && m.revision != h.metrics.revision {
-		hop_smoke_resize(h)
+	when EMAKI_SMOKE {
+		if h.smoke_hop && h.have_metrics && m.revision != h.metrics.revision {
+			hop_smoke_resize(h)
+		}
 	}
 	hop_cancel(h) // resize, zero size and scale changes make every label stale
 	h.metrics = m
@@ -580,9 +596,11 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		diag(h, "pointer coordinates overflow")
 		return
 	}
-	if h.mode == .Smoke {
-		if window.synthetic_event(w) == nil {return}
-		h.smoke.pointer_events += 1
+	when EMAKI_SMOKE {
+		if smoke_mode(h) {
+			if window.synthetic_event(w) == nil {return}
+			h.smoke.pointer_events += 1
+		}
 	}
 	p := ui.Point{fx, fy}
 	if e.kind == .Down && !vim_end_mark(h) {return}
@@ -630,9 +648,11 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	if h.failed || .View not_in h.up {
 		return
 	}
-	if h.mode == .Smoke && !h.smoke.injecting {
-		if window.synthetic_event(w) == nil {return}
-		h.smoke.seen = Scroll_Seen{e.dx, e.dy, e.precise, true}
+	when EMAKI_SMOKE {
+		if smoke_mode(h) && !h.smoke.injecting {
+			if window.synthetic_event(w) == nil {return}
+			h.smoke.seen = Scroll_Seen{e.dx, e.dy, e.precise, true}
+		}
 	}
 	if !finite64(e.x) || !finite64(e.y) || !finite64(e.dy) || abs(e.x) > MAX_COORD || abs(e.y) > MAX_COORD {
 		return
@@ -669,16 +689,19 @@ host_tick :: proc(h: ^Host) {
 		return
 	}
 	drain_slots(h)
-	if h.mode == .Smoke {
-		smoke_tick(h)
-	} else if !h.failed && .Attached in h.up {
+	when EMAKI_SMOKE {
+		if smoke_mode(h) {
+			smoke_tick(h)
+		}
+	}
+	if !smoke_mode(h) && !h.failed && .Attached in h.up {
 		_ = cf.moved(&h.follow, rawptr(h.native.view))
 	}
 	if h.deferred_damage && h.pending_frames < pending_limit(h) {
 		h.deferred_damage = false
 		request_damage(h)
 	}
-	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid {
+	if !smoke_mode(h) && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid {
 		window.timer_invalidate(&h.timer) // safe inside the tick; released later outside it
 	}
 }

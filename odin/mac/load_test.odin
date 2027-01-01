@@ -6,7 +6,7 @@ package main
 // that runs before the blocking loop.
 
 import "base:runtime"
-import "core:fmt"
+@(require) import "core:fmt" // used by the smoke-enabled tests
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -148,49 +148,51 @@ fixture_watch_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, ali
 	return out, err
 }
 
-@(private = "file")
-expected_fixture :: proc(hop: bool) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	if hop {
-		for _ in 0 ..< HOP_SMOKE_LINES {
-			strings.write_string(&b, "one two three four five six seven eight\n")
-		}
-	} else {
-		strings.write_string(&b, "a😀b\n")
-		for i in 1 ..< SMOKE_LINES {
-			fmt.sbprintf(&b, "line %d of the fixture\n", i)
-		}
-	}
-	return strings.to_string(b)
-}
-
-@(test)
-test_smoke_fixtures_are_exact_and_refused_growth_fails_the_load :: proc(t: ^testing.T) {
-	for hop in ([2]bool{false, true}) {
-		cli := Cli{mode = .Smoke, smoke_hop = hop, ok = true}
-		want := expected_fixture(hop)
-		refusals := 0
-		for nth in 1 ..= 64 {
-			w: Fixture_Watch
-			mem.tracking_allocator_init(&w.track, context.allocator)
-			defer mem.tracking_allocator_destroy(&w.track)
-			defer delete(w.sizes)
-			w.deny = nth
-			h: Host
-			h.allocator = {fixture_watch_proc, &w}
-			h.fs.dirfd = -1
-			ok := host_load(&h, cli)
-			testing.expectf(t, ok == (w.fired == 0), "hop %v request %d: loaded %v", hop, nth, ok)
-			if ok {
-				// The engine has its own copy: the fixture is gone before the window loop.
-				testing.expectf(t, editor.engine_text(&h.eng) == want, "hop %v request %d: the text differs", hop, nth)
-				editor.engine_destroy(&h.eng)
+when EMAKI_SMOKE {
+	@(private = "file")
+	expected_fixture :: proc(hop: bool) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		if hop {
+			for _ in 0 ..< HOP_SMOKE_LINES {
+				strings.write_string(&b, "one two three four five six seven eight\n")
 			}
-			testing.expectf(t, w.wrong_size == 0, "hop %v request %d: %d releases with a wrong size", hop, nth, w.wrong_size)
-			testing.expectf(t, len(w.track.allocation_map) == 0, "hop %v request %d: %d allocations left", hop, nth, len(w.track.allocation_map))
-			if w.fired == 0 {break}
-			refusals += 1
+		} else {
+			strings.write_string(&b, "a😀b\n")
+			for i in 1 ..< SMOKE_LINES {
+				fmt.sbprintf(&b, "line %d of the fixture\n", i)
+			}
 		}
-		testing.expectf(t, refusals > 0, "hop %v: nothing was refused", hop)
+		return strings.to_string(b)
+	}
+
+	@(test)
+	test_smoke_fixtures_are_exact_and_refused_growth_fails_the_load :: proc(t: ^testing.T) {
+		for hop in ([2]bool{false, true}) {
+			cli := Cli{mode = .Smoke, smoke_hop = hop, ok = true}
+			want := expected_fixture(hop)
+			refusals := 0
+			for nth in 1 ..= 64 {
+				w: Fixture_Watch
+				mem.tracking_allocator_init(&w.track, context.allocator)
+				defer mem.tracking_allocator_destroy(&w.track)
+				defer delete(w.sizes)
+				w.deny = nth
+				h: Host
+				h.allocator = {fixture_watch_proc, &w}
+				h.fs.dirfd = -1
+				ok := host_load(&h, cli)
+				testing.expectf(t, ok == (w.fired == 0), "hop %v request %d: loaded %v", hop, nth, ok)
+				if ok {
+					// The engine has its own copy: the fixture is gone before the window loop.
+					testing.expectf(t, editor.engine_text(&h.eng) == want, "hop %v request %d: the text differs", hop, nth)
+					editor.engine_destroy(&h.eng)
+				}
+				testing.expectf(t, w.wrong_size == 0, "hop %v request %d: %d releases with a wrong size", hop, nth, w.wrong_size)
+				testing.expectf(t, len(w.track.allocation_map) == 0, "hop %v request %d: %d allocations left", hop, nth, len(w.track.allocation_map))
+				if w.fired == 0 {break}
+				refusals += 1
+			}
+			testing.expectf(t, refusals > 0, "hop %v: nothing was refused", hop)
+		}
 	}
 }

@@ -7,8 +7,8 @@ package main
 // msync synchronizer, an editor.Engine, the scene, a Metal renderer and metalview.View, and
 // the production hop Controller owned by the Host. Only `interpretKeyEvents:` is overridden,
 // to count Gekko interpretations. Synthetic NSEvents are sent straight to the view; nothing
-// is posted, no application is activated and no window opens. File and pasteboard effects
-// are off (Smoke mode), so `io_calls` stays zero.
+// is posted and the fixture window is never ordered. Tests that depend on smoke mode
+// to suppress file or pasteboard access run only with EMAKI_SMOKE.
 //
 // One test procedure runs both editor modes because the view class (and the saved IMP table)
 // is registered once per process. Run with -define:ODIN_TEST_THREADS=1.
@@ -139,7 +139,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 	f.h = h
 	h.ctx = context
 	h.allocator = context.allocator
-	h.mode = .Smoke // no file or pasteboard IO
+	when EMAKI_SMOKE {h.mode = .Smoke} // no file or pasteboard IO
 	h.fs.dirfd = -1
 	cfg := editor.config_default()
 	cfg.vim_enabled = vim_on
@@ -217,245 +217,247 @@ hop_test_class :: proc(t: ^testing.T) -> NS.Class {
 	return cls
 }
 
-@(test)
-test_native_hop_routing_in_both_editor_modes :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
+when EMAKI_SMOKE {
+	@(test)
+	test_native_hop_routing_in_both_editor_modes :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
 
-	cls := hop_test_class(t)
+		cls := hop_test_class(t)
 
-	for vim_on in ([]bool{false, true}) {
-		f, f_ok := fixture_make(t, cls, vim_on)
-		if !f_ok {return}
-		defer fixture_destroy(f)
-		hop_mode_script(t, f, vim_on)
-	}
-}
-
-@(private = "file")
-hop_mode_script :: proc(t: ^testing.T, f: ^Fixture, vim_on: bool) {
-	h, view := f.h, f.view
-	h_probe = {}
-	text0 := editor.engine_text(&h.eng)
-	rev0 := editor.engine_revision(&h.eng)
-	unchanged :: proc(t: ^testing.T, h: ^Host, text: string, rev: u64, what: string) {
-		testing.expectf(t, editor.engine_text(&h.eng) == text && editor.engine_revision(&h.eng) == rev, "%s: no edit", what)
-		testing.expectf(t, len(editor.engine_history(&h.eng).done) == 0, "%s: no history entry", what)
+		for vim_on in ([]bool{false, true}) {
+			f, f_ok := fixture_make(t, cls, vim_on)
+			if !f_ok {return}
+			defer fixture_destroy(f)
+			hop_mode_script(t, f, vim_on)
+		}
 	}
 
-	// ---- Command-J: Word, consumed, never Gekko, never an edit ------------------------------
-	h_key(view, "j", 38, H_CMD)
-	testing.expectf(t, h_phase(h) == .Choosing, "vim=%v: Command-J starts Word", vim_on)
-	testing.expect_value(t, h_probe.interprets, 0)
-	unchanged(t, h, text0, rev0, "start")
-	testing.expect_value(t, h.hop_seg_len, 0)
+	@(private = "file")
+	hop_mode_script :: proc(t: ^testing.T, f: ^Fixture, vim_on: bool) {
+		h, view := f.h, f.view
+		h_probe = {}
+		text0 := editor.engine_text(&h.eng)
+		rev0 := editor.engine_revision(&h.eng)
+		unchanged :: proc(t: ^testing.T, h: ^Host, text: string, rev: u64, what: string) {
+			testing.expectf(t, editor.engine_text(&h.eng) == text && editor.engine_revision(&h.eng) == rev, "%s: no edit", what)
+			testing.expectf(t, len(editor.engine_history(&h.eng).done) == 0, "%s: no history entry", what)
+		}
 
-	// A held start (auto-repeat) neither restarts nor leaks.
-	starts := h.hop_stats.starts
-	h_key(view, "j", 38, H_CMD, true)
-	testing.expect_value(t, h.hop_stats.starts, starts)
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	testing.expect_value(t, h.hop_stats.repeats, 1)
-
-	// Escape cancels only Hop and is not interpreted.
-	sel0 := editor.engine_selection(&h.eng)
-	h_key(view, "\x1b", 53, 0)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, h_probe.interprets, 0)
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
-	// The repeat of the consumed Escape is swallowed; a fresh Escape is the editor's again.
-	h_key(view, "\x1b", 53, 0, true)
-	testing.expect_value(t, h.hop_stats.repeats, 2)
-	testing.expect_value(t, h_probe.interprets, 0)
-
-	// ---- Line, Char, Char row-only -----------------------------------------------------------
-	h_key(view, "j", 38, H_CMD | H_SHIFT)
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	h_key(view, "\x1b", 53, 0)
-	h_key(view, "j", 38, H_CMD | H_CTRL)
-	testing.expect_value(t, h_phase(h), hop.Phase.Await_Query)
-	testing.expect_value(t, string(h.hop_seg[:h.hop_seg_len]), hr.PROMPT_CHAR)
-	h_key(view, "e", 14, 0) // one scalar feeds once: never an insertion
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	testing.expect_value(t, h.hop_seg_len, 0)
-	testing.expect_value(t, h_probe.interprets, 0)
-	unchanged(t, h, text0, rev0, "char query")
-	h_key(view, "\x1b", 53, 0)
-
-	// Row-only: the cursor row "one two three" has no x, so the query cancels cleanly.
-	h_key(view, "j", 38, H_CMD | H_CTRL | H_SHIFT)
-	testing.expect_value(t, h_phase(h), hop.Phase.Await_Query)
-	testing.expect_value(t, string(h.hop_seg[:h.hop_seg_len]), hr.PROMPT_ROW)
-	sel0 = editor.engine_selection(&h.eng)
-	h_key(view, "x", 7, 0)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, h.hop_seg_len, 0)
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
-	// Multi-scalar and dead-key input cancels and is consumed.
-	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "ab", H_NO_LAYOUT_KEY, 0)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "", H_NO_LAYOUT_KEY, 0)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, h_probe.interprets, 0)
-	unchanged(t, h, text0, rev0, "invalid input")
-
-	// ---- both equivalents and direct keyDown work; Caps Lock is ignored -----------------------
-	testing.expect(t, h_equivalent(view, "j", 38, H_CMD | H_CAPS), "the equivalent consumed the chord")
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	h_key(view, "\x1b", 53, 0)
-	// Option makes it no chord at all: nothing starts.
-	h_key(view, "j", 38, H_CMD | H_OPT)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h_probe.interprets = 0 // the ordinary path (Gekko with Vim off) may have interpreted it
-	// A non-Command equivalent probe never feeds a key.
-	h_key(view, "j", 38, H_CMD)
-	testing.expect(t, !h_equivalent(view, "e", 14, 0), "a plain equivalent is not Hop's")
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-
-	// ---- another Command cancels Hop first, then runs once through the common boundary --------
-	h.status_len = 0
-	h_key(view, "s", 1, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, string(h.status[:h.status_len]), "save disabled in smoke")
-	testing.expect_value(t, h.io_calls, 0)
-	// An unknown Command key cancels and is swallowed: never a label or inserted text.
-	h_key(view, "j", 38, H_CMD)
-	h_key(view, "y", 16, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	unchanged(t, h, text0, rev0, "unknown command")
-
-	// ---- unsolicited native text during Hop: cancelled, consumed, nothing applied ------------
-	h_key(view, "j", 38, H_CMD)
-	blocked := h.hop_stats.blocked
-	s := ns_string("Q")
-	intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", s, H_NF)
-	ns_release(s)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, h.hop_stats.blocked, blocked + 1)
-	unchanged(t, h, text0, rev0, "unsolicited insert")
-	h_key(view, "j", 38, H_CMD)
-	intrinsics.objc_send(nil, (^NS.Object)(view), "cancelOperation:", rawptr(nil))
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-
-	// ---- scroll, pointer and resize boundaries cancel before the original action ------------
-	h_key(view, "j", 38, H_CMD)
-	host_resize(nil, h, h.metrics)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h_key(view, "j", 38, H_CMD)
-	h.smoke.injecting = true // a host-issued scroll: no Gekko window is needed to filter it
-	host_scroll(nil, h, window.Scroll{x = 100, y = 100, dx = 0, dy = -1, precise = true})
-	h.smoke.injecting = false
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h_key(view, "j", 38, H_CMD)
-	h.mode = .Edit // pointer filtering of synthetic events applies only to smoke runs
-	host_pointer(nil, h, window.Pointer{kind = .Down, x = 100, y = 100})
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	host_pointer(nil, h, window.Pointer{kind = .Up, x = 100, y = 100})
-	h.mode = .Smoke
-	h_key(view, "j", 38, H_CMD)
-	host_focus(nil, h, false)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h.active = true
-	h.view.adapter.focused = true
-
-	// ---- availability: unfocused, failed and nil deliveries run no Hop ------------------------
-	h.view.adapter.focused = false
-	h_key(view, "j", 38, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h.view.adapter.focused = true
-	h.failed = true
-	h_key(view, "j", 38, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h.failed = false
-	if vim_on { // Vim off hands a nil event to the saved Gekko implementation unchanged
-		intrinsics.objc_send(nil, (^NS.Object)(view), "keyDown:", rawptr(nil))
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	}
-	h.in_key = true // a nested delivery is inert
-	h_key(view, "j", 38, H_CMD)
-	h.in_key = false
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	h_probe.interprets = 0 // ordinary deliveries above are the editor's own business
-
-	// ---- a Word miss while Choosing is one feed that ends the session, not a host cancel -----
-	h_key(view, "j", 38, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	before_stats := h.hop_stats
-	before_sel := editor.engine_selection(&h.eng)
-	h_key(view, "!", 18, H_SHIFT)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	testing.expect_value(t, h_probe.interprets, 0)
-	testing.expect_value(t, h.hop_stats.feeds, before_stats.feeds + 1)
-	testing.expect_value(t, h.hop_stats.cancels, before_stats.cancels)
-	testing.expect_value(t, h.hop_stats.jumps, before_stats.jumps)
-	testing.expect_value(t, h.hop_stats.errors, before_stats.errors)
-	testing.expect_value(t, editor.engine_selection(&h.eng), before_sel)
-	unchanged(t, h, text0, rev0, "word miss")
-
-	// ---- a complete label jumps once and only the selection changes ---------------------------
-	h_key(view, "j", 38, H_CMD)
-	testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-	want := h.hop.s.targets[0].byte
-	jumps := h.hop_stats.jumps
-	// The fixture has fewer than 26 words, so the first default key is the whole label.
-	testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
-	testing.expect_value(t, hop.session_code(&h.hop.s, 0)[0], 'a')
-	h_type_first_code(view, h)
-	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-	sel := editor.engine_selection(&h.eng)
-	testing.expect(t, sel.anchor == want && sel.head == want, "collapsed at the first target")
-	testing.expect_value(t, h.hop_stats.jumps, jumps + 1 if want != 0 else jumps)
-	testing.expect_value(t, h_probe.interprets, 0)
-	unchanged(t, h, text0, rev0, "jump")
-	testing.expect(t, !h.sync.dead, "the text client followed the jump")
-
-	if !vim_on {
-		// ---- a live composition refuses a start and keeps its lifecycle ------------------------
-		ms := ns_string("にほん")
-		intrinsics.objc_send(nil, (^NS.Object)(view), "setMarkedText:selectedRange:replacementRange:", ms, NS._NSRange{3, 0}, H_NF)
-		ns_release(ms)
-		testing.expect(t, msync.composing(&h.sync), "a mark is live")
+		// ---- Command-J: Word, consumed, never Gekko, never an edit ------------------------------
 		h_key(view, "j", 38, H_CMD)
+		testing.expectf(t, h_phase(h) == .Choosing, "vim=%v: Command-J starts Word", vim_on)
+		testing.expect_value(t, h_probe.interprets, 0)
+		unchanged(t, h, text0, rev0, "start")
+		testing.expect_value(t, h.hop_seg_len, 0)
+
+		// A held start (auto-repeat) neither restarts nor leaks.
+		starts := h.hop_stats.starts
+		h_key(view, "j", 38, H_CMD, true)
+		testing.expect_value(t, h.hop_stats.starts, starts)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		testing.expect_value(t, h.hop_stats.repeats, 1)
+
+		// Escape cancels only Hop and is not interpreted.
+		sel0 := editor.engine_selection(&h.eng)
+		h_key(view, "\x1b", 53, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect(t, msync.composing(&h.sync), "the mark survived the refused start")
-		intrinsics.objc_send(nil, (^NS.Object)(view), "unmarkText")
-		testing.expect(t, !msync.composing(&h.sync), "unmark finished the composition")
-		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_probe.interprets, 0)
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
+		// The repeat of the consumed Escape is swallowed; a fresh Escape is the editor's again.
+		h_key(view, "\x1b", 53, 0, true)
+		testing.expect_value(t, h.hop_stats.repeats, 2)
+		testing.expect_value(t, h_probe.interprets, 0)
+
+		// ---- Line, Char, Char row-only -----------------------------------------------------------
+		h_key(view, "j", 38, H_CMD | H_SHIFT)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		h_key(view, "\x1b", 53, 0)
-		// Idle Escape belongs to the editor again.
-		before := h_probe.interprets
+		h_key(view, "j", 38, H_CMD | H_CTRL)
+		testing.expect_value(t, h_phase(h), hop.Phase.Await_Query)
+		testing.expect_value(t, string(h.hop_seg[:h.hop_seg_len]), hr.PROMPT_CHAR)
+		h_key(view, "e", 14, 0) // one scalar feeds once: never an insertion
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		testing.expect_value(t, h.hop_seg_len, 0)
+		testing.expect_value(t, h_probe.interprets, 0)
+		unchanged(t, h, text0, rev0, "char query")
 		h_key(view, "\x1b", 53, 0)
-		testing.expect_value(t, h_probe.interprets, before + 1)
-	} else {
-		// ---- Vim: stable modes start, anchors and pending states refuse -------------------------
-		h_key(view, "i", 34, 0)
-		testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+
+		// Row-only: the cursor row "one two three" has no x, so the query cancels cleanly.
+		h_key(view, "j", 38, H_CMD | H_CTRL | H_SHIFT)
+		testing.expect_value(t, h_phase(h), hop.Phase.Await_Query)
+		testing.expect_value(t, string(h.hop_seg[:h.hop_seg_len]), hr.PROMPT_ROW)
+		sel0 = editor.engine_selection(&h.eng)
+		h_key(view, "x", 7, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, h.hop_seg_len, 0)
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
+		// Multi-scalar and dead-key input cancels and is consumed.
+		h_key(view, "j", 38, H_CMD | H_CTRL)
+		h_key(view, "ab", H_NO_LAYOUT_KEY, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h_key(view, "j", 38, H_CMD | H_CTRL)
+		h_key(view, "", H_NO_LAYOUT_KEY, 0)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, h_probe.interprets, 0)
+		unchanged(t, h, text0, rev0, "invalid input")
+
+		// ---- both equivalents and direct keyDown work; Caps Lock is ignored -----------------------
+		testing.expect(t, h_equivalent(view, "j", 38, H_CMD | H_CAPS), "the equivalent consumed the chord")
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		h_key(view, "\x1b", 53, 0)
+		// Option makes it no chord at all: nothing starts.
+		h_key(view, "j", 38, H_CMD | H_OPT)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h_probe.interprets = 0 // the ordinary path (Gekko with Vim off) may have interpreted it
+		// A non-Command equivalent probe never feeds a key.
+		h_key(view, "j", 38, H_CMD)
+		testing.expect(t, !h_equivalent(view, "e", 14, 0), "a plain equivalent is not Hop's")
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+
+		// ---- another Command cancels Hop first, then runs once through the common boundary --------
+		h.status_len = 0
+		h_key(view, "s", 1, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, string(h.status[:h.status_len]), "save disabled in smoke")
+		testing.expect_value(t, h.io_calls, 0)
+		// An unknown Command key cancels and is swallowed: never a label or inserted text.
+		h_key(view, "j", 38, H_CMD)
+		h_key(view, "y", 16, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		unchanged(t, h, text0, rev0, "unknown command")
+
+		// ---- unsolicited native text during Hop: cancelled, consumed, nothing applied ------------
+		h_key(view, "j", 38, H_CMD)
+		blocked := h.hop_stats.blocked
+		s := ns_string("Q")
+		intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", s, H_NF)
+		ns_release(s)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		testing.expect_value(t, h.hop_stats.blocked, blocked + 1)
+		unchanged(t, h, text0, rev0, "unsolicited insert")
+		h_key(view, "j", 38, H_CMD)
+		intrinsics.objc_send(nil, (^NS.Object)(view), "cancelOperation:", rawptr(nil))
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+
+		// ---- scroll, pointer and resize boundaries cancel before the original action ------------
+		h_key(view, "j", 38, H_CMD)
+		host_resize(nil, h, h.metrics)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h_key(view, "j", 38, H_CMD)
+		h.smoke.injecting = true // a host-issued scroll: no Gekko window is needed to filter it
+		host_scroll(nil, h, window.Scroll{x = 100, y = 100, dx = 0, dy = -1, precise = true})
+		h.smoke.injecting = false
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h_key(view, "j", 38, H_CMD)
+		h.mode = .Edit // pointer filtering of synthetic events applies only to smoke runs
+		host_pointer(nil, h, window.Pointer{kind = .Down, x = 100, y = 100})
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		host_pointer(nil, h, window.Pointer{kind = .Up, x = 100, y = 100})
+		h.mode = .Smoke
+		h_key(view, "j", 38, H_CMD)
+		host_focus(nil, h, false)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h.active = true
+		h.view.adapter.focused = true
+
+		// ---- availability: unfocused, failed and nil deliveries run no Hop ------------------------
+		h.view.adapter.focused = false
+		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h.view.adapter.focused = true
+		h.failed = true
+		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h.failed = false
+		if vim_on { // Vim off hands a nil event to the saved Gekko implementation unchanged
+			intrinsics.objc_send(nil, (^NS.Object)(view), "keyDown:", rawptr(nil))
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		}
+		h.in_key = true // a nested delivery is inert
+		h_key(view, "j", 38, H_CMD)
+		h.in_key = false
+		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+		h_probe.interprets = 0 // ordinary deliveries above are the editor's own business
+
+		// ---- a Word miss while Choosing is one feed that ends the session, not a host cancel -----
 		h_key(view, "j", 38, H_CMD)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-		h_key(view, "\x1b", 53, 0) // Hop's Escape leaves Insert intact
-		testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+		before_stats := h.hop_stats
+		before_sel := editor.engine_selection(&h.eng)
+		h_key(view, "!", 18, H_SHIFT)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		h_key(view, "\x1b", 53, 0) // the next idle Escape follows Vim
-		testing.expect_value(t, vim_mode(h), vim.Mode.Normal)
-		h_key(view, "v", 9, 0)
-		testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
-		anchor := editor.engine_selection(&h.eng)
+		testing.expect_value(t, h_probe.interprets, 0)
+		testing.expect_value(t, h.hop_stats.feeds, before_stats.feeds + 1)
+		testing.expect_value(t, h.hop_stats.cancels, before_stats.cancels)
+		testing.expect_value(t, h.hop_stats.jumps, before_stats.jumps)
+		testing.expect_value(t, h.hop_stats.errors, before_stats.errors)
+		testing.expect_value(t, editor.engine_selection(&h.eng), before_sel)
+		unchanged(t, h, text0, rev0, "word miss")
+
+		// ---- a complete label jumps once and only the selection changes ---------------------------
 		h_key(view, "j", 38, H_CMD)
+		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+		want := h.hop.s.targets[0].byte
+		jumps := h.hop_stats.jumps
+		// The fixture has fewer than 26 words, so the first default key is the whole label.
+		testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
+		testing.expect_value(t, hop.session_code(&h.hop.s, 0)[0], 'a')
+		h_type_first_code(view, h)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
-		testing.expect_value(t, editor.engine_selection(&h.eng), anchor)
-		h_key(view, "\x1b", 53, 0)
-		h_key(view, "d", 2, 0) // operator pending
-		h_key(view, "j", 38, H_CMD)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, vim_mode(h), vim.Mode.Operator_Pending)
-		h_key(view, "\x1b", 53, 0)
-		unchanged(t, h, text0, rev0, "vim refusals")
+		sel := editor.engine_selection(&h.eng)
+		testing.expect(t, sel.anchor == want && sel.head == want, "collapsed at the first target")
+		testing.expect_value(t, h.hop_stats.jumps, jumps + 1 if want != 0 else jumps)
+		testing.expect_value(t, h_probe.interprets, 0)
+		unchanged(t, h, text0, rev0, "jump")
+		testing.expect(t, !h.sync.dead, "the text client followed the jump")
+
+		if !vim_on {
+			// ---- a live composition refuses a start and keeps its lifecycle ------------------------
+			ms := ns_string("にほん")
+			intrinsics.objc_send(nil, (^NS.Object)(view), "setMarkedText:selectedRange:replacementRange:", ms, NS._NSRange{3, 0}, H_NF)
+			ns_release(ms)
+			testing.expect(t, msync.composing(&h.sync), "a mark is live")
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect(t, msync.composing(&h.sync), "the mark survived the refused start")
+			intrinsics.objc_send(nil, (^NS.Object)(view), "unmarkText")
+			testing.expect(t, !msync.composing(&h.sync), "unmark finished the composition")
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+			h_key(view, "\x1b", 53, 0)
+			// Idle Escape belongs to the editor again.
+			before := h_probe.interprets
+			h_key(view, "\x1b", 53, 0)
+			testing.expect_value(t, h_probe.interprets, before + 1)
+		} else {
+			// ---- Vim: stable modes start, anchors and pending states refuse -------------------------
+			h_key(view, "i", 34, 0)
+			testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+			h_key(view, "\x1b", 53, 0) // Hop's Escape leaves Insert intact
+			testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			h_key(view, "\x1b", 53, 0) // the next idle Escape follows Vim
+			testing.expect_value(t, vim_mode(h), vim.Mode.Normal)
+			h_key(view, "v", 9, 0)
+			testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
+			anchor := editor.engine_selection(&h.eng)
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
+			testing.expect_value(t, editor.engine_selection(&h.eng), anchor)
+			h_key(view, "\x1b", 53, 0)
+			h_key(view, "d", 2, 0) // operator pending
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, vim_mode(h), vim.Mode.Operator_Pending)
+			h_key(view, "\x1b", 53, 0)
+			unchanged(t, h, text0, rev0, "vim refusals")
+		}
+		testing.expect_value(t, h.io_calls, 0)
+		testing.expect_value(t, h.hop.outstanding, 0)
 	}
-	testing.expect_value(t, h.io_calls, 0)
-	testing.expect_value(t, h.hop.outstanding, 0)
 }
 
 @(private = "file")
@@ -505,7 +507,7 @@ no_block :: proc(slot: ^Frame_Slot) -> ^NS.Block {
 }
 
 @(private = "file")
-settle :: proc(h: ^Host, want_pending: int) {
+settle_hop_fixture :: proc(h: ^Host, want_pending: int) {
 	start := now_ns()
 	for h.pending_frames > want_pending && now_ns() - start < 2_000_000_000 {
 		drain_slots(h)
@@ -666,7 +668,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 
 	// Frame 1 completes first and only it is released.
 	testing.expect_value(t, rf.finish(&frames[0]), gt.Status.Ok)
-	settle(h, 1)
+	settle_hop_fixture(h, 1)
 	testing.expect_value(t, h.pending_frames, 1)
 	testing.expect_value(t, h.frames_ok, 1)
 	testing.expect_value(t, h.frame_errors, 0)
@@ -730,107 +732,109 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 	h.leaked = false
 	h.failed = false
 	testing.expect_value(t, rf.finish(&frames[3]), gt.Status.Ok)
-	settle(h, 0)
+	settle_hop_fixture(h, 0)
 	testing.expect_value(t, h.pending_frames, 0)
 }
 
-// Selection projection, idle insertion after Hop, commands and responder actions cancelling
-// Hop first, and held-save suppression, in both editor modes.
-@(test)
-test_native_hop_cancels_before_commands_and_projects_selection :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	cls := hop_test_class(t)
-	native_range :: proc(view: rawptr) -> NS._NSRange {
-		return intrinsics.objc_send(NS._NSRange, (^NS.Object)(view), "selectedRange")
-	}
-	for vim_on in ([]bool{false, true}) {
-		f, f_ok := fixture_make(t, cls, vim_on)
-		if !f_ok {return}
-		defer fixture_destroy(f)
-		h, view := f.h, f.view
-		h_probe = {}
-		text0 := editor.engine_text(&h.eng)
-		rev0 := editor.engine_revision(&h.eng)
+when EMAKI_SMOKE {
+	// Selection projection, idle insertion after Hop, commands and responder actions cancelling
+	// Hop first, and held-save suppression, in both editor modes.
+	@(test)
+	test_native_hop_cancels_before_commands_and_projects_selection :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		cls := hop_test_class(t)
+		native_range :: proc(view: rawptr) -> NS._NSRange {
+			return intrinsics.objc_send(NS._NSRange, (^NS.Object)(view), "selectedRange")
+		}
+		for vim_on in ([]bool{false, true}) {
+			f, f_ok := fixture_make(t, cls, vim_on)
+			if !f_ok {return}
+			defer fixture_destroy(f)
+			h, view := f.h, f.view
+			h_probe = {}
+			text0 := editor.engine_text(&h.eng)
+			rev0 := editor.engine_revision(&h.eng)
 
-		if !vim_on {
-			// The engine keeps both endpoints on cancel. AppKit sees the
-			// head line only: anchor 14 is across the newline, 13 is not.
-			for anchor in ([]uint{14, 13}) {
-				reverse := document.Selection{anchor = anchor, head = 4}
-				length := 0 if anchor == 14 else 9
-				editor.engine_set_selection(&h.eng, reverse)
+			if !vim_on {
+				// The engine keeps both endpoints on cancel. AppKit sees the
+				// head line only: anchor 14 is across the newline, 13 is not.
+				for anchor in ([]uint{14, 13}) {
+					reverse := document.Selection{anchor = anchor, head = 4}
+					length := 0 if anchor == 14 else 9
+					editor.engine_set_selection(&h.eng, reverse)
+					testing.expect(t, after_engine_change(h, true), "resync")
+					before := native_range(view)
+					testing.expect(t, before.location == 4 && int(before.length) == length, "reverse range projection")
+					h_key(view, "j", 38, H_CMD)
+					testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+					h_key(view, "\x1b", 53, 0)
+					testing.expect_value(t, editor.engine_selection(&h.eng), reverse)
+					after := native_range(view)
+					testing.expect_value(t, after.location, before.location)
+					testing.expect_value(t, after.length, before.length)
+				}
+				h_key(view, "j", 38, H_CMD)
+				want := h.hop.s.targets[0].byte
+				testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
+				h_type_first_code(view, h)
+				testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+				testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = want, head = want})
+				r := native_range(view)
+				testing.expect(t, uint(r.location) == want && r.length == 0, "the jump collapses the native range once")
+
+				// After Hop ended, typing inserts exactly once.
+				s := ns_string("Q")
+				intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", s, H_NF)
+				ns_release(s)
+				testing.expect_value(t, len(editor.engine_text(&h.eng)), len(text0) + 1)
+				editor.engine_set_selection(&h.eng, document.selection_cursor(0))
 				testing.expect(t, after_engine_change(h, true), "resync")
-				before := native_range(view)
-				testing.expect(t, before.location == 4 && int(before.length) == length, "reverse range projection")
+			}
+
+			// Another Command ends Hop first; nothing is interpreted and no IO happens.
+			for k in ([]struct {
+					c: string,
+					code: u16,
+				}{{"a", 0}, {"z", 6}, {"c", 8}, {"x", 7}, {"v", 9}}) {
 				h_key(view, "j", 38, H_CMD)
 				testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-				h_key(view, "\x1b", 53, 0)
-				testing.expect_value(t, editor.engine_selection(&h.eng), reverse)
-				after := native_range(view)
-				testing.expect_value(t, after.location, before.location)
-				testing.expect_value(t, after.length, before.length)
+				h_key(view, k.c, k.code, H_CMD)
+				testing.expectf(t, h_phase(h) == .Idle, "vim=%v command %s cancelled Hop", vim_on, k.c)
+				testing.expect_value(t, h_probe.interprets, 0)
+				testing.expect_value(t, h.io_calls, 0)
+				editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+				testing.expect(t, after_engine_change(h, true), "resync")
 			}
+			// Shift extension of a Command arrow cancels first as well.
 			h_key(view, "j", 38, H_CMD)
-			want := h.hop.s.targets[0].byte
-			testing.expect_value(t, len(hop.session_code(&h.hop.s, 0)), 1)
-			h_type_first_code(view, h)
+			h_key(view, "", 124, H_CMD | H_SHIFT)
 			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-			testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = want, head = want})
-			r := native_range(view)
-			testing.expect(t, uint(r.location) == want && r.length == 0, "the jump collapses the native range once")
 
-			// After Hop ended, typing inserts exactly once.
-			s := ns_string("Q")
-			intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", s, H_NF)
-			ns_release(s)
-			testing.expect_value(t, len(editor.engine_text(&h.eng)), len(text0) + 1)
-			editor.engine_set_selection(&h.eng, document.selection_cursor(0))
-			testing.expect(t, after_engine_change(h, true), "resync")
-		}
+			// Responder actions end Hop at the common command boundary, once.
+			// The production responder entry points registered for copy:, cut:, paste:, selectAll:,
+			// undo:, redo: and save:.
+			actions := [?]cstring{"copy:", "cut:", "paste:", "selectAll:", "undo:", "redo:", "save:"}
+			for name, i in actions {
+				h_key(view, "j", 38, H_CMD)
+				testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+				intrinsics.objc_send(nil, (^NS.Object)(view), "performSelector:withObject:", ObjC.sel_registerName(name), rawptr(nil))
+				testing.expectf(t, h_phase(h) == .Idle, "vim=%v responder action %d cancelled Hop", vim_on, i)
+				testing.expect_value(t, h.io_calls, 0)
+			}
 
-		// Another Command ends Hop first; nothing is interpreted and no IO happens.
-		for k in ([]struct {
-				c: string,
-				code: u16,
-			}{{"a", 0}, {"z", 6}, {"c", 8}, {"x", 7}, {"v", 9}}) {
+			// A held Command-S never saves twice: the equivalent of the held key only cancels.
 			h_key(view, "j", 38, H_CMD)
-			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-			h_key(view, k.c, k.code, H_CMD)
-			testing.expectf(t, h_phase(h) == .Idle, "vim=%v command %s cancelled Hop", vim_on, k.c)
-			testing.expect_value(t, h_probe.interprets, 0)
-			testing.expect_value(t, h.io_calls, 0)
-			editor.engine_set_selection(&h.eng, document.selection_cursor(0))
-			testing.expect(t, after_engine_change(h, true), "resync")
-		}
-		// Shift extension of a Command arrow cancels first as well.
-		h_key(view, "j", 38, H_CMD)
-		h_key(view, "", 124, H_CMD | H_SHIFT)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-
-		// Responder actions end Hop at the common command boundary, once.
-		// The production responder entry points registered for copy:, cut:, paste:, selectAll:,
-		// undo:, redo: and save:.
-		actions := [?]cstring{"copy:", "cut:", "paste:", "selectAll:", "undo:", "redo:", "save:"}
-		for name, i in actions {
+			h.status_len = 0
+			testing.expect(t, h_equivalent(view, "s", 1, H_CMD), "S is mapped")
+			testing.expect(t, h.status_len > 0, "the first press ran the mapped command once")
 			h_key(view, "j", 38, H_CMD)
-			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-			intrinsics.objc_send(nil, (^NS.Object)(view), "performSelector:withObject:", ObjC.sel_registerName(name), rawptr(nil))
-			testing.expectf(t, h_phase(h) == .Idle, "vim=%v responder action %d cancelled Hop", vim_on, i)
+			h.status_len = 0
+			_ = h_equivalent(view, "s", 1, H_CMD, true)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, h.status_len, 0)
 			testing.expect_value(t, h.io_calls, 0)
+			_ = rev0
 		}
-
-		// A held Command-S never saves twice: the equivalent of the held key only cancels.
-		h_key(view, "j", 38, H_CMD)
-		h.status_len = 0
-		testing.expect(t, h_equivalent(view, "s", 1, H_CMD), "S is mapped")
-		testing.expect(t, h.status_len > 0, "the first press ran the mapped command once")
-		h_key(view, "j", 38, H_CMD)
-		h.status_len = 0
-		_ = h_equivalent(view, "s", 1, H_CMD, true)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, h.status_len, 0)
-		testing.expect_value(t, h.io_calls, 0)
-		_ = rev0
 	}
 }
 
@@ -936,203 +940,205 @@ test_native_hop_two_hosts_are_isolated :: proc(t: ^testing.T) {
 	testing.expect_value(t, h_phase(b.h), hop.Phase.Idle)
 }
 
-// Vim status-bar host exclusions on the windowless native fixture (Vim on):
-// pointer/scroll deliveries inside the bar never reach the editor, a drag
-// that enters the bar loses capture instead of extending the selection,
-// tracked-geometry mismatches force re-preparation, and a suspended
-// (zero-size) geometry blocks Vim key dispatch before the engine.
-@(test)
-test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	cls := hop_test_class(t)
-	f, f_ok := fixture_make(t, cls, true, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
-	if !f_ok {return}
-	defer fixture_destroy(f)
-	h := f.h
+when EMAKI_SMOKE {
+	// Vim status-bar host exclusions on the windowless native fixture (Vim on):
+	// pointer/scroll deliveries inside the bar never reach the editor, a drag
+	// that enters the bar loses capture instead of extending the selection,
+	// tracked-geometry mismatches force re-preparation, and a suspended
+	// (zero-size) geometry blocks Vim key dispatch before the engine.
+	@(test)
+	test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		cls := hop_test_class(t)
+		f, f_ok := fixture_make(t, cls, true, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+		if !f_ok {return}
+		defer fixture_destroy(f)
+		h := f.h
 
-	// Geometry prepares and is tracked with the Vim bar present.
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
-	testing.expect(t, h.geometry_valid && h.geometry_present, "tracked Vim geometry")
-	_, layout, lerr := host_params(h, h.metrics)
-	testing.expect_value(t, lerr, metalview.Error.None)
-	testing.expect(t, layout.present && layout.editor.height > 0 && layout.editor.height < layout.logical.y, "split with a bar")
-	bar_y := layout.editor.height + 5
-	testing.expect(t, status_bar_hit(layout, 10, bar_y), "probe point is in the bar")
+		// Geometry prepares and is tracked with the Vim bar present.
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		testing.expect(t, h.geometry_valid && h.geometry_present, "tracked Vim geometry")
+		_, layout, lerr := host_params(h, h.metrics)
+		testing.expect_value(t, lerr, metalview.Error.None)
+		testing.expect(t, layout.present && layout.editor.height > 0 && layout.editor.height < layout.logical.y, "split with a bar")
+		bar_y := layout.editor.height + 5
+		testing.expect(t, status_bar_hit(layout, 10, bar_y), "probe point is in the bar")
 
-	sel0 := editor.engine_selection(&h.eng)
-	rev0 := editor.engine_revision(&h.eng)
+		sel0 := editor.engine_selection(&h.eng)
+		rev0 := editor.engine_revision(&h.eng)
 
-	// Pointer deliveries in the bar are inert (Edit mode: synthetic events pass the smoke filter).
-	h.mode = .Edit
-	host_pointer(nil, h, window.Pointer{kind = .Down, x = 10, y = bar_y})
-	testing.expect(t, !h.view.adapter.dragging, "bar press did not capture")
-	host_pointer(nil, h, window.Pointer{kind = .Drag, x = 10, y = bar_y})
-	host_pointer(nil, h, window.Pointer{kind = .Up, x = 10, y = bar_y})
-	h.mode = .Smoke
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
-	testing.expect_value(t, editor.engine_revision(&h.eng), rev0)
+		// Pointer deliveries in the bar are inert (Edit mode: synthetic events pass the smoke filter).
+		h.mode = .Edit
+		host_pointer(nil, h, window.Pointer{kind = .Down, x = 10, y = bar_y})
+		testing.expect(t, !h.view.adapter.dragging, "bar press did not capture")
+		host_pointer(nil, h, window.Pointer{kind = .Drag, x = 10, y = bar_y})
+		host_pointer(nil, h, window.Pointer{kind = .Up, x = 10, y = bar_y})
+		h.mode = .Smoke
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
+		testing.expect_value(t, editor.engine_revision(&h.eng), rev0)
 
-	// Scroll in the bar does not move the editor.
-	scroll0 := editor.engine_scroll_top(&h.eng)
-	h.smoke.injecting = true
-	wheel := window.Scroll{x = f64(h.view.content.left) + 50, y = bar_y, dy = -60, precise = true}
-	host_scroll(nil, h, wheel)
-	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
-	wheel.y = f64(h.view.content.top) + 20
-	host_scroll(nil, h, wheel)
-	testing.expect(t, editor.engine_scroll_top(&h.eng) > scroll0, "same delta scrolls inside the editor")
-	wheel.dy = 60
-	host_scroll(nil, h, wheel)
-	h.smoke.injecting = false
-	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		// Scroll in the bar does not move the editor.
+		scroll0 := editor.engine_scroll_top(&h.eng)
+		h.smoke.injecting = true
+		wheel := window.Scroll{x = f64(h.view.content.left) + 50, y = bar_y, dy = -60, precise = true}
+		host_scroll(nil, h, wheel)
+		testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
+		wheel.y = f64(h.view.content.top) + 20
+		host_scroll(nil, h, wheel)
+		testing.expect(t, editor.engine_scroll_top(&h.eng) > scroll0, "same delta scrolls inside the editor")
+		wheel.dy = 60
+		host_scroll(nil, h, wheel)
+		h.smoke.injecting = false
+		testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
 
-	// An editor Down at a measured offset selects there (the smoke Select pattern).
-	x1, top, hh, ok1 := point_of_offset(h, 1)
-	testing.expect(t, ok1, "geometry for offset 1")
-	x2, _, _, ok2 := point_of_offset(h, 2)
-	testing.expect(t, ok2 && x2 != x1, "distinct point for drag re-entry")
-	ey := f64(top + hh * 0.5)
-	h.mode = .Edit
-	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
-	h.mode = .Smoke
-	testing.expect(t, h.view.adapter.dragging, "editor press acquired capture")
-	sel1 := editor.engine_selection(&h.eng)
-	testing.expect(t, sel1.anchor == 1 && sel1.head == 1, "editor Down selected offset 1")
+		// An editor Down at a measured offset selects there (the smoke Select pattern).
+		x1, top, hh, ok1 := point_of_offset(h, 1)
+		testing.expect(t, ok1, "geometry for offset 1")
+		x2, _, _, ok2 := point_of_offset(h, 2)
+		testing.expect(t, ok2 && x2 != x1, "distinct point for drag re-entry")
+		ey := f64(top + hh * 0.5)
+		h.mode = .Edit
+		host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+		h.mode = .Smoke
+		testing.expect(t, h.view.adapter.dragging, "editor press acquired capture")
+		sel1 := editor.engine_selection(&h.eng)
+		testing.expect(t, sel1.anchor == 1 && sel1.head == 1, "editor Down selected offset 1")
 
-	// Dragging into the bar cancels capture; the selection is not extended there.
-	h.mode = .Edit
-	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = bar_y})
-	testing.expect(t, !h.view.adapter.dragging, "drag into the bar cancelled capture")
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
-	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x2) + 0.25, y = ey})
-	testing.expect(t, !h.view.adapter.dragging, "drag re-entry did not restore capture")
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
-	host_pointer(nil, h, window.Pointer{kind = .Up, x = f64(x2) + 0.25, y = ey})
-	h.mode = .Smoke
-	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+		// Dragging into the bar cancels capture; the selection is not extended there.
+		h.mode = .Edit
+		host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = bar_y})
+		testing.expect(t, !h.view.adapter.dragging, "drag into the bar cancelled capture")
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+		host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x2) + 0.25, y = ey})
+		testing.expect(t, !h.view.adapter.dragging, "drag re-entry did not restore capture")
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+		host_pointer(nil, h, window.Pointer{kind = .Up, x = f64(x2) + 0.25, y = ey})
+		h.mode = .Smoke
+		testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
 
-	// A tracked-metrics mismatch (one backing pixel) forces re-preparation and retracks.
-	h.metrics.pixel_w += 1
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
-	testing.expect_value(t, h.geometry_metrics.pixel_w, h.metrics.pixel_w)
-	testing.expect(t, h.geometry_valid && h.geometry_present, "retracked after mismatch")
-	h.metrics.pixel_w -= 1
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		// A tracked-metrics mismatch (one backing pixel) forces re-preparation and retracks.
+		h.metrics.pixel_w += 1
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		testing.expect_value(t, h.geometry_metrics.pixel_w, h.metrics.pixel_w)
+		testing.expect(t, h.geometry_valid && h.geometry_present, "retracked after mismatch")
+		h.metrics.pixel_w -= 1
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
 
-	// Zero-size (suspended) geometry blocks Vim dispatch before the engine.
-	saved := h.metrics
-	h.metrics = window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99}
-	h_key(f.view, "i", 34, 0)
-	snap, _ := editor.engine_vim_snapshot(&h.eng)
-	testing.expect_value(t, snap.mode, vim.Mode.Normal)
-	h.metrics = saved
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
-	h_key(f.view, "i", 34, 0)
-	snap, _ = editor.engine_vim_snapshot(&h.eng)
-	testing.expect_value(t, snap.mode, vim.Mode.Insert)
-	h_key(f.view, "\x1b", 53, 0)
-}
-
-// Vim status lifecycle on the windowless fixture: zero-size suspend/resume
-// without a draw, the f32-seam drag, toggling Vim off with an in-flight
-// ticket, register_frame status cancellation, and busy teardown pinning.
-@(test)
-test_native_vim_status_lifecycle :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	cls := hop_test_class(t)
-	f, f_ok := fixture_make(t, cls, true)
-	if !f_ok {return}
-	defer fixture_destroy(f)
-	h := f.h
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
-	testing.expect(t, h.geometry_valid, "geometry tracked before suspend")
-	saved := h.metrics
-	// Zero-size resize suspends without any draw and invalidates geometry.
-	host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
-	testing.expect(t, !h.geometry_valid, "suspension invalidates tracked geometry")
-	// The view keeps its stale committed frame (stamp invalidated) but is
-	// suspended: no encode, caret hook, or overlay may use it until resume.
-	testing.expect(t, h.view.suspended && !metalview.geometry_fresh(&h.view, prepare_params(h.metrics)), "suspension suspends the view with an invalid stamp")
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.Suspended)
-	// Resume without a draw: fresh metrics reprepare and Vim dispatch works.
-	host_resize(nil, h, saved)
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
-	testing.expect(t, h.geometry_valid, "geometry retracked after resume")
-	h_key(f.view, "i", 34, 0)
-	snap, _ := editor.engine_vim_snapshot(&h.eng)
-	testing.expect_value(t, snap.mode, vim.Mode.Insert)
-	h_key(f.view, "\x1b", 53, 0)
-
-	// An editor Down selects; a Drag at the exact f32-narrowed seam is in
-	// the bar and cancels capture, while a point beyond the window is not
-	// a bar hit and does not fail the host.
-	x1, top, hh, ok1 := point_of_offset(h, 1)
-	testing.expect(t, ok1, "geometry for offset 1")
-	ey := f64(top + hh * 0.5)
-	_, layout0, lerr0 := host_params(h, h.metrics)
-	testing.expect_value(t, lerr0, metalview.Error.None)
-	seam_y := f64(f32(layout0.editor.height))
-	testing.expect(t, status_bar_hit(layout0, 10, seam_y), "f32 seam point is in the bar")
-	testing.expect(t, !status_bar_hit(layout0, 10, layout0.logical.y + 50), "beyond-window point is not in the bar")
-	h.mode = .Edit
-	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
-	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = seam_y})
-	testing.expect(t, !h.view.adapter.dragging, "seam drag cancelled capture")
-	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = layout0.logical.y + 50})
-	testing.expect(t, !h.failed, "beyond-window drag did not fail the host")
-	h.mode = .Smoke
-
-	// Presenter lifecycle against the fixture renderer.
-	testing.expect_value(t, vs.init(&h.vim_bar, gt.renderer(&f.fixture), h.allocator), vs.Error.None)
-	h.up += {.Vim_Status}
-	defer {
-		if .Vim_Status in h.up {
-			vs.destroy(&h.vim_bar)
-			h.up -= {.Vim_Status}
-		}
+		// Zero-size (suspended) geometry blocks Vim dispatch before the engine.
+		saved := h.metrics
+		h.metrics = window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99}
+		h_key(f.view, "i", 34, 0)
+		snap, _ := editor.engine_vim_snapshot(&h.eng)
+		testing.expect_value(t, snap.mode, vim.Mode.Normal)
+		h.metrics = saved
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		h_key(f.view, "i", 34, 0)
+		snap, _ = editor.engine_vim_snapshot(&h.eng)
+		testing.expect_value(t, snap.mode, vim.Mode.Insert)
+		h_key(f.view, "\x1b", 53, 0)
 	}
-	_, layout, lerr := host_params(h, h.metrics)
-	testing.expect_value(t, lerr, metalview.Error.None)
-	vsnap, vpresent := editor.engine_vim_snapshot(&h.eng)
-	testing.expect(t, vpresent, "snapshot present for lifecycle")
-	ticket, perr := vs.prepare_bar(&h.vim_bar, 0, vsnap, vs.default_theme(), layout)
-	if !testing.expectf(t, perr == .None, "prepare lifecycle ticket: %v", perr) {return}
-	// Toggling Vim off does not strand the in-flight ticket: it still cancels.
-	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, false), editor.Error.None)
-	testing.expect_value(t, vs.cancel(&h.vim_bar, ticket), vs.Error.None)
-	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, true), editor.Error.None)
-	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
 
-	// register_frame block failure cancels the status lease exactly once.
-	_, layout, _ = host_params(h, h.metrics)
-	vsnap, _ = editor.engine_vim_snapshot(&h.eng)
-	ticket2, perr2 := vs.prepare_bar(&h.vim_bar, 1, vsnap, vs.default_theme(), layout)
-	if !testing.expectf(t, perr2 == .None, "prepare register-failure ticket: %v", perr2) {return}
-	block_factory = no_block
-	bslot := free_slot(h)
-	reg := register_frame(h, bslot, {}, 42, h.metrics, nil, ticket2, true, {})
-	block_factory = real_block
-	testing.expect(t, !reg, "block failure rejects the frame")
-	cs := vs.cache_stats(&h.vim_bar)
-	testing.expect(t, cs.occupied_leases == 0 && cs.reader_bits == 0, "status lease cancelled on register failure")
-	h.failed = false
+	// Vim status lifecycle on the windowless fixture: zero-size suspend/resume
+	// without a draw, the f32-seam drag, toggling Vim off with an in-flight
+	// ticket, register_frame status cancellation, and busy teardown pinning.
+	@(test)
+	test_native_vim_status_lifecycle :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		cls := hop_test_class(t)
+		f, f_ok := fixture_make(t, cls, true)
+		if !f_ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		testing.expect(t, h.geometry_valid, "geometry tracked before suspend")
+		saved := h.metrics
+		// Zero-size resize suspends without any draw and invalidates geometry.
+		host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
+		testing.expect(t, !h.geometry_valid, "suspension invalidates tracked geometry")
+		// The view keeps its stale committed frame (stamp invalidated) but is
+		// suspended: no encode, caret hook, or overlay may use it until resume.
+		testing.expect(t, h.view.suspended && !metalview.geometry_fresh(&h.view, prepare_params(h.metrics)), "suspension suspends the view with an invalid stamp")
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.Suspended)
+		// Resume without a draw: fresh metrics reprepare and Vim dispatch works.
+		host_resize(nil, h, saved)
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+		testing.expect(t, h.geometry_valid, "geometry retracked after resume")
+		h_key(f.view, "i", 34, 0)
+		snap, _ := editor.engine_vim_snapshot(&h.eng)
+		testing.expect_value(t, snap.mode, vim.Mode.Insert)
+		h_key(f.view, "\x1b", 53, 0)
 
-	// Busy teardown: release_render with a live ticket pins host and presenter.
-	vsnap, _ = editor.engine_vim_snapshot(&h.eng)
-	ticket3, perr3 := vs.prepare_bar(&h.vim_bar, 2, vsnap, vs.default_theme(), layout)
-	if !testing.expectf(t, perr3 == .None, "prepare teardown ticket: %v", perr3) {return}
-	release_render(h)
-	testing.expect(t, h.failed && h.leaked, "busy status teardown fails and leaks")
-	testing.expect(t, .Vim_Status in h.up && .View in h.up, "presenter and view stay pinned")
-	// Test cleanup only: cancel the ticket, unpin, and destroy here so the
-	// fixture teardown owns the rest (the Hop controller already went away
-	// inside release_render, so its bit stays clear).
-	testing.expect_value(t, vs.cancel(&h.vim_bar, ticket3), vs.Error.None)
-	h.failed = false
-	h.leaked = false
-	testing.expect_value(t, vs.destroy(&h.vim_bar), vs.Error.None)
-	h.up -= {.Vim_Status}
+		// An editor Down selects; a Drag at the exact f32-narrowed seam is in
+		// the bar and cancels capture, while a point beyond the window is not
+		// a bar hit and does not fail the host.
+		x1, top, hh, ok1 := point_of_offset(h, 1)
+		testing.expect(t, ok1, "geometry for offset 1")
+		ey := f64(top + hh * 0.5)
+		_, layout0, lerr0 := host_params(h, h.metrics)
+		testing.expect_value(t, lerr0, metalview.Error.None)
+		seam_y := f64(f32(layout0.editor.height))
+		testing.expect(t, status_bar_hit(layout0, 10, seam_y), "f32 seam point is in the bar")
+		testing.expect(t, !status_bar_hit(layout0, 10, layout0.logical.y + 50), "beyond-window point is not in the bar")
+		h.mode = .Edit
+		host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+		host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = seam_y})
+		testing.expect(t, !h.view.adapter.dragging, "seam drag cancelled capture")
+		host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = layout0.logical.y + 50})
+		testing.expect(t, !h.failed, "beyond-window drag did not fail the host")
+		h.mode = .Smoke
+
+		// Presenter lifecycle against the fixture renderer.
+		testing.expect_value(t, vs.init(&h.vim_bar, gt.renderer(&f.fixture), h.allocator), vs.Error.None)
+		h.up += {.Vim_Status}
+		defer {
+			if .Vim_Status in h.up {
+				vs.destroy(&h.vim_bar)
+				h.up -= {.Vim_Status}
+			}
+		}
+		_, layout, lerr := host_params(h, h.metrics)
+		testing.expect_value(t, lerr, metalview.Error.None)
+		vsnap, vpresent := editor.engine_vim_snapshot(&h.eng)
+		testing.expect(t, vpresent, "snapshot present for lifecycle")
+		ticket, perr := vs.prepare_bar(&h.vim_bar, 0, vsnap, vs.default_theme(), layout)
+		if !testing.expectf(t, perr == .None, "prepare lifecycle ticket: %v", perr) {return}
+		// Toggling Vim off does not strand the in-flight ticket: it still cancels.
+		testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, false), editor.Error.None)
+		testing.expect_value(t, vs.cancel(&h.vim_bar, ticket), vs.Error.None)
+		testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, true), editor.Error.None)
+		testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+
+		// register_frame block failure cancels the status lease exactly once.
+		_, layout, _ = host_params(h, h.metrics)
+		vsnap, _ = editor.engine_vim_snapshot(&h.eng)
+		ticket2, perr2 := vs.prepare_bar(&h.vim_bar, 1, vsnap, vs.default_theme(), layout)
+		if !testing.expectf(t, perr2 == .None, "prepare register-failure ticket: %v", perr2) {return}
+		block_factory = no_block
+		bslot := free_slot(h)
+		reg := register_frame(h, bslot, {}, 42, h.metrics, nil, ticket2, true, {})
+		block_factory = real_block
+		testing.expect(t, !reg, "block failure rejects the frame")
+		cs := vs.cache_stats(&h.vim_bar)
+		testing.expect(t, cs.occupied_leases == 0 && cs.reader_bits == 0, "status lease cancelled on register failure")
+		h.failed = false
+
+		// Busy teardown: release_render with a live ticket pins host and presenter.
+		vsnap, _ = editor.engine_vim_snapshot(&h.eng)
+		ticket3, perr3 := vs.prepare_bar(&h.vim_bar, 2, vsnap, vs.default_theme(), layout)
+		if !testing.expectf(t, perr3 == .None, "prepare teardown ticket: %v", perr3) {return}
+		release_render(h)
+		testing.expect(t, h.failed && h.leaked, "busy status teardown fails and leaks")
+		testing.expect(t, .Vim_Status in h.up && .View in h.up, "presenter and view stay pinned")
+		// Test cleanup only: cancel the ticket, unpin, and destroy here so the
+		// fixture teardown owns the rest (the Hop controller already went away
+		// inside release_render, so its bit stays clear).
+		testing.expect_value(t, vs.cancel(&h.vim_bar, ticket3), vs.Error.None)
+		h.failed = false
+		h.leaked = false
+		testing.expect_value(t, vs.destroy(&h.vim_bar), vs.Error.None)
+		h.up -= {.Vim_Status}
+	}
 }
 
 // Equal-revision modal transitions (operator-pending `d`, Escape back to
@@ -1396,7 +1402,7 @@ combined_select_first_line :: proc(t: ^testing.T, h: ^Host) {
 	h.mode = .Edit
 	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
 	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x2) + 0.25, y = ey})
-	h.mode = .Smoke
+	when EMAKI_SMOKE {h.mode = .Smoke}
 }
 
 combined_render :: proc(t: ^testing.T, f: ^Fixture, ticket: vs.Ticket, with_bar: bool) -> ([]u8, vs.Emit_Stats, bool) {
@@ -1675,88 +1681,90 @@ test_native_hop_fixture_refusals_report_one_setup_failure :: proc(t: ^testing.T)
 	}
 }
 
-@(test)
-test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	cls := hop_test_class(t)
-	buf := make([]u8, 106, context.temp_allocator)
-	for i in 0 ..< 53 {
-		buf[2 * i] = 'x'
-		buf[2 * i + 1] = ' '
-	}
-	// A line break after the 27th word keeps every word inside the 360 point viewport.
-	buf[53] = '\n'
-	buf[105] = '\n'
-	text := string(buf)
-	start :: proc(t: ^testing.T, h: ^Host, view: rawptr) {
-		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
-		testing.expect(t, after_engine_change(h, true), "resync")
-		h_key(view, "j", 38, H_CMD)
-		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-		testing.expect_value(t, hop.session_count(&h.hop.s), uint(52))
-	}
-	for vim_on in ([]bool{false, true}) {
-		f, f_ok := fixture_make(t, cls, vim_on, text)
-		if !f_ok {return}
-		defer fixture_destroy(f)
-		h, view := f.h, f.view
-		h_probe = {}
-		text0 := editor.engine_text(&h.eng)
-		rev0 := editor.engine_revision(&h.eng)
-		start(t, h, view)
-		h_key(view, "j", 38, 0)
-		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-		_, used := hop.session_depth(&h.hop.s)
-		testing.expect_value(t, used, uint(1))
-		testing.expect_value(t, hop.session_count(&h.hop.s), uint(27))
-		short, long := 0, 0
-		for i in 0 ..< uint(27) {
-			switch len(hop.session_suffix(&h.hop.s, i)) {
-			case 1:
-				short += 1
-			case 2:
-				long += 1
-			}
+when EMAKI_SMOKE {
+	@(test)
+	test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		cls := hop_test_class(t)
+		buf := make([]u8, 106, context.temp_allocator)
+		for i in 0 ..< 53 {
+			buf[2 * i] = 'x'
+			buf[2 * i + 1] = ' '
 		}
-		testing.expect_value(t, short, 25)
-		testing.expect_value(t, long, 2)
-		h_key(view, "j", 38, 0)
-		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-		_, used = hop.session_depth(&h.hop.s)
-		testing.expect_value(t, used, uint(2))
-		testing.expect_value(t, hop.session_count(&h.hop.s), uint(2))
-		t0, _ := hop.session_target(&h.hop.s, 0)
-		t1, _ := hop.session_target(&h.hop.s, 1)
-		testing.expect_value(t, t0.byte, uint(102))
-		testing.expect_value(t, t1.byte, uint(104))
-		h_key(view, "s", 1, 0)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 104, head = 104})
+		// A line break after the 27th word keeps every word inside the 360 point viewport.
+		buf[53] = '\n'
+		buf[105] = '\n'
+		text := string(buf)
+		start :: proc(t: ^testing.T, h: ^Host, view: rawptr) {
+			editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+			testing.expect(t, after_engine_change(h, true), "resync")
+			h_key(view, "j", 38, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+			testing.expect_value(t, hop.session_count(&h.hop.s), uint(52))
+		}
+		for vim_on in ([]bool{false, true}) {
+			f, f_ok := fixture_make(t, cls, vim_on, text)
+			if !f_ok {return}
+			defer fixture_destroy(f)
+			h, view := f.h, f.view
+			h_probe = {}
+			text0 := editor.engine_text(&h.eng)
+			rev0 := editor.engine_revision(&h.eng)
+			start(t, h, view)
+			h_key(view, "j", 38, 0)
+			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+			_, used := hop.session_depth(&h.hop.s)
+			testing.expect_value(t, used, uint(1))
+			testing.expect_value(t, hop.session_count(&h.hop.s), uint(27))
+			short, long := 0, 0
+			for i in 0 ..< uint(27) {
+				switch len(hop.session_suffix(&h.hop.s, i)) {
+				case 1:
+					short += 1
+				case 2:
+					long += 1
+				}
+			}
+			testing.expect_value(t, short, 25)
+			testing.expect_value(t, long, 2)
+			h_key(view, "j", 38, 0)
+			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
+			_, used = hop.session_depth(&h.hop.s)
+			testing.expect_value(t, used, uint(2))
+			testing.expect_value(t, hop.session_count(&h.hop.s), uint(2))
+			t0, _ := hop.session_target(&h.hop.s, 0)
+			t1, _ := hop.session_target(&h.hop.s, 1)
+			testing.expect_value(t, t0.byte, uint(102))
+			testing.expect_value(t, t1.byte, uint(104))
+			h_key(view, "s", 1, 0)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 104, head = 104})
 
-		start(t, h, view)
-		h_key(view, "j", 38, 0)
-		h_key(view, "j", 38, 0)
-		h_key(view, "d", 2, 0)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
+			start(t, h, view)
+			h_key(view, "j", 38, 0)
+			h_key(view, "j", 38, 0)
+			h_key(view, "d", 2, 0)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
 
-		start(t, h, view)
-		h_key(view, "j", 38, 0)
-		h_key(view, "c", 8, H_CMD)
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, h_probe.interprets, 0)
-		testing.expect_value(t, h.io_calls, 0)
+			start(t, h, view)
+			h_key(view, "j", 38, 0)
+			h_key(view, "c", 8, H_CMD)
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, h_probe.interprets, 0)
+			testing.expect_value(t, h.io_calls, 0)
 
-		start(t, h, view)
-		h_key(view, "j", 38, 0)
-		intrinsics.objc_send(nil, (^NS.Object)(view), "selectAll:", rawptr(nil))
-		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
-		testing.expect_value(t, h.io_calls, 0)
+			start(t, h, view)
+			h_key(view, "j", 38, 0)
+			intrinsics.objc_send(nil, (^NS.Object)(view), "selectAll:", rawptr(nil))
+			testing.expect_value(t, h_phase(h), hop.Phase.Idle)
+			testing.expect_value(t, h.io_calls, 0)
 
-		editor.engine_set_selection(&h.eng, document.selection_cursor(0))
-		testing.expect(t, after_engine_change(h, true), "resync")
-		testing.expect(t, editor.engine_text(&h.eng) == text0 && editor.engine_revision(&h.eng) == rev0, "no edit")
-		testing.expect_value(t, h_probe.interprets, 0)
+			editor.engine_set_selection(&h.eng, document.selection_cursor(0))
+			testing.expect(t, after_engine_change(h, true), "resync")
+			testing.expect(t, editor.engine_text(&h.eng) == text0 && editor.engine_revision(&h.eng) == rev0, "no edit")
+			testing.expect_value(t, h_probe.interprets, 0)
+		}
 	}
 }
 
@@ -1854,7 +1862,7 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	fake.armed = true
 	host_focus(nil, h, false)
 	fake.armed = false
-	h.mode = .Smoke
+	when EMAKI_SMOKE {h.mode = .Smoke}
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, editor.engine_text(&h.eng), "かなabc\n")
 }
@@ -1963,10 +1971,12 @@ follow_window_move :: proc(t: ^testing.T) {
 	host_disposition(h, 3, true)
 	host_tick(h)
 	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
-	h.mode = .Smoke
-	send_mark(f.view, "か", 1)
-	host_disposition(h, 4, true)
-	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+	when EMAKI_SMOKE {
+		h.mode = .Smoke
+		send_mark(f.view, "か", 1)
+		host_disposition(h, 4, true)
+		testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+	}
 }
 
 @(test)
@@ -2212,28 +2222,30 @@ kana_vim_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, h_probe.interprets, before + 1)
 }
 
-@(test)
-marked_known_chords :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	f, ok := fixture_make(t, hop_test_class(t), false, "Z")
-	if !ok {return}
-	defer fixture_destroy(f)
-	mark := ns_string("かな")
-	if !testing.expect(t, mark != nil) {return}
-	defer ns_release(mark)
-	c := (^AK.TextInputClient)(f.view)
-	for row in ([?]struct {letter: string, code: u16, extra: u64}{
-		{"a", 0, 0}, {"s", 1, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"x", 7, 0},
-		{"c", 8, 0}, {"v", 9, 0}, {"j", 38, 0}, {"j", 38, events.SHIFT},
-		{"", 123, 0}, {"", 124, 0}, {"", 125, 0}, {"", 126, 0},
-		{"", 123, events.SHIFT}, {"", 124, events.SHIFT}, {"", 125, events.SHIFT}, {"", 126, events.SHIFT},
-	}) {
-		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
-		if !testing.expect(t, msync.composing(&f.h.sync)) {return}
-		before := h_probe.interprets
-		h_key(f.view, row.letter, row.code, H_CMD | row.extra)
-		testing.expectf(t, h_probe.interprets == before, "Command key code %d bypasses interpretation", row.code)
-		c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+when EMAKI_SMOKE {
+	@(test)
+	marked_known_chords :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+		if !ok {return}
+		defer fixture_destroy(f)
+		mark := ns_string("かな")
+		if !testing.expect(t, mark != nil) {return}
+		defer ns_release(mark)
+		c := (^AK.TextInputClient)(f.view)
+		for row in ([?]struct {letter: string, code: u16, extra: u64}{
+			{"a", 0, 0}, {"s", 1, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"x", 7, 0},
+			{"c", 8, 0}, {"v", 9, 0}, {"j", 38, 0}, {"j", 38, events.SHIFT},
+			{"", 123, 0}, {"", 124, 0}, {"", 125, 0}, {"", 126, 0},
+			{"", 123, events.SHIFT}, {"", 124, events.SHIFT}, {"", 125, events.SHIFT}, {"", 126, events.SHIFT},
+		}) {
+			c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+			if !testing.expect(t, msync.composing(&f.h.sync)) {return}
+			before := h_probe.interprets
+			h_key(f.view, row.letter, row.code, H_CMD | row.extra)
+			testing.expectf(t, h_probe.interprets == before, "Command key code %d bypasses interpretation", row.code)
+			c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+		}
 	}
 }
 
