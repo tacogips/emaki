@@ -415,26 +415,28 @@ commands_content_and_build_follow_edits_and_undo :: proc(tt: ^testing.T) {
 	defer workspace_destroy(&w)
 	defer plan_destroy(&p)
 	editor: c.Rich_Commands
-	testing.expect_value(tt, c.init(&editor, "alpha beta"), c.Error.None)
+	testing.expect_value(tt, c.init(&editor, "日本 alpha beta"), c.Error.None)
 	defer c.destroy(&editor)
 
 	borrowed := content(&editor)
-	testing.expect_value(tt, borrowed.text, "alpha beta")
+	testing.expect_value(tt, borrowed.text, "日本 alpha beta")
 	testing.expect_value(tt, borrowed.revision, c.revision(&editor))
 	testing.expect(tt, !borrowed.marked.present)
 
 	testing.expect_value(tt, build_commands(&p, &w, &editor, test_options(400)), Error.None)
 	first := view(&p)
-	testing.expect_value(tt, first.text, "alpha beta")
+	testing.expect_value(tt, first.text, "日本 alpha beta")
 	testing.expect_value(tt, first.inputs.doc_version, c.revision(&editor))
 	// The frozen plan reads no editor state: edit, then query the old plan.
+	c.set_selection(&editor, {len("日本 "), len("日本 ")})
 	changed, err := c.replace_ime(&editor, {}, "変換", .Mark)
 	testing.expect(tt, changed && err == .None)
-	testing.expect_value(tt, view(&p).text, "alpha beta")
+	testing.expect_value(tt, view(&p).text, "日本 alpha beta")
 	stale_live := first.inputs
 	testing.expect(tt, is_current(&p, stale_live))
 	live := content(&editor)
 	testing.expect(tt, live.marked.present)
+	testing.expect_value(tt, live.marked.value, R{len("日本 "), len("日本 変換")})
 	testing.expect_value(tt, build_commands(&p, &w, &editor, test_options(400)), Error.None)
 	testing.expect(tt, view(&p).inputs.marked.present)
 	testing.expect(tt, !is_current(&p, stale_live))

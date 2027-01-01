@@ -42,8 +42,8 @@ retained_edit_workload_counts :: proc(tt: ^testing.T) {
 @(test)
 large_edit_conversion_counts :: proc(tt: ^testing.T) {
 	ascii, mixed: [Edit_Kind][2]int
-	ascii[.Insert], ascii[.Compose_Update] = {0, 0}, {24, 1_343_500}
-	mixed[.Insert], mixed[.Compose_Update] = {0, 0}, {24, 759_768}
+	ascii[.Insert], ascii[.Compose_Update] = {0, 0}, {24, 0}
+	mixed[.Insert], mixed[.Compose_Update] = {0, 0}, {24, 0}
 	testing.expect(tt, edit_workload("edit_rows_16384", 16384, false, false, 1, 1, 1, conversion_expected = &ascii))
 	testing.expect(tt, edit_workload("edit_mixed_16384", 16384, true, false, 1, 1, 1, conversion_expected = &mixed))
 }

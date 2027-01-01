@@ -34,7 +34,7 @@ content :: proc(commands: ^c.Rich_Commands) -> Content {
 	}
 	marked := c.marked_text_range(commands)
 	if marked.present {
-		out.marked = Opt_Range{true, c.utf16_range_to_bytes(body, marked.value)}
+		out.marked = Opt_Range{true, c.document_utf16_range_to_bytes(commands, marked.value)}
 	}
 	return out
 }

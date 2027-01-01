@@ -477,3 +477,34 @@ gpu_format_shortcuts :: proc(tt: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+dress_keeps_the_published_layout_current :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	f: Fixture
+	if !frac_fixture(t, &f, "日本語 Hello", 2) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p // lifetime: the test fixture owns the panel through preparation
+	style, built := p.style, p.built_vp.style
+	view_before, ok := view(p)
+	if !testing.expect(t, ok && len(view_before.rows) == 1 && len(view_before.rows[0].pieces) > 0) {return}
+	row := view_before.rows[0]
+	piece := row.pieces[0]
+
+	capture: rf.Frame
+	if !start_frame(t, &rig, &capture, 2) {return}
+	defer rf.release(&capture)
+	frame, err := rp.begin_frame(&rig.painter, capture.cmd, capture.pass, gpu.color_target(capture.pass), LOGICAL, false)
+	if !testing.expect_value(t, err, rp.Error.None) {return}
+	defer testing.expect_value(t, rp.abort(&rig.painter, frame), rp.Error.None)
+	dress := Dress{caret = rp.Color{1, 0, 1, 1}, composition = rp.Color{0, 1, 1, 1}}
+	_, prepared := prepare(p, &rig.painter, frame, {}, dress)
+	if !testing.expect_value(t, prepared, Error.None) {return}
+	after, current := view(p)
+	if !testing.expect(t, current && is_current(p)) {return}
+	testing.expect(t, p.style == style && p.built_vp.style == built)
+	testing.expect(t, raw_data(after.rows) == raw_data(view_before.rows) && after.rows[0].pieces[0].style == piece.style)
+}

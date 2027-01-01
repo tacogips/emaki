@@ -50,3 +50,60 @@ extra_backgrounds_match_appended_view_and_refresh_each_frame :: proc(t: ^testing
 	testing.expect(t, slice.equal(a.quads[:], want.quads[:]), "extra quads follow the published quads")
 	testing.expect(t, !slice.equal(a.quads[:], b.quads[:]), "same view keys use this frame's extras")
 }
+
+@(test)
+swaps_match_recolored_pieces_and_backgrounds :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(t, &rig)
+	lay: Layout
+	if !layout_init(t, &lay) {return}
+	defer layout_destroy(&lay)
+	logical := [2]f64{160, 60}
+	view, built := layout_build(t, &lay, "ab", 0, 160, 60)
+	if !built {return}
+	if !testing.expect(t, len(view.rows) == 1 && len(view.rows[0].pieces) == 1 &&
+		len(view.rows[0].pieces[0].glyphs) == 2) {return}
+	red := Color{1, 0, 0, 1}
+	green := Color{0, 1, 0, 1}
+	blue := Color{0, 0, 1, 1}
+	gray := Color{0.5, 0.5, 0.5, 1}
+	row := [1]rl.Row{view.rows[0]}
+	piece := row[0].pieces[0]
+	pieces := [2]rl.Piece{piece, piece}
+	pieces[0].glyphs, pieces[1].glyphs = piece.glyphs[:1], piece.glyphs[1:]
+	pieces[0].style.color, pieces[1].style.color = red, green
+	pieces[0].style.underline = {true, {red, 1}}
+	pieces[1].style.strike = {true, {green, 1}}
+	row[0].pieces = pieces[:]
+	view.rows = row[:]
+	bgs := [2]rl.Background{{{1, 2, 16, 12}, red}, {{2, 3, 14, 14}, gray}}
+	extra := [1]rl.Background{{{3, 4, 12, 14}, red}}
+	view.backgrounds = bgs[:]
+	swaps := [3]Color_Swap{{red, blue}, {green, blue}, {red, gray}}
+	params := default_params(view, logical)
+	params.cursor = {}
+	params.meta.swaps, params.meta.under = swaps[:], extra[:]
+
+	actual, ok := open_frame(t, &rig, logical, 2)
+	if !ok {return}
+	defer close_frame(&rig, actual)
+	_, err := prepare_panel(&rig.painter, actual.frame, view, &params)
+	if !testing.expect_value(t, err, Error.None) {return}
+
+	expected, ref_ok := open_frame(t, &rig, logical, 2)
+	if !ref_ok {return}
+	defer close_frame(&rig, expected)
+	pieces[0].style.color, pieces[1].style.color = blue, blue
+	pieces[0].style.underline.value.color, pieces[1].style.strike.value.color = blue, blue
+	bgs[0].color = blue
+	params.meta.swaps = nil
+	_, err = prepare_panel(&rig.painter, expected.frame, view, &params)
+	if !testing.expect_value(t, err, Error.None) {return}
+
+	a, b := frame_slabs(&rig, actual), frame_slabs(&rig, expected)
+	testing.expect_value(t, len(a.quads), 5)
+	testing.expect_value(t, len(a.draws), 2)
+	testing.expect(t, slice.equal(a.quads[:], b.quads[:]), "background and decoration quads must match")
+	testing.expect(t, slice.equal(a.draws[:], b.draws[:]), "the glyph draw must use the drawn color's cache entry")
+}

@@ -11,6 +11,9 @@ Dress :: struct {
 	// lifetime: the caller owns these view-coordinate backgrounds until
 	// prepare returns. The painter copies what it draws during prepare_panel.
 	under: []rl.Background,
+	// lifetime: the caller owns swaps until prepare returns.
+	swaps: []rp.Color_Swap,
+	caret, composition: Maybe(rl.Color),
 }
 
 // prepare builds the panel's draw data from the current layout. The returned panel handle is
@@ -39,7 +42,9 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 		return {}, .Stale
 	}
 	v := rl.view(&p.plan)
-	caret := p.style.caret
+	caret, composition := p.style.caret, p.style.composition
+	if color, ok := dress.caret.(rl.Color); ok {caret = color}
+	if color, ok := dress.composition.(rl.Color); ok {composition = color}
 	if !p.focused {
 		caret[3] = 0 // hide the caret on blur with a transparent color
 	}
@@ -48,11 +53,11 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 		bounds      = p.vp.bounds,
 		clip        = p.vp.clip,
 		gutter      = p.style.gutter,
-		composition = p.style.composition,
+		composition = composition,
 		cursor      = caret,
 		content_key = v.inputs.content_key,
 		font_key    = v.inputs.font_key,
-		meta        = rp.Paint_Meta{selection = .Native, under = dress.under},
+		meta        = rp.Paint_Meta{selection = .Native, under = dress.under, swaps = dress.swaps},
 		media       = media,
 	}
 	window, range_err := rp.panel_row_range(painter, frame, v, &params)

@@ -190,6 +190,14 @@ near_mask :: proc(pen: [2]f64, margin: f64, mask: gpu.Rect) -> bool {
 
 @(private = "file")
 validate_meta :: proc(meta: Paint_Meta, backgrounds: int) -> Error {
+	if len(meta.swaps) > 8 {
+		return .Bad_Meta
+	}
+	for swap in meta.swaps {
+		if !color_ok(swap.to) {
+			return .Bad_Input
+		}
+	}
 	for c, i in meta.classes {
 		if c.bytes.from > c.bytes.to {
 			return .Bad_Meta
@@ -315,6 +323,16 @@ build_gutter :: proc(b: ^Build) -> Error {
 }
 
 @(private = "file")
+swapped_color :: proc(color: Color, swaps: []Color_Swap) -> Color {
+	for swap in swaps {
+		if swap.from == color {
+			return swap.to
+		}
+	}
+	return color
+}
+
+@(private = "file")
 build_backgrounds :: proc(b: ^Build) -> Error {
 	bgs := b.view.backgrounds
 	edits := b.params.meta.edits
@@ -335,7 +353,8 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 		if i >= len(bgs) {
 			break
 		}
-		if err := push_quad(b, view_rect_to_rect(bgs[i].rect, b.origin), b.text_mask, bgs[i].color); err != .None {
+		color := swapped_color(bgs[i].color, b.params.meta.swaps)
+		if err := push_quad(b, view_rect_to_rect(bgs[i].rect, b.origin), b.text_mask, color); err != .None {
 			return err
 		}
 		i += 1
@@ -349,9 +368,9 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 }
 
 @(private = "file")
-build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph, baseline, rise: f32) -> Error {
+build_glyph :: proc(b: ^Build, color: Color, g: rl.Glyph, baseline, rise: f32) -> Error {
 	b.p.stats.glyphs_walked += 1
-	if !color_ok(style.color) {
+	if !color_ok(color) {
 		return .Bad_Input
 	}
 	fid, ferr := ensure_font(b, g)
@@ -367,7 +386,7 @@ build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph, baseline, rise: f32
 	if !(abs(pen.x * scale.x) < LIMIT) || !(abs(pen.y * scale.y) < LIMIT) {
 		return .Bad_Input
 	}
-	if style.color[3] == 0 || rect_empty(b.text_mask) {
+	if color[3] == 0 || rect_empty(b.text_mask) {
 		return .None
 	}
 	size := f64(b.view.faces[g.face].size)
@@ -376,7 +395,7 @@ build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph, baseline, rise: f32
 	}
 	wx, phx := quantize_pen(pen.x * scale.x)
 	wy, phy := quantize_pen(pen.y * scale.y)
-	e, cerr := cache_glyph(b.p, fid, g.id, {phx, phy}, scale, style.color)
+	e, cerr := cache_glyph(b.p, fid, g.id, {phx, phy}, scale, color)
 	if cerr != .None {
 		return cerr
 	}
@@ -420,6 +439,7 @@ build_decorations :: proc(b: ^Build, row: ^rl.Row, top, baseline: f32, strike: b
 			}
 			continue
 		}
+		deco.value.color = swapped_color(deco.value.color, b.params.meta.swaps)
 		if !color_ok(deco.value.color) || !finite32(deco.value.thickness) || deco.value.thickness < 0 {
 			return .Bad_Input
 		}
@@ -503,8 +523,12 @@ build_text :: proc(b: ^Build) -> Error {
 			top := rl.row_top(b.view, b.first_row + i)
 			baseline := rl.baseline_at(top, row.baseline_offset)
 			for piece in row.pieces {
+				color := piece.style.color
+				if !b.params.meta.keep_glyph_colors {
+					color = swapped_color(color, b.params.meta.swaps)
+				}
 				for g in piece.glyphs {
-					if err := build_glyph(b, piece.style, g, baseline, piece.rise); err != .None {
+					if err := build_glyph(b, color, g, baseline, piece.rise); err != .None {
 						return err
 					}
 				}

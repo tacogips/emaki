@@ -97,6 +97,8 @@ Selection_Mode :: enum u8 {
 	Edited, // apply Paint_Meta.edits (provenance supplied by the producer)
 }
 
+Color_Swap :: struct {from, to: Color}
+
 // Information the View alone cannot carry. See design.md "Information missing from View".
 Paint_Meta :: struct {
 	// Caller owns the classes. A supplied list must cover every text segment in
@@ -107,6 +109,11 @@ Paint_Meta :: struct {
 	// lifetime: the caller owns these view-coordinate backgrounds until
 	// prepare_panel returns. It copies the draw data into the frame.
 	under:     []rl.Background,
+	// lifetime: the caller owns swaps until prepare_panel returns. The first
+	// match wins, and glyphs are cached under the color actually drawn.
+	swaps: []Color_Swap,
+	// The caller has already resolved the glyph colors (for example, syntax tokens).
+	keep_glyph_colors: bool,
 }
 
 // Stable placement data. All rectangles are target-space logical points.
