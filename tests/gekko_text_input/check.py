@@ -72,6 +72,8 @@ ALLOWED = {
         (1, "journey asks for the character under a screen point"),
     ("context", "odin/file_window/mark_darwin.odin", "discardMarkedText"):
         (1, "the file view is an NSTextView without a Gekko session"),
+    ("context", "odin/modal_focus/focus_darwin.odin", "currentInputContext"):
+        (1, "reads, after a question, whether the document's own input context is current again; changes nothing"),
     ("selectors", "odin/file_window/host_darwin.odin", "copy: cut: paste: selectAll:"):
         (1, "responder actions of a read-only file view, not a text client"),
 }
