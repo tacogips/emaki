@@ -37,7 +37,7 @@ insertion order. An unverifiable face fails before publishing a panel.
   to advertised defaults and compare exactly after native quantization.
   Check unique IDs, ordered finite bounds, defaults and membership. Reject
   malformed present values instead of treating conversion failure as omission.
-  Keep [wght limits](../rich_layout/font_match.odin) separate from CSS clamps.
+  Keep [wght limits](../../vendor/gekko/text/font_match.odin) separate from CSS clamps.
   Never round through an integer, f32 coordinate or tolerance bucket.
 - Keep a reconstruction hint with the value when needed for hidden faces
   and fallback. Capture the resolved base (system or actual base name),
@@ -50,7 +50,7 @@ insertion order. An unverifiable face fails before publishing a panel.
 - Expose one checked Darwin face resolution operation in rich_layout for
   paint. For named faces try exact creation and apply recorded variations
   preserving other axes. For hidden or fallback faces reuse the sized base
-  and [match_font](../rich_layout/font_match.odin), then if needed use
+  and [font_match](../../vendor/gekko/text/font_match.odin), then if needed use
   CoreText fallback on the original validated nonempty UTF-8 cluster over
   its full UTF-16 range. Verify the complete returned identity on every
   path. No new family tables, ranking, reshaping or symbolic approximation.

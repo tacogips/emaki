@@ -108,7 +108,7 @@ ct_witness_widths :: proc(text: string, cuts: []uint, sizes: []f32, out: []f32) 
 		units[i] = utf8.rune_count_in_string(text[:cut])
 	}
 	for size, i in sizes {
-		font := cf_made(ct_font_copy_attributes(base, CG.Float(size), nil, nil))
+		font := cf_made(rawptr(CT.FontCreateCopyWithAttributes(CT.FontRef(base), CG.Float(size), nil, nil)))
 		if font == nil {
 			return false
 		}
@@ -232,7 +232,7 @@ ct_witness_positions :: proc(text: string, size: f32, xs, advs: ^[dynamic]f32) -
 		return false
 	}
 	defer cf_release(base)
-	font := cf_made(ct_font_copy_attributes(base, CG.Float(size), nil, nil))
+	font := cf_made(rawptr(CT.FontCreateCopyWithAttributes(CT.FontRef(base), CG.Float(size), nil, nil)))
 	if font == nil {
 		return false
 	}
@@ -394,7 +394,7 @@ ct_witness_offsets :: proc(text: string, size: f32, out: ^[dynamic]f32) -> bool 
 		return false
 	}
 	defer cf_release(base)
-	font := cf_made(ct_font_copy_attributes(base, CG.Float(size), nil, nil))
+	font := cf_made(rawptr(CT.FontCreateCopyWithAttributes(CT.FontRef(base), CG.Float(size), nil, nil)))
 	if font == nil {
 		return false
 	}

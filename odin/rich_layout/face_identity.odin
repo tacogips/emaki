@@ -9,11 +9,13 @@ package rich_layout
 // all of it and nothing borrows native or layout storage.
 
 import "core:unicode/utf8"
+import gt "../../vendor/gekko/text"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 
 MAX_FACE_AXES :: 32
+#assert(MAX_FACE_AXES == gt.MAX_FONT_AXES)
 MAX_FACE_NAME :: 255
 MAX_FACE_SIZE :: 4096
 
@@ -110,108 +112,40 @@ face_valid :: proc(face: Face, detail: Face_Detail) -> bool {
 }
 
 @(private)
-Axis_Info :: struct {
-	id:          i64,
-	lo, def, hi: f64,
-}
-
-@(private)
-Axis_Set :: struct {
-	count: int,
-	items: [MAX_FACE_AXES]Axis_Info, // ascending id
-}
-
-@(private)
-integer_i64 :: proc(number: rawptr) -> (i64, bool) {
-	value: i64
-	if number == nil || cf_number_value(number, NUMBER_SINT64, &value) == 0 {
-		return 0, false
-	}
-	return value, true
-}
-
-// advertised_axes reads the variation axes. A font without axes yields an empty
-// set. Missing, non-finite, unordered or repeated entries are rejected.
-@(private)
-advertised_axes :: proc(font: rawptr) -> (Axis_Set, bool) {
-	if set, ok := font_table_axes(font); ok {
-		return set, true
-	}
-	return coretext_axes(font)
-}
-
-@(private)
-coretext_axes :: proc(font: rawptr) -> (set: Axis_Set, ok: bool) {
-	axes := cf_made(ct_font_axes(font))
-	if axes == nil {
-		return set, true
-	}
-	defer cf_release(axes)
-	count := int(CF.ArrayGetCount(CF.ArrayRef(axes)))
-	if count < 0 || count > MAX_FACE_AXES {
-		return set, false
-	}
-	for index in 0 ..< count {
-		entry := rawptr(CF.ArrayGetValueAtIndex(CF.ArrayRef(axes), CF.Index(index)))
-		if entry == nil {
-			return set, false
-		}
-		id, id_ok := integer_i64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisIdentifierKey)))
-		lo, lo_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMinimumValueKey)))
-		def, def_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisDefaultValueKey)))
-		hi, hi_ok := number_f64(cf_dictionary_value(entry, rawptr(CT.kFontVariationAxisMaximumValueKey)))
-		if !id_ok || !lo_ok || !def_ok || !hi_ok || !finite_value(lo) || !finite_value(hi) || !(lo <= def && def <= hi) {
-			return set, false
-		}
-		at := set.count
-		for at > 0 && set.items[at - 1].id > id {
-			set.items[at] = set.items[at - 1]
-			at -= 1
-		}
-		if at > 0 && set.items[at - 1].id == id {
-			return set, false
-		}
-		set.items[at] = Axis_Info{id, lo, def, hi}
-		set.count += 1
-	}
-	return set, true
-}
-
-@(private)
 face_identity :: proc(font: rawptr) -> (identity: Face_Identity, ok: bool) {
-	identity.italic = font_slant(font)
-	traits := cf_made(ct_font_trait_values(font))
+	identity.italic = transmute(u32)(CT.FontGetSymbolicTraits(CT.FontRef(font))) & (1 << u32(CT.FontSymbolicTrait.Italic)) != 0
+	traits := cf_made(rawptr(CT.FontCopyTraits(CT.FontRef(font))))
 	defer cf_release(traits)
 	if traits != nil {
-		if number := cf_dictionary_value(traits, rawptr(CT.kFontWeightTrait)); number != nil {
-			value, value_ok := number_f64(number)
-			if !value_ok || !finite_value(value) {
+		if number := CF.DictionaryGetValue(CF.DictionaryRef(traits), rawptr(CT.kFontWeightTrait)); number != nil {
+			value: f64
+			if !CF.NumberGetValue(CF.NumberRef(number), .Float64Type, &value) || !finite_value(value) {
 				return {}, false
 			}
 			identity.has_trait = true
 			identity.trait = value if value != 0 else 0
 		}
 	}
-	set, set_ok := advertised_axes(font)
+	set, set_ok := gt.font_axes(CT.FontRef(font))
 	if !set_ok {
 		return {}, false
 	}
-	variation := cf_made(ct_font_variation(font))
+	variation := cf_made(rawptr(CT.FontCopyVariation(CT.FontRef(font))))
 	defer cf_release(variation)
 	for i in 0 ..< set.count {
 		axis := set.items[i]
 		value := axis.def
 		if variation != nil {
 			key_id := axis.id
-			key := cf_made(cf_number_create(nil, NUMBER_SINT64, &key_id))
+			key := cf_made(rawptr(CF.NumberCreate(nil, .SInt64Type, &key_id)))
 			if key == nil {
 				return {}, false
 			}
-			number := cf_dictionary_value(variation, key)
+			number := CF.DictionaryGetValue(CF.DictionaryRef(variation), key)
 			cf_release(key)
 			if number != nil {
-				read, read_ok := number_f64(number)
-				if !read_ok || !finite_value(read) || !(read >= axis.lo && read <= axis.hi) {
+				read: f64
+				if !CF.NumberGetValue(CF.NumberRef(number), .Float64Type, &read) || !finite_value(read) || !(read >= axis.lo && read <= axis.hi) {
 					return {}, false
 				}
 				value = read
@@ -225,12 +159,12 @@ face_identity :: proc(font: rawptr) -> (identity: Face_Identity, ok: bool) {
 
 @(private)
 face_matches :: proc(font, name: rawptr, size: f32, want: Face_Identity) -> (same: bool, status: Face_Status) {
-	got_name := cf_made(ct_font_postscript(font))
+	got_name := cf_made(rawptr(CT.FontCopyPostScriptName(CT.FontRef(font))))
 	if got_name == nil {
 		return false, .Native
 	}
 	defer cf_release(got_name)
-	if cf_equal(got_name, name) == 0 || ct_font_size(font) != CG.Float(size) {
+	if !CF.Equal(CF.TypeRef(got_name), CF.TypeRef(name)) || CT.FontGetSize(CT.FontRef(font)) != CG.Float(size) {
 		return false, .Ok
 	}
 	identity, ok := face_identity(font)
@@ -245,7 +179,7 @@ face_matches :: proc(font, name: rawptr, size: f32, want: Face_Identity) -> (sam
 @(private)
 vary_font :: proc(font: rawptr, size: f32, want: Face_Identity) -> (varied: rawptr, status: Face_Status) {
 	want := want
-	set, ok := advertised_axes(font)
+	set, ok := gt.font_axes(CT.FontRef(font))
 	if !ok {
 		return nil, .Native
 	}
@@ -260,14 +194,14 @@ vary_font :: proc(font: rawptr, size: f32, want: Face_Identity) -> (varied: rawp
 	}
 	current := cf_retain(font)
 	for i in 0 ..< set.count {
-		key := cf_made(cf_number_create(nil, NUMBER_SINT64, &want.axes[i].id))
-		descriptor := cf_made(ct_font_descriptor(current))
+		key := cf_made(rawptr(CF.NumberCreate(nil, .SInt64Type, &want.axes[i].id)))
+		descriptor := cf_made(rawptr(CT.FontCopyFontDescriptor(CT.FontRef(current))))
 		changed, next: rawptr
 		if key != nil && descriptor != nil {
-			changed = cf_made(ct_descriptor_variation(descriptor, key, CG.Float(want.axes[i].value)))
+			changed = cf_made(rawptr(CT.FontDescriptorCreateCopyWithVariation(CT.FontDescriptorRef(descriptor), CF.NumberRef(key), CG.Float(want.axes[i].value))))
 		}
 		if changed != nil {
-			next = cf_made(ct_font_copy_attributes(current, CG.Float(size), nil, changed))
+			next = cf_made(rawptr(CT.FontCreateCopyWithAttributes(CT.FontRef(current), CG.Float(size), nil, CT.FontDescriptorRef(changed))))
 		}
 		cf_release(changed)
 		cf_release(descriptor)
@@ -359,7 +293,7 @@ face_from_origin :: proc(origin: Face_Origin, name: rawptr, size: f32, want: Fac
 		return nil, .Native
 	}
 	defer cf_release(base)
-	matched, err := match_font(base, origin.size, origin.weight, origin.italic)
+	matched, err := native_font_match(base, origin.size, origin.weight, origin.italic)
 	if err != .None {
 		return nil, .Native
 	}

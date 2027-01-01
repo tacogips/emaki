@@ -42,20 +42,10 @@ CG_Size :: struct {
 @(private = "file")
 UTF8_ENCODING :: CF.StringEncoding(0x08000100)
 @(private = "file")
-NUMBER_FLOAT64 :: CF.Index(6)
-@(private = "file")
 STATUS_RTL :: u32(1)
 
 @(default_calling_convention = "c")
 foreign coretext {
-	@(link_name = "CTFontCreateCopyWithAttributes")
-	ct_font_copy_attributes :: proc(font: rawptr, size: CG.Float, transform: rawptr, attributes: rawptr) -> rawptr ---
-	@(link_name = "CTFontCreateCopyWithSymbolicTraits")
-	ct_font_copy_traits :: proc(font: rawptr, size: CG.Float, transform: rawptr, value, mask: u32) -> rawptr ---
-	@(link_name = "CTFontCopyPostScriptName")
-	ct_font_postscript :: proc(font: rawptr) -> rawptr ---
-	@(link_name = "CTFontGetSize")
-	ct_font_size :: proc(font: rawptr) -> CG.Float ---
 	@(link_name = "CTTypesetterCreateWithAttributedStringAndOptions")
 	ct_typesetter_create :: proc(text: rawptr, options: rawptr) -> rawptr ---
 	@(link_name = "CTTypesetterCreateLine")
@@ -80,12 +70,6 @@ foreign coretext {
 foreign corefoundation {
 	@(link_name = "CFRetain")
 	cf_retain_raw :: proc(object: rawptr) -> rawptr ---
-	@(link_name = "CFEqual")
-	cf_equal :: proc(lhs, rhs: rawptr) -> u8 ---
-	@(link_name = "CFDictionaryGetValue")
-	cf_dictionary_value :: proc(dict: rawptr, key: rawptr) -> rawptr ---
-	@(link_name = "CFNumberCreate")
-	cf_number_create :: proc(allocator: rawptr, kind: CF.Index, value: rawptr) -> rawptr ---
 }
 
 // Cf_Ledger counts every CoreFoundation ownership operation made by this
@@ -391,7 +375,7 @@ font_for :: proc(nf: ^Native_Fonts, size, weight: f32, italic: bool) -> (rawptr,
 			return entry.font, .None
 		}
 	}
-	font, err := match_font(nf.base, size, wanted, italic)
+	font, err := native_font_match(nf.base, size, wanted, italic)
 	if err != .None {
 		return nil, err
 	}
@@ -411,7 +395,7 @@ face_of :: proc(nf: ^Native_Fonts, font: rawptr, request: Face_Request) -> (u32,
 		if face.font == font {
 			return u32(i), .None
 		}
-		if cf_equal(face.font, font) != 0 {
+		if CF.Equal(CF.TypeRef(face.font), CF.TypeRef(font)) {
 			known, known_ok := face_identity(face.font)
 			identity, identity_ok := face_identity(font)
 			if !known_ok || !identity_ok {
@@ -439,7 +423,7 @@ native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]
 	}
 	base := Face_Origin{system = len(nf.family) == 0, base_size = nf.base_size}
 	if !base.system {
-		name_ref := cf_made(ct_font_postscript(nf.base))
+		name_ref := cf_made(rawptr(CT.FontCopyPostScriptName(CT.FontRef(nf.base))))
 		name, name_err := cf_to_owned(name_ref, a)
 		cf_release(name_ref)
 		if name_err != .None {
@@ -462,13 +446,13 @@ native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, details: ^[dynamic]
 		if !push(details, Face_Detail{identity, origin}) || !push(ascents, face.ascent) {
 			return .Out_Of_Memory
 		}
-		name_ref := cf_made(ct_font_postscript(font))
+		name_ref := cf_made(rawptr(CT.FontCopyPostScriptName(CT.FontRef(font))))
 		name, name_err := cf_to_owned(name_ref, a)
 		cf_release(name_ref)
 		if name_err != .None {
 			return name_err
 		}
-		if !push(out, Face{name, f32(ct_font_size(font))}) {
+		if !push(out, Face{name, f32(CT.FontGetSize(CT.FontRef(font)))}) {
 			if len(name) > 0 {
 				delete(name, a)
 			}
@@ -776,7 +760,7 @@ native_segment_begin :: proc(
 	}
 	if nf.tracking != 0 {
 		value := f64(nf.tracking)
-		number := cf_made(cf_number_create(nil, NUMBER_FLOAT64, &value))
+		number := cf_made(rawptr(CF.NumberCreate(nil, .Float64Type, &value)))
 		if number == nil {
 			native_segment_release(ns)
 			return .Native
@@ -949,7 +933,7 @@ native_row :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, from, to: uint) -> Er
 		attributes := ct_run_attributes(run)
 		font: rawptr
 		if attributes != nil {
-			font = cf_dictionary_value(attributes, rawptr(CT.kFontAttributeName))
+			font = CF.DictionaryGetValue(CF.DictionaryRef(attributes), rawptr(CT.kFontAttributeName))
 		}
 		if font == nil || span.location < CF.Index(from16) || span.length < 0 || span.location + span.length > CF.Index(to16) {
 			return .Native

@@ -26,6 +26,8 @@ still preserve NaN and clamp infinities to the endpoints.
 
 ## Matching policy
 
+The matcher lives in [Gekko text](../../vendor/gekko/text/font_match.odin).
+
 Keep catalog order, system stops, configured slots, absent catalog parsing
 and ordinary family probing unchanged. Start from the actual sized base,
 including the system UI or substituted base. Restrict alternatives to that
@@ -55,7 +57,7 @@ family. Keep CoreText glyph fallback for missing characters.
 
 ## Lifetime and cache
 
-Keep CoreText private to rich_layout and font_catalog portable. Within a
+Keep font_catalog portable. Rich layout passes its clamped request to Gekko. Within a
 single resolved base, key `Font_Entry` by size, exact clamped request and
 italic, even when two requests select the same face. Preserve separate
 actual face interning and the [shape and layout cache](cache.odin) keys

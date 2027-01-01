@@ -6,7 +6,7 @@ package font_catalog_tests
 // painter or GPU exists. The tests observe resolved face PostScript names, glyph
 // ids, sizes, advances and the style colors carried by glyph-bearing pieces.
 // They do not observe final pixels. Variable axis coordinates are checked in
-// odin/rich_layout/font_match_test.odin.
+// Gekko's text/font_match_test.odin.
 
 import "base:runtime"
 import "core:math"

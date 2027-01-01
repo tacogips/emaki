@@ -5,6 +5,8 @@ package rich_layout
 import "core:testing"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
+import CT "core:sys/darwin/CoreText"
+import gt "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
 import c "../rich_commands"
 import t "../typography"
@@ -79,24 +81,34 @@ variation_endpoints_and_fractions_are_recreated_exactly :: proc(tt: ^testing.T) 
 		base := create_base_font("", 16)
 		if !testing.expect(tt, base != nil) {return}
 		defer cf_release(base)
-		axis := wght_axis(base)
-		defer cf_release(axis.key)
-		if !testing.expect(tt, axis.ok, "the system UI font advertises no usable wght axis") {return}
+		axes, axes_ok := gt.font_axes(CT.FontRef(base))
+		if !testing.expect(tt, axes_ok) {return}
+		weight_tag :: i64(0x77676874)
+		axis: gt.Font_Axis
+		for candidate in axes.items[:axes.count] {
+			if candidate.id == weight_tag {
+				axis = candidate
+				break
+			}
+		}
+		if !testing.expect(tt, axis.id == weight_tag, "the system UI font advertises no usable wght axis") {return}
 		values := [5]f64{axis.lo, axis.def, axis.hi, 450.25, 450.5}
 		seen: [5]Face_Identity
 		for value, index in values {
-			tag := WGHT_TAG
-			key := cf_number_create(nil, NUMBER_SINT64, &tag)
-			defer CF.Release(key)
-			descriptor := ct_font_descriptor(base)
-			defer CF.Release(descriptor)
-			changed := ct_descriptor_variation(descriptor, key, CG.Float(value))
+			tag := weight_tag
+			key := CF.NumberCreate(nil, .SInt64Type, &tag)
+			if !testing.expect(tt, key != nil) {return}
+			defer CF.Release(CF.TypeRef(key))
+			descriptor := CT.FontCopyFontDescriptor(CT.FontRef(base))
+			if !testing.expect(tt, descriptor != nil) {return}
+			defer CF.Release(CF.TypeRef(descriptor))
+			changed := CT.FontDescriptorCreateCopyWithVariation(descriptor, key, CG.Float(value))
 			if !testing.expect(tt, changed != nil) {return}
-			defer CF.Release(changed)
-			font := ct_font_copy_attributes(base, 16, nil, changed)
+			defer CF.Release(CF.TypeRef(changed))
+			font := rawptr(CT.FontCreateCopyWithAttributes(CT.FontRef(base), 16, nil, changed))
 			if !testing.expect(tt, font != nil) {return}
 			defer CF.Release(font)
-			name_ref := ct_font_postscript(font)
+			name_ref := rawptr(CT.FontCopyPostScriptName(CT.FontRef(font)))
 			defer CF.Release(name_ref)
 			name, name_err := cf_to_owned(name_ref, context.temp_allocator)
 			if !testing.expect_value(tt, name_err, Error.None) {return}
@@ -105,7 +117,7 @@ variation_endpoints_and_fractions_are_recreated_exactly :: proc(tt: ^testing.T) 
 			if !testing.expect(tt, ok) {return}
 			found := false
 			for i in 0 ..< int(identity.axis_count) {
-				if identity.axes[i].id == WGHT_TAG {
+				if identity.axes[i].id == weight_tag {
 					found = true
 					testing.expectf(tt, identity.axes[i].value == value, "wght %v read back as %v", value, identity.axes[i].value)
 				}

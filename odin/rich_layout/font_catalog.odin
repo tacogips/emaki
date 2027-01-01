@@ -1,22 +1,14 @@
 #+build darwin
 package rich_layout
 
-// Catalog-aware build entry and the Darwin family snapshot. The pure decision
-// logic lives in odin/font_catalog. This file only enumerates CoreText family
-// names, resolves a style once before staging and hands the chosen family and
+// Catalog-aware build entry and the installed-family snapshot. The pure
+// decision logic lives in odin/font_catalog. This file resolves a style once
+// before staging and hands the chosen family and
 // clamped weight to the existing uncached planner. Nothing here caches layout
 // or defines a new cache identity. Callers keep owning font_key and content_key.
 
-import CF "core:sys/darwin/CoreFoundation"
+import gt "../../vendor/gekko/text"
 import fc "../font_catalog"
-
-foreign import coretext_families "system:CoreText.framework"
-
-@(default_calling_convention = "c")
-foreign coretext_families {
-	@(link_name = "CTFontManagerCopyAvailableFontFamilyNames")
-	ct_manager_family_names :: proc() -> rawptr ---
-}
 
 // Family_Source enumerates installed family names. Names are owned by `a`.
 // Tests inject failing or deterministic sources.
@@ -66,40 +58,10 @@ map_status :: proc(status: fc.Status) -> Error {
 	return .Invalid_Data
 }
 
-// enumerate_families copies every CoreText family name, then releases the
-// copied array. Borrowed array elements are copied before the release.
-enumerate_families :: proc(a: A) -> (names: []string, err: Error) {
-	array := cf_made(ct_manager_family_names())
-	if array == nil {
-		return nil, .Native
-	}
-	defer cf_release(array)
-	count := int(CF.ArrayGetCount(CF.ArrayRef(array)))
-	if count < 0 {
-		return nil, .Native
-	}
-	if count == 0 {
-		return nil, .None
-	}
-	out, make_err := make([]string, count, a)
-	if make_err != nil {
-		return nil, .Out_Of_Memory
-	}
-	for index in 0 ..< count {
-		value := CF.ArrayGetValueAtIndex(CF.ArrayRef(array), CF.Index(index))
-		copied, copy_err := cf_to_owned(value, a)
-		if copy_err != .None {
-			for name in out[:index] {
-				if len(name) > 0 {
-					delete(name, a)
-				}
-			}
-			delete(out, a)
-			return nil, copy_err
-		}
-		out[index] = copied
-	}
-	return out, .None
+// enumerate_families returns names in Core Text's order, owned by a.
+enumerate_families :: proc(a: A) -> ([]string, Error) {
+	names, native_err := gt.font_families(a)
+	return names, map_font_error(native_err)
 }
 
 // native_catalog_get returns the owner's catalog, enumerating on first use. A

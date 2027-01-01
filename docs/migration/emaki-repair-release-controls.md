@@ -116,15 +116,14 @@ still present in the current checkout:
   `1` and `400`, but production returned `Menlo-Bold` and `Menlo-BoldItalic`.
 - **Independent contract verification**:
   The approved nearest-weight contract (`odin/rich_layout/native-weight-design.md`,
-  `odin/rich_layout/font_match.odin`, `odin/font_catalog/proofs/Verified.lean:229`,
+  the native matcher (now in Gekko), `odin/font_catalog/proofs/Verified.lean:229`,
   `odin/font_catalog/implementation.md:64-65`, and
   `tests/font_catalog/native_test.odin:360-371`) minimizes absolute weight
   distance and breaks ties to the lower supported weight. For Menlo (static
   faces at weights `400` and `700`), the midpoint is `550`: weights up to and
   including `550` select `Menlo-Regular` / `Menlo-Italic`, and weights strictly
   above `550` (including `550.5` and `599.5`) select `Menlo-Bold` /
-  `Menlo-BoldItalic`. Production `odin/rich_layout/font_match.odin` matches the
-  contract and must remain unchanged.
+  `Menlo-BoldItalic`. The production matcher follows that contract.
 - **Minimal repair**:
   In `tests/rich_layout_integration/clamp_test.odin` lines 515 and 537:
   - Update the comment on line 515 to reflect Menlo's nearest-weight midpoint

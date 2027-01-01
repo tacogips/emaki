@@ -45,7 +45,7 @@ a new finding to repair, not a reason to lower the count.
 ## 2. `rich_paint` `-o:speed` link
 
 Cause: `weight_identity_test.odin:54-59` declares three CoreText foreign globals
-that `rich_layout/font_match.odin:35-44` also declares. The optimized build is one
+that the former rich-layout font matcher also declared. The optimized build is one
 LLVM module, the second declaration gets a `.N` suffix and the symbol is
 undefined.
 

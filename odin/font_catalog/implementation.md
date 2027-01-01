@@ -17,8 +17,8 @@ expectation was corrected and a run after the correction is still pending.
   `native_catalog_get` and `enumerate_families`. `native_fonts_init`,
   `build_with` and `build_stage` gained one optional resolved family argument
   with a nil default, so `build` and `build_commands` keep their old path.
-* `odin/rich_layout/font_match.odin` matches the exact clamped f32 weight
-  inside one family, following
+* Rich layout clamps the request and calls [Gekko's matcher](../../vendor/gekko/text/font_match.odin)
+  with the exact f32 weight, following
   [the reviewed contract](../rich_layout/native-weight-design.md). It ranks
   slant, distance, lower supported weight, normal width and PostScript name.
 * One rule refines that contract. Before the name tie break, a variable
@@ -63,8 +63,10 @@ expectation was corrected and a run after the correction is still pending.
   nonfinite weights before native use.
 * `native_test.odin` expects Menlo Regular up to the 550 midpoint and Menlo
   Bold above it, including 599.5.
-* `rich_layout/font_match_test.odin` checks ranking, table and axis rejection,
-  system font axis coordinates, cache keys, insertion failure and CF balance.
+* Gekko's text tests check ranking, table and axis rejection, system font
+  coordinates, Core Foundation ownership and family allocation failures.
+  Rich layout checks cache keys, insertion failure, CF balance and the
+  family adapter's allocation failures.
 * `tests/rich_layout_integration/weight_test.odin` checks Helvetica Neue faces,
   system font advances, slots, spans, fallback, cached builds and the single
   face family Monaco.
