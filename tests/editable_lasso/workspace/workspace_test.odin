@@ -616,7 +616,7 @@ open_origin_scene :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, scale: int, lin
 	specs := [3]host.Pane_Spec{
 		{kind = .Code, title = "Left", width = strip.fixed_width(400)},
 		{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body},
-		{kind = .Code, title = "Right", width = strip.fixed_width(400)},
+		{kind = .Document, title = "Right", width = strip.fixed_width(400), doc_text = "Right."},
 	}
 	fixture := specs[:] if camera_room else specs[1:2]
 	if !testing.expect(t, scene_open(s, fixture, scale)) {return {}, false}
