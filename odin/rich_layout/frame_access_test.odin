@@ -52,15 +52,6 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 					if row.block.present {expected_caret.y = f32(row_rect(v, i).y)}
 				}
 				testing.expect_value(tt, transmute([4]u32)got_caret.value, transmute([4]u32)expected_caret)
-				if got_caret.present {
-					was_shown := caret_hide(&p)
-					testing.expect(tt, was_shown)
-					hidden := row_caret(view(&p), i)
-					caret_restore(&p, was_shown)
-					testing.expect_value(tt, row_caret(view(&p), i), got_caret)
-					testing.expect(tt, !hidden.present)
-					testing.expect_value(tt, transmute([4]u32)hidden.value, transmute([4]u32)got_caret.value)
-				}
 				if row_selection_count(v, i) > 0 {selected_rows += 1}
 				for local, j in selection_rects_for_row(v, i) {
 					rect := local
@@ -89,11 +80,6 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			if collapsed {
 				testing.expect(tt, caret, "collapsed selection must have a caret")
 			} else {
-				was_shown := caret_hide(&p)
-				testing.expect(tt, !was_shown)
-				_, hidden := caret_row(view(&p))
-				testing.expect(tt, !hidden)
-				caret_restore(&p, was_shown)
 				_, shown := caret_row(view(&p))
 				testing.expect(tt, !shown)
 				testing.expect(tt, selected_rows >= 3 && background_count(v) > 0, "selection must span at least three rows and publish backgrounds")

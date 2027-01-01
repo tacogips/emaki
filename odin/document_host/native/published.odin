@@ -1063,7 +1063,7 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 		return nil, .Limit
 	}
 	panels, alloc_err := make([dynamic]Panel_View, 0, panel_count, scratch)
-	if alloc_err != nil {return nil, .Limit}
+	if alloc_err != nil {return nil, .Out_Of_Memory}
 	for li in vf ..< vl {
 		top := s.layout.tops[li]
 		l_off := top - f64(scroll)
@@ -1083,7 +1083,7 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 		meta := rp.Paint_Meta{swaps = frame.swaps}
 		if frame.under.marks != nil {meta.under = frame.under.marks(frame.under.user, li, view)}
 		if _, err := append(&panels, Panel_View{view = view, origin = {frame.origin.x, frame.origin.y + l_off}, meta = meta}); err != nil {
-			return nil, .Limit
+			return nil, .Out_Of_Memory
 		}
 	}
 	if has_media_panel {
@@ -1093,7 +1093,7 @@ surface_published_panels :: proc(s: ^Surface, frame := Panel_Frame{}) -> ([]Pane
 			raw_media = s.pub_raw,
 		}
 		if _, err := append(&panels, Panel_View{view = media_view, origin = frame.origin}); err != nil {
-			return nil, .Limit
+			return nil, .Out_Of_Memory
 		}
 	}
 	if len(panels) == 0 {

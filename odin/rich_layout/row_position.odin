@@ -30,7 +30,7 @@ offset_top :: proc(line: Content_Top, points: f64) -> (Content_Top, Error) {
 	return line + offset, .None
 }
 
-@(private)
+// frame_translation projects document Y into the viewport at the frame pixel scale.
 frame_translation :: proc(inputs: Inputs) -> f64 {
 	scroll := f64(inputs.scroll_y)
 	scale := f64(inputs.pixel_scale)

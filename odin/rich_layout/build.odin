@@ -584,7 +584,10 @@ layout_block :: proc(
 	edge_matches := (b.owner.kind == .Marker_Start || b.owner.kind == .Marker_End) && b.owner.index == marker_index
 	if edge_matches && b.collapsed {
 		edge := Edge.Start if b.owner.kind == .Marker_Start else Edge.End
-		record_caret(&stage.selection_part, len(stage.rows), marker_caret_local(rect, edge, b.stroke))
+		caret_err := record_caret(&stage.selection_part, len(stage.rows), marker_caret_local(rect, edge, b.stroke))
+		when ODIN_TEST {
+			if caret_err != .None {return stack, caret_err}
+		} else {_ = caret_err}
 	}
 	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
 		return stack, .Out_Of_Memory
@@ -1154,7 +1157,10 @@ layout_row :: proc(
 	}
 	if scalars.caret_x.present {
 		x := scalars.caret_x.value
-		record_caret(&stage.selection_part, len(stage.rows), caret_local_rect(b.options, origin_x + x, plan.height))
+		caret_err := record_caret(&stage.selection_part, len(stage.rows), caret_local_rect(b.options, origin_x + x, plan.height))
+		when ODIN_TEST {
+			if caret_err != .None {return caret_err}
+		} else {_ = caret_err}
 	}
 	if b.capture {
 		entry := measure

@@ -15,6 +15,7 @@ package rich_paint
 
 import ga "../../vendor/gekko/atlas"
 import "core:slice"
+import "core:simd"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
@@ -338,9 +339,31 @@ swapped_color :: proc(color: Color, swaps: []Color_Swap) -> Color {
 	return color
 }
 
+// lifetime: the caller owns b and the frame-local swaps through this call.
+@(private = "file")
+push_background :: #force_inline proc(b: ^Build, bg: rl.Background, swaps: []Color_Swap, finite_mask: bool) -> Error {
+	mask := b.text_mask
+	rect := view_rect_to_rect(bg.rect, b.origin)
+	if finite_mask &&
+	   (rect.y >= mask.y + mask.height || rect.y + rect.height <= mask.y ||
+	    rect.x >= mask.x + mask.width || rect.x + rect.width <= mask.x) {
+		// The origin is finite f64 and the rectangle is f32. Finite f32
+		// components cannot overflow f64 during translation or edge addition.
+		Lanes :: #simd[4]f32
+		coords := transmute(Lanes)bg.rect
+		color := transmute(Lanes)bg.color
+		finite := simd.lanes_le(simd.abs(coords), Lanes(max(f32)))
+		in_range := simd.lanes_ge(color, Lanes(0)) & simd.lanes_le(color, Lanes(1))
+		if simd.reduce_and(finite & in_range) != 0 {return .None}
+	}
+	// Preserve rejection of bad geometry and resolve swaps as usual.
+	return push_quad(b, rect, mask, swapped_color(bg.color, swaps))
+}
+
 @(private = "file")
 build_backgrounds :: proc(b: ^Build) -> Error {
 	bgs := b.view.backgrounds
+	finite_mask := rect_finite(b.text_mask)
 	edits := b.params.meta.edits
 	ei := 0
 	i := 0
@@ -359,14 +382,13 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 		if i >= len(bgs) {
 			break
 		}
-		color := swapped_color(bgs[i].color, b.params.meta.swaps)
-		if err := push_quad(b, view_rect_to_rect(bgs[i].rect, b.origin), b.text_mask, color); err != .None {
+		if err := push_background(b, bgs[i], b.params.meta.swaps, finite_mask); err != .None {
 			return err
 		}
 		i += 1
 	}
 	for bg in b.params.meta.under {
-		if err := push_quad(b, view_rect_to_rect(bg.rect, b.origin), b.text_mask, bg.color); err != .None {
+		if err := push_background(b, bg, nil, finite_mask); err != .None {
 			return err
 		}
 	}

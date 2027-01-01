@@ -3,6 +3,8 @@
 package rich_editor
 
 import "core:testing"
+import "core:fmt"
+import "core:strings"
 import rl "../rich_layout"
 
 @(test)
@@ -88,4 +90,41 @@ click_at_snapped_glyph_pen_selects_its_byte :: proc(tt: ^testing.T) {
 	caret := rl.row_caret(published, 1)
 	testing.expect(tt, caret.present)
 	testing.expect_value(tt, caret.value.y, rl.row_top(published, 1))
+}
+
+@(test)
+wheel_inside_a_pixel_publishes_nothing :: proc(t: ^testing.T) {
+	body, err := strings.repeat("one line of text\n", 200, context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	for scale in ([?]f64{1, 2}) {
+		f: Fixture
+		if !fixture_init(t, &f, body, scale) {return}
+		defer fixture_destroy(t, &f)
+		if !testing.expect_value(t, ensure_layout(&f.p), Error.None) {return}
+		initial, ok := view(&f.p)
+		if !testing.expect(t, ok) {return}
+		inputs := initial.inputs
+		previous := f.p.plan.revision
+		scroll := inputs.scroll_y
+		redraws, revisions, expected: int
+		for step in 1 ..= 16 {
+			next := inputs
+			next.scroll_y = scroll + f32(step) / 16
+			expected += int(rl.frame_translation(next) != rl.frame_translation(inputs))
+			inputs = next
+			wheel := dispatch(&f.p, {kind = .Scroll, x = PANEL_X + 20, y = PANEL_Y + 10, dy = -1.0 / 16, precise = true})
+			if !testing.expect(t, wheel.handled && wheel.err == .None) ||
+			   !testing.expect_value(t, ensure_layout(&f.p), Error.None) {return}
+			redraws += int(wheel.redraw)
+			revisions += int(f.p.plan.revision != previous)
+			previous = f.p.plan.revision
+			after, current := view(&f.p)
+			if !testing.expect(t, current) {return}
+			testing.expect_value(t, rl.frame_scroll(after), f32(f64(inputs.viewport.y) - rl.frame_translation(inputs)))
+		}
+		fmt.printfln("scale %g: %d redraws, %d revisions, expected %d", scale, redraws, revisions, expected)
+		testing.expect_value(t, redraws, expected)
+		testing.expect_value(t, revisions, expected)
+		testing.expect_value(t, f.p.scroll_y, scroll + 1)
+	}
 }

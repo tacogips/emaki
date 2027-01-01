@@ -39,6 +39,19 @@ is_current :: proc(p: ^Plan, live: Inputs) -> bool {
 	return inputs_equal(p.data.view.inputs, live)
 }
 
+// adopt_scroll stores exact scroll on a current plan when the published
+// geometry already represents the new position.
+// lifetime: p owns the published inputs being updated.
+adopt_scroll :: proc(p: ^Plan, live: Inputs) -> bool {
+	if p == nil || !p.live || p.invalidated || !(live.pixel_scale > 0) {return false}
+	prior := p.data.view.inputs
+	same_inputs := live
+	same_inputs.scroll_y = prior.scroll_y
+	if !inputs_equal(prior, same_inputs) || frame_translation(live) != frame_translation(prior) {return false}
+	p.data.view.inputs.scroll_y = live.scroll_y
+	return true
+}
+
 // wrap_metrics_changed compares only the wrap width and the font key. An
 // absent plan counts as changed.
 wrap_metrics_changed :: proc(p: ^Plan, width: i32, font_key: u64) -> bool {

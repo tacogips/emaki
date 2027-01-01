@@ -298,7 +298,10 @@ place_selection_row :: proc(part: ^Selection_Part, row: ^Row, index: int, m: ^Me
 		edge_matches := (owner.kind == .Marker_Start || owner.kind == .Marker_End) && owner.index == marker_index
 		if edge_matches && collapsed {
 			edge := Edge.Start if owner.kind == .Marker_Start else Edge.End
-			record_caret(part, index, marker_caret_local(rect, edge, part.placement.stroke))
+			caret_err := record_caret(part, index, marker_caret_local(rect, edge, part.placement.stroke))
+			when ODIN_TEST {
+				if caret_err != .None {return caret_err}
+			} else {_ = caret_err}
 		}
 	} else {
 		rm := m.rows[index]
@@ -316,7 +319,10 @@ place_selection_row :: proc(part: ^Selection_Part, row: ^Row, index: int, m: ^Me
 			}
 		} else if owner.kind == .Text {
 			if shown, has := caret_in_row(expanded, row.segment.from, head, row.display, rm.last); has {
-				record_caret(part, index, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height))
+				caret_err := record_caret(part, index, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height))
+				when ODIN_TEST {
+					if caret_err != .None {return caret_err}
+				} else {_ = caret_err}
 			}
 		}
 	}

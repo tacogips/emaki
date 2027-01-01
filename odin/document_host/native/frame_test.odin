@@ -209,6 +209,21 @@ published_panel_meta_matches_recolored_lines :: proc(t: ^testing.T) {
 	if _, e := surface_prepare_published(&s); !testing.expect_value(t, e, Error.None) {return}
 	if !testing.expect_value(t, len(s.layout.plans), 3) {return}
 
+	stamp := s.stamp
+	refused: Error
+	{
+		context.temp_allocator = mem.Allocator{procedure = proc(
+			data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,
+			old_memory: rawptr, old_size: int, loc := #caller_location,
+		) -> ([]byte, mem.Allocator_Error) {
+			return nil, .Out_Of_Memory
+		}}
+		_, refused = surface_published_panels(&s)
+	}
+	testing.expect_value(t, refused, Error.Out_Of_Memory)
+	_, still_published := host.frame(s.host, stamp)
+	testing.expect(t, still_published && s.has_stamp && s.stamp == stamp)
+
 	published, err := surface_published_panels(&s)
 	if !testing.expect_value(t, err, Error.None) {return}
 	if !testing.expect(t, len(published) == 3 && len(published[1].view.backgrounds) > 0) {return}

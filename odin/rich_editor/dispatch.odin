@@ -82,7 +82,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	p.busy += 1
 	defer p.busy -= 1
 
-	media_changed := false
+	media_changed, wheel_current := false, false
 	before, publication := observe(p), p.plan.revision
 	r: Result
 	switch event.kind {
@@ -124,6 +124,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			r.err = err
 			media_changed = changed
 		} else {
+			wheel_current = is_current(p)
 			scroll_event(p, event, &r)
 		}
 	case .Select:
@@ -207,7 +208,12 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if r.selection_changed {
 		r.input_changed = true
 	}
-	if after.scroll != before.scroll {
+	if wheel_current && r.redraw && r.err == .None && rl.adopt_scroll(&p.plan, live_inputs(p)) {
+		p.built_vp.scroll = after.scroll
+		p.retained_vp.scroll = after.scroll
+		p.retained_observed.scroll = after.scroll
+		r.redraw = false
+	} else if after.scroll != before.scroll {
 		r.redraw = true
 	}
 	// A rejected or failed request that changed nothing visible keeps the layout current.

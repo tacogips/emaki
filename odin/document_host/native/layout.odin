@@ -23,6 +23,7 @@ Error :: enum u8 {
 	Encode,
 	Paint,
 	Limit,
+	Out_Of_Memory,
 }
 
 Layout :: struct {

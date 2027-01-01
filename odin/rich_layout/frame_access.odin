@@ -49,32 +49,16 @@ row_ime_rect :: proc(view: View, row: int) -> IRect {
 row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 	caret, ok := view.caret.?
 	if !ok || row < 0 || row >= len(view.rows) || caret.row != row {return {}}
-	return {!view.caret_hidden, place_caret(view.rows[row].block.present, caret.rect, row_top(view, row))}
+	return {true, place_caret(view.rows[row].block.present, caret.rect, row_top(view, row))}
 }
 
 // caret_row returns the row of the currently shown caret.
 caret_row :: proc(view: View) -> (row: int, ok: bool) {
 	caret, present := view.caret.?
-	if !present || view.caret_hidden {return 0, false}
+	if !present {return 0, false}
 	index := caret.row
 	if index < 0 || index >= len(view.rows) {return 0, false}
 	return index, true
-}
-
-// caret_hide suppresses the published caret for an encode. Any publication,
-// including a frame-only commit, shows the caret again.
-// lifetime: p owns the current view.
-caret_hide :: proc(p: ^Plan) -> (was_shown: bool) {
-	if p == nil {return false}
-	_, shown := caret_row(p.data.view)
-	if shown {p.data.view.caret_hidden = true}
-	return shown
-}
-
-// caret_restore restores the caret suppressed by caret_hide.
-// lifetime: p owns the current view.
-caret_restore :: proc(p: ^Plan, was_shown: bool) {
-	if p != nil && was_shown {p.data.view.caret_hidden = false}
 }
 
 @(private)

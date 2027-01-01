@@ -702,8 +702,8 @@ selection_stage_discard_and_commit :: proc(tt: ^testing.T) {
 	owner, cold: Plan
 	defer plan_destroy(&owner)
 	defer plan_destroy(&cold)
-	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
-	   !testing.expect(tt, caret_hide(&owner)) {return}
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) {return}
+	if _, has_caret := caret_row(view(&owner)); !testing.expect(tt, has_caret) {return}
 	before := view(&owner)
 	rows := raw_data(before.rows)
 	c.set_selection(&editor, {2, 120})
@@ -724,9 +724,7 @@ selection_stage_discard_and_commit :: proc(tt: ^testing.T) {
 		case 2: palette.selection = {0.8, 0.2, 0.1, 0.5}
 		case 3: c.set_selection(&editor, {4, 4})
 		case 4: options.cursor = .Underline
-		case 5:
-			if !testing.expect(tt, caret_hide(&owner)) {return}
-			options.inputs.scroll_y = 1.25
+		case 5: options.inputs.scroll_y = 1.25
 		}
 		borrow := event == 1 || event == 5
 		stamp = owner.revision
@@ -744,7 +742,7 @@ selection_stage_discard_and_commit :: proc(tt: ^testing.T) {
 }
 
 @(test)
-selection_stage_faults_preserve_hidden_caret :: proc(tt: ^testing.T) {
+selection_stage_faults_preserve_published_caret :: proc(tt: ^testing.T) {
 	editor: c.Rich_Commands
 	if !refresh_fixture(tt, &editor, true) {return}
 	defer c.destroy(&editor)
@@ -756,8 +754,8 @@ selection_stage_faults_preserve_hidden_caret :: proc(tt: ^testing.T) {
 	owner: Plan
 	defer plan_destroy(&owner)
 	options := test_options(150)
-	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
-	   !testing.expect(tt, caret_hide(&owner)) {return}
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) {return}
+	if _, has_caret := caret_row(view(&owner)); !testing.expect(tt, has_caret) {return}
 	prior := view(&owner)
 	stamp := owner.revision
 	c.set_selection(&editor, {2, 120})
