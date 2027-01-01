@@ -476,18 +476,19 @@ gpu_zero_size_frame_clears_and_recovers :: proc(t: ^testing.T) {
 
 // Inspect the encoded frame rather than the cache, which retains both hints.
 @(private = "file")
-header_drawn :: proc(v: ^View, prefix: string) -> bool {
+// lifetime: the returned key borrows the View label cache until it changes.
+drawn_header_label :: proc(v: ^View, prefix: string) -> string {
 	for key, label in v.labels {
 		if !strings.has_prefix(key, prefix) {
 			continue
 		}
 		for draw in v.draws {
 			if draw.sprite == &label.sprite {
-				return true
+				return key[:len(key)-2] // Cache keys end with NUL and the slot byte.
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 check_hop :: proc(t: ^testing.T, scale: f64) {
@@ -504,15 +505,16 @@ check_hop :: proc(t: ^testing.T, scale: f64) {
 		return
 	}
 	testing.expect_value(t, count(base, area, yellow), 0)
-	testing.expect(t, header_drawn(&g.v, "TERM: "))
-	testing.expect(t, header_drawn(&g.v, HINT_TEXT))
+	testing.expect(t, drawn_header_label(&g.v, "TERM: ") != "")
+	hint := drawn_header_label(&g.v, "Output immutable")
+	testing.expect(t, hint == HINT_TEXT || strings.has_suffix(hint, "…"))
 	testing.expect(t, count(base, box_of(PAD, 0, 72, HEADER_H, scale), cyan) > 500)
 	testing.expect_value(t, view_hop_start(&g.v, .Word), Hop_Outcome.Started)
 	testing.expect_value(t, term.session_owner(&g.s), term.Owner.Hop)
 	hop, hok := render(t, &g, LW, LH, scale)
 	if hok {
-		testing.expect(t, header_drawn(&g.v, "HOP ACTIVE ("))
-		testing.expect(t, !header_drawn(&g.v, HINT_TEXT))
+		testing.expect(t, drawn_header_label(&g.v, "HOP ACTIVE (") != "")
+		testing.expect(t, drawn_header_label(&g.v, "Output immutable") == "")
 		testing.expect(t, count(hop, area, yellow) > 20, "opaque Hop badges")
 		testing.expect_value(t, outside_content(hop, scale), 0)
 	}
@@ -520,8 +522,9 @@ check_hop :: proc(t: ^testing.T, scale: f64) {
 	testing.expect(t, term.session_owner(&g.s) != term.Owner.Hop)
 	after, aok := render(t, &g, LW, LH, scale)
 	if aok {
-		testing.expect(t, !header_drawn(&g.v, "HOP ACTIVE ("))
-		testing.expect(t, header_drawn(&g.v, HINT_TEXT))
+		testing.expect(t, drawn_header_label(&g.v, "HOP ACTIVE (") == "")
+		restored := drawn_header_label(&g.v, "Output immutable")
+		testing.expect(t, restored == HINT_TEXT || strings.has_suffix(restored, "…"))
 		testing.expect_value(t, count(after, area, yellow), 0)
 	}
 }

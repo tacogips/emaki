@@ -39,16 +39,16 @@ canvas_tools_pixels :: proc(t: ^testing.T, scale: int) {
 	if !ok {return}
 	defer stage_close(t, s)
 	b := stage_focus(t, s, DRAW_PANE)
-	ox := b.placement.bounds.x
+	pen, rect := host.canvas_tool_cell(b, 1), host.canvas_tool_cell(b, 2)
 	sq := scale * scale
 	first := stage_frame(t, s)
 	defer delete(first)
 	if len(first) == 0 {return}
-	// The Pen cell, 36 x 20 points, is the selected tool.
-	testing.expect(t, count_color(s, first, ox + 58, 52, 36, 20, SELECTED, 4) >= 36 * 20 * sq / 2)
-	testing.expect(t, count_color(s, first, ox + 98, 52, 40, 20, SELECTED, 4) == 0)
+	// The shared eight-point inset moves the cells; the fill and hit box use the same layout.
+	testing.expect(t, count_color(s, first, pen.x, pen.y, pen.w, pen.h, SELECTED, 4) >= int(pen.w*pen.h)*sq/2)
+	testing.expect_value(t, count_color(s, first, rect.x, rect.y, rect.w, rect.h, SELECTED, 4), 0)
 	h := &s.app.host
-	at := [2]f64{ox + 118, 62}
+	at := [2]f64{rect.x+rect.w/2, rect.y+rect.h/2}
 	s.now += 100
 	testing.expect(t, host.route_pointer(&s.ws, {phase = .Down, button = .Left, pos = at, token = h.next_token, click_count = 1}, s.now))
 	h.next_token += 1
@@ -57,8 +57,8 @@ canvas_tools_pixels :: proc(t: ^testing.T, scale: int) {
 	second := stage_frame(t, s)
 	defer delete(second)
 	if len(second) == 0 {return}
-	testing.expect(t, count_color(s, second, ox + 98, 52, 40, 20, SELECTED, 4) >= 40 * 20 * sq / 2)
-	testing.expect(t, count_color(s, second, ox + 58, 52, 36, 20, SELECTED, 4) == 0)
+	testing.expect(t, count_color(s, second, rect.x, rect.y, rect.w, rect.h, SELECTED, 4) >= int(rect.w*rect.h)*sq/2)
+	testing.expect_value(t, count_color(s, second, pen.x, pen.y, pen.w, pen.h, SELECTED, 4), 0)
 }
 
 @(test)

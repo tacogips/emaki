@@ -72,6 +72,12 @@ No second pin or forwarding declarations are needed. See
 
 ## Package boundaries
 
+Control geometry and density sizes live in `odin/controls`. It uses only Odin's
+math library. `odin/controls/measure` shapes and measures with the pinned Gekko
+text API. Sprite caches own the textures and retain only the measured advance,
+capital rows, and ink columns alongside their existing entry data. The offscreen
+checks use `odin/controls/inkcheck`, which production packages do not import.
+
 Keep the document buffer, edit history and range validation in
 `odin/document`. The buffer owns the bytes behind borrowed views. Consumers
 must rebuild views after an edit. Neither UI resources nor GPU retirement

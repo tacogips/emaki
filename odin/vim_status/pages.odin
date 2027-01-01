@@ -1,5 +1,6 @@
 package vim_status
 
+import measure "../controls/measure"
 import "core:mem"
 import atlas "../../vendor/gekko/atlas"
 import text "../../vendor/gekko/text"
@@ -8,6 +9,7 @@ import text "../../vendor/gekko/text"
 @(private)
 Page :: struct {
  metrics: text.Metrics,
+ cap: int,
  actual: Bounded_Text,
  replaced: bool,
  left, top, width, height: int,
@@ -26,6 +28,7 @@ Page_Store :: struct {
  pages: [16]Page,
  error: Page_Error,
  counts: Raster_Counts,
+ caps: measure.Caps,
  uploads: u64,
 }
 
@@ -71,6 +74,11 @@ page_replace :: proc(user: rawptr, page: int, key: ^Cache_Key) -> bool {
   store.error = .Limit
   return false
  }
+ cap, cap_err := measure.caps_get(&store.caps, "", STATUS_FONT_SIZE, key.scale, allocator = store.allocator)
+ if cap_err != .None {
+  store.error = .Allocation
+  return false
+ }
  if atlas.create(store.pipeline, &store.textures[page], {bm.width, bm.height}) != .None {
   store.error = .Texture
   return false
@@ -81,6 +89,6 @@ page_replace :: proc(user: rawptr, page: int, key: ^Cache_Key) -> bool {
   return false
  }
  cache_count(&store.uploads)
- store.pages[page] = {metrics = raster.metrics, actual = raster.actual, replaced = raster.replaced, left = bm.left, top = bm.top, width = bm.width, height = bm.height}
+ store.pages[page] = {metrics = raster.metrics, cap = cap, actual = raster.actual, replaced = raster.replaced, left = bm.left, top = bm.top, width = bm.width, height = bm.height}
  return true
 }

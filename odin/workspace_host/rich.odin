@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import pb "../pdf_bridge"
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
@@ -88,9 +89,16 @@ rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, boo
 	return m, true
 }
 
-// The editor clip is empty while less than the movie border shows.
+// Running text and embedded content share the horizontal edge of the pane chrome.
+@(private)
+rich_content_bounds :: proc(b: ^Pane_Box) -> dec.Rect {
+	inset := min(controls.EDGE, b.body.w/2)
+	return {b.body.x + inset, b.body.y, max(b.body.w-2*inset,0), b.body.h}
+}
+
+// The editor clip is empty while less than the content or movie border shows.
 rich_clip :: proc(b: ^Pane_Box, pl: sw.Placement) -> dec.Rect {
-	clip := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	clip := dec.rect_intersect(rich_content_bounds(b), dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
 	return video_clip(b, pl, clip)
 }
 
@@ -101,10 +109,11 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	}
 	m, valid := rich_metrics_now(b, pl)
 	if !valid {pane_note(b, "viewport metrics mismatch"); return false}
+	content := rich_content_bounds(b)
 	clip_r := rich_clip(b, pl)
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
-		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
+		bounds  = gm.Rect{content.x, content.y, content.w, content.h},
 		clip    = gm.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h},
 		metrics = m,
 		focused = pl.focused || holding_mark(b),

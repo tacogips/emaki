@@ -5,6 +5,8 @@ package rich_editor
 // toolbar paint. Drawing operations belong to odin/drawing_input and painting of the body to
 // odin/drawing_view. Contract and remaining gaps are in canvas-controls.md.
 
+import controls "../controls"
+import measure "../controls/measure"
 import d "../drawing"
 import di "../drawing_input"
 import rich "../rich"
@@ -16,9 +18,9 @@ import gtext "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
 
 @(private)
-BAR_HEIGHT :: 44.0
+BAR_HEIGHT :: 2 * CELL_HEIGHT
 @(private)
-CELL_HEIGHT :: 22.0
+CELL_HEIGHT :: controls.STANDARD_TOOL_H
 @(private)
 BAR_COLUMNS :: 8
 @(private)
@@ -76,10 +78,17 @@ cell_rect :: proc(layout: Canvas_Layout, cell: Canvas_Cell) -> gpu.Rect {
 }
 
 @(private)
+cell_face :: proc(layout: Canvas_Layout, cell: Canvas_Cell) -> gpu.Rect {
+	r := cell_rect(layout, cell)
+	inset := controls.CANVAS_BUTTON_BORDER
+	return {r.x+inset,r.y+inset,max(r.width-2*inset,0),max(r.height-2*inset,0)}
+}
+
+@(private)
 cell_at :: proc(layout: Canvas_Layout, clip: gpu.Rect, x, y: f64) -> (Canvas_Cell, bool) {
 	if !layout.has_bar {return {}, false}
 	for cell in Canvas_Cell {
-		if ui.area_contains(rp.rect_intersect(cell_rect(layout, cell), clip), x, y) {return cell, true}
+		if ui.area_contains(rp.rect_intersect(cell_face(layout, cell), clip), x, y) {return cell, true}
 	}
 	return {}, false
 }
@@ -460,11 +469,15 @@ cell_active :: proc(c: ^Canvas_Block, cell: Canvas_Cell) -> bool {
 @(private)
 draw_glyph :: proc(b: ^Blocks, label: string, cell, clip: gpu.Rect, color: [4]f32, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	if len(label) == 0 || !(clip.width > 0) || !(clip.height > 0) {return true}
-	line: gtext.Line
-	if gtext.line_init(&line, label, "", GLYPH_SIZE, b.allocator) != .None {return false}
-	defer gtext.line_destroy(&line)
 	scale, ok := gtext.scale_for_target(req.logical.x, req.logical.y, req.pixels.x, req.pixels.y)
 	if !ok {return false}
+	box := controls.Rect{cell.x, cell.y, cell.width, cell.height}
+	spec := controls.Spec{pad = controls.CHROME_BUTTON_INSET}
+	line: gtext.Line
+	cap, shaped := measure.shape_label(&line, label, "", GLYPH_SIZE, box, spec, scale, b.allocator)
+	if !shaped do return false
+	if !line.ready do return true
+	defer gtext.line_destroy(&line)
 	bitmap: gtext.Bitmap
 	if gtext.rasterize(&bitmap, &line, color, scale, b.allocator) != .None {return false}
 	defer gtext.bitmap_destroy(&bitmap)
@@ -472,8 +485,8 @@ draw_glyph :: proc(b: ^Blocks, label: string, cell, clip: gpu.Rect, color: [4]f3
 	sprite: gtext.Sprite
 	if gtext.upload(&sprite, &b.text, &bitmap) != .None {return false}
 	defer gtext.sprite_destroy(&sprite) // the command buffer retains the texture
-	baseline := gtext.baseline_y(gtext.line_metrics(&line), cell.y + 3, cell.height - 6)
-	draws := [1]gtext.Draw{{sprite = &sprite, baseline = {cell.x + 3, baseline}, clip = clip}}
+	p := controls.place(box, measure.of_bitmap(gtext.line_metrics(&line), &bitmap, cap, color[3]), spec, scale)
+	draws := [1]gtext.Draw{{sprite = &sprite, baseline = p.pen, clip = clip}}
 	return gtext.emit_draws(&b.text, enc, req.target, req.logical, draws[:]) == .None
 }
 
@@ -495,16 +508,17 @@ draw_toolbar :: proc(b: ^Blocks, c: ^Canvas_Block, layout: Canvas_Layout, enc: ^
 		} else if cell_active(c, cell) {
 			fill = ACTIVE_COLOR
 		}
-		quads[n] = {bounds = {r.x + 1, r.y + 1, r.width - 2, r.height - 2}, clip = req.clip, rgba = fill}
+		quads[n] = {bounds = cell_face(layout, cell), clip = req.clip, rgba = fill}
 		n += 1
 		if color, chip := chip_color(cell); chip {
-			quads[n] = {bounds = {r.x + 6, r.y + 6, r.width - 12, r.height - 12}, clip = req.clip, rgba = color}
+			inset := controls.CANVAS_SWATCH_INSET
+			quads[n] = {bounds = {r.x+inset,r.y+inset,max(r.width-2*inset,0),max(r.height-2*inset,0)}, clip = req.clip, rgba = color}
 			n += 1
 		}
 	}
 	gpu.emit_quads(req.renderer, enc, req.logical, req.pixels, quads[:n], nil)
 	for cell in Canvas_Cell {
-		r := cell_rect(layout, cell)
+		r := cell_face(layout, cell)
 		color := GLYPH_COLOR if cell_enabled(c, cell) else GLYPH_DISABLED
 		if !draw_glyph(b, cell_label[cell], r, rp.rect_intersect(r, req.clip), color, enc, req) {return false}
 	}

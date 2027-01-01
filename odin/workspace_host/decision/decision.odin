@@ -5,6 +5,7 @@ package emaki_workspace_decision
 // state lives here. Production (workspace_host) and replay both call apply;
 // neither copies expected state into it.
 
+import controls "../../controls"
 import "core:math"
 import ui "../../../vendor/gekko/ui"
 
@@ -165,14 +166,14 @@ rect_intersect :: proc(a, b: Rect) -> Rect {
 // pane_bands splits a placement into chrome, optional Vim status and body.
 // chrome height c = min(24,h); status b = min(25,h-c) for Code with Vim.
 pane_bands :: proc(bounds: Rect, vim_status: bool) -> (chrome, status, body: Rect) {
-	c := min(24.0, bounds.h)
+	c := min(controls.COMPACT_ROW_H, bounds.h)
 	if !(c > 0) {
 		c = 0
 	}
 	chrome = Rect{bounds.x, bounds.y, bounds.w, c}
 	b: f64
 	if vim_status {
-		b = min(25.0, bounds.h - c)
+		b = min(controls.VIM_STATUS_H, bounds.h - c)
 		if !(b > 0) {
 			b = 0
 		}

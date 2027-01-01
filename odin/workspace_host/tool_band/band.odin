@@ -3,13 +3,14 @@
 // placed by the wrapping row of Gekko. Pure; the caller measures the labels.
 package workspace_tool_band
 
+import controls "../../controls"
 import "core:math"
 import layout "../../../vendor/gekko/layout"
 import dec "../decision"
 
 MAX_TOOLS :: 64
-CELL_H :: 20.0
-GAP :: 4.0
+CELL_H :: controls.COMPACT_TOOL_H
+GAP :: controls.COMPACT_GAP
 CANVAS_MIN_H :: 120.0
 
 @(private = "file")
@@ -39,7 +40,7 @@ layout_band :: proc(widths: []f64, w, h: f64, cells: []dec.Rect) -> (height: f64
 	results: [N_MAX]layout.Result
 	count := N_FIRST_CELL + n
 	nodes[N_ROOT] = {kind = .Column, parent = -1, align = .Stretch}
-	nodes[N_ROW] = {kind = .Row, parent = N_ROOT, insets = {GAP, GAP, GAP, GAP}, gap = GAP, wrap = true, align = .Start}
+	nodes[N_ROW] = {kind = .Row, parent = N_ROOT, insets = {controls.EDGE, GAP, controls.EDGE, GAP}, gap = GAP, wrap = true, align = .Start}
 	for width, i in widths {
 		nodes[N_FIRST_CELL + i] = {
 			kind = .Leaf,
@@ -67,7 +68,7 @@ layout_band :: proc(widths: []f64, w, h: f64, cells: []dec.Rect) -> (height: f64
 	for i in 0 ..< n {
 		r := placed[N_FIRST_CELL + i].logical
 		cell := dec.Rect{tick(r.left), tick(r.top), tick(r.width), tick(r.height)}
-		if cell.x + cell.w <= w {
+		if cell.x + cell.w <= w - controls.EDGE {
 			cells[i] = cell
 		}
 	}

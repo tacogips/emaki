@@ -225,7 +225,7 @@ perform :: proc(j: ^Journey) -> bool {
 		composer.controller_set_focus(c, false)
 		if !win.send_synthetic_mouse(w, .Down, 100, 50) || composer.controller_focused(c) {return false}
 		if !win.send_synthetic_mouse(w, .Up, 100, 50) {return false}
-		editor_y := HISTORY_H + native.PANE_PAD + 2
+		editor_y := HISTORY_H + native.PANE_PAD_Y + 2
 		if !win.send_synthetic_mouse(w, .Down, a.editor_x, editor_y) || !composer.controller_focused(c) {return false}
 		if intrinsics.objc_send(rawptr, a.native.window, "firstResponder") != rawptr(a.native.view) {return false}
 		if document.selection_from(composer.controller_selection(c)) != 0 || document.selection_to(composer.controller_selection(c)) != 0 {return false}
@@ -301,7 +301,7 @@ history_drag_copy :: proc(j: ^Journey) -> bool {
 	if composer.controller_focused(c) {return false}
 	// The press gave the history the keys; a press in the input takes them back.
 	if !a.history.active {return false}
-	if !win.send_synthetic_mouse(a.window, .Down, a.editor_x, HISTORY_H + native.PANE_PAD + 2) || a.history.active {return false}
+	if !win.send_synthetic_mouse(a.window, .Down, a.editor_x, HISTORY_H + native.PANE_PAD_Y + 2) || a.history.active {return false}
 	copied, err := native.history_copy(a, &board, private_write)
 	return copied && err == .None && board.writes == 1 && board.text == "line"
 }

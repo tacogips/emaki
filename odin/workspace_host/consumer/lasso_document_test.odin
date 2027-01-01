@@ -46,7 +46,7 @@ document_corners :: proc(t: ^testing.T, b: ^host.Pane_Box, word: string) -> (c: 
 		hi = {max(hi.x, target.box.x1), max(hi.y, target.box.y1)}
 	}
 	if !testing.expect(t, lo.x < hi.x && lo.y < hi.y, "the wanted block has no targets") {return}
-	x0, x1 := b.body.x + 10 + f64(lo.x) + 2, b.body.x + 10 + f64(hi.x) - 2
+	x0, x1 := b.body.x + 8 + f64(lo.x) + 2, b.body.x + 8 + f64(hi.x) - 2
 	y0, y1 := b.body.y + f64(lo.y) + f64(hi.y - lo.y) * 0.3, b.body.y + f64(lo.y) + f64(hi.y - lo.y) * 0.7
 	return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, true
 }
@@ -106,7 +106,7 @@ document_lasso_case :: proc(t: ^testing.T, scale: int) {
 	document_open_stroke(s, c, 2)
 	testing.expect_value(t, document_phase(b), lasso.Phase.Drawing)
 	first, _, have := doc_host.overlay_segment(&b.doc_host, 0)
-	want := lasso.Point{i32(math.round(c[0].x - b.body.x - 10)), i32(math.round(c[0].y - b.body.y))}
+	want := lasso.Point{i32(math.round(c[0].x - b.body.x - 8)), i32(math.round(c[0].y - b.body.y))}
 	testing.expect(t, have)
 	testing.expect_value(t, first, want)
 	open := stage_frame(t, s)

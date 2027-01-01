@@ -4,6 +4,7 @@
 // and key events. `press` is the only procedure that edits.
 package rich_tools
 
+import controls "../controls"
 import "base:runtime"
 import "core:strings"
 import "core:unicode/utf8"
@@ -26,7 +27,7 @@ Chooser :: struct {
 
 Measure :: proc(user: rawptr, label: string) -> widgets.Metric
 
-PADDING :: 4.0 // around the rows and between them
+PADDING :: controls.COMPACT_GAP // around the rows and between them
 PATH_BYTES :: 4096
 ACTIONS :: len(Action)
 
@@ -157,9 +158,8 @@ close :: proc(t: ^Tools) {
 // height including the padding below the last row.
 @(private)
 arrange :: proc(t: ^Tools, area, clip: widgets.Rect, disabled_all, disabled_media: bool) -> (rows: int, height: f64) {
-	row_height: f64
-	for m in t.metrics {row_height = max(row_height, m.height + 8)}
-	usable := area.right - area.left - 2 * PADDING
+	row_height := controls.COMPACT_ROW_H
+	usable := area.right - area.left - 2 * controls.EDGE
 	start, used := 0, 0.0
 	top := area.top + PADDING
 	flush :: proc(t: ^Tools, row: ^int, start, end: int, left, top: f64, clip: widgets.Rect) {
@@ -169,20 +169,20 @@ arrange :: proc(t: ^Tools, area, clip: widgets.Rect, disabled_all, disabled_medi
 	}
 	for a in Action {
 		i := int(a)
-		width := t.metrics[i].advance + 16
+		width := controls.natural_width(t.metrics[i].advance, {pad = controls.WIDGET_PAD})
 		disabled := disabled_all || disabled_media && (a == .Image || a == .Video)
 		t.items[i] = {id = ui.ID(i + 1), action = widgets.Action(a), label = label(a), disabled = disabled}
-		t.ordered[i] = t.metrics[i]
+		t.ordered[i] = {width - 2 * controls.WIDGET_PAD, row_height - 2 * controls.WIDGET_PAD_Y}
 		need := width if used == 0 else used + PADDING + width
 		if need > usable && i > start {
-			flush(t, &rows, start, i, area.left + PADDING, top, clip)
+			flush(t, &rows, start, i, area.left + controls.EDGE, top, clip)
 			top += row_height + PADDING
 			start, used = i, width
 		} else {
 			used = need
 		}
 	}
-	flush(t, &rows, start, ACTIONS, area.left + PADDING, top, clip)
+	flush(t, &rows, start, ACTIONS, area.left + controls.EDGE, top, clip)
 	height = (top + row_height + PADDING) - area.top
 	return
 }

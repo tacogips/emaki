@@ -505,8 +505,9 @@ def deps():
     # rich_layout imports rich_commands, whose persistence layer uses
     # rich_codec and drawing. Drawing uses history_cursor for undo and redo.
     # Keep all three outside the headless host.
-    # The native viewer uses the shared caret geometry and Gekko IME notification.
-    native_extra = {"odin/caret_follow", "odin/font_catalog", "odin/key_rules", "odin/markup", "odin/markup_view", "odin/media_layout", "odin/page", "odin/page_images",
+    # Shared control measurements are native-only, like the viewer's caret and IME paths.
+    native_controls = {"odin/controls", "odin/controls/measure"}
+    native_extra = native_controls | {"odin/caret_follow", "odin/font_catalog", "odin/key_rules", "odin/markup", "odin/markup_view", "odin/media_layout", "odin/page", "odin/page_images",
                     "odin/rich_images", "odin/viewer_blocks", "odin/viewer_source", "vendor/gekko/image_codec",
                     "vendor/gekko/image_codec/container", "vendor/gekko/images", "vendor/gekko/ime",
                     "odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
@@ -532,7 +533,7 @@ def deps():
         missing_exact = exact_dirs[what] - closures[what]
         # Transitive Gekko/RL helpers may legitimately be absent on a
         # given entry; the entry-point directories themselves must not be.
-        must_exact = {str(PKG), "odin/document_view", "odin/lasso", str(PKG / "native"),
+        must_exact = native_controls | {str(PKG), "odin/document_view", "odin/lasso", str(PKG / "native"),
                       "odin/rich_layout", "odin/rich_paint", "vendor/gekko/window",
                       "vendor/gekko/gpu", "vendor/gekko/text", "vendor/gekko/pasteboard"}
         if what == "example":

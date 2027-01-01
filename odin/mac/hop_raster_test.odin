@@ -80,19 +80,39 @@ raster_badges_destroy :: proc(b: ^Raster_Badges) {
 	free(b)
 }
 
+// Measure the first row of capital ink separately from the overlay implementation.
+@(private = "file")
+raster_cap :: proc(t: ^testing.T, family: string, size: f64, scale: [2]f64) -> (int, bool) {
+	capital: text.Line
+	if !testing.expect_value(t, text.line_init(&capital, "H", family, size), text.Error.None) do return 0, false
+	defer text.line_destroy(&capital)
+	ink: text.Bitmap
+	if !testing.expect_value(t, text.rasterize(&ink, &capital, {1, 1, 1, 1}, scale), text.Error.None) do return 0, false
+	defer text.bitmap_destroy(&ink)
+	for y in 0..<ink.height {
+		for x in 0..<ink.width {
+			if ink.pixels[y*ink.stride+4*x+3] >= 64 do return -(ink.top+y), true
+		}
+	}
+	testing.expect(t, false, "the reference capital has no ink")
+	return 0, false
+}
+
 // Shapes, rasterizes and places each pair on row zero. Every badge must lie wholly inside
 // the viewport, so no target is hidden by clipping.
+// lifetime: the caller owns f and the returned badges own their sprites.
 @(private = "file")
-raster_badges :: proc(t: ^testing.T, f: ^Raster_Fixture, pairs: []Raster_Pair) -> (b: ^Raster_Badges, ok: bool) {
-	b = new(Raster_Badges)
-	defer if !ok {
-		raster_badges_destroy(b)
-		b = nil
-	}
+raster_badges :: proc(t: ^testing.T, f: ^Raster_Fixture, pairs: []Raster_Pair) -> (^Raster_Badges, bool) {
 	family, size := mv.view_family(&f.view), mv.view_font_size(&f.view)
+	cap, measured := raster_cap(t, family, size, f.view.scale)
+	if !measured do return nil, false
+	b, alloc_err := new(Raster_Badges)
+	if !testing.expect(t, alloc_err == nil && b != nil) do return nil, false
+	ready := false
+	defer if !ready do raster_badges_destroy(b)
 	row: text.Line
 	if !testing.expect_value(t, text.line_init(&row, RASTER_DOC, family, size), text.Error.None) {
-		return
+		return nil, false
 	}
 	defer text.line_destroy(&row)
 	content := mv.committed_content(&f.view)
@@ -108,19 +128,19 @@ raster_badges :: proc(t: ^testing.T, f: ^Raster_Fixture, pairs: []Raster_Pair) -
 		s := &b.sprites[i]
 		b.n = i + 1
 		if !testing.expect_value(t, text.line_init(&s.line, pair.label, family, size), text.Error.None) {
-			return
+			return nil, false
 		}
 		bm: text.Bitmap
 		defer text.bitmap_destroy(&bm)
 		if !testing.expect_value(t, text.rasterize(&bm, &s.line, style.text, f.view.scale), text.Error.None) {
-			return
+			return nil, false
 		}
 		if !testing.expect_value(t, text.upload(&s.sprite, &f.painter, &bm), text.Error.None) {
-			return
+			return nil, false
 		}
 		caret, cerr := text.caret_at(&row, pair.byte)
 		if !testing.expect_value(t, cerr, text.Error.None) {
-			return
+			return nil, false
 		}
 		m := s.line.metrics
 		bw := m.advance + 2 * pad_x
@@ -128,11 +148,17 @@ raster_badges :: proc(t: ^testing.T, f: ^Raster_Fixture, pairs: []Raster_Pair) -
 		bx := f64(content.left) + f64(f32(caret.x))
 		by := f64(top) + (f64(height) - bh) / 2
 		if !testing.expectf(t, bx >= left && bx + bw <= right && by >= upper && by + bh <= lower, "badge at byte %d is not wholly visible", pair.byte) {
-			return
+			return nil, false
 		}
 		b.quads[i] = gm.Quad{bounds = {bx, by, bw, bh}, clip = clip, rgba = style.fill}
-		b.draws[i] = text.Draw{sprite = &s.sprite, baseline = {bx + pad_x, text.baseline_y(m, by, bh)}, clip = clip}
+		// Centre the independently measured capital between the covered device rows.
+		sy := f.view.scale.y
+		first := int(math.ceil(by*sy - 0.5))
+		last := int(math.ceil((by+bh)*sy - 0.5))
+		baseline := f64(first + (last-first+cap)/2) / sy
+		b.draws[i] = text.Draw{sprite = &s.sprite, baseline = {bx + pad_x, baseline}, clip = clip}
 	}
+	ready = true
 	return b, true
 }
 

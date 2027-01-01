@@ -6,7 +6,7 @@ package emaki_workspace_host
 // blur, scrolling offscreen, Escape, undo or a resize. The controllers of the pane do the
 // editing: sketch.odin for Draw, diagram_edit.odin for Diagram.
 
-import "core:math"
+import controls "../controls"
 import sw "../strip_window"
 import ui "../../vendor/gekko/ui"
 import window "../../vendor/gekko/window"
@@ -46,9 +46,10 @@ Canvas_Tools :: struct {
 
 TOOL_LABEL_SIZE :: 11.0
 @(private = "file")
-TOOL_LABEL_PAD :: 16.0
-@(private = "file")
-TOOL_CHIP :: 14.0
+canvas_tool_spec :: proc(chip: bool) -> controls.Spec {
+	sides := [2]f64{controls.SWATCH, controls.SWATCH} if chip else {}
+	return {pad = controls.EDGE, icon = sides, gap = controls.COMPACT_GAP}
+}
 
 // The Draw toolbar in the order of Rust. Undo and Redo come before Zoom and the pane
 // has no Save, unlike the drawing window.
@@ -77,7 +78,7 @@ canvas_tools_init :: proc(b: ^Pane_Box) -> bool {
 	t.measured_count = t.count
 	for i in 0 ..< t.count {
 		label, chip := canvas_tool_label(b, i)
-		t.widths[i] = math.ceil(measure_text(label, TOOL_LABEL_SIZE)) + TOOL_LABEL_PAD + (TOOL_CHIP if chip else 0)
+		t.widths[i] = controls.natural_width(measure_text(label, TOOL_LABEL_SIZE), canvas_tool_spec(chip))
 	}
 	return true
 }
@@ -296,13 +297,11 @@ canvas_tools_paint :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 		if g.route == .Button && g.pressed == i && g.revision == b.tools.revision {bg = TOOL_PRESSED}
 		ok = sw.canvas_fill(c, to_sw_rect(cell), bg) && ok
 		label, chip := canvas_tool_label(b, i)
-		x := cell.x + TOOL_LABEL_PAD / 2
-		if chip {
+		p, drawn := sw.canvas_label(c, label, to_sw_rect(cell), canvas_tool_spec(chip), TOOL_LABEL_SIZE, CHROME_TEXT if enabled else HINT_TEXT)
+		if drawn && chip {
 			rgba := dtools.swatch_rgba(dtools.ctl_swatch(DRAW_TOOLS[i]))
-			ok = sw.canvas_fill(c, {x, cell.y + 5, 10, 10}, {rgba[0], rgba[1], rgba[2], 1}) && ok
-			x += TOOL_CHIP
+			ok = sw.canvas_fill(c, {p.icon.x, p.icon.y, p.icon.w, p.icon.h}, {rgba[0], rgba[1], rgba[2], 1}) && ok
 		}
-		_, drawn := sw.canvas_text(c, label, x, cell.y, cell.h, TOOL_LABEL_SIZE, CHROME_TEXT if enabled else HINT_TEXT)
 		ok = drawn && ok
 	}
 	return ok

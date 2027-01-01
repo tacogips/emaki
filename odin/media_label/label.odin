@@ -3,13 +3,15 @@
 // new copy of these five calls; Gekko gap G2 asks for them in one procedure.
 package media_label
 
+import controls "../controls"
+import measure "../controls/measure"
 import "base:runtime"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 
-SIZE :: 14.0
-LINE :: 18.0
+SIZE :: controls.MEDIA_LABEL_PT
+LINE :: controls.MEDIA_LABEL_H
 
 // One line at the top of row, 4 points in, clipped to row and draw.clip. Restores the
 // scissor to draw.clip_px. painter must be bound to draw.renderer. false: nothing was
@@ -19,11 +21,15 @@ line :: proc(painter: ^gtext.Painter, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, s
 	if painter == nil || enc == nil || draw == nil || draw.target == nil {return false}
 	clip := rp.rect_intersect(draw.clip, row)
 	if len(str) == 0 || rp.rect_empty(clip) {return true}
-	shaped: gtext.Line
-	if gtext.line_init(&shaped, str, "", SIZE, allocator) != .None {return false}
-	defer gtext.line_destroy(&shaped)
 	scale, ok := gtext.scale_for_target(draw.logical.x, draw.logical.y, draw.pixels.x, draw.pixels.y)
 	if !ok {return false}
+	box := controls.Rect{row.x, row.y, row.width, LINE}
+	spec := controls.Spec{align = .Start, pad = controls.COMPACT_GAP}
+	shaped: gtext.Line
+	cap, valid := measure.shape_label(&shaped, str, "", SIZE, box, spec, scale, allocator)
+	if !valid do return false
+	if !shaped.ready do return true
+	defer gtext.line_destroy(&shaped)
 	bitmap: gtext.Bitmap
 	if gtext.rasterize(&bitmap, &shaped, color, scale, allocator) != .None {return false}
 	defer gtext.bitmap_destroy(&bitmap)
@@ -31,8 +37,8 @@ line :: proc(painter: ^gtext.Painter, enc: ^gpu.Encoder, draw: ^rp.Media_Draw, s
 	sprite: gtext.Sprite
 	if gtext.upload(&sprite, painter, &bitmap) != .None {return false}
 	defer gtext.sprite_destroy(&sprite) // the command buffer retains the texture
-	baseline := gtext.baseline_y(gtext.line_metrics(&shaped), row.y, LINE)
-	draws := [1]gtext.Draw{{sprite = &sprite, baseline = {row.x + 4, baseline}, clip = clip}}
+	placed := controls.place(box, measure.of_bitmap(gtext.line_metrics(&shaped), &bitmap, cap, color[3]), spec, scale)
+	draws := [1]gtext.Draw{{sprite = &sprite, baseline = placed.pen, clip = clip}}
 	drawn := gtext.emit_draws(painter, enc, draw.target, draw.logical, draws[:]) == .None
 	gpu.set_clip(enc, draw.pixels, draw.clip_px)
 	return drawn

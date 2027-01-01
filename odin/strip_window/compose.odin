@@ -10,6 +10,7 @@ package emaki_strip_window
 // tier changes (ascending ID) -> layouts of Active and Overscan rows -> hits -> draws of
 // nonempty intersections. A failed frame publishes no new rows, tiers or hits.
 
+import controls "../controls"
 import "core:fmt"
 import retry_gate "../draw_gate"
 import ctl "../strip_controller"
@@ -471,7 +472,7 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 		_ = canvas_fill(&cv, r, color)
 		if title, tok := ctl.column_title(&h.ctl, hd.column); tok && canvas_ok(&cv) {
 			title_mark := canvas_mark(&cv)
-			if _, drawn := canvas_text(&cv, title, r.x + 8, r.y, r.height, TITLE_SIZE, TITLE_COLOR);
+			if _, drawn := canvas_label(&cv, title, r, {align = .Start, pad = controls.EDGE}, TITLE_SIZE, TITLE_COLOR);
 			   !drawn && cv.text_status == .Busy && !canvas_contended(&cv) {
 				_ = canvas_rollback(&cv, title_mark) // the panes matter more than one title
 			}

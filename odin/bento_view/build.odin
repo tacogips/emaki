@@ -9,6 +9,7 @@ package bento_view
 // Shapes are culled against their effective clip before any record is written and text is
 // culled before it is shaped.
 
+import controls "../controls"
 import draw_color "../../vendor/gekko/color"
 import sc "../sprite_cache"
 import "base:runtime"
@@ -350,26 +351,28 @@ b_text :: proc(b: ^B, text: string, shown: int, ellipsis: bool, font: bi.Font, r
 		return
 	}
 	bold := bi.font_bold(font)
-	adv := e.advance
+	m := sc.label_text(e)
 	if bold {
-		adv += f64(BOLD_EXTRA)
+		m.advance += f64(BOLD_EXTRA)
+		if m.ink[1] > m.ink[0] {
+			m.ink[1] += controls.edge(f64(BOLD_EXTRA), b.scale.x)
+		}
 	}
-	pen := f64(box.x)
-	switch align {
-	case .Left:
-	case .Center:
-		pen = f64(box.x) + (f64(box.w) - adv) * 0.5
-	case .Right:
-		pen = f64(box.x) + f64(box.w) - adv
-	}
-	base := f64(box.y) + (f64(box.h) - e.ascent - e.descent) * 0.5 + e.ascent
+	bounds := controls.Rect{f64(box.x), f64(box.y), f64(box.w), f64(box.h)}
 	c := rect_f64(clip)
+	spec := controls.Spec{align = .Start}
+	switch align {
+	case .Left: spec.align = .Start
+	case .Center: spec.align = .Center
+	case .Right: spec.align = .End
+	}
+	placed := controls.place(bounds, m, spec, b.scale)
 	pos := len(b.f.tdraws)
-	b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = {pen, base}, clip = c})
+	b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = placed.pen, clip = c})
 	b_note(b, .Text, pos)
 	if bold {
 		pos = len(b.f.tdraws)
-		b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = {pen + f64(BOLD_EXTRA), base}, clip = c})
+		b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = placed.pen + [2]f64{f64(BOLD_EXTRA), 0}, clip = c})
 		b_note(b, .Text, pos)
 	}
 }

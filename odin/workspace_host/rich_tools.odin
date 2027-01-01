@@ -7,6 +7,7 @@ package emaki_workspace_host
 //
 // The window exposes the painted buttons through the Rich accessibility region.
 
+import controls "../controls"
 import "core:strings"
 import "core:unicode/utf8"
 import ri "../rich_images"
@@ -20,7 +21,7 @@ import ui "../../vendor/gekko/ui"
 import win "../../vendor/gekko/window"
 import dec "./decision"
 
-RICH_TOOL_HEIGHT :: 16.0
+RICH_TOOL_HEIGHT :: controls.COMPACT_ROW_H - 2 * controls.WIDGET_PAD_Y
 
 // Heap storage: the panel borrows blocks, and the toolbar borrows the panel.
 Rich_Kit :: struct {
@@ -184,7 +185,7 @@ kit_paint :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 		if sw.rect_empty(c.clip) {continue}
 		if !sw.canvas_fill(c, to_sw_rect(r), fill) {return false}
 		ink := HINT_TEXT if box.disabled else CHROME_TEXT
-		if _, ok := sw.canvas_text(c, rt.label(rt.Action(box.action)), r.x + TOOL_PAD, r.y, r.h, TOOL_SIZE, ink); !ok {
+		if _, ok := sw.canvas_label(c, rt.label(rt.Action(box.action)), to_sw_rect(r), {pad = controls.WIDGET_PAD}, TOOL_SIZE, ink); !ok {
 			return false
 		}
 		if keyboard && rt.Action(box.action) == focus {

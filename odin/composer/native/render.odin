@@ -7,6 +7,7 @@ package composer_native
 // Metal calls live here. A frame is aborted unless Gekko committed it and its painter
 // pins are retired only after the GPU completion handler reported a terminal status.
 
+import controls "../../controls"
 import cf "../../caret_follow"
 import "base:intrinsics"
 import "base:runtime"
@@ -25,7 +26,8 @@ import ui "../../../vendor/gekko/ui"
 import win "../../../vendor/gekko/window"
 
 SLOT_COUNT :: 3
-PANE_PAD :: 6.0
+PANE_PAD :: controls.EDGE
+PANE_PAD_Y :: controls.STANDARD_GAP
 DEFAULT_FONT_SIZE :: 14.0
 
 HISTORY_BACKGROUND_RGBA :: [4]f32{0.97, 0.97, 0.98, 1}
@@ -188,7 +190,7 @@ sync_panes :: proc(a: ^Adapter) -> (history, editor_pane: Pane, ok: bool) {
   if !hok || !eok {return {}, {}, false}
  }
  a.editor_x = e.x + PANE_PAD
- a.editor_y = e.y + PANE_PAD
+ a.editor_y = e.y + PANE_PAD_Y
  history_set_pane_metrics(&a.history_layout, h.h, e.h, h.w)
  return h, e, true
 }
@@ -405,7 +407,7 @@ paint_code_text :: proc(a: ^Adapter, s: ^Slot, eng: ^editor.Engine, pane: Pane, 
  value := composer.controller_preview(a.controller)
  row_h := f64(heightmap.text_height(editor.engine_heightmap(eng), 0))
  if !(row_h > 0) {return false}
- inner := Pane{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD}
+ inner := Pane{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD_Y}
  if !(inner.w > 0) || !(inner.h > 0) {return true}
  clip := gm.Rect{inner.x, inner.y, inner.w, inner.h}
  start, row := 0, 0
@@ -452,7 +454,7 @@ build_code_decorations :: proc(a: ^Adapter, eng: ^editor.Engine, pane: Pane, qua
  c := a.controller
  focused := native_focused(a)
  marked := composer.controller_marked(c)
- inner_w, inner_h := f32(pane.w - 2 * PANE_PAD), f32(pane.h - 2 * PANE_PAD)
+ inner_w, inner_h := f32(pane.w - 2 * PANE_PAD), f32(pane.h - 2 * PANE_PAD_Y)
  if !(inner_w > 0) || !(inner_h > 0) {return true}
  editor.engine_set_viewport_height(eng, inner_h)
  editor.engine_scroll_by(eng, f32(a.editor_scroll_y) - editor.engine_scroll_top(eng))
@@ -517,7 +519,7 @@ prepare_rich_panel :: proc(
 ) -> (rp.Panel_Handle, bool) {
  cursor := EDITOR_FOREGROUND
  if !native_focused(a) {cursor[3] = 0}
- bounds := gm.Rect{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD}
+ bounds := gm.Rect{a.editor_x, a.editor_y, pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD_Y}
  params := rp.Panel_Params{
   origin = {a.editor_x, a.editor_y},
   bounds = bounds,
@@ -598,7 +600,7 @@ layout_rich :: proc(a: ^Adapter, o: ^rich_commands.Rich_Commands, w, h: i32) -> 
 // Lay out the rich draft for the editor pane, clamping scroll once the height is known.
 @(private)
 build_rich :: proc(a: ^Adapter, pane: Pane, o: ^rich_commands.Rich_Commands) -> (rl.View, bool) {
- inner_w, inner_h := pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD
+ inner_w, inner_h := pane.w - 2 * PANE_PAD, pane.h - 2 * PANE_PAD_Y
  // Empty, NaN and unrepresentable sizes are refused before the conversion.
  if !(inner_w >= 1 && inner_w < f64(max(i32))) || !(inner_h >= 1 && inner_h < f64(max(i32))) {return {}, false}
  w, h := i32(inner_w), i32(inner_h)
@@ -700,7 +702,7 @@ draw_frame :: proc(a: ^Adapter, w: ^win.Window, f: win.Frame) -> bool {
  panel: rp.Panel_Handle
  rich_mode := composer.controller_mode(a.controller) == .Rich
  // A Rich viewport that truncates to nothing is skipped; both backgrounds still draw.
- rich_panel := rich_mode && i32(editor_pane.w - 2 * PANE_PAD) > 0 && i32(editor_pane.h - 2 * PANE_PAD) > 0
+ rich_panel := rich_mode && i32(editor_pane.w - 2 * PANE_PAD) > 0 && i32(editor_pane.h - 2 * PANE_PAD_Y) > 0
  if rich_panel {
   o, chosen := rich_document(a, &preview)
   if !chosen {return fail(a, s)}

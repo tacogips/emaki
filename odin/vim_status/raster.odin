@@ -3,6 +3,8 @@ package vim_status
 import "core:mem"
 import text "../../vendor/gekko/text"
 
+STATUS_FONT_SIZE :: 14.0
+
 // A successful result owns one bitmap. The caller destroys it after upload.
 // The input key remains the cache identity even when rasterization shortens ink.
 @(private)
@@ -23,7 +25,7 @@ raster_candidate :: proc(key: ^Cache_Key, allocator: mem.Allocator, counts: ^Ras
  for {
   shaped: text.Line
   if counts != nil { cache_count(&counts.line_builds) }
-  err := text.line_init(&shaped, string(current.bytes[:current.length]), "", 14, allocator)
+  err := text.line_init(&shaped, string(current.bytes[:current.length]), "", STATUS_FONT_SIZE, allocator)
   if err != .None { return {}, err }
   metrics := text.line_metrics(&shaped)
   bitmap: text.Bitmap

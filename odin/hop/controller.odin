@@ -93,6 +93,7 @@ Controller :: struct {
 	cache_scale: [2]f64,
 	cache_font:  u64,
 	cache_size:  f64,
+	cache_cap:   int,
 	cache_set:   bool,
 	outstanding: int,
 	ready:       bool,

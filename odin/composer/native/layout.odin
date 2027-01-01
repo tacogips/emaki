@@ -67,7 +67,7 @@ raster_panes :: proc(history, input: Pane, logical_height: f64, pixel_height: in
 // the whole pane height.
 @(private)
 input_scroll_limit :: proc(content, pane_height: f64, equal: bool) -> f64 {
- viewport := max(0, pane_height - 2 * PANE_PAD) if equal else pane_height
+ viewport := max(0, pane_height - 2 * PANE_PAD_Y) if equal else pane_height
  return max(0, content - viewport)
 }
 

@@ -83,7 +83,7 @@ equal_panes_split_points_and_pixel_rows :: proc(t: ^testing.T) {
    testing.expect(t, ok)
    testing.expect_value(t, history, Pane{0, 0, k.width, k.half})
    testing.expect_value(t, input, Pane{0, k.half, k.width, k.half})
-   testing.expect_value(t, f.a.editor_x, 6)
+   testing.expect_value(t, f.a.editor_x, 8)
    testing.expect_value(t, f.a.editor_y, k.half + 6)
    top, bottom := raster_panes(history, input, k.height, k.pixel_height)
    ratio := f64(k.pixel_height) / k.height
@@ -188,11 +188,11 @@ equal_panes_move_the_caret_with_the_input :: proc(t: ^testing.T) {
   testing.expect(t, applied)
   testing.expect(t, update_layout(&f.a, sized(640, 420, 1)))
   rect, _, ok := draft_caret_rect(&f.a, 0)
-  testing.expect(t, ok && rect.x == 6 && rect.y == 216)
+  testing.expect(t, ok && rect.x == 8 && rect.y == 216)
   testing.expect(t, update_layout(&f.a, sized(600, 301, 2)))
   rect, _, ok = draft_caret_rect(&f.a, 0)
-  testing.expect(t, ok && rect.x == 6 && rect.y == 156.5)
-  hit, hok := draft_hit_test(&f.a, 6, 160)
+  testing.expect(t, ok && rect.x == 8 && rect.y == 156.5)
+  hit, hok := draft_hit_test(&f.a, 8, 160)
   testing.expect(t, hok && hit.byte_offset == 0)
   fixture_destroy(&f)
  }

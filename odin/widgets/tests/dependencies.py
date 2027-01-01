@@ -29,8 +29,8 @@ def run(*args, reject=None):
 
 
 def closures():
-    base = {W, G / "ui"}
-    paint = base | {W / "paint", Path("odin/decor"), Path("odin/document")} | {
+    base = {W, G / "ui", Path("odin/controls")}
+    paint = base | {W / "paint", Path("odin/decor"), Path("odin/document"), Path("odin/controls/measure")} | {
         G / name for name in ("text", "shapes", "atlas", "gpu", "metal")}
     example = paint | {W / "example", G / "gputest", G / "gputest/lifecycle"}
     banned = {W / "replay", W / "tests", G / "window", G / "scene_paint", Path("vendor/raven")}
@@ -81,8 +81,9 @@ def privacy(out):
 
     isolated = out / "local/odin"
     shutil.copytree(W, isolated / "widgets", symlinks=True)
-    for sibling in ("decor", "document", "gekko"):
+    for sibling in ("controls", "decor", "document", "gekko"):
         (isolated / sibling).symlink_to((ROOT / "odin" / sibling).resolve(strict=True), target_is_directory=True)
+    (isolated.parent / "vendor").symlink_to((ROOT / "vendor").resolve(strict=True), target_is_directory=True)
     paint = isolated / "widgets/paint"
     probe = paint / "hook_probe.odin"
     with probe.open("x") as stream:

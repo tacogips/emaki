@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import eh "../element_host"
 import pb "../pdf_bridge"
 
@@ -19,7 +20,7 @@ import rp "../rich_paint"
 DOC_BG :: [4]f32{0.96, 0.95, 0.92, 1}
 DOC_TEXT :: [4]f32{0.12, 0.12, 0.14, 1}
 DOC_HEADING :: [4]f32{0.55, 0.30, 0.08, 1}
-DOC_PAD :: 10.0
+DOC_PAD :: controls.EDGE
 
 document_foreground :: proc(display: string) -> [4]f32 {
 	i := 0

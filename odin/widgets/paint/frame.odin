@@ -1,8 +1,9 @@
 #+build darwin
 package paint
 
+import controls "../../controls"
+import measure "../../controls/measure"
 import "base:runtime"
-import "core:math"
 import "core:unicode/utf8"
 import widgets ".."
 import decor "../../decor"
@@ -66,21 +67,24 @@ color :: proc(c: Colors,b: widgets.Box,obs: widgets.Snapshot) -> decor.Rgba {
 @(private)
 Last_Label :: struct {
 	valid, disabled: bool,
+	metrics: controls.Text,
 	owner: int,
 	bearing, extent, crop: [2]int,
 	draw: atlas.Draw,
 }
 
 @(private)
-label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]int,scale: int,
+label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]int,scale, cap: int,
               shelf: ^Shelf,work: ^Work,owner: int,last: ^Last_Label) -> widgets.Error {
 	ink := s.colors.ink
 	if b.disabled {ink = decor.rgba_mul_alpha(ink,0.5)}
 	bm: text.Bitmap
 	f := f64(scale)
-	y := text.baseline_y(text.line_metrics(line),f64(b.rect.top)+4,f64(b.rect.height)-8)
-	pen := [2]int{int(math.floor((f64(b.rect.left)+8)*f+0.5)),int(math.floor(y*f+0.5))}
+	box := controls.Rect{f64(b.rect.left), f64(b.rect.top), f64(b.rect.width), f64(b.rect.height)}
+	spec := controls.Spec{align = .Start, pad = controls.WIDGET_PAD}
 	if last.valid && last.disabled == b.disabled && last.owner == owner {
+		p := controls.place(box, last.metrics, spec, {f, f})
+		pen := [2]int{int(p.pen.x*f), int(p.pen.y*f)}
 		// Recalculate the crop in bitmap coordinates. A partial upload can
 		// serve a smaller cut, but must never supply pixels it does not own.
 		placed := pen + last.bearing
@@ -106,7 +110,9 @@ label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]in
 	}
 	defer text.bitmap_destroy(&bm)
 	if text.bitmap_empty(&bm) {return .None}
-	left,top := pen.x+bm.left,pen.y+bm.top
+	m := measure.of_bitmap(text.line_metrics(line), &bm, cap, ink[3])
+	p := controls.place(box, m, spec, {f, f})
+	left,top := int(p.pen.x*f)+bm.left,int(p.pen.y*f)+bm.top
 	x0,y0 := max(left,clip[0]),max(top,clip[1])
 	x1,y1 := min(left+bm.width,clip[2]),min(top+bm.height,clip[3])
 	if x0 >= x1 || y0 >= y1 {return .None}
@@ -121,7 +127,7 @@ label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]in
 	work.atlas_uploads += 1
 	s.draws[s.nd] = {atlas={i32(region.x),i32(region.y)},size={i32(w),i32(h)},origin={i32(x0),i32(y0)},
 	                  scissor={0,0,u32(s.pixels.x),u32(s.pixels.y)}}
-	last^ = {valid=true, disabled=b.disabled, owner=owner,
+	last^ = {valid=true, disabled=b.disabled, owner=owner, metrics=m,
 	         bearing={bm.left,bm.top}, extent={bm.width,bm.height},
 	         crop={x0-left,y0-top}, draw=s.draws[s.nd]}
 	s.nd += 1
@@ -142,6 +148,18 @@ upload :: proc(s: ^Slot,work: ^Work) -> widgets.Error {
 prepare_slot :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work) -> widgets.Error {
 	shelf: Shelf
 	last: Last_Label
+	cap := 0
+	if len(lines.lines) > 0 {
+		font: text.Font
+		first := &lines.lines[0]
+		err := text.font_init(&font, first.family, first.size, d.allocator)
+		if err == .Allocation {return .Allocation}
+		if err == .None {
+			defer text.font_destroy(&font)
+			cap, err = measure.cap_rows(&font, {f64(scale), f64(scale)}, d.allocator)
+			if err != .None {return .Allocation}
+		}
+	}
 	for owner,i in lines.owners {
 		line := &lines.lines[owner]
 		b,ok := widgets.staged_box(&d.state,i)
@@ -161,7 +179,7 @@ prepare_slot :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work
 		s.fills[s.nf] = {box=mask,clip=mask,color=color(s.colors,b,{}),
 		                 a={4*f,0,0,0},b={x*f,y*f,(x+b.rect.width)*f,(y+b.rect.height)*f}}
 		s.nf += 1
-		if err := label(d,s,line,b,clip,scale,&shelf,work,owner,&last); err != .None {return err}
+		if err := label(d,s,line,b,clip,scale,cap,&shelf,work,owner,&last); err != .None {return err}
 	}
 	return upload(s,work)
 }

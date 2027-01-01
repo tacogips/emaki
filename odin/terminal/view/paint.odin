@@ -1,6 +1,9 @@
 #+build darwin
 package terminal_view
 
+import "base:runtime"
+import controls "../../controls"
+import measure "../../controls/measure"
 import "core:strings"
 import "core:unicode/utf8"
 import "../../document"
@@ -297,6 +300,32 @@ paint_hop_labels :: proc(v: ^View, entries: []^Row_Entry, c: Content, content: g
 	}
 }
 
+HOP_BUTTON_LABEL :: "Hop Jump (f)"
+
+@(private)
+measure_button_width :: proc(allocator: runtime.Allocator) -> f64 {
+	font: text.Font
+	if text.font_init(&font, FONT_FAMILY, HINT_SIZE, allocator) != .None do return BUTTON_W
+	defer text.font_destroy(&font)
+	m, err := text.font_measure(&font, HOP_BUTTON_LABEL)
+	if err != .None do return BUTTON_W
+	return controls.natural_width(m.advance, {pad = controls.EDGE}, BUTTON_W)
+}
+
+// lifetime: v owns the label cache; view_label copies the fitted text into its key.
+@(private)
+header_label :: proc(v: ^View, str: string, slot: Label_Slot, room: f64) -> ^Label {
+	if room <= 0 do return nil
+	_, _, pad, size := slot_style(slot)
+	font: text.Font
+	if text.font_init(&font, FONT_FAMILY, size, v.allocator) != .None do return nil
+	defer text.font_destroy(&font)
+	buf: [512]u8
+	label, _, ok := measure.shorten(buf[:], &font, str, room - 2 * pad, v.allocator, len(buf))
+	if !ok do return nil
+	return view_label(v, label, slot)
+}
+
 @(private)
 paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 	s := v.s
@@ -304,36 +333,38 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 	snap := term.session_vim_snapshot(s)
 	gap := " " if len(snap.pending) > 0 else ""
 	mode := strings.concatenate({"TERM: ", snap.label, gap, snap.pending}, context.temp_allocator)
-	bx, by, bw, bh := button_rect(w)
-	ty := HEADER_H / 2
-	// Reserve the button and transient process status before clipping the mode and hint.
-	right := bx - 8
+	bx, by, bw, bh := button_rect(w, v.button_w)
+	right := bx - controls.EDGE
+	scale := v.scale
 	phase := term.session_phase(s)
 	if phase == .Running || phase == .Cancelling {
 		str := "running…" if phase == .Running else "cancelling…"
-		if status := view_label(v, str, .Accent); status != nil && status.ok && status.sprite.texture != nil {
+		if status := header_label(v, str, .Accent, right - PAD); status != nil && status.ok && status.sprite.texture != nil {
 			right -= status.w
-			push_draw(v, text.Draw{&status.sprite, {right, ty + status.asc / 2 - 1}, full})
-			right -= 8
+			p := controls.place({right, 0, status.w, HEADER_H}, status.text, {align = .Start}, scale)
+			push_draw(v, text.Draw{&status.sprite, p.pen, full})
+			right -= controls.EDGE
 		}
 	}
 	x := PAD
-	clip := gm.Rect{0, 0, max(right, 0), HEADER_H}
-	if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		push_draw(v, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
-		x += l.w + 10
+	clip := gm.Rect{x, 0, max(right - x, 0), HEADER_H}
+	if l := header_label(v, mode, .Mode, right - x); l != nil && l.ok && l.sprite.texture != nil {
+		p := controls.place({x, 0, l.w, HEADER_H}, l.text, {pad = l.pad}, scale)
+		push_draw(v, text.Draw{&l.sprite, p.pen, clip})
+		x += l.w + controls.EDGE
 	}
 	hint := HINT_TEXT
 	if v.hop_active {
 		hint = strings.concatenate({"HOP ACTIVE (", itoa(view_hop_count(v)), " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
 	}
-	if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+	if l := header_label(v, hint, .Muted, right - x); l != nil && l.ok && l.sprite.texture != nil {
+		p := controls.place({x, 0, right-x, HEADER_H}, l.text, {align = .Start}, scale)
+		push_draw(v, text.Draw{&l.sprite, p.pen, {x, 0, right-x, HEADER_H}})
 	}
-	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
-		px := bx + (bw - l.w) / 2 + l.pad
-		py := by + (bh - l.h) / 2 + l.pad + l.asc
-		push_draw(v, text.Draw{&l.sprite, {px, py}, full})
+	quad(v, bx, by, bw, bh, full, ACCENT)
+	if l := header_label(v, HOP_BUTTON_LABEL, .Button, bw); l != nil && l.ok && l.sprite.texture != nil {
+		p := controls.place({bx, by, bw, bh}, l.text, {pad = l.pad}, scale)
+		push_draw(v, text.Draw{&l.sprite, p.pen, {bx, by, bw, bh}})
 	}
 }
 

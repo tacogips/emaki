@@ -70,10 +70,10 @@ type_text :: proc(t: ^testing.T, f: ^Fixture, value: string) {
  testing.expect(t, applied && err == .None)
 }
 
-// Equal panes of 200 points put the input origin at (6, 106) with height 88.
+// Equal panes of 200 points put the input origin at (8, 106) with height 88. The horizontal insets add 16 to the inner width.
 @(private="file")
 set_inner :: proc(t: ^testing.T, f: ^Fixture, inner: int, revision: u64) {
- testing.expect(t, update_layout(&f.a, win.Metrics{width = f64(inner + 12), height = 200, revision = revision}))
+ testing.expect(t, update_layout(&f.a, win.Metrics{width = f64(inner + 16), height = 200, revision = revision}))
 }
 
 @(private="file")
@@ -111,31 +111,31 @@ rich_queries_follow_the_wrapped_row_and_resize :: proc(t: ^testing.T) {
  defer fixture_destroy(&f)
  type_text(t, &f, "😀😀")
  set_inner(t, &f,f.narrow, 1)
- row, one, edge := f.row, f.one, 6 + f64(f.narrow)
- caret_is(t, &f, 0, 6, 106, row)
- caret_is(t, &f, 2, 6, 106 + row, row)
- caret_is(t, &f, 4, 6 + one, 106 + row, row)
+ row, one, edge := f.row, f.one, 8 + f64(f.narrow)
+ caret_is(t, &f, 0, 8, 106, row)
+ caret_is(t, &f, 2, 8, 106 + row, row)
+ caret_is(t, &f, 4, 8 + one, 106 + row, row)
  for units in ([]uint{1, 3, 5, max(uint)}) {no_caret(t, &f, units)}
  // The first row cannot claim the shared offset of its continuation.
  hit_is(t, &f, edge - 0.25, 106 + row / 2, 0, 0)
- hit_is(t, &f, 6.25, 106 + row * 1.5, 4, 2)
+ hit_is(t, &f, 8.25, 106 + row * 1.5, 4, 2)
  hit_is(t, &f, edge - 0.01, 106 + row * 1.5, 8, 4)
- hit_is(t, &f, 6, 106 + row, 4, 2)
+ hit_is(t, &f, 8, 106 + row, 4, 2)
  // Padding, the right edge and blank space below the rows all miss.
- no_hit(t, &f, 5.99, 106)
- no_hit(t, &f, 6, 105.99)
+ no_hit(t, &f, 7.99, 106)
+ no_hit(t, &f, 8, 105.99)
  no_hit(t, &f, edge, 106 + row / 2)
- no_hit(t, &f, 6.25, 106 + row * 2 + 0.01)
- no_hit(t, &f, 6.25, 194)
+ no_hit(t, &f, 8.25, 106 + row * 2 + 0.01)
+ no_hit(t, &f, 8.25, 194)
  // A resize is visible before any redraw.
  set_inner(t, &f,f.wide, 2)
- caret_is(t, &f, 2, 6 + one, 106, row)
- no_hit(t, &f, 6.25, 106 + row * 1.5)
+ caret_is(t, &f, 2, 8 + one, 106, row)
+ no_hit(t, &f, 8.25, 106 + row * 1.5)
  testing.expect(t, update_layout(&f.a, win.Metrics{width = 0, height = 200, revision = 3}))
  no_caret(t, &f, 0)
- no_hit(t, &f, 6.25, 110)
+ no_hit(t, &f, 8.25, 110)
  set_inner(t, &f,f.narrow, 4)
- caret_is(t, &f, 2, 6, 106 + row, row)
+ caret_is(t, &f, 2, 8, 106 + row, row)
 }
 
 @(private="file")
@@ -158,26 +158,26 @@ rich_queries_scroll_at_a_nonzero_scaled_origin :: proc(t: ^testing.T) {
  defer fixture_destroy(&f)
  lines := strings.repeat("\nx", 8, context.temp_allocator)
  type_text(t, &f, strings.concatenate({"😀😀", lines}, context.temp_allocator))
- row, pane_w := f.row, f32(f.narrow + 12)
- // Logical origin (26, 46) and inner height 60 at both scales.
+ row, pane_w := f.row, f32(f.narrow + 16)
+ // Logical origin (28, 46) and inner height 60 at both scales.
  for scale in ([2]f32{2, 1}) {
   scene: ui.Window
   history, editor, built := scaled_scene(&scene, 20 * scale, 40 * scale, pane_w * scale, 72 * scale)
   testing.expect(t, built)
   f.a.editor_scroll_y = 0
   testing.expect(t, configure_routing(&f.a, &scene, history, editor, f64(scale), 0))
-  caret_is(t, &f, 2, 26, 46 + row, row)
-  hit_is(t, &f, 26.25, 46 + row * 1.5, 4, 2)
+  caret_is(t, &f, 2, 28, 46 + row, row)
+  hit_is(t, &f, 28.25, 46 + row * 1.5, 4, 2)
   route_scroll(nil, &f.a, win.Scroll{x = 30, y = 50, dy = -row / 2, precise = true})
   testing.expect(t, near(f.a.editor_scroll_y, row / 2))
-  caret_is(t, &f, 0, 26, 46, row / 2)
-  caret_is(t, &f, 2, 26, 46 + row / 2, row)
-  hit_is(t, &f, 26.25, 46 + row, 4, 2)
-  hit_is(t, &f, 26.25, 46 + row / 4, 0, 0)
+  caret_is(t, &f, 0, 28, 46, row / 2)
+  caret_is(t, &f, 2, 28, 46 + row / 2, row)
+  hit_is(t, &f, 28.25, 46 + row, 4, 2)
+  hit_is(t, &f, 28.25, 46 + row / 4, 0, 0)
   f.a.editor_scroll_y = row
   no_caret(t, &f, 0)
-  caret_is(t, &f, 2, 26, 46, row)
-  hit_is(t, &f, 26.25, 46 + row / 2, 4, 2)
+  caret_is(t, &f, 2, 28, 46, row)
+  hit_is(t, &f, 28.25, 46 + row / 2, 4, 2)
   // The continuation owns the shared offset even when it is clipped away.
   f.a.editor_scroll_y = row * 2
   no_caret(t, &f, 2)
@@ -198,9 +198,9 @@ rich_queries_use_the_marked_preview :: proc(t: ^testing.T) {
  row := f.row
  testing.expect(t, composer.controller_preview(&f.c) == "😀😀z")
  testing.expect_value(t, composer.controller_preedit_selection(&f.c).head, 8)
- caret_is(t, &f, 2, 6, 106 + row, row)
- caret_is(t, &f, 4, 6, 106 + row * 2, row)
- hit_is(t, &f, 6.25, 106 + row * 2.5, 8, 4)
+ caret_is(t, &f, 2, 8, 106 + row, row)
+ caret_is(t, &f, 4, 8, 106 + row * 2, row)
+ hit_is(t, &f, 8.25, 106 + row * 2.5, 8, 4)
  // Unit 3 splits the preview surrogate pair although the draft has a stop there.
  no_caret(t, &f, 3)
  testing.expect(t, composer.controller_draft(&f.c) == "😀Xz" && composer.controller_marked(&f.c))
@@ -218,16 +218,16 @@ rich_queries_keep_paragraph_and_grapheme_boundaries :: proc(t: ^testing.T) {
  set_inner(t, &f,200, 1)
  row := f.row
  // The empty draft has one stop.
- caret_is(t, &f, 0, 6, 106, row)
+ caret_is(t, &f, 0, 8, 106, row)
  hit_is(t, &f, 150, 106 + row / 2, 0, 0)
 
  type_text(t, &f, "a\r\nb\n")
  a_width := measure(t, "a")
- caret_is(t, &f, 0, 6, 106, row)
- caret_is(t, &f, 1, 6 + a_width, 106, row)
+ caret_is(t, &f, 0, 8, 106, row)
+ caret_is(t, &f, 1, 8 + a_width, 106, row)
  no_caret(t, &f, 2)
- caret_is(t, &f, 3, 6, 106 + row, row)
- caret_is(t, &f, 5, 6, 106 + row * 2, row)
+ caret_is(t, &f, 3, 8, 106 + row, row)
+ caret_is(t, &f, 5, 8, 106 + row * 2, row)
  hit_is(t, &f, 200, 106 + row / 2, 1, 1)
  hit_is(t, &f, 200, 106 + row * 1.5, 4, 4)
  hit_is(t, &f, 200, 106 + row * 2.5, 5, 5)
@@ -235,7 +235,7 @@ rich_queries_keep_paragraph_and_grapheme_boundaries :: proc(t: ^testing.T) {
  type_text(t, &f, "\n\n")
  for units in ([]uint{0, 1, 2}) {
   y := 106 + row * f64(units)
-  caret_is(t, &f, units, 6, y, row)
+  caret_is(t, &f, units, 8, y, row)
   hit_is(t, &f, 100, y + row / 2, units, units)
  }
 
@@ -306,37 +306,37 @@ rich_queries_refuse_without_changing_the_draft :: proc(t: ^testing.T) {
   }
   selection := composer.controller_selection(&f.c)
   row := f.row
-  caret_is(t, &f, 2, 6, 106 + row, row)
+  caret_is(t, &f, 2, 8, 106 + row, row)
 
   f.a.busy = true
   no_caret(t, &f, 2)
-  no_hit(t, &f, 6.25, 106 + row * 1.5)
+  no_hit(t, &f, 8.25, 106 + row * 1.5)
   f.a.busy = false
 
   failing.fail = true
   no_caret(t, &f, 2)
-  no_hit(t, &f, 6.25, 106 + row * 1.5)
+  no_hit(t, &f, 8.25, 106 + row * 1.5)
   failing.fail = false
-  caret_is(t, &f, 2, 6, 106 + row, row)
-  hit_is(t, &f, 6.25, 106 + row * 1.5, 4, 2)
+  caret_is(t, &f, 2, 8, 106 + row, row)
+  hit_is(t, &f, 8.25, 106 + row * 1.5, 4, 2)
 
-  // A 12 point pane has no inner width.
+  // A 16 point pane has no inner width.
   set_inner(t, &f,0, 2)
   no_caret(t, &f, 2)
-  no_hit(t, &f, 6, 106)
+  no_hit(t, &f, 8, 106)
   set_inner(t, &f,f.narrow, 3)
-  hit_is(t, &f, 6.25, 106 + row * 1.5, 4, 2)
+  hit_is(t, &f, 8.25, 106 + row * 1.5, 4, 2)
 
   // A committed scene without the editor target answers nothing.
   scene: ui.Window
-  history, editor, built := scaled_scene(&scene, 0, 40, f32(f.narrow + 12), 72)
+  history, editor, built := scaled_scene(&scene, 0, 40, f32(f.narrow + 16), 72)
   testing.expect(t, built)
   testing.expect(t, configure_routing(&f.a, &scene, history, editor, 1, 0))
   f.a.editor_target = editor + 1000
   no_caret(t, &f, 2)
-  no_hit(t, &f, 6.25, 46 + row * 1.5)
+  no_hit(t, &f, 8.25, 46 + row * 1.5)
   f.a.editor_target = editor
-  caret_is(t, &f, 2, 6, 46 + row, row)
+  caret_is(t, &f, 2, 8, 46 + row, row)
 
   testing.expect(t, composer.controller_draft(&f.c) == "😀😀")
   testing.expect_value(t, composer.controller_marked(&f.c), marked)

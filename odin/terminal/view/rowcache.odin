@@ -1,6 +1,8 @@
 #+build darwin
 package terminal_view
 
+import controls "../../controls"
+import measure "../../controls/measure"
 import "base:runtime"
 import "core:math"
 import "core:slice"
@@ -558,7 +560,7 @@ slot_style :: proc(slot: Label_Slot) -> (ink: Rgba, bg: Rgba, pad: f64, size: f6
 	case .Accent:
 		return ACCENT, {}, 0, HINT_SIZE
 	case .Button:
-		return HOP_FG, ACCENT, 4, HINT_SIZE
+		return HOP_FG, {}, controls.COMPACT_GAP, HINT_SIZE
 	case .Mode:
 		return BG, ACCENT, 3, HINT_SIZE
 	}
@@ -655,7 +657,17 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	}
 	defer text.bitmap_destroy(&bm)
 	m := text.line_metrics(&ln)
-	l := new(Label, v.allocator)
+	cap, cap_err := measure.caps_get(&v.caps, FONT_FAMILY, size, v.scale, allocator = v.allocator)
+	if cap_err != .None {
+		delete(key, v.allocator)
+		return nil
+	}
+	l, alloc_err := new(Label, v.allocator)
+	if alloc_err != nil || l == nil {
+		delete(key, v.allocator)
+		return nil
+	}
+	l.text = measure.of_bitmap(m, &bm, cap, ink.a)
 	l.pad, l.asc, l.scale = pad, m.ascent, v.scale
 	l.w, l.h = m.advance + 2 * pad, m.ascent + m.descent + 2 * pad
 	up_ok := false

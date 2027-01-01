@@ -7,6 +7,7 @@ package emaki_sprite_cache
 // failures to a stage.
 
 import "base:runtime"
+import measure "../controls/measure"
 import gtext "../../vendor/gekko/text"
 
 // Caller-owned context bound to a Backend. It must outlive the cache and keep its address.
@@ -14,6 +15,7 @@ import gtext "../../vendor/gekko/text"
 Native :: struct {
 	painter:   ^gtext.Painter,
 	allocator: runtime.Allocator, // passed to line_init and rasterize; context.allocator when unset
+	caps:      measure.Caps,
 	stage:     Failure, // stage of the last make, reset on every call
 	failures:  [Failure]u64, // refusals by stage
 	uploads:   u64, // successful uploads of a non-nil texture, even if rolled back later
@@ -79,6 +81,10 @@ native_render :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale
 	if !valid {
 		return native_fail(n, .Too_Large, .Raster)
 	}
+	cap, cap_err := measure.caps_get(&n.caps, "", size, scale, allocator = allocator)
+	if cap_err != .None {
+		return native_fail(n, cap_err, .Raster)
+	}
 	sprite: gtext.Sprite
 	if upload_err := gtext.upload(&sprite, n.painter, &bm); upload_err != .None {
 		return native_fail(n, upload_err, .Upload)
@@ -86,6 +92,6 @@ native_render :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale
 	if sprite.texture != nil {
 		n.uploads += 1
 	}
-	met := gtext.line_metrics(&line)
-	return Made{sprite = sprite, bytes = bytes, ascent = met.ascent, descent = met.descent, advance = met.advance}, true
+	met := measure.of_bitmap(gtext.line_metrics(&line), &bm, cap, rgba[3])
+	return Made{sprite = sprite, bytes = bytes, ascent = met.ascent, descent = met.descent, advance = met.advance, cap = met.cap, ink = met.ink}, true
 }

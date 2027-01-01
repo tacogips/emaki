@@ -23,7 +23,7 @@ import raven_home
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
 import check_jobs  # noqa: E402
-COPY_DIRS = ('odin/vim_status', 'odin/vim', 'odin/document',
+COPY_DIRS = ('odin/controls', 'odin/vim_status', 'odin/vim', 'odin/document',
              'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/atlas',
              'vendor/gekko/metal', 'vendor/gekko/paths', 'vendor/raven/quint-odin')
 # Modules of scripts/ that the copied drivers import.
@@ -127,8 +127,12 @@ def copy_trees(work, dirs):
         src = ROOT / rel
         if not src.is_dir():
             raise ValueError('missing production directory: ' + rel)
-        shutil.copytree(src, work / rel,
-                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        ignored = ['__pycache__', '*.pyc']
+        if rel == 'odin/controls':
+            # Vim Status needs the production measurement code. Its dependency's
+            # cross-package tests also import Widgets, outside this isolated tree.
+            ignored.append('*_test.odin')
+        shutil.copytree(src, work / rel, symlinks=True, ignore=shutil.ignore_patterns(*ignored))
 
 
 def copy_files(work):
@@ -218,7 +222,9 @@ def pixel_suite_ok(rc, output):
 
 def hash_tree(base, rel):
     return {str(p.relative_to(base)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted((base / rel).rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
+            for p in sorted((base / rel).rglob('*'))
+            if p.is_file() and '__pycache__' not in p.parts
+            and not (rel == 'odin/controls' and p.name.endswith('_test.odin'))}
 
 
 def control_texts():

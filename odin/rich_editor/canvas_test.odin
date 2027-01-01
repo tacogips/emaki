@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import ink "../controls/inkcheck"
 import NS "core:sys/darwin/Foundation"
 import codec "../rich_codec"
 import rp "../rich_paint"
@@ -164,10 +165,14 @@ canvas_layout_reserves_the_bar_only_when_it_fits :: proc(t: ^testing.T) {
 		testing.expect_value(t, small.body, slot)
 	}
 	clip := gpu.Rect{0, 0, 400, 400}
-	pen, on_pen := cell_at(full, clip, 80, 188)
-	testing.expect(t, on_pen && pen == .Pen) // the left edge belongs to the cell
-	first, on_first := cell_at(full, clip, 79.999, 209.999)
+	// Clicks must be inside the painted face, one point in from the cell.
+	pen, on_pen := cell_at(full, clip, 81, 189)
+	testing.expect(t, on_pen && pen == .Pen)
+	first, on_first := cell_at(full, clip, 78.999, 208.999)
 	testing.expect(t, on_first && first == .Select)
+	_, pen_margin := cell_at(full, clip, 80, 188)
+	_, first_margin := cell_at(full, clip, 79.999, 209.999)
+	testing.expect(t, !pen_margin && !first_margin)
 	_, right := cell_at(full, clip, 360, 200)
 	_, bottom := cell_at(full, clip, 60, 232)
 	_, clipped := cell_at(full, {60, 44, 100, 300}, 59, 200)
@@ -751,5 +756,55 @@ replay_all :: proc(t: ^testing.T, dir: string) {
 canvas_authority_replay :: proc(t: ^testing.T) {
 	when CANVAS_DIR != "" {
 		replay_all(t, CANVAS_DIR)
+	}
+}
+
+@(test)
+canvas_tool_pixels :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	rig: Rig
+	if !rig_init(t,&rig) do return
+	defer rig_destroy(t,&rig)
+	r: Canvas_Rig
+	if !canvas_setup(t,&r) do return
+	defer canvas_teardown(t,&r)
+	for scale in 1 ..= 2 {
+		for width in ([2]f64{192,480}) {
+			vp := tall_viewport(f64(scale))
+			vp.bounds.width, vp.clip.width = width,width
+			logical := [2]f64{520,500}
+			vp.metrics = test_metrics(f64(scale),logical.x,logical.y)
+			r.f.scale = f64(scale)
+			if !testing.expect_value(t,configure(&r.f.p,vp,r.f.style).err,Error.None) do return
+			if !testing.expect_value(t,layout(&r.f.p),Error.None) do return
+			shot, ok := render_panel(t,&rig,&r.f,logical=logical)
+			if !ok do return
+			img := ink.Image{shot.px,shot.w,shot.h,shot.w*4,true}
+			l := canvas_layout(slot_in(&r.f.p,1))
+			rows: [len(Canvas_Cell)]ink.Row
+			n := 0
+			for cell in Canvas_Cell {
+				if cell_label[cell] == "" do continue
+				rect := cell_face(l,cell)
+				box := ink.bounds({rect.x,rect.y,rect.width,rect.height},scale)
+				if box[2] > shot.w || box[3] > shot.h do continue
+				x,y := box[0], box[1]
+				at := 4*(y*shot.w+x)
+				back := [3]u8{shot.px[at],shot.px[at+1],shot.px[at+2]}
+				color := GLYPH_DISABLED if back == ink.rgb(DISABLED_COLOR) else GLYPH_COLOR
+				rows[n] = {window="rich canvas",control=cell_label[cell],scale=scale,box=box,
+					found=ink.measure(img,box,back,ink.rgb(color)),pad=2*scale}
+				n += 1
+			}
+			path: [4096]u8
+			if dir := ink.picture_dir(path[:]); len(dir) > 0 {
+				testing.expect(t,ink.report(dir,fmt.tprintf("rich-canvas-%d-%dx",int(width),scale),img,rows[:n]))
+			}
+			testing.expect(t,n > 0)
+			for row in rows[:n] {
+				pass, why := ink.verdict(row)
+				testing.expectf(t,pass,"%s: %s %v",row.control,why,ink.rests(row))
+			}
+		}
 	}
 }

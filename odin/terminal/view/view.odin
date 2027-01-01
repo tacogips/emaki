@@ -1,6 +1,8 @@
 #+build darwin
 package terminal_view
 
+import controls "../../controls"
+import measure "../../controls/measure"
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -57,6 +59,7 @@ Row_Entry :: struct {
 
 Label :: struct {
 	sprite: text.Sprite,
+	text:   controls.Text,
 	ok:     bool,
 	w, h:   f64, // logical size of the badge
 	asc:    f64,
@@ -104,6 +107,8 @@ View :: struct {
 	scale:        [2]f64,
 	row_h:        f64,
 	char_w:       f64,
+	button_w:     f64,
+	caps:         measure.Caps,
 	font_ok:      bool,
 	scroll_x:     f64,
 	scroll_y:     f64,
@@ -164,6 +169,7 @@ view_init :: proc(v: ^View, s: ^term.Session, allocator := context.allocator) ->
 	v^ = {}
 	v.allocator = allocator
 	v.s = s
+	v.button_w = measure_button_width(allocator)
 	v.blink_on = true
 	ok := false
 	defer if !ok {
@@ -489,12 +495,12 @@ Pointer_Result :: struct {
 	button:  bool, // the Hop button was pressed
 }
 
-button_rect :: proc(width: f64) -> (x, y, w, h: f64) {
-	return width - PAD - BUTTON_W, (HEADER_H - BUTTON_H) / 2, BUTTON_W, BUTTON_H
+button_rect :: proc(width: f64, button := BUTTON_W) -> (x, y, w, h: f64) {
+	return max(width - PAD - button, 0), (HEADER_H - BUTTON_H) / 2, min(button, max(width - PAD, 0)), BUTTON_H
 }
 
-BUTTON_W :: 104.0
-BUTTON_H :: 22.0
+BUTTON_W :: controls.TERMINAL_BUTTON_MIN
+BUTTON_H :: controls.STANDARD_TOOL_H
 
 // view_pointer: click focuses, drag and Shift extend a directed selection. Navigation
 // never grants edit authority. Pointer input is ignored while an IME composition owns
@@ -514,7 +520,7 @@ view_pointer :: proc(v: ^View, e: window.Pointer) -> (res: Pointer_Result) {
 		}
 		return
 	case .Down:
-		bx, by, bw, bh := button_rect(v.m.width)
+		bx, by, bw, bh := button_rect(v.m.width, v.button_w)
 		if e.x >= bx && e.x < bx + bw && e.y >= by && e.y < by + bh {
 			res.handled, res.button, res.redraw = true, true, true
 			return

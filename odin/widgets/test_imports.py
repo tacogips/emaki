@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parent
 IMPORT = re.compile(r'^[ \t]*import[ \t]+(?:[A-Za-z_][A-Za-z_0-9]*[ \t]+)?"([^"\n]+)"[ \t]*$', re.MULTILINE)
 IMPORT_LINE = re.compile(r'^[ \t]*import\b', re.MULTILINE)
 ALLOWED = {
-    '.': {'../gekko/ui'},
-    'paint': {'..', '../../decor', '../../gekko/text', '../../gekko/shapes',
+    '.': {'../gekko/ui', '../controls'},
+    'paint': {'..', '../../controls', '../../controls/measure', '../../decor', '../../gekko/text', '../../gekko/shapes',
               '../../gekko/atlas', '../../gekko/gpu'},
 }
 

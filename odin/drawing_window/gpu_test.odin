@@ -15,6 +15,7 @@ package emaki_drawing_window
 
 import "core:testing"
 import "core:fmt"
+import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import g "../drawing_input"
 import v "../drawing_view"
@@ -322,14 +323,22 @@ expected_fill :: proc(f: Facts, ctl: Ctl) -> [3]int {
 	return rgb_of(COL_CELL)
 }
 
-label_box :: proc(l: ^Layout, ctl: Ctl) -> Box {
-	cell := l.cells[ctl]
-	switch ctl {
-	case .Cyan, .Green, .Red:
-		return Box{cell.x + 22, cell.y, cell.w - 22, cell.h}
-	case .Select, .Pen, .Rect, .Ellipse, .Line, .Arrow, .Width_Minus, .Width_Plus, .Zoom_Minus, .Zoom_Plus, .Undo, .Redo, .Save:
+// The chip and its label are centred as a group. Find the chip from the real pixels
+// so it cannot contribute to the glyph count and its x does not depend on the font.
+chip_pixels :: proc(img: Image, cell: Box, scale: f64, rgb: [3]int) -> (bounds: [4]int, count: int) {
+	x0, y0, x1, y1 := box_range(img, cell, scale)
+	bounds = {x1, y1, x0, y0}
+	for y in y0 ..< y1 {
+		for x in x0 ..< x1 {
+			i := 4 * (y * img.w + x)
+			got := [3]int{int(img.px[i]), int(img.px[i + 1]), int(img.px[i + 2])}
+			if rgb_near(got, rgb, 4) {
+				bounds = {min(bounds[0], x), min(bounds[1], y), max(bounds[2], x + 1), max(bounds[3], y + 1)}
+				count += 1
+			}
+		}
 	}
-	return cell
+	return
 }
 
 // Whether the picture shows the toolbar of the facts: the bar background, every visible
@@ -349,17 +358,21 @@ toolbar_check :: proc(l: ^Layout, f: Facts, img: Image, scale: f64) -> (ok: bool
 		if !rgb_near(got, fill, 4) {
 			return false, fmt.tprintf("%v fill %v, expected %v", ctl, got, fill)
 		}
-		if count_off(img, label_box(l, ctl), scale, fill, 40) < 15 {
-			return false, fmt.tprintf("%v shows no label glyphs", ctl)
-		}
+		label := cell
 		switch ctl {
 		case .Cyan, .Green, .Red:
-			chip := rgb_of(swatch_rgba(ctl_swatch(ctl)))
-			chip_got := px_at(img, cell.x + 13, cell.y + 15, scale)
-			if !rgb_near(chip_got, chip, 4) {
-				return false, fmt.tprintf("%v chip %v, expected %v", ctl, chip_got, chip)
+			chip, count := chip_pixels(img, cell, scale, rgb_of(swatch_rgba(ctl_swatch(ctl))))
+			side := int(14 * scale)
+			if count != side * side || chip[2]-chip[0] != side || chip[3]-chip[1] != side ||
+			   chip[1] != int((cell.y+8)*scale) || chip[0] < int((cell.x+8)*scale) {
+				return false, fmt.tprintf("%v chip has %d pixels in %v", ctl, count, chip)
 			}
+			label.x = f64(chip[2])/scale + 6
+			label.w = cell.x + cell.w - 8 - label.x
 		case .Select, .Pen, .Rect, .Ellipse, .Line, .Arrow, .Width_Minus, .Width_Plus, .Zoom_Minus, .Zoom_Plus, .Undo, .Redo, .Save:
+		}
+		if count_off(img, label, scale, fill, 40) < 15 {
+			return false, fmt.tprintf("%v shows no label glyphs", ctl)
 		}
 	}
 	if count_off(img, l.status, scale, rgb_of(COL_BAR), 12) < 50 {
@@ -409,6 +422,24 @@ scene_at :: proc(t: ^testing.T, scale: f64) {
 	testing.expect(t, !bad, "a blank picture must not pass as a toolbar")
 	testing.expect(t, count_blue(img0, canvas, scale) > 10, "the demo line is drawn on the canvas")
 	testing.expect(t, count_blue(blank, canvas, scale) == 0)
+
+	// Erase only Red's chip on a copy. Every other pixel stays at the baseline.
+	pixels, copy_err := make([]u8, len(img0.px), context.temp_allocator)
+	if !testing.expect(t, copy_err == nil) do return
+	copy(pixels, img0.px)
+	missing := Image{w = img0.w, h = img0.h, px = pixels}
+	chip, _ := chip_pixels(img0, l.cells[Ctl.Red], scale, rgb_of(swatch_rgba(ctl_swatch(.Red))))
+	fill := expected_fill(f0, .Red)
+	for y in chip[1] ..< chip[3] {
+		for x in chip[0] ..< chip[2] {
+			i := 4 * (y * missing.w + x)
+			for component, channel in fill {
+				missing.px[i + channel] = u8(component)
+			}
+		}
+	}
+	bad, why = toolbar_check(l, f0, missing, scale)
+	testing.expect(t, !bad && strings.has_prefix(why, "Red chip"), "erasing Red's chip must fail the chip check")
 
 	// Tool and swatch change: the highlights move, the canvas does not.
 	press_ctl(h, .Rect)

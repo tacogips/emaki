@@ -64,6 +64,10 @@ AI tag suggestions require an explicit request with scoped content.
 
 ## GPU and API design
 
+| Slice | Production status | Verification |
+| --- | --- | --- |
+| [Emaki controls](docs/migration/emaki-controls.md) | Shared whole-pixel label placement and sizing used by the Emaki window painters. The second slice still owns Bukko. | The Lean rounding proof, 33 focused tests and 272 offscreen pixel measurements at 1× and 2× passed. All five layout faults were rejected. Chart tick shortening, cap-height allocation refusals and Composer’s horizontal inset are covered by the repaired tests. |
+
 Match the user-visible capabilities of GPUI. Gekko may change signatures,
 memory layout, ownership and algorithms. Choose Odin data structures and
 native Metal operations for the macOS target. Prefer contiguous instance

@@ -135,20 +135,20 @@ frac_viewport :: proc(scale: f64, focused := true) -> Viewport {
 	return Viewport{bounds = box, clip = box, metrics = test_metrics(scale, LOGICAL.x, LOGICAL.y), focused = focused}
 }
 
-start_frame :: proc(tt: ^testing.T, r: ^Rig, work: ^rf.Frame, scale: f64) -> bool {
-	pixels := [2]int{int(math.round(LOGICAL.x * scale)), int(math.round(LOGICAL.y * scale))}
+start_frame :: proc(tt: ^testing.T, r: ^Rig, work: ^rf.Frame, scale: f64, logical := LOGICAL) -> bool {
+	pixels := [2]int{int(math.round(logical.x * scale)), int(math.round(logical.y * scale))}
 	return testing.expect_value(tt, rf.begin(work, &r.fixture, pixels), gt.Status.Ok)
 }
 
 // render_panel encodes the panel through the production encode path, commits, waits for
 // Completed, retires the frame like the window adapter does, and reads the pixels back.
-render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provider = {}) -> (img: Shot, ok: bool) {
+render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provider = {}, logical := LOGICAL) -> (img: Shot, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	capture: rf.Frame
-	if !start_frame(tt, r, &capture, f.scale) {return}
+	if !start_frame(tt, r, &capture, f.scale, logical) {return}
 	defer rf.release(&capture)
-	frame, gen, err := encode_frame(&f.p, &r.painter, capture.cmd, capture.pass, LOGICAL, media)
+	frame, gen, err := encode_frame(&f.p, &r.painter, capture.cmd, capture.pass, logical, media)
 	if !testing.expectf(tt, err == .None, "encode_frame: %v", err) {
 		return
 	}
@@ -158,6 +158,7 @@ render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provi
 	}
 	status_ok := testing.expect_value(tt, rf.finish(&capture, true), gt.Status.Ok)
 	testing.expect_value(tt, rp.complete(&r.painter, token), rp.Error.None)
+	retire_block_frame(&f.p, frame)
 	testing.expect(tt, rp.complete(&r.painter, token) != .None, "a duplicate token is rejected")
 	if !status_ok {
 		_ = frame_finished(&f.p, gen, false)

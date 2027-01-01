@@ -26,7 +26,7 @@ Stage :: struct {
 }
 
 // The caller owns the autorelease pool. A failed open fails the test.
-stage_open :: proc(t: ^testing.T, specs: []host.Pane_Spec, scale: int, cfg: host.Config = {}) -> (s: ^Stage, ok: bool) {
+stage_open :: proc(t: ^testing.T, specs: []host.Pane_Spec, scale: int, cfg: host.Config = {}, min_pane_width: u64 = 0) -> (s: ^Stage, ok: bool) {
 	s = new(Stage)
 	if !testing.expect(t, host.init(&s.ws, cfg, specs) == .None) {return}
 	if !testing.expect(t, gt.init(&s.f) == .Ok) {return}
@@ -35,7 +35,9 @@ stage_open :: proc(t: ^testing.T, specs: []host.Pane_Spec, scale: int, cfg: host
 	if !testing.expect(t, text.painter_init(&s.app.tp, s.app.renderer) == .None) {return}
 	s.app.sprites = sc.Native{painter = &s.app.tp, allocator = context.allocator}
 	h := &s.app.host
-	if !testing.expect(t, sw.host_init(h, {text = sc.native_backend(&s.app.sprites)}, host.strip_config()) == .Ok) {return}
+	host_cfg := host.strip_config()
+	if min_pane_width > 0 do host_cfg.controller.min_width = min_pane_width
+	if !testing.expect(t, sw.host_init(h, {text = sc.native_backend(&s.app.sprites)}, host_cfg) == .Ok) {return}
 	s.now = 1
 	if !testing.expect(t, host.attach(&s.ws, s.app, s.now) == .None) {return}
 	sw.host_focus(h, true, s.now)

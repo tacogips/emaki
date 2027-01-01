@@ -58,6 +58,8 @@ Made :: struct {
 	ascent:  f64,
 	descent: f64,
 	advance: f64,
+	cap:     int,
+	ink:     [2]int,
 }
 
 // `make` runs once per miss and transfers exactly one sprite on success, even a textureless
@@ -104,6 +106,8 @@ Entry :: struct {
 	ascent:  f64,
 	descent: f64,
 	advance: f64,
+	cap:     int,
+	ink:     [2]int,
 	pins:    []u32,
 }
 

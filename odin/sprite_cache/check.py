@@ -128,15 +128,16 @@ def deps():
     if str(package) not in s.stdout.splitlines():
         raise SystemExit("strip_window dependency output does not name odin/sprite_cache exactly")
     # The local source closure must be exactly the allowed directories.
+    required = {str(package), "odin/controls", "odin/controls/measure"}
+    native_dirs = required | {"vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/text"}
     allowed = {
-        str(package): {str(package), "vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/text"},
-        str(package / "consumer"): {str(package), str(package / "consumer"), "vendor/gekko/metal",
-                                    "vendor/gekko/paths", "vendor/gekko/text"},
+        str(package): native_dirs,
+        str(package / "consumer"): native_dirs | {str(package / "consumer")},
     }
     for entry, ok_dirs in allowed.items():
         proc = r if entry == str(package) else run(sys.executable, "-B", DEPS, entry, "--require", package, *boundary)
         lines = {l.strip() for l in proc.stdout.splitlines() if l.strip() and not l.startswith("exit ")}
-        if str(package) not in lines or not lines <= ok_dirs:
+        if not required <= lines <= ok_dirs:
             raise SystemExit(f"{entry}: dependency closure {sorted(lines)} is not within {sorted(ok_dirs)}")
     if "vendor/gekko/text" not in r.stdout.splitlines():
         raise SystemExit("odin/sprite_cache dependency output does not name vendor/gekko/text exactly")

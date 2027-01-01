@@ -106,8 +106,7 @@ independent_widget_pixels :: proc(t: ^testing.T) {
 				if !testing.expect_value(t, err, w.Error.None) { return }
 				ref := Reference{
 					left=x*q, top=y*q, right=(x+width)*q, bottom=(y+height)*q, radius=4*q, cut=cut*q,
-					pen_x=int(math.floor((x+8)*q+0.5)),
-					pen_y=int(math.floor((y+(height+m.ascent-m.descent)/2)*q+0.5)),
+					pen_x=int(math.ceil(x*q-0.5)) + 8*scale,
 				}
 				base := decor.Rgba{0.075,0.095,0.135,1}
 				hover := decor.Rgba{0.10,0.125,0.17,0.65}
@@ -123,6 +122,33 @@ independent_widget_pixels :: proc(t: ^testing.T) {
 				ref.fill = base
 				if !testing.expect(t, text.rasterize(&ref.ink,&line,ink,{q,q},context.allocator) == .None) { return }
 				defer text.bitmap_destroy(&ref.ink)
+				// Reference the visible ink and capital rows independently of controls.place.
+				capital: text.Line
+				if !testing.expect_value(t, text.line_init(&capital,"H","",16), text.Error.None) do return
+				defer text.line_destroy(&capital)
+				h_bitmap: text.Bitmap
+				if !testing.expect_value(t, text.rasterize(&h_bitmap,&capital,{1,1,1,1},{q,q}), text.Error.None) do return
+				defer text.bitmap_destroy(&h_bitmap)
+				cap := 0
+				for row in 0 ..< h_bitmap.height {
+					for col in 0 ..< h_bitmap.width {
+						if h_bitmap.pixels[row*h_bitmap.stride + 4*col + 3] >= 64 {
+							cap = max(cap, -h_bitmap.top-row)
+						}
+					}
+				}
+				first := 0
+				for row in 0 ..< ref.ink.height {
+					for col in 0 ..< ref.ink.width {
+						if f32(ref.ink.pixels[row*ref.ink.stride + 4*col + 3]) >= 64*ink[3] {
+							first = min(first, ref.ink.left+col)
+						}
+					}
+				}
+				ref.pen_x -= first
+				top_px := int(math.ceil(y*q-0.5))
+				bottom_px := int(math.ceil((y+height)*q-0.5))
+				ref.pen_y = top_px + int(math.floor(f64(bottom_px-top_px-cap)/2)) + cap
 				negative = negative || ref.ink.left < 0
 				visible := label != "" && label != "   "
 				testing.expectf(t, paint.last_update_work(&v).atlas_uploads == u64(!text.bitmap_empty(&ref.ink)), "label %d uploads %d", n, paint.last_update_work(&v).atlas_uploads)

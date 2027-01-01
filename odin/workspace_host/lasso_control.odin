@@ -11,6 +11,7 @@ package emaki_workspace_host
 // the overlay disarmed, while the mark is left alone. Explicit attach_lasso
 // callers keep their own overlay choice.
 
+import controls "../controls"
 import "core:fmt"
 import "core:strings"
 import composer "../composer"
@@ -60,10 +61,7 @@ lasso_control_enabled :: proc(b: ^Pane_Box) -> bool {
 
 // The unclipped button, beside the title. Its label is laid out from here.
 lasso_button_frame :: proc(b: ^Pane_Box) -> dec.Rect {
-	c := b.chrome
-	title := b.ws.specs[b.spec_index].title
-	left := c.x + CHROME_INSET + measure_text(shortcut_label(b), CHROME_SIZE) + measure_text(title, CHROME_SIZE) + CHROME_GAP
-	return {left, c.y + TOOL_INSET, measure_text(LASSO_LABEL, TOOL_SIZE) + 2 * TOOL_PAD, max(c.h - 2 * TOOL_INSET, 0)}
+	return chrome_boxes(b).lasso
 }
 
 // The visible part of the button, for painting and hit testing alike.
@@ -206,6 +204,6 @@ paint_lasso_button :: proc(b: ^Pane_Box, c: ^sw.Canvas, r: dec.Rect) -> bool {
 	saved := c.clip
 	defer c.clip = saved
 	c.clip = to_sw_rect(r)
-	_, ok := sw.canvas_text(c, LASSO_LABEL, frame.x + TOOL_PAD, frame.y, frame.h, TOOL_SIZE, ink)
+	_, ok := sw.canvas_label(c, LASSO_LABEL, to_sw_rect(frame), {align = controls.Align.Center, pad = CHROME_TOOL_PAD}, TOOL_SIZE, ink)
 	return ok
 }

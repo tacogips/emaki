@@ -242,7 +242,7 @@ embedded_paint :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
  if !history_visit(a, &p, embedded_history_row) || !p.ok {return false}
  if !history_paint_over(a, sink) {return false}
 
- inner := Pane{a.editor_x, a.editor_y, input.w - 2 * PANE_PAD, input.h - 2 * PANE_PAD}
+ inner := Pane{a.editor_x, a.editor_y, input.w - 2 * PANE_PAD, input.h - 2 * PANE_PAD_Y}
  if !(inner.w > 0) || !(inner.h > 0) {return true}
  clip := gm.Rect{inner.x, inner.y, inner.w, inner.h}
  c := a.controller
@@ -350,7 +350,7 @@ embedded_reveal :: proc(a: ^Adapter) {
   start = next
  }
  row_h := embedded_row_height(a)
- viewport := max(0, input.h - 2 * PANE_PAD)
+ viewport := max(0, input.h - 2 * PANE_PAD_Y)
  top := f64(row) * row_h
  offset := a.editor_scroll_y
  if top + row_h > offset + viewport {offset = top + row_h - viewport}

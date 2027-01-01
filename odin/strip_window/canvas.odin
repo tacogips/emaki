@@ -7,6 +7,8 @@ package emaki_strip_window
 // neither commit nor clear the window, widen its clip, or retain the sink: the Canvas value
 // lives on the host's stack for the duration of one draw callback.
 
+import controls "../controls"
+import sc "../sprite_cache"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
@@ -125,6 +127,17 @@ canvas_fill :: proc(c: ^Canvas, r: Rect, rgba: [4]f32) -> bool {
 // the baseline is centered in it. Returns the advance in points. The bytes are copied into
 // cache-owned storage. Text is clipped to the pane clip.
 canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgba: [4]f32, emphasis: gtext.Emphasis_Flags = {}) -> (advance: f64, ok: bool) {
+	return canvas_line(c, text, pen_x, top, height, size, rgba, emphasis, false)
+}
+
+// Badge edges and horizontal spacing are part of the overlay layout.
+canvas_badge :: proc(c: ^Canvas, str: string, pen_x, top, height, size: f64, rgba: [4]f32) -> (f64, bool) {
+	return canvas_line(c, str, pen_x, top, height, size, rgba, {}, true)
+}
+
+@(private)
+canvas_line :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgba: [4]f32,
+                    emphasis: gtext.Emphasis_Flags, badge: bool) -> (f64, bool) {
 	if !canvas_ok(c) || c.cache == nil {
 		return 0, false
 	}
@@ -143,26 +156,34 @@ canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgb
 		return 0, false
 	}
 	baseline := top + (height - entry.ascent - entry.descent) / 2 + entry.ascent
+	if badge do baseline = controls.baseline(top, height, sc.label_text(entry), scale.y)
+	if !canvas_append_text(c, entry, {pen_x, baseline}, c.clip) do return 0, false
+	return entry.advance, true
+}
+
+// lifetime: the cache owns entry. Its pin transfers to the draw list on success.
+@(private)
+canvas_append_text :: proc(c: ^Canvas, entry: ^Text_Entry, pen: [2]f64, clip: Rect) -> bool {
 	if _, err := append(&c.list.pins, entry); err != nil {
 		tc_unpin(c.cache, entry, c.slot)
 		c.failed = true
-		return 0, false
+		return false
 	}
-	d := gtext.Draw {
-		sprite   = &entry.sprite,
-		baseline = {pen_x, baseline},
-		clip     = c.clip,
-	}
+	d := gtext.Draw{sprite = &entry.sprite, baseline = pen, clip = clip}
 	if _, err := append(&c.list.draws, d); err != nil {
+		_ = pop(&c.list.pins)
+		tc_unpin(c.cache, entry, c.slot)
 		c.failed = true
-		return 0, false
+		return false
 	}
 	if _, err := append(&c.list.items, Item{kind = .Text, index = len(c.list.draws) - 1}); err != nil {
 		_ = pop(&c.list.draws)
+		_ = pop(&c.list.pins)
+		tc_unpin(c.cache, entry, c.slot)
 		c.failed = true
-		return 0, false
+		return false
 	}
-	return entry.advance, true
+	return true
 }
 
 // Records a custom operation. `prepare` runs now, while the child's borrows are valid.

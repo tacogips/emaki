@@ -81,6 +81,7 @@ def check(directory):
         package = root / "odin/workspace_host/decision"
         package.mkdir(parents=True)
         (root / "vendor").symlink_to(Path(__file__).resolve().parents[2] / "vendor")
+        (root / "odin/controls").symlink_to(source.parents[1] / "controls", target_is_directory=True)
         for path in source.glob("*.odin"):
             if not path.name.endswith("_test.odin") or path.name == "controls_test.odin":
                 shutil.copyfile(path, package / path.name)

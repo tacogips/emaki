@@ -134,9 +134,8 @@ rows_wrap :: proc(t: ^testing.T) {
 	r: Rig
 	if !start(t, &r, "x") {return}
 	defer stop(t, &r)
-	// Advance 40 gives a button of 56 and a step of 60. 188 minus 4 on each side is 180,
-	// which holds 56 + 60 + 60 = 176.
-	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 188, 200}, {0, 0, 188, 200}))
+	// Eight points on each side leaves exactly 56 + 60 + 60 for three buttons.
+	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 192, 200}, {0, 0, 192, 200}))
 	got := rows(&r.t)
 	testing.expect_value(t, len(got), 4)
 	if len(got) == 4 {
@@ -147,10 +146,17 @@ rows_wrap :: proc(t: ^testing.T) {
 	second, _ := widgets.box(&r.t.state, 1)
 	testing.expect_value(t, first.rect.width, f32(56))
 	testing.expect_value(t, second.rect.left - first.rect.left, f32(60))
-	testing.expect_value(t, first.rect.left, f32(4))
+	testing.expect_value(t, first.rect.left, f32(8))
 	testing.expect_value(t, first.rect.top, f32(4))
-	// Four rows of 28 with 4 above, between and below.
-	testing.expect_value(t, height(&r.t, 188), f64(4 + 4 * 32))
+	// Each 24-point row has a four-point gap, plus the top inset.
+	testing.expect_value(t, height(&r.t, 192), f64(4 + 4 * 28))
+	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 191, 200}, {0, 0, 191, 200}))
+	narrow := rows(&r.t)
+	testing.expect_value(t, len(narrow), 5)
+	for row in narrow {
+		testing.expect_value(t, len(row.items), 2)
+	}
+	testing.expect_value(t, height(&r.t, 191), f64(4 + 5 * 28))
 }
 
 @(test)
@@ -296,8 +302,8 @@ nodes_follow_rows :: proc(t: ^testing.T) {
 		testing.expect(t, node.id == u64(i + 1) && node.order == i64(i) && node.role == .Button)
 		testing.expect_value(t, node.selected, Action(i) == .Left)
 	}
-	testing.expect_value(t, out[0].frame, ax.Canvas_Rect{4, 4, 56, 28})
-	testing.expect_value(t, out[6].frame, ax.Canvas_Rect{4, 36, 56, 28})
+	testing.expect_value(t, out[0].frame, ax.Canvas_Rect{8, 4, 56, 24})
+	testing.expect_value(t, out[6].frame, ax.Canvas_Rect{8, 32, 56, 24})
 	testing.expect(t, press_node(&r.t, out[5].id).handled)
 	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 400, 100}, {0, 0, 400, 32}))
 	testing.expect_value(t, nodes(&r.t, &out), 6)

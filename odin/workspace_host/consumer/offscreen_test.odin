@@ -49,11 +49,11 @@ rich_caret_requires_continuous_ink :: proc(t: ^testing.T) {
 		for &v in px {v = 20}
 		testing.expect(t,!rich_caret(f))
 		for y in 48*scale..<68*scale {
-			o := (y*520*scale+(f.left+2)*scale-1)*4
+			o := (y*520*scale+(f.left+10)*scale-1)*4
 			px[o],px[o+1],px[o+2] = 0,0,0
 		}
 		testing.expect(t,rich_caret(f))
-		px[(55*scale*520*scale+(f.left+2)*scale-1)*4+1] = 20
+		px[(55*scale*520*scale+(f.left+10)*scale-1)*4+1] = 20
 		testing.expect(t,!rich_caret(f))
 	}
 }

@@ -17,6 +17,8 @@ package hop
 // frees them only when no encoded frame is outstanding, so a cancel or a rebuild
 // never frees a sprite a submitted frame still references.
 
+import controls "../controls"
+import measure "../controls/measure"
 import "base:runtime"
 import "core:strings"
 import "core:unicode/utf8"
@@ -117,11 +119,21 @@ retire_all :: proc(c: ^Controller) -> Error {
 cache_sync :: proc(c: ^Controller) -> Error {
 	v := c.view
 	size := mv.view_font_size(v)
-	if c.cache_set && (c.cache_scale != v.scale || c.cache_font != v.font_gen || c.cache_size != size) {
+	if c.cache_set && c.cache_scale == v.scale && c.cache_font == v.font_gen && c.cache_size == size {
+		return .None
+	}
+	// This cache holds only the current family. Publish the new key after measuring it.
+	caps: measure.Caps
+	cap, cap_err := measure.caps_get(&caps, mv.view_family(v), size, v.scale, allocator = c.allocator)
+	if cap_err != .None {
+		return .Allocation
+	}
+	if c.cache_set {
 		if err := retire_all(c); err != .None {
 			return err
 		}
 	}
+	c.cache_cap = cap
 	c.cache_scale = v.scale
 	c.cache_font = v.font_gen
 	c.cache_size = size
@@ -203,9 +215,6 @@ to_metal_rect :: proc(r: ui.Rect) -> Overlay_Rect {
 // Builds badge quads and glyph draws for the live targets into reusable storage.
 @(private)
 overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
-	if err := cache_sync(c); err != .None {
-		return err
-	}
 	clear(&c.quads)
 	clear(&c.draws)
 	clear(&c.rects)
@@ -216,6 +225,9 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 	clip, clip_ok := visible_clip(c.view, params)
 	if !clip_ok {
 		return .None
+	}
+	if err := cache_sync(c); err != .None {
+		return err
 	}
 	n := int(count)
 	if reserve(&c.quads, n) != nil || reserve(&c.draws, n) != nil || reserve(&c.rects, n) != nil {
@@ -268,7 +280,7 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 		append(&c.quads, Overlay_Quad{bounds = rect, clip = clip_m, rgba = c.style.fill})
 		append(
 			&c.draws,
-			text.Draw{sprite = &g.sprite, baseline = {bx + pad_x, text.baseline_y(m, by, bh)}, clip = clip_m},
+			text.Draw{sprite = &g.sprite, baseline = {bx + pad_x, controls.baseline(by, bh, {ascent = m.ascent, descent = m.descent, cap = c.cache_cap}, v.scale.y)}, clip = clip_m},
 		)
 		append(&c.rects, rect)
 	}

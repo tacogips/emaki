@@ -8,6 +8,7 @@ package chart_view
 // the whole frame). Capacity is kept between frames, so a warmed repeated build makes no
 // heap call.
 
+import controls "../controls"
 import draw_color "../../vendor/gekko/color"
 import sc "../sprite_cache"
 import "base:runtime"
@@ -372,17 +373,17 @@ b_text :: proc(b: ^B, text: string, size: f32, rgba: [4]f32, x, top, box_w, box_
 		b_fail(b, .Allocation_Failed)
 		return
 	}
-	pen := x
+	m := sc.label_text(e)
+	bounds := controls.Rect{x, top, box_w, box_h}
+	spec := controls.Spec{align = .Start}
 	switch align {
-	case .Left:
-	case .Center:
-		pen = x + (box_w - e.advance) * 0.5
-	case .Right:
-		pen = x + box_w - e.advance
+	case .Left: spec.align = .Start
+	case .Center: spec.align = .Center
+	case .Right: spec.align = .End
 	}
-	base := top + (box_h - e.ascent - e.descent) * 0.5 + e.ascent
+	placed := controls.place(bounds, m, spec, b.scale)
 	pos := len(b.f.tdraws)
-	b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = {pen, base}, clip = clip})
+	b_push(b, &b.f.tdraws, gtext.Draw{sprite = &e.sprite, baseline = placed.pen, clip = clip})
 	b_note(b, .Text, pos)
 }
 

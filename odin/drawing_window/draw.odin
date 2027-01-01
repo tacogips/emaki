@@ -347,6 +347,7 @@ host_destroy_render :: proc(h: ^Host) {
 
 // Creates the Metal painters over a ready renderer, tracking each step.
 host_init_render :: proc(h: ^Host, renderer: ^gm.Renderer) -> bool {
+	h.tool_widths = toolbar_widths(h.allocator)
 	h.renderer = renderer
 	if e := paths.painter_init(&h.pp, renderer); e != .None {
 		diag(h, "path painter init failed: %v", e)

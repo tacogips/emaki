@@ -248,7 +248,7 @@ native_scroll_routes_by_pane_with_scene_scale :: proc(t: ^testing.T) {
   // Panes are published in logical points with the history above the editor.
   testing.expect_value(t, a.history_layout.history_height, 130)
   testing.expect_value(t, a.history_layout.editor_height, 80)
-  testing.expect_value(t, a.editor_y, 130 + PANE_PAD)
+  testing.expect_value(t, a.editor_y, 130 + PANE_PAD_Y)
   before := a.render.requested
   // A line wheel step over the editor moves by the font size and repaints.
   route_scroll(nil, &a, win.Scroll{x = 100, y = 200, dy = -3})

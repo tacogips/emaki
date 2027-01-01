@@ -308,7 +308,7 @@ embedded_panes_follow_body_origin :: proc(t: ^testing.T) {
  testing.expect_value(t, input.y, 150.5)
  caret, _, found := draft_caret_rect(&r.a, 0)
  testing.expect(t, found)
- near(t, caret.x, 106)
+ near(t, caret.x, 108) // The horizontal pane inset is eight points.
  near(t, caret.y, 156.5)
  testing.expect_value(t, route_pick(&r.a, 110, 150.4), r.a.history_target)
  testing.expect_value(t, route_pick(&r.a, 110, 150.6), r.a.editor_target)

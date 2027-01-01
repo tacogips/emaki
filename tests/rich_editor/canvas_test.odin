@@ -530,9 +530,10 @@ public_toolbar_hits_follow_the_displayed_width :: proc(t: ^testing.T) {
 	testing.expect_value(t, thick.count, 2)
 	testing.expect(t, thick.shape.stroke_width > first.shape.stroke_width)
 
-	// Undo begins at x 180. The bar begins at y 156.
+	// The Undo cell begins at x 180 and its painted face begins at x 181.
 	testing.expect(t, !at(&s, 179.5, 189).changed)
-	testing.expect(t, at(&s, 180, 189).changed)
+	testing.expect(t, !at(&s, 180, 189).changed)
+	testing.expect(t, at(&s, 181, 189).changed)
 	testing.expect_value(t, latest(t, &s).count, 1)
 	testing.expect(t, !drag(&s, 1, {40, 156}, {80, 100}).changed)
 	testing.expect(t, drag(&s, 1, {40, 155.5}, {80, 155.5}).changed)

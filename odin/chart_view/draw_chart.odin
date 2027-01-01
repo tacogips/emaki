@@ -75,8 +75,10 @@ draw_chart :: proc(b: ^B, sc: ^ci.Scene) {
 
 	// Y axis: right aligned at the supplied clamped tops, 6 points from the plot.
 	yclip := clip_isect(rect_of(sc.y_axis), b.clip)
+	y_room := max(sc.y_axis.width - 6, 0)
 	for t in sc.ticks {
-		b_text(b, ci.chart_text(c, t.text), ci.TEXT_SIZE, rgba_of(th.axis_text), f64(sc.y_axis.x), f64(sc.plot.y) + f64(t.y), max(f64(sc.y_axis.width) - 6, 0), f64(ci.TEXT_SIZE), .Right, yclip)
+		shown := b_shown(b, ci.chart_text(c, t.text), ci.TEXT_SIZE, y_room)
+		b_text(b, shown, ci.TEXT_SIZE, rgba_of(th.axis_text), f64(sc.y_axis.x), f64(sc.plot.y) + f64(t.y), f64(y_room), f64(ci.TEXT_SIZE), .Right, yclip)
 	}
 
 	// X axis: the placed labels of the visible slot centers, truncated to their width.

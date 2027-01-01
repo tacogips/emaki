@@ -7,6 +7,8 @@ package emaki_drawing_window
 // before encoding, owns its sprites until the slot is retired and is never shared with a
 // slot that is still reachable by pending GPU work.
 
+import controls "../controls"
+import measure "../controls/measure"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
@@ -60,49 +62,66 @@ add_quad :: proc(tb: ^Toolbar_Payload, b: Box, rgba: [4]f32, clip: Box) -> bool 
 	return err == nil
 }
 
-// One line of text in `box`, clipped to it. Centered on the box or left aligned with a
-// small inset. Empty text and a fully transparent bitmap add nothing.
-add_text :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Target, str: string, box: Box, rgba: [4]f32, center: bool) -> bool {
-	if len(str) == 0 || box.w <= 0 || box.h <= 0 {
-		return true
+@(private)
+toolbar_spec :: proc(ctl: Ctl) -> controls.Spec {
+	spec := controls.Spec{pad = controls.EDGE}
+	if ctl == .Cyan || ctl == .Green || ctl == .Red {
+		spec.icon = {controls.SWATCH_LARGE, controls.SWATCH_LARGE}
+		spec.gap = controls.STANDARD_GAP
 	}
-	scale, sok := text.scale_for_target(target.logical.x, target.logical.y, target.pixels.x, target.pixels.y)
-	if !sok {
-		return false
+	return spec
+}
+
+@(private)
+toolbar_widths :: proc(allocator: runtime.Allocator) -> [CTL_COUNT]f64 {
+	widths := ctl_min_widths()
+	font: text.Font
+	if text.font_init(&font, "", TEXT_PT, allocator) != .None do return widths
+	defer text.font_destroy(&font)
+	for ctl in Ctl {
+		m, err := text.font_measure(&font, ctl_label(ctl))
+		if err == .None {
+			widths[int(ctl)] = controls.natural_width(m.advance, toolbar_spec(ctl), widths[int(ctl)])
+		}
 	}
+	return widths
+}
+
+// lifetime: toolbar_fill owns font, tb owns the sprite on success, and line and bitmap own their data.
+add_text :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, font: ^text.Font, scale: [2]f64, cap: int,
+                 str: string, box: Box, rgba: [4]f32, spec: controls.Spec) -> (controls.Placed, bool) {
+	if box.w <= 0 || box.h <= 0 do return {}, true
+	bounds := controls.Rect{box.x, box.y, box.w, box.h}
+	buf: [1024]u8
+	shown, _, ok := measure.shorten(buf[:], font, str, controls.label_room(bounds, spec), tb.allocator, len(buf))
+	if !ok do return {}, false
+	if len(shown) == 0 do return controls.place(bounds, {}, spec, scale), true
+
 	line: text.Line
-	if text.line_init(&line, str, "", TEXT_PT, tb.allocator) != .None {
-		return false
-	}
+	if text.line_init_font(&line, shown, font, tb.allocator) != .None do return {}, false
 	defer text.line_destroy(&line)
-	m := text.line_metrics(&line)
 	bm: text.Bitmap
-	if text.rasterize(&bm, &line, rgba, scale, tb.allocator) != .None {
-		return false
-	}
+	if text.rasterize(&bm, &line, rgba, scale, tb.allocator) != .None do return {}, false
 	defer text.bitmap_destroy(&bm)
-	if text.bitmap_empty(&bm) {
-		return true
-	}
-	sp := new(text.Sprite, tb.allocator)
-	if sp == nil {
-		return false
-	}
+	m := measure.of_bitmap(text.line_metrics(&line), &bm, cap, rgba[3])
+	p := controls.place(bounds, m, spec, scale)
+	if text.bitmap_empty(&bm) do return p, true
+
+	sp, alloc_err := new(text.Sprite, tb.allocator)
+	if alloc_err != nil || sp == nil do return {}, false
 	if text.upload(sp, tp, &bm) != .None {
 		free(sp, tb.allocator)
-		return false
+		return {}, false
 	}
 	if _, e := append(&tb.sprites, sp); e != nil {
 		text.sprite_destroy(sp)
 		free(sp, tb.allocator)
-		return false
+		return {}, false
 	}
-	pen := box.x + 6
-	if center {
-		pen = text.centered_pen_x(m, box.x + box.w / 2)
-	}
-	_, derr := append(&tb.draws, text.Draw{sprite = sp, baseline = {pen, text.baseline_y(m, box.y, box.h)}, clip = box_rect(box)})
-	return derr == nil
+	clip := box_rect(box)
+	if !p.fits do clip = {p.clip.x, p.clip.y, p.clip.w, p.clip.h}
+	_, derr := append(&tb.draws, text.Draw{sprite = sp, baseline = p.pen, clip = clip})
+	return p, derr == nil
 }
 
 tool_name :: tools.tool_name
@@ -156,6 +175,13 @@ toolbar_build :: proc(
 }
 
 toolbar_fill :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Target, l: ^Layout, f: Facts, pressed: Maybe(Ctl), message: string) -> bool {
+	scale, sok := text.scale_for_target(target.logical.x, target.logical.y, target.pixels.x, target.pixels.y)
+	if !sok do return false
+	font: text.Font
+	if text.font_init(&font, "", TEXT_PT, tb.allocator) != .None do return false
+	defer text.font_destroy(&font)
+	cap, cap_err := measure.cap_rows(&font, scale, tb.allocator)
+	if cap_err != .None do return false
 	bar := Box{0, 0, l.size.x, min(l.toolbar_h, l.size.y)}
 	if !add_quad(tb, bar, COL_BAR, bar) {
 		return false
@@ -181,20 +207,12 @@ toolbar_fill :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Targ
 		if !add_quad(tb, cell, col, bar) {
 			return false
 		}
-		label_box := cell
-		switch ctl {
-		case .Cyan, .Green, .Red:
-			// A chip in the swatch color on the left, the name in the remaining width.
+		placed, ok := add_text(tb, tp, &font, scale, cap, ctl_label(ctl), cell, txt, toolbar_spec(ctl))
+		if !ok do return false
+		if placed.icon.w > 0 {
 			rgba := swatch_rgba(ctl_swatch(ctl))
-			chip := Box{cell.x + 6, cell.y + 8, 14, 14}
-			if !add_quad(tb, chip, {rgba[0], rgba[1], rgba[2], 1}, cell) {
-				return false
-			}
-			label_box = Box{cell.x + 22, cell.y, cell.w - 22, cell.h}
-		case .Select, .Pen, .Rect, .Ellipse, .Line, .Arrow, .Width_Minus, .Width_Plus, .Zoom_Minus, .Zoom_Plus, .Undo, .Redo, .Save:
-		}
-		if !add_text(tb, tp, target, ctl_label(ctl), label_box, txt, true) {
-			return false
+			icon := placed.icon
+			if !add_quad(tb, {icon.x, icon.y, icon.w, icon.h}, {rgba[0], rgba[1], rgba[2], 1}, cell) do return false
 		}
 	}
 	status := l.status
@@ -205,7 +223,8 @@ toolbar_fill :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Targ
 	if len(message) > 0 {
 		scol = COL_WARN
 	}
-	return add_text(tb, tp, target, status_line(f, message), status, scol, false)
+	_, ok := add_text(tb, tp, &font, scale, cap, status_line(f, message), status, scol, {align = .Start, pad = controls.EDGE})
+	return ok
 }
 
 // Validates the sprite draws against the actual attachment before any encoder exists.

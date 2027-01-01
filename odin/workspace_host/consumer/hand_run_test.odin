@@ -152,7 +152,8 @@ hand_run :: proc(t: ^testing.T, scale: int, everything: bool) {
 @(private)
 sliver_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	b := (^host.Pane_Box)(user)
-	widths := [?]f64{0.5, 1.5, 2, 3}
+	// The eight-point right margin issues no Rich content ticket.
+	widths := [?]f64{2, 7.5, 8, 9}
 	width := widths[b.ws.frame.seq - 31]
 	sample := pl
 	sample.clip.x = pl.bounds.x + pl.bounds.width - width

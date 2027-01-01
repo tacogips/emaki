@@ -524,3 +524,38 @@ native_make_needs_a_ready_painter_and_maps_stages :: proc(t: ^testing.T) {
 	testing.expect(t, spaces.advance > 0)
 	gtext.sprite_destroy(&spaces.sprite)
 }
+
+@(test)
+native_label_measurements :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_open(t, &g) do return
+	defer gpu_close(t, &g)
+	for scale in ([2][2]f64{{1,1},{2,2}}) {
+		cap := 0
+		for label in ([2]string{"H","日本語"}) {
+			made, ok := native_make(&g.native,label,13,WHITE,scale)
+			if !testing.expect(t,ok) do return
+			defer gtext.sprite_destroy(&made.sprite)
+			line: gtext.Line
+			if !testing.expect_value(t,gtext.line_init(&line,label,"",13),gtext.Error.None) do return
+			defer gtext.line_destroy(&line)
+			bm: gtext.Bitmap
+			if !testing.expect_value(t,gtext.rasterize(&bm,&line,WHITE,scale),gtext.Error.None) do return
+			defer gtext.bitmap_destroy(&bm)
+			box := [2]int{bm.width,0}
+			top := bm.height
+			for y in 0 ..< bm.height {
+				for x in 0 ..< bm.width {
+					if bm.pixels[y*bm.stride+4*x+3] >= 64 {
+						box = {min(box[0],x),max(box[1],x+1)}
+						top = min(top,y)
+					}
+				}
+			}
+			if label=="H" do cap = -(bm.top+top)
+			testing.expect(t,cap > 0)
+			testing.expect_value(t,made.cap,cap)
+			testing.expect_value(t,made.ink,box+[2]int{bm.left,bm.left})
+		}
+	}
+}

@@ -1,21 +1,23 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import dec "./decision"
 import rd "../pdf_reader"
 import pg "../page"
 import sw "../strip_window"
 import ui "../../vendor/gekko/ui"
 
+BOOK_TOOL_LABELS :: [3]string{"Browse", "Text", "Lasso"}
+
 // Drawing and hit testing use the same logical bounds. Clipped buttons cannot
 // acquire a pointer outside the published pane.
 book_button :: proc(b: ^Pane_Box, i: int) -> dec.Rect {
-	c := b.chrome
-	return {c.x+78+f64(i)*64,c.y+2,60,max(c.h-4,0)}
+	return chrome_boxes(b).tools[i]
 }
 
 book_tool_at :: proc(b: ^Pane_Box, point: [2]f64) -> int {
-	if !book_is_reader(b) || b.chrome.w < 270 {return -1}
+	if !book_is_reader(b) || !chrome_boxes(b).has_tools {return -1}
 	clip := b.placement.clip
 	for i in 0..<3 {
 		r := dec.rect_intersect(book_button(b,i),{clip.x,clip.y,clip.width,clip.height})
@@ -24,16 +26,15 @@ book_tool_at :: proc(b: ^Pane_Box, point: [2]f64) -> int {
 	return -1
 }
 
-book_toolbar :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
-	if b.chrome.w < 270 {return true}
+book_toolbar :: proc(b: ^Pane_Box, c: ^sw.Canvas, boxes: Chrome_Boxes) -> bool {
 	p := book_of(b)
-	for label,i in ([3]string{"Browse","Text","Lasso"}) {
-		r := book_button(b,i)
+	for label, i in BOOK_TOOL_LABELS {
+		r := boxes.tools[i]
 		bg := TOOL_BG
 		if int(p.pages.reader.tool) == i {bg = TOOL_SELECTED}
 		if p.pressed == i+1 {bg = TOOL_PRESSED}
 		if !sw.canvas_fill(c,to_sw_rect(r),bg) {return false}
-		_,ok := sw.canvas_text(c,label,r.x+TOOL_PAD,r.y,r.h,TOOL_SIZE,CHROME_TEXT)
+		_,ok := sw.canvas_label(c, label, to_sw_rect(r), {align = controls.Align.Center, pad = CHROME_TOOL_PAD}, TOOL_SIZE, CHROME_TEXT)
 		if !ok {return false}
 	}
 	return true

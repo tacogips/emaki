@@ -1,5 +1,6 @@
 package vim_status
 
+import controls "../controls"
 import "core:mem"
 import "core:math"
 import "../vim"
@@ -176,7 +177,7 @@ prepare_bar :: proc(p: ^Presenter, slot: int, s: vim.Snapshot, theme: Theme, lay
    case .Pending: cell = cells.pending; pen = suffix_pen(cell, advances[i])
    }
    if cell.lo >= cell.hi { continue }
-   base := text.baseline_y(page.metrics, f64(bands.text.lo)/layout.scale.y, f64(bands.text.hi-bands.text.lo)/layout.scale.y)
+   base := controls.baseline(f64(bands.text.lo)/layout.scale.y, f64(bands.text.hi-bands.text.lo)/layout.scale.y, {ascent = page.metrics.ascent, descent = page.metrics.descent, cap = page.cap}, layout.scale.y)
    y := math.floor(base * layout.scale.y + 0.5) + f64(page.top)
    x := f64(pen) + f64(page.left)
    if math.is_nan(x) || math.is_inf(x) || math.is_nan(y) || math.is_inf(y) || x < f64(min(i32)) || y < f64(min(i32)) || x + f64(page.width) > f64(max(i32)) || y + f64(page.height) > f64(max(i32)) || f64(layout.pixels.x-1)-x > f64(max(i32)) || f64(layout.pixels.y-1)-y > f64(max(i32)) { return {}, .Limit }

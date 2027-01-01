@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import "core:unicode/utf8"
 import "./code_ime"
 import "../../vendor/gekko/ui"
@@ -24,7 +25,7 @@ CODE_TEXT :: [4]f32{0.88, 0.90, 0.94, 1}
 CODE_CARET :: [4]f32{1.0, 0.82, 0.35, 1}
 CODE_SELECTION :: [4]f32{0.25, 0.45, 0.85, 0.42}
 CODE_PAD :: 8.0
-CODE_GUTTER :: 34.0
+CODE_GUTTER :: controls.CODE_GUTTER_W
 // The underline of uncommitted composition text.
 CODE_MARK :: [4]f32{1.0, 0.45, 0.80, 1}
 CODE_MARK_HEIGHT :: 1.5
@@ -363,7 +364,12 @@ code_draw_rows :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, eng: ^edit
 			if !sw.canvas_fill(c, sw.Rect{content_x, top, max(b.body.w - CODE_GUTTER, 0), f64(visual) * lh}, color) {return false}
 		}
 		// Gutter (line number), on the first row.
-		_, _ = sw.canvas_text(c, u32_str(uint(row.index + 1)), b.body.x + 8, top, lh, 11, HINT_TEXT)
+		number := u32_str(uint(row.index + 1))
+		advance := measure_text(number, 11)
+		scale := [2]f64{f64(c.target.pixels.x)/c.target.logical.x, f64(c.target.pixels.y)/c.target.logical.y}
+		number_box := controls.Rect{b.body.x, top, CODE_GUTTER, lh}
+		placed := controls.place(number_box, {advance = advance}, {align = .End, pad = controls.EDGE}, scale)
+		_, _ = sw.canvas_text(c, number, placed.pen.x, top, lh, 11, HINT_TEXT)
 		clear(&tokens)
 		if berr == .None {code_tokens(eng, &batch, row, &tokens)}
 		mark_lo, mark_hi: int
@@ -466,7 +472,7 @@ code_badge_fill :: proc(user: rawptr, r: ce.Rect, rgba: [4]f32) -> bool {
 }
 
 code_badge_text :: proc(user: rawptr, s: string, x, y, h, size: f64, rgba: [4]f32) -> (f64, bool) {
-	return sw.canvas_text((^sw.Canvas)(user), s, x, y, h, size, rgba)
+	return sw.canvas_badge((^sw.Canvas)(user), s, x, y, h, size, rgba)
 }
 
 code_boundary :: proc(text: string, at: int) -> bool {
@@ -484,23 +490,24 @@ paint_vim_status :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, snap: vi
 	c.clip = sw.Rect{band.x, band.y, band.w, band.h}
 	_ = sw.canvas_fill(c, sw.Rect{band.x, band.y, band.w, band.h}, theme.background)
 	_ = sw.canvas_fill(c, sw.Rect{band.x, band.y, band.w, 1}, theme.border)
-	x := band.x + 6
-	// Badge: write_left into a bounded buffer; fall back to first span.
+	frame := b.status_rect
+	x, right := frame.x + controls.EDGE, frame.x + frame.w - controls.EDGE
+	start := controls.Spec{align = .Start}
 	buf: [128]u8
+	badge := bounded_tail(line.left[1], len(buf))
 	if n, ok := vim_status.write_left(line, buf[:]); ok && n > 0 {
-		adv, _ := sw.canvas_text(c, string(buf[:n]), x, band.y, band.h, 12, theme.badge_text)
-		x += adv
-	} else if len(line.left[1]) > 0 {
-		adv, _ := sw.canvas_text(c, bounded_tail(line.left[1], 128), x, band.y, band.h, 12, theme.badge_text)
-		x += adv
+		badge = string(buf[:n])
 	}
-	if len(line.message) > 0 {
-		adv, _ := sw.canvas_text(c, bounded_tail(line.message, 512), x + 8, band.y, band.h, 12, theme.message_text)
-		x += adv + 8
-	}
-	if len(line.pending) > 0 {
-		// Preserve the pending tail at a scalar boundary.
-		_, _ = sw.canvas_text(c, bounded_tail(line.pending, 512), x + 8, band.y, band.h, 12, theme.pending_text)
+	pending := bounded_tail(line.pending, 512)
+	badge_w := min(measure_text(badge, 12), max(right - x, 0))
+	_, _ = sw.canvas_label(c, badge, {x, frame.y, badge_w, frame.h}, start, 12, theme.badge_text)
+	x += badge_w + controls.EDGE
+	pending_w := min(measure_text(pending, 12), max(right - x, 0))
+	message_w := max(right - x - pending_w - (controls.EDGE if pending_w > 0 else 0), 0)
+	_, _ = sw.canvas_label(c, line.message, {x, frame.y, message_w, frame.h}, start, 12, theme.message_text)
+	if pending_w > 0 {
+		pending_x := min(x + min(measure_text(line.message, 12), message_w) + (controls.EDGE if message_w > 0 else 0), right - pending_w)
+		_, _ = sw.canvas_label(c, pending, {pending_x, frame.y, pending_w, frame.h}, start, 12, theme.pending_text)
 	}
 	c.clip = saved
 }

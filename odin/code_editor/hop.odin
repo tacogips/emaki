@@ -4,6 +4,7 @@
 // jump. A jump only moves the selection.
 package emaki_code_editor
 
+import controls "../controls"
 import "core:math"
 import "core:unicode/utf8"
 import ci "../code_input"
@@ -28,7 +29,7 @@ Hop_Style :: struct {
 
 // Amber with dark ink, distinct from every code pane color.
 hop_style_default :: proc() -> Hop_Style {
-	return {fill = {0.98, 0.78, 0.16, 1}, text = {0.08, 0.09, 0.12, 1}, pad_x = 3}
+	return {fill = {0.98, 0.78, 0.16, 1}, text = {0.08, 0.09, 0.12, 1}, pad_x = controls.BADGE_PAD}
 }
 
 // Advance of a row prefix or a label. False reports a shaping failure.

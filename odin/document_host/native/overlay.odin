@@ -10,6 +10,8 @@ package document_host_native
 // heap pointers, so cache growth/eviction never relocates a sprite that a
 // pending draw already references.
 
+import controls "../../controls"
+import measure "../../controls/measure"
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -30,6 +32,7 @@ FONT_SIZE_F64 :: 14.0
 Sprite_Entry :: struct {
 	label:  string, // owned label bytes (scale is in sprite.scale)
 	sprite: text.Sprite,
+	text:   controls.Text,
 	color: rl.Color,
 	pinned: bool,
 	cost:   int,
@@ -37,6 +40,7 @@ Sprite_Entry :: struct {
 
 Overlay_Cache :: struct {
 	entries: [dynamic]^Sprite_Entry,
+	caps:    measure.Caps,
 	bytes:   int,
 }
 
@@ -128,9 +132,11 @@ overlay_sprite :: proc(s: ^Surface, label: string, color: rl.Color) -> ^Sprite_E
 	if text.rasterize(&bm, &line, color, {scale, scale}, a, OVERLAY_MAX_BYTES) != .None {
 		return nil
 	}
-	if text.upload(&e.sprite, s.text_painter, &bm) != .None {
+	cap, cap_err := measure.caps_get(&c.caps, "", FONT_SIZE_F64, {scale, scale}, allocator = a)
+	if cap_err != .None || text.upload(&e.sprite, s.text_painter, &bm) != .None {
 		return nil
 	}
+	e.text = measure.of_bitmap(text.line_metrics(&line), &bm, cap, color[3])
 	e.cost = e.sprite.width * e.sprite.height * 4
 	if !overlay_evict(c, e.cost) {
 		return nil

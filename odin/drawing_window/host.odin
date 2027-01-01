@@ -113,6 +113,7 @@ Host :: struct {
 	doc:               Doc,
 	lc:                Lifecycle,
 	layout:            Layout,
+	tool_widths:       [CTL_COUNT]f64,
 	layout_rev:        u64,
 	// borrowed from the window session
 	win:               ^window.Window,
@@ -673,7 +674,9 @@ host_resize_apply :: proc(h: ^Host, m: window.Metrics) {
 	}
 	valid := metrics_ok(m)
 	if valid {
-		h.layout = layout_compute(m.width, m.height)
+		widths := h.tool_widths
+		if widths[0] == 0 do widths = ctl_min_widths()
+		h.layout = layout_compute_widths(m.width, m.height, widths)
 	} else {
 		h.layout = {}
 	}

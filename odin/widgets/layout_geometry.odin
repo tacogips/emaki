@@ -1,5 +1,6 @@
 package widgets
 
+import controls "../controls"
 import "core:math"
 import ui "../gekko/ui"
 
@@ -54,12 +55,12 @@ row_envelope :: proc(origin: [2]f64, metrics: []Metric) -> (left, top, right, bo
 	for metric, i in metrics {
 		advance, _ := metric_ticks(metric.advance)
 		h, _ := metric_ticks(metric.height)
-		if i > 0 { width += 4 * 64 }
-		width += advance + 16 * 64
+		if i > 0 { width += i64(controls.WIDGET_GAP * 64) }
+		width += advance + i64(2 * controls.WIDGET_PAD * 64)
 		height = max(height, h)
 		if width > limit { return 0, 0, 0, 0, .Range }
 	}
-	height += 8 * 64
+	height += i64(2 * controls.WIDGET_PAD_Y * 64)
 	if height > limit || left + width > limit || top + height > limit {
 		return 0, 0, 0, 0, .Range
 	}
@@ -159,7 +160,7 @@ build_boxes :: proc(viewport: [2]f64, scale: int, rows: []Row, metrics: []Metric
 		clip := Tick_Bounds{cl, ct, cr, cb}
 		for item, i in row.items {
 			advance, _ := metric_ticks(metrics[offset+i].advance)
-			right := left + advance + 16*64
+			right := left + advance + i64(2 * controls.WIDGET_PAD * 64)
 			rect, ok := tick_rect(left, top, right, bottom)
 			if !ok { return .Range }
 			visible_bounds, visible := intersect_ticks(Tick_Bounds{left, top, right, bottom}, clip)
@@ -171,7 +172,7 @@ build_boxes :: proc(viewport: [2]f64, scale: int, rows: []Row, metrics: []Metric
 			}
 			out[offset+i] = {id = item.id, action = item.action, selected = item.selected,
 				disabled = item.disabled, rect = rect, bounds = bounds, visible = visible}
-			left = right + 4*64
+			left = right + i64(controls.WIDGET_GAP * 64)
 		}
 		offset += len(row.items)
 	}

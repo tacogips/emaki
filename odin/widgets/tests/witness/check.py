@@ -35,7 +35,7 @@ def check(key, step, old, new, evidence):
     shutil.copytree(ROOT / "odin/widgets", src, symlinks=True)
     if any(p.is_symlink() for p in src.rglob("*")):
         raise ValueError("unexpected symlink in widgets")
-    for path in ("odin/gekko", "odin/decor", "odin/document", "vendor/raven"):
+    for path in ("odin/controls", "odin/gekko", "odin/decor", "odin/document", "vendor/raven"):
         target = work / path
         target.parent.mkdir(exist_ok=True)
         target.symlink_to((ROOT / path).resolve(strict=True), target_is_directory=True)

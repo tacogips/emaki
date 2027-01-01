@@ -5,19 +5,19 @@ package workspace_tool_band
 import "core:testing"
 import dec "../decision"
 
-// Expected values by hand: inset 4, gap 4, cell height 20, so r rows are 24r + 4 high.
+// Expected values by hand: horizontal inset 8 shares the pane edge; vertical inset 4, gap 4, cell height 20, so r rows are 24r + 4 high.
 @(test)
 rows_by_hand :: proc(t: ^testing.T) {
 	cells: [3]dec.Rect
 	widths := []f64{50, 50, 50}
-	// 112 usable: 50 + 4 + 50 = 104 fit, the third wraps.
+	// 104 usable: 50 + 4 + 50 = 104 fit, the third wraps.
 	testing.expect_value(t, layout_band(widths, 120, 600, cells[:]), 52)
-	testing.expect_value(t, cells[0], dec.Rect{4, 4, 50, 20})
-	testing.expect_value(t, cells[1], dec.Rect{58, 4, 50, 20})
-	testing.expect_value(t, cells[2], dec.Rect{4, 28, 50, 20})
-	// 4+50+4+50+4+50 = 162 = 166-4: all on one row.
-	testing.expect_value(t, layout_band(widths, 166, 600, cells[:]), 28)
-	testing.expect_value(t, cells[2], dec.Rect{112, 4, 50, 20})
+	testing.expect_value(t, cells[0], dec.Rect{8, 4, 50, 20})
+	testing.expect_value(t, cells[1], dec.Rect{62, 4, 50, 20})
+	testing.expect_value(t, cells[2], dec.Rect{8, 28, 50, 20})
+	// 8+50+4+50+4+50+8 = 174: all on one row.
+	testing.expect_value(t, layout_band(widths, 174, 600, cells[:]), 28)
+	testing.expect_value(t, cells[2], dec.Rect{116, 4, 50, 20})
 }
 
 @(test)

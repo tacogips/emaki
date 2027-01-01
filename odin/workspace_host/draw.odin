@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import pb "../pdf_bridge"
 import vsrc "../viewer_source"
 import wv "./video"
@@ -31,7 +32,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	compute_bands(b, pl)
 	// Composition started since the last frame disarms the button before it paints.
 	lasso_yield(b)
-	chrome_ok, hint_at := paint_chrome(b, c, pl)
+	chrome_ok, hint_box := paint_chrome(b, c, pl)
 	if !chrome_ok || !canvas_tools_paint(b, c) {
 		pane_note(b, "pane toolbar canvas rejected", c.text_status)
 		return .Failed
@@ -39,7 +40,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	// The note takes cache space only after the body has finished drawing.
 	key := b.ws.dec_keys[b.spec_index]
 	note := pl.focused && b.ws.hop_note == key && b.ws.save_note != key
-	defer if note {paint_hop_note(b, c, pl, hint_at)}
+	defer if note {paint_hop_note(b, c, pl, hint_box)}
 	switch b.kind {
 	case .Code:
 		return code_draw(b, pl, c)
@@ -398,11 +399,11 @@ overlay_withdrawn :: proc(c: ^sw.Canvas, mark: sw.Canvas_Mark) -> bool {
 }
 
 @(private = "file")
-paint_hop_note :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement, x: f64) {
+paint_hop_note :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement, box: dec.Rect) {
 	if !sw.canvas_ok(c) {return}
 	mark := sw.canvas_mark(c)
 	c.clip = sw.rect_intersect(to_sw_rect(b.chrome), pl.clip)
-	if _, drawn := sw.canvas_text(c, HOP_REFUSED, x, b.chrome.y, b.chrome.h, 11, {0.26, 0.08, 0.05, 1}); !drawn {
+	if _, drawn := sw.canvas_label(c, HOP_REFUSED, to_sw_rect(box), {align = controls.Align.Start}, 11, {0.26, 0.08, 0.05, 1}); !drawn {
 		_ = sw.canvas_rollback(c, mark)
 	}
 	c.clip = mark.clip

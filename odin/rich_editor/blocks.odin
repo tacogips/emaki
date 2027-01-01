@@ -9,6 +9,7 @@ package rich_editor
 // document. Every panel invalidation revokes the active gesture before another event.
 // A successful load advances `document`, which is also the custom element revision.
 
+import ml "../media_label"
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -122,9 +123,7 @@ Blocks :: struct {
 }
 
 @(private)
-LABEL_SIZE :: 14.0
-@(private)
-LABEL_LINE :: 18.0
+LABEL_LINE :: ml.LINE
 @(private)
 LABEL_COLOR :: [4]f32{0.25, 0.28, 0.34, 1}
 @(private)
@@ -625,21 +624,10 @@ is_break :: proc(r: rune) -> bool {
 @(private)
 draw_label_line :: proc(b: ^Blocks, str: string, top: f64, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	if len(str) == 0 || top >= req.clip.y + req.clip.height || top + LABEL_LINE <= req.clip.y {return true}
-	line: gtext.Line
-	if gtext.line_init(&line, str, "", LABEL_SIZE, b.allocator) != .None {return false}
-	defer gtext.line_destroy(&line)
-	scale, ok := gtext.scale_for_target(req.logical.x, req.logical.y, req.pixels.x, req.pixels.y)
-	if !ok {return false}
-	bitmap: gtext.Bitmap
-	if gtext.rasterize(&bitmap, &line, LABEL_COLOR, scale, b.allocator) != .None {return false}
-	defer gtext.bitmap_destroy(&bitmap)
-	if gtext.bitmap_empty(&bitmap) {return true}
-	sprite: gtext.Sprite
-	if gtext.upload(&sprite, &b.text, &bitmap) != .None {return false}
-	defer gtext.sprite_destroy(&sprite) // the command buffer retains the texture
-	baseline := gtext.baseline_y(gtext.line_metrics(&line), top, LABEL_LINE)
-	draws := [1]gtext.Draw{{sprite = &sprite, baseline = {req.slot.x + 4, baseline}, clip = req.clip}}
-	return gtext.emit_draws(&b.text, enc, req.target, req.logical, draws[:]) == .None
+	row := gpu.Rect{req.slot.x, top, req.slot.width, LABEL_LINE}
+	clip := rp.rect_intersect(row, req.clip)
+	if rp.rect_empty(clip) do return true
+	return ml.line(&b.text, enc, req, str, row, LABEL_COLOR, b.allocator)
 }
 
 @(private)

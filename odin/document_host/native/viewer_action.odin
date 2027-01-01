@@ -1,6 +1,9 @@
 #+build darwin
 package document_host_native
 
+import controls "../../controls"
+import measure "../../controls/measure"
+import text "../../../vendor/gekko/text"
 import dh ".."
 import "../../document"
 import gpu "../../../vendor/gekko/gpu"
@@ -42,22 +45,34 @@ action_selection_end :: proc(s: ^Surface) -> (uint, bool) {
 @(private)
 surface_action_prepare :: proc(s: ^Surface, pane: gpu.Rect) {
 	snap, ok := dh.snapshot(s.host)
-	if !ok || snap.stroke.phase != .Idle || s.has_anchor || pane.height < 24 {return}
+	if !ok || snap.stroke.phase != .Idle || s.has_anchor || pane.height < controls.COMPACT_ROW_H {return}
 	end, selected := action_selection_end(s)
 	if !selected {return}
 	x, top, _, bottom, _, visible := surface_bounds16(s, {location = byte_to_units16(s.host, end)})
 	if !visible || bottom <= 0 || top >= f64(s.height) {return}
 	ink := surface_ink(s)
-	sprite := overlay_sprite(s, s.action_label, ink.action_text)
+	spec := controls.Spec{pad = controls.EDGE}
+	font: text.Font
+	if text.font_init(&font, "", FONT_SIZE_F64) != .None do return
+	defer text.font_destroy(&font)
+	buffer: [512]u8
+	room := controls.label_room({w = pane.width}, spec)
+	label, _, fits := measure.shorten(buffer[:], &font, s.action_label, room, byte_limit = len(buffer))
+	if !fits || label == "" do return
+	sprite := overlay_sprite(s, label, ink.action_text)
 	if sprite == nil {return}
-	w := f64(sprite.sprite.width)/f64(s.scale) + 16
+	w := controls.natural_width(sprite.text.advance, spec)
+	height := controls.COMPACT_ROW_H
+	gap := controls.COMPACT_GAP
 	if w > pane.width {return}
 	origin := s.overlay_frame.origin
-	y := bottom + origin.y + 4
-	if y + 24 > pane.y + pane.height {y = top + origin.y - 28}
+	y := bottom + origin.y + gap
+	if y + height > pane.y + pane.height {y = top + origin.y - height - gap}
 	r := gpu.Rect{clamp(x + origin.x, pane.x, pane.x + pane.width - w),
-	              clamp(y, pane.y, pane.y + pane.height - 24), w, 24}
-	s.action_draw = {sprite = &sprite.sprite, baseline = {r.x + 8, r.y + 17}, clip = r}
+	              clamp(y, pane.y, pane.y + pane.height - height), w, height}
+	scale := f64(s.scale)
+	p := controls.place({r.x, r.y, r.width, r.height}, sprite.text, spec, {scale, scale})
+	s.action_draw = {sprite = &sprite.sprite, baseline = p.pen, clip = r}
 	s.action_rect, s.action_stamp = r, s.stamp
 }
 

@@ -16,7 +16,7 @@ At `6937479572a8e8fa83aecd514469fa73a44d409d`, `crates/emaki-gpui/src/kit/stream
 
 ### Scroll limits
 
-Each limit is `max(0, content - viewport)` in logical points. P is `PANE_PAD`, six points. Pane heights are the unrounded `f64` values before raster snapping.
+Each limit is `max(0, content - viewport)` in logical points. P is `PANE_PAD_Y`, six points. Pane heights are the unrounded `f64` values before raster snapping.
 
 | Routing | Offset | Viewport for Code and Rich |
 | --- | --- | --- |

@@ -444,6 +444,8 @@ acquire :: proc(c: ^Cache, key: Key, slot: int) -> (^Entry, Status) {
 			ascent = made.ascent,
 			descent = made.descent,
 			advance = made.advance,
+			cap     = made.cap,
+			ink     = made.ink,
 			pins = row,
 		},
 		hash = hash,

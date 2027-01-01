@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import controls "../controls"
 import "core:fmt"
 import "core:math"
 import dec "./decision"
@@ -48,7 +49,7 @@ range_bar :: proc(b: ^Pane_Box, id: u64) -> (dec.Rect,bool) {
 		if slot.id != id {continue}
 		width := min(slot.w-8,188)
 		if width < 104 || slot.h < 32 {return {},false}
-		r := dec.Rect{b.body.x+DOC_PAD+4,b.body.y+math.ceil(slot.y-f64(scroll))+4,width,24}
+		r := dec.Rect{b.body.x+DOC_PAD+4,b.body.y+math.ceil(slot.y-f64(scroll))+4,width,controls.COMPACT_ROW_H}
 		return r,!dec.rect_empty(dec.rect_intersect(r,b.body_clip))
 	}
 	return {},false
@@ -64,12 +65,12 @@ draw_ranges :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 		if !sw.canvas_fill(c,to_sw_rect(r),CHROME_BG) {return false}
 		buf: [48]u8
 		label := fmt.bprintf(buf[:],"Page %d / %d",choice.first+choice.index+1,choice.first+choice.count)
-		c.clip = to_sw_rect(dec.rect_intersect({r.x+32,r.y,r.w-64,r.h},b.body_clip))
+		c.clip = to_sw_rect(dec.rect_intersect({r.x+controls.PAGE_ARROW_W,r.y,r.w-2*controls.PAGE_ARROW_W,r.h},b.body_clip))
 		if c.clip.width > 0 {
-			if _,drawn := sw.canvas_text(c,label,r.x+38,r.y,r.h,11,CHROME_TEXT); !drawn {return false}
+			if _,drawn := sw.canvas_label(c, label, {r.x+controls.PAGE_ARROW_W,r.y,r.w-2*controls.PAGE_ARROW_W,r.h}, {}, 11, CHROME_TEXT); !drawn {return false}
 		}
 		for direction in ([2]int{-1,1}) {
-			rect := dec.Rect{r.x if direction < 0 else r.x+r.w-32,r.y,32,r.h}
+			rect := dec.Rect{r.x if direction < 0 else r.x+r.w-controls.PAGE_ARROW_W,r.y,controls.PAGE_ARROW_W,r.h}
 			visible := dec.rect_intersect(rect,b.body_clip)
 			if dec.rect_empty(visible) {continue}
 			c.clip = to_sw_rect(visible)
@@ -77,7 +78,7 @@ draw_ranges :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 			if dec.turn_embed(choice.index,choice.count,direction,direction) == choice.index {color = {0.29,0.31,0.34,1}}
 			if b.doc_press == (Page_Press{choice.key.id,direction}) {color = {0.10,0.21,0.35,1}}
 			if !sw.canvas_fill(c,to_sw_rect(rect),color) {return false}
-			if _,drawn := sw.canvas_text(c,"‹" if direction < 0 else "›",rect.x+12,r.y,r.h,18,CHROME_TEXT); !drawn {return false}
+			if _,drawn := sw.canvas_label(c, "‹" if direction < 0 else "›", to_sw_rect(rect), {}, 18, CHROME_TEXT); !drawn {return false}
 		}
 	}
 	return true
@@ -89,8 +90,8 @@ range_hit :: proc(b: ^Pane_Box, local: [2]f64) -> Page_Press {
 	for choice in b.doc_pages {
 		r,ok := range_bar(b,choice.key.id)
 		if !ok || at.y < r.y || at.y >= r.y+r.h || at.x < r.x || at.x >= r.x+r.w {continue}
-		if at.x < r.x+32 {return {choice.key.id,-1}}
-		if at.x >= r.x+r.w-32 {return {choice.key.id,1}}
+		if at.x < r.x+controls.PAGE_ARROW_W {return {choice.key.id,-1}}
+		if at.x >= r.x+r.w-controls.PAGE_ARROW_W {return {choice.key.id,1}}
 	}
 	return {}
 }

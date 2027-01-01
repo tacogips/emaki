@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_strip_window
 
+import controls "../controls"
 import "core:fmt"
 import ctl "../strip_controller"
 import retry_gate "../draw_gate"
@@ -76,7 +77,7 @@ paint_refusal :: proc(h: ^Host, c: ^Canvas, rec: ^Pane_Rec, mark: List_Mark) -> 
 	why := retry_gate.text_of(&rec.note)
 	if why == "" {why = "draw refused"}
 	line := fmt.bprintf(buffer[:], "%s cannot be drawn: %s", title, why)
-	if _, ok := canvas_text(c, line, c.clip.x + 8, c.clip.y, 24, TITLE_SIZE, TITLE_COLOR); !ok {
+	if _, ok := canvas_label(c, line, {c.clip.x, c.clip.y, c.clip.width, controls.SIZES[.Compact].row_h}, {align = .Start, pad = controls.EDGE}, TITLE_SIZE, TITLE_COLOR); !ok {
 		slot_rollback(h, c.slot, mark)
 		c.failed, c.text_status = false, .Ok
 		return canvas_fill(c, c.clip, REFUSAL_COLOR)

@@ -36,15 +36,12 @@ CHROME_BG :: [4]f32{0.13, 0.15, 0.20, 1}
 CHROME_FOCUS :: [4]f32{0.36, 0.68, 1.0, 1}
 CHROME_TEXT :: [4]f32{0.92, 0.93, 0.95, 1}
 HINT_TEXT :: [4]f32{0.62, 0.66, 0.74, 1}
-CHROME_INSET :: 6.0
 CHROME_SIZE :: 12.0
 CHROME_GAP :: 10.0
 // Chrome tool buttons, shared by the Reader toolbar and the Lasso button.
 TOOL_BG :: [4]f32{0.18, 0.22, 0.29, 1}
 TOOL_SELECTED :: [4]f32{0.04, 0.24, 0.51, 1}
 TOOL_PRESSED :: [4]f32{0.04, 0.12, 0.24, 1}
-TOOL_INSET :: 2.0
-TOOL_PAD :: 8.0
 TOOL_SIZE :: 11.0
 
 gesture_hint :: proc(k: Kind) -> string {
@@ -710,37 +707,35 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 	service_retirement(b)
 }
 
-paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, f64) {
+paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, dec.Rect) {
 	// Temporarily narrow the canvas clip per band, restoring on every exit.
 	saved_clip := c.clip
 	ok := true
-	hint_at: f64
+	hint_box: dec.Rect
 	// Chrome band.
 	ch := dec.rect_intersect(b.chrome, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
 	if !dec.rect_empty(ch) {
 		c.clip = sw.Rect{ch.x, ch.y, ch.w, ch.h}
 		accent := CHROME_FOCUS if pl.focused else CHROME_BG
 		ok = sw.canvas_fill(c, sw.Rect{ch.x, ch.y, ch.w, ch.h}, accent) && ok
-		// Numbered shortcut + title, then the gesture hint after it; the
-		// chrome clip truncates hints before titles at narrow widths.
-		// Laid out from the unclipped pane origin with measured advances, so a
-		// partly panned pane only crops its chrome.
+		boxes := chrome_boxes(b)
 		label := shortcut_label(b)
 		title := b.ws.specs[b.spec_index].title
-		label_x := b.chrome.x + CHROME_INSET
-		title_x := label_x + measure_text(label, CHROME_SIZE)
+		number := boxes.title
+		number.w = min(number.w, measure_text(label, CHROME_SIZE))
+		title_box := boxes.title
+		title_box.x += number.w
+		title_box.w -= number.w
 		ink := CHROME_BG if pl.focused else CHROME_TEXT
-		_, lok := sw.canvas_text(c, label, label_x, b.chrome.y, b.chrome.h, CHROME_SIZE, ink)
+		_, lok := sw.canvas_label(c, label, to_sw_rect(number), {align = .Start}, CHROME_SIZE, ink)
 		ok = lok && ok
-		_, tok := sw.canvas_text(c, title, title_x, b.chrome.y, b.chrome.h, CHROME_SIZE, ink)
+		_, tok := sw.canvas_label(c, title, to_sw_rect(title_box), {align = .Start}, CHROME_SIZE, ink)
 		ok = tok && ok
 		hint := gesture_hint(b.kind)
 		color := CHROME_BG if pl.focused else HINT_TEXT
-		// The hint and any feedback start after the Lasso button.
-		hint_at = title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
+		hint_box = boxes.hint
 		if button := lasso_button(b); !dec.rect_empty(button) {
 			ok = paint_lasso_button(b, c, button) && ok
-			hint_at = max(hint_at, button.x + button.w + CHROME_GAP)
 		}
 		feedback: [LASSO_FEEDBACK_BYTES]u8
 		if note := lasso_feedback(b, feedback[:]); len(note) > 0 {hint = note}
@@ -754,9 +749,9 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, f6
 				hint, color = warning, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
 			}
 		}
-		if book_is_reader(b) {
-		ok = book_toolbar(b,c) && ok
-		if b.chrome.w >= 270 {hint = ""}
+		if boxes.has_tools {
+			ok = book_toolbar(b, c, boxes) && ok
+			hint = ""
 		}
 		key := b.ws.dec_keys[b.spec_index]
 		save_note := b.ws.save_note == key && pl.focused
@@ -764,12 +759,12 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, f6
 		if save_note {
 			hint, color = NOT_SAVED, [4]f32{0.26,0.08,0.05,1}
 		}
-		if !hop_note && len(hint) > 0 && (ch.w > 200 || save_note) {
-			_, _ = sw.canvas_text(c, hint, hint_at, b.chrome.y, b.chrome.h, 11, color)
+		if !hop_note && len(hint) > 0 && hint_box.w > 0 {
+			_, _ = sw.canvas_label(c, hint, to_sw_rect(hint_box), {align = .Start}, 11, color)
 		}
 		c.clip = saved_clip
 	}
-	return ok && !c.failed, hint_at
+	return ok && !c.failed, hint_box
 }
 
 shortcut_label :: proc(b: ^Pane_Box) -> string {

@@ -7,12 +7,13 @@
 // checked pixel products. Nothing here touches Metal or AppKit.
 package terminal_view
 
+import controls "../../controls"
 import "core:math"
 
 FONT_FAMILY :: "Menlo"
 FONT_SIZE :: 13.0
 HINT_SIZE :: 11.0
-HEADER_H :: 34.0
+HEADER_H :: controls.TERMINAL_HEADER_H
 PAD :: 12.0
 ROW_GAP :: 2.0
 TAB_STOP :: 4

@@ -7,6 +7,7 @@ package emaki_drawing_window
 // order and wrap onto further rows on narrow windows; the remaining positive rectangle
 // below the toolbar and status line is the canvas.
 
+import controls "../controls"
 import "core:math"
 import d "../drawing"
 import g "../drawing_input"
@@ -18,10 +19,10 @@ WINDOW_HEIGHT :: 720.0
 MIN_CONTENT_W :: 360.0
 MIN_CONTENT_H :: 240.0
 
-MARGIN :: 8.0
-GAP :: 6.0
-CELL_H :: 30.0
-STATUS_H :: 24.0
+MARGIN :: controls.EDGE
+GAP :: controls.STANDARD_GAP
+CELL_H :: controls.DRAWING_TOOL_H
+STATUS_H :: controls.COMPACT_ROW_H
 TEXT_PT :: 13.0
 MAX_COORD :: 1.0e7
 
@@ -87,7 +88,16 @@ tick_f64 :: proc "contextless" (t: i64) -> f64 {
 	return f64(t) / 256
 }
 
-layout_compute :: proc(w, h: f64) -> (l: Layout) {
+ctl_min_widths :: proc() -> (widths: [CTL_COUNT]f64) {
+	for c in Ctl do widths[int(c)] = ctl_cell_width(c)
+	return
+}
+
+layout_compute :: proc(w, h: f64) -> Layout {
+	return layout_compute_widths(w, h, ctl_min_widths())
+}
+
+layout_compute_widths :: proc(w, h: f64, widths: [CTL_COUNT]f64) -> (l: Layout) {
 	l.size = {w, h}
 	if !size_ok(w, h) {
 		return
@@ -131,7 +141,7 @@ layout_compute :: proc(w, h: f64) -> (l: Layout) {
 		nodes[N_FIRST_CELL + int(c)] = layout.Node {
 			kind   = .Leaf,
 			parent = N_ROW,
-			x      = {mode = .Explicit, explicit_size = ctl_cell_width(c)},
+			x      = {mode = .Explicit, explicit_size = widths[int(c)]},
 			y      = {mode = .Explicit, explicit_size = CELL_H},
 		}
 	}
