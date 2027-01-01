@@ -33,17 +33,17 @@ backgrounds_keep_literal_order_and_multiplicity :: proc(tt: ^testing.T) {
 	red := Color{1, 0, 0, 0.5}
 	blue := Color{0, 0, 1, 0.5}
 	backgrounds := []rl.Background{{rl.Rect{0, 0, 20, 20}, red}, {rl.Rect{5, 5, 20, 20}, blue}, {rl.Rect{0, 0, 20, 20}, red}}
-	marked := []rl.Rect{{0, 30, 12, 20}}
+	marked := []rl.Rect{{0, 0, 12, 20}}
 	top, top_err := rl.content_top(30)
 	assert(top_err == .None)
 	row := rl.Row {
 		content_top = top,
 		height   = 20,
 		baseline_offset = {0, 15},
-		marked   = marked,
+		marked_local = marked,
 	}
-	row.caret.present = true
-	row.caret.value = rl.Rect{50, 30, 2, 20}
+	row.caret_local.present = true
+	row.caret_local.value = rl.Rect{50, 0, 2, 20}
 	rows := []rl.Row{row}
 	view := synthetic_view(rl.IRect{0, 0, 100, 50}, rows, backgrounds)
 	params := default_params(view, {200, 100})
@@ -563,8 +563,8 @@ media_slots_are_clipped_ordered_above_the_caret_and_failures_poison :: proc(tt: 
 			height   = 20,
 			baseline_offset = {0, 15},
 		}
-		row.caret.present = true
-		row.caret.value = rl.Rect{12, 2, 2, 20}
+		row.caret_local.present = true
+		row.caret_local.value = rl.Rect{12, 2, 2, 20}
 		view := synthetic_view(rl.IRect{0, 0, 100, 30}, []rl.Row{row}, nil)
 		view.media = pub
 		view.raw_media = raw

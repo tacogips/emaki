@@ -105,19 +105,19 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 	// The source rectangles and backgrounds hold the builder's output for the
 	// window and the former frame's output for copied rows. Move them aside
 	// while the shared refresh pass places the complete new frame.
-	rects, backgrounds := stage.rects, stage.backgrounds
-	stage.rects, stage.backgrounds = {}, {}
-	stage.rects.allocator, stage.backgrounds.allocator = w.allocator, w.allocator
+	rects, backgrounds := stage.rects, stage.background_sources
+	stage.rects, stage.background_sources = {}, {}
+	stage.rects.allocator, stage.background_sources.allocator = w.allocator, w.allocator
 	defer delete(rects)
 	defer delete(backgrounds)
-	if !reserve_slab(&stage.rects, len(rects)) || !reserve_slab(&stage.backgrounds, len(backgrounds)) {
+	if !reserve_slab(&stage.rects, len(rects)) || !reserve_slab(&stage.background_sources, len(backgrounds)) {
 		return .Out_Of_Memory
 	}
 	inputs := layout_inputs(data, options)
-	if err := place_retained_rows(stage, w, data, options, inputs,
+	if err := place_retained_rows(stage, w, data, options,
 		&stage.measures, rects[:], backgrounds[:], false, {starts[win.first].rows, window_end.rows}); err != .None {return err}
 	stage.measures.complete = true
-	return publish_slices(stage, text, inputs, &w.audit)
+	return publish_slices(stage, text, inputs, stage.measures.pen_bounds[:], stage.measures.boxes[:], &w.audit)
 }
 
 @(private)
@@ -180,7 +180,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	pos_delta, run_delta := out.positions-a.positions, out.runs-a.runs
 	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows)
 	rect_delta := len(stage.rects) - rects[0]
-	bg_delta := len(stage.backgrounds) - backgrounds[0]
+	bg_delta := len(stage.background_sources) - backgrounds[0]
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
@@ -195,7 +195,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&stage.ime_stops, src.ime_stops[a.ime_stops:b.ime_stops]) ||
 	   !copy_edit_slab(&stage.ime_glyphs, src.ime_glyphs[a.ime_glyphs:b.ime_glyphs]) ||
 	   !copy_edit_slab(&stage.rects, src.rects[rects[0]:rects[1]]) ||
-	   !copy_edit_slab(&stage.backgrounds, src.backgrounds[backgrounds[0]:backgrounds[1]]) ||
+	   !copy_edit_slab(&stage.background_sources, src.background_sources[backgrounds[0]:backgrounds[1]]) ||
 	   !copy_edit_slab(&stage.heights, src.heights[first:end]) ||
 	   !copy_edit_slab(&m.lines, old.lines[first:end]) ||
 	   !copy_edit_slab(&m.rows, old.rows[a.rows:b.rows]) ||
@@ -269,7 +269,16 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 			cut.scalars += scalar_delta
 		}
 	}
-	for height in src.heights[first:end] {
+	box_index := out.boxes
+	for height, index in src.heights[first:end] {
+		line := rebase_uint(uint(first + index), win.lines) if shifted else uint(first + index)
+		for box_index < len(m.boxes) && m.boxes[box_index].line == line {
+			box := &m.boxes[box_index]
+			placed, err := offset_top(top^, f64(box.stack_h))
+			if err != .None {return err}
+			box.top = placed
+			box_index += 1
+		}
 		if !push(&stage.line_offsets, stage.total_height) {return .Out_Of_Memory}
 		stage.total_height += height
 		next, err := offset_top(top^, f64(height))
@@ -349,7 +358,7 @@ append_edit_face :: proc(out: ^[dynamic]Face, face: Face, a: A) -> bool {
 @(private)
 edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int) -> ([2]int, [2]int) {
 	start := src.offsets[first]
-	rect_end, bg_end := len(src.rects), len(src.backgrounds)
+	rect_end, bg_end := len(src.rects), len(src.background_sources)
 	if end < len(src.offsets) {
 		rect_end, bg_end = src.offsets[end].selection[0], src.offsets[end].background
 	}

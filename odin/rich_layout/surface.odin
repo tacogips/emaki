@@ -133,5 +133,5 @@ revision_ime_bounds :: proc(p: ^Plan, live: Inputs, revision: u64, bytes: R) -> 
 	if !is_revision_current(p, revision, live) {
 		return {}, false
 	}
-	return ime_bounds(p.data.ime_rows[:], p.data.view.inputs.viewport, bytes)
+	return frame_ime_bounds(&p.data, bytes)
 }

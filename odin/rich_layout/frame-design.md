@@ -119,30 +119,40 @@ event delivery and native IME wiring remain separate UI gaps.
 ## Selection and scroll refresh
 
 A command build (`build_commands`, the correction pass and
-`stage_retained_commands`) also keeps the unrounded measurements of its rows:
-row offsets within a line, the final x map, source/display boundaries,
-every block and preview box, the native pen bounds of each piece and the glyph
-extents of rows with RTL runs
-(`refresh.odin`). The public `build` keeps none.
+`stage_retained_commands`) keeps document-space geometry and the measurements
+needed to stage another frame: row offsets within a line, the final x map,
+source/display boundaries, each block or preview's exact content top, native
+pen bounds and the glyph extents of rows with RTL runs. The public `build`
+uses workspace scratch for the pen bounds and boxes during publication.
 
-`stage_refreshed_commands` stages a pure selection or scroll change from them.
-It copies the retained slabs and publishes a single translation for the
-exact row tops. It projects selection, caret, selection backgrounds, visible
-rows and visible media into the current frame. Piece pen bounds give the
-paint reach without reading glyphs during retained placement. The caller guarantees that no other layout input changed; text,
-revision, mark, wrap, viewport and font key are checked. The result equals an
-uncached build. Commit moves the text, the indexes and the measurements to the
-new data; discard leaves the owner unchanged.
+The caret, selection and marked rectangles stay relative to their row. The
+frame projects them on the exact row top, with the placed integer top for
+block rectangles. Backgrounds have separate document-space records in paint
+order. Publication projects every background and every block or preview and
+produces the same clipped and raw lists as a cold build.
 
-A command build also keeps the id and start of every logical line. `plan_frame`
-passes that table to `snapshot_to_targets` and `line_text` indexes it, so
-neither scans the body. Uncached and hand-assembled plans keep no table and
-scan as before. Clipping is decided on the placed integer rectangles. Each
-publication stores the greatest bottom up to each row and searches it for the
-first row that reaches below the viewport top; the range ends after the last
-row that starts above the viewport bottom. It assumes no order of tops or
-bottoms, so it holds where f32 sums or saturation collapse positions. The
-editor's reveal searches the rows by their byte ranges, which follow document
-order.
+On stacked rows with non-decreasing tops, the viewport range starts at the
+first placed row with a bottom below the viewport top and ends after the last
+row with a top above the viewport bottom. Binary search finds the last end
+and bounds where the search for the first bottom needs to start, using the
+greatest placed row height. Unordered rows take the complete walk. The paint
+search uses a conservative bound on row-relative paint ordinates, then
+evaluates the exact extent of each candidate. Large ordinates and unordered
+rows take the complete walk. Neither search assumes that row bottoms are
+ordered. IME bounds inspect the viewport candidates in document order.
+
+A scroll with unchanged selection, cursor shape, stroke and selection colour
+stages only a frame. The pending view borrows the document slabs, text, prefix
+tables and measurements while the caller keeps the owner pinned and exclusive.
+Commit validates the owner and moves its document storage into the new
+publication before destroying the old frame. Discard frees only the frame being
+staged. A changed selection or placement style rebuilds that row-dependent
+geometry on independent slabs.
+
+A command build also keeps the ID and start of every logical line. `plan_frame`
+passes that table to `snapshot_to_targets` and `line_text` indexes it. Uncached
+and hand-assembled plans scan the body as before. The editor's reveal searches
+the rows by their byte ranges, which follow document order.
+
 Both retained stagings refuse prefix tables that are empty, unequal, not zero
 based or not ending at the body length.

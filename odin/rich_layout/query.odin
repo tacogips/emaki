@@ -150,7 +150,7 @@ ime_bounds_window :: proc(p: ^Plan, live: Inputs, units: c.UTF16_Range, origin: 
 		return {}, false
 	}
 	bytes := R{data.scalar_bytes[from_at - 1], data.scalar_bytes[to_at - 1]}
-	rect, ok := ime_bounds(data.ime_rows[:], data.view.inputs.viewport, bytes)
+	rect, ok := frame_ime_bounds(data, bytes)
 	if !ok {
 		return {}, false
 	}

@@ -42,7 +42,31 @@ row_ime_rect :: proc(view: View, row: int) -> IRect {
 // row_caret returns the caret rectangle and its presence in view coordinates of the frame this View was published for.
 row_caret :: proc(view: View, row: int) -> r.Opt(Rect) {
 	if row < 0 || row >= len(view.rows) {return {}}
-	return view.rows[row].caret
+	return caret_at(&view.rows[row], row_top(view, row))
+}
+
+// caret_at places a row-local caret at an already projected row top.
+// lifetime: the caller owns row for this call.
+caret_at :: proc(row: ^Row, top: f32) -> r.Opt(Rect) {
+	value := row.caret_local
+	// A consumer can suppress drawing for one encode without erasing the box.
+	if value.present || value.value != (Rect{}) {
+		if row.block.present {
+			value.value.y = f32(sat_i32(floor32(top)))
+		} else {
+			value.value.y = top + value.value.y
+		}
+	}
+	return value
+}
+
+// row_local_rect_at places a selection or marked rectangle at an already
+// projected top. A block uses its placed integer top instead.
+// lifetime: the caller owns row for this call.
+row_local_rect_at :: proc(row: ^Row, local: Rect, top: f32) -> Rect {
+	rect := local
+	rect.y = f32(sat_i32(floor32(top))) if row.block.present else top
+	return rect
 }
 
 // row_run_rect returns the run rectangle in view coordinates of the frame this View was published for.
@@ -55,15 +79,15 @@ row_run_rect :: proc(view: View, row, item: int) -> IRect {
 // row_selection_rect returns the selection rectangle in view coordinates of the frame this View was published for.
 row_selection_rect :: proc(view: View, row, item: int) -> Rect {
 	if row < 0 || row >= len(view.rows) {return {}}
-	if item < 0 || item >= len(view.rows[row].selection) {return {}}
-	return view.rows[row].selection[item]
+	if item < 0 || item >= len(view.rows[row].selection_local) {return {}}
+	return row_local_rect_at(&view.rows[row], view.rows[row].selection_local[item], row_top(view, row))
 }
 
 // row_marked_rect returns the marked rectangle in view coordinates of the frame this View was published for.
 row_marked_rect :: proc(view: View, row, item: int) -> Rect {
 	if row < 0 || row >= len(view.rows) {return {}}
-	if item < 0 || item >= len(view.rows[row].marked) {return {}}
-	return view.rows[row].marked[item]
+	if item < 0 || item >= len(view.rows[row].marked_local) {return {}}
+	return row_local_rect_at(&view.rows[row], view.rows[row].marked_local[item], row_top(view, row))
 }
 
 // piece_origin returns the piece origin in view coordinates of the frame this View was published for.

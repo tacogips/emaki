@@ -42,13 +42,29 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 				bits = expect_frame_bits(tt, bits, transmute([4]u32)row_ime_rect(v, i))
 				got_caret := row_caret(v, i)
 				caret ||= got_caret.present
-				testing.expect_value(tt, got_caret.present, row.caret.present)
-				testing.expect_value(tt, transmute([4]u32)got_caret.value, transmute([4]u32)row.caret.value)
-				if len(row.selection) > 0 {selected_rows += 1}
-				for rect, j in row.selection {
+				testing.expect_value(tt, got_caret.present, row.caret_local.present)
+				expected_caret := row.caret_local.value
+				if got_caret.present {
+					expected_caret.y = row_top(v, i) + expected_caret.y
+					if row.block.present {expected_caret.y = f32(row_rect(v, i).y)}
+				}
+				testing.expect_value(tt, transmute([4]u32)got_caret.value, transmute([4]u32)expected_caret)
+				if got_caret.present {
+					v.rows[i].caret_local.present = false
+					hidden := row_caret(v, i)
+					v.rows[i].caret_local.present = true
+					testing.expect(tt, !hidden.present)
+					testing.expect_value(tt, transmute([4]u32)hidden.value, transmute([4]u32)got_caret.value)
+				}
+				if len(row.selection_local) > 0 {selected_rows += 1}
+				for local, j in row.selection_local {
+					rect := local
+					rect.y = f32(row_rect(v, i).y) if row.block.present else row_top(v, i)
 					testing.expect_value(tt, transmute([4]u32)row_selection_rect(v, i, j), transmute([4]u32)rect)
 				}
-				for rect, j in row.marked {
+				for local, j in row.marked_local {
+					rect := local
+					rect.y = row_top(v, i)
 					marked = true
 					testing.expect_value(tt, transmute([4]u32)row_marked_rect(v, i, j), transmute([4]u32)rect)
 				}
@@ -108,7 +124,7 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			testing.expect_value(tt, row_ime_rect(v, -1), IRect{})
 			testing.expect(tt, !row_caret(v, len(v.rows)).present)
 			testing.expect_value(tt, row_selection_rect(v, 0, -1), Rect{})
-			testing.expect_value(tt, row_marked_rect(v, 0, len(v.rows[0].marked)), Rect{})
+			testing.expect_value(tt, row_marked_rect(v, 0, len(v.rows[0].marked_local)), Rect{})
 			testing.expect_value(tt, piece_origin(v, 0, len(v.rows[0].pieces)), Point{})
 			testing.expect_value(tt, glyph_origin(v, 0, 0, -1), Point{})
 			testing.expect_value(tt, background(v, -1), Background{})

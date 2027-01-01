@@ -439,9 +439,9 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 		view, built := build_content(tt, &lay, rl.Content{text = "WWW"}, rl.IRect{0, 0, 100, 40}, shape)
 		if !built {return}
 		if !testing.expect_value(tt, len(view.rows), 1) {return}
-		row := view.rows[0]
-		if !testing.expect(tt, row.caret.present) {return}
-		c := row.caret.value
+		caret := rl.row_caret(view, 0)
+		if !testing.expect(tt, caret.present) {return}
+		c := caret.value
 		for scale in SCALES {
 			s := int(scale)
 			with_caret := default_params(view, logical)
@@ -467,7 +467,7 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 				testing.expect(tt, ink_outside(img, box) > 0, "ink beside the caret stays visible")
 			case .Underline:
 				testing.expect_value(tt, box.bottom - box.top, 2 * s)
-				bottom := int(math.round(f64(rl.row_top(view, 0) + row.height) * scale))
+				bottom := int(math.round(f64(rl.row_top(view, 0) + view.rows[0].height) * scale))
 				testing.expect(tt, abs(box.bottom - bottom) <= 1, "the underline caret hugs the row bottom")
 			}
 		}
@@ -493,8 +493,8 @@ marker_edge_carets_fill_the_block_row_height_at_both_edges :: proc(tt: ^testing.
 		view, built := build_content(tt, &lay, content, rl.IRect{0, 0, 200, 40})
 		if !built {return}
 		carets, at := 0, -1
-		for row, i in view.rows {
-			if row.caret.present {
+		for _, i in view.rows {
+			if rl.row_caret(view, i).present {
 				carets += 1
 				at = i
 			}
@@ -502,7 +502,7 @@ marker_edge_carets_fill_the_block_row_height_at_both_edges :: proc(tt: ^testing.
 		if !testing.expect_value(tt, carets, 1) {return}
 		row := view.rows[at]
 		testing.expect(tt, row.block.present, "the marker caret belongs to the block row")
-		c := row.caret.value
+		c := rl.row_caret(view, at).value
 		testing.expectf(tt, c.h >= row.height - 0.5, "a marker caret fills the row height (%v of %v)", c.h, row.height)
 		for scale in SCALES {
 			params := default_params(view, logical)

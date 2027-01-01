@@ -78,6 +78,9 @@ audit_retained_search_bounds :: proc(tt: ^testing.T) {
 			testing.expectf(tt, a.head_probes <= bound && a.head_rows <= 2, "%s %d: head search visited %d+%d", names[action], count, a.head_probes, a.head_rows)
 			if action != 0 && action != 1 {testing.expectf(tt, a.head_probes > 0 && a.head_rows > 0, "%s %d: reveal did not search", names[action], count)}
 			testing.expectf(tt, a.clip_probes <= passes * bound, "%s %d: clip probes %d", names[action], count, a.clip_probes)
+			testing.expectf(tt, a.clip_end_probes <= passes * bound, "%s %d: clip end probes %d", names[action], count, a.clip_end_probes)
+			testing.expectf(tt, a.clip_scanned <= 3 * passes, "%s %d: clip scanned %d rows", names[action], count, a.clip_scanned)
+			testing.expectf(tt, a.paint_probes <= 2 * passes * bound, "%s %d: paint probes %d", names[action], count, a.paint_probes)
 			// At most one hidden candidate on each side of the visible rows per pass.
 			testing.expectf(tt, a.clip_candidates <= a.clip_visible + 2 * passes && a.clip_visible > 0, "%s %d: clipped %d candidates for %d visible", names[action], count, a.clip_candidates, a.clip_visible)
 
@@ -228,7 +231,7 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 		same = a.segment == b.segment && a.display == b.display && rl.row_top(got, i) == rl.row_top(want, i) && a.height == b.height && rl.row_baseline(got, i) == rl.row_baseline(want, i) && a.origin_x == b.origin_x &&
 			a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && rl.row_rect(got, i) == rl.row_rect(want, i) &&
 			len(a.visual.runs) == len(b.visual.runs) && rl.row_ime_rect(got, i) == rl.row_ime_rect(want, i) && slice.equal(a.ime.stops, b.ime.stops) && slice.equal(a.ime.glyphs, b.ime.glyphs) &&
-			slice.equal(a.positions, b.positions) && len(a.selection) == len(b.selection) && len(a.marked) == len(b.marked) &&
+			slice.equal(a.positions, b.positions) && len(a.selection_local) == len(b.selection_local) && len(a.marked_local) == len(b.marked_local) &&
 			rl.row_caret(got, i) == rl.row_caret(want, i) && a.block == b.block && len(a.pieces) == len(b.pieces)
 		if same {
 			for run, j in a.visual.runs {
@@ -236,8 +239,8 @@ audit_view_equal :: proc(tt: ^testing.T, got, want: rl.View, loc := #caller_loca
 				same = same && run.bytes == other.bytes && run.composing == other.composing &&
 					rl.row_run_rect(got, i, j) == rl.row_run_rect(want, i, j)
 			}
-			for j in 0 ..< len(a.selection) {same = same && rl.row_selection_rect(got, i, j) == rl.row_selection_rect(want, i, j)}
-			for j in 0 ..< len(a.marked) {same = same && rl.row_marked_rect(got, i, j) == rl.row_marked_rect(want, i, j)}
+			for j in 0 ..< len(a.selection_local) {same = same && rl.row_selection_rect(got, i, j) == rl.row_selection_rect(want, i, j)}
+			for j in 0 ..< len(a.marked_local) {same = same && rl.row_marked_rect(got, i, j) == rl.row_marked_rect(want, i, j)}
 			for p, at in a.pieces {
 				q := b.pieces[at]
 				same = same && p.display == q.display && rl.piece_origin(got, i, at) == rl.piece_origin(want, i, at) && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise

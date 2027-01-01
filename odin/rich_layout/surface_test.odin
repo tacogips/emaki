@@ -186,17 +186,19 @@ frame_line_starts_follow_the_builder_line_rule :: proc(t: ^testing.T) {
 ime_bounds_match_the_rust_wrapped_rows ::proc(t: ^testing.T) {
 	live := surface_inputs()
 	p := synthetic("abcdef", nil, nil)
-	p.data.ime_rows = make([dynamic]Ime_Row)
-	defer delete(p.data.ime_rows)
-	append(&p.data.ime_rows,
-		Ime_Row{IRect{40, -5, 100, 10}, []Ime_Stop{{0, 45}}, []Ime_Glyph{{R{0, 1}, 45, 50}, {R{1, 2}, 50, 55}}},
-		Ime_Row{IRect{40, 5, 100, 10}, []Ime_Stop{{2, 47}}, []Ime_Glyph {
+	rows := [?]Row{
+		{visual = {box = {40, 100, 10}}, content_top = -5 * TOP_UNIT,
+		 ime = {[]Ime_Stop{{0, 45}}, []Ime_Glyph{{R{0, 1}, 45, 50}, {R{1, 2}, 50, 55}}}},
+		{visual = {box = {40, 100, 10}}, content_top = 5 * TOP_UNIT,
+		 ime = {[]Ime_Stop{{2, 47}}, []Ime_Glyph{
 			{R{1, 2}, 40, 47},
 			{R{2, 6}, 47, 60},
 			{R{6, 7}, 80, 70}, // reversed edges
 			{R{7, 8}, 150, 160}, // right of the viewport
-		}},
-	)
+		}}},
+	}
+	p.data.view.rows = rows[:]
+	p.data.viewport_rows = {0, len(rows)}
 	expect :: proc(tt: ^testing.T, plan: ^Plan, bytes: R, want: IRect, loc := #caller_location) {
 		got, ok := revision_ime_bounds(plan, Inputs{doc_version = 1, viewport = IRect{40, 0, 100, 30}, wrap = true, wrap_width = 100}, 1, bytes)
 		testing.expect(tt, ok, loc = loc)

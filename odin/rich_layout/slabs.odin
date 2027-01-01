@@ -16,6 +16,7 @@ Whole_Counts :: struct {
 	media: int,
 	raw_media: int,
 	backgrounds: int,
+	background_sources: int,
 	pieces: int,
 	piece_glyphs: int,
 	glyphs: int,
@@ -25,7 +26,6 @@ Whole_Counts :: struct {
 	vis_runs: int,
 	ime_stops: int,
 	ime_glyphs: int,
-	ime_rows: int,
 	offsets: int,
 	vis_offsets: int,
 	scalar_bytes: int,
@@ -64,6 +64,7 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		media = len(stage.media),
 		raw_media = len(stage.raw_media),
 		backgrounds = len(stage.backgrounds),
+		background_sources = len(stage.background_sources),
 		pieces = len(stage.pieces),
 		piece_glyphs = len(stage.piece_glyphs),
 		glyphs = len(stage.glyphs),
@@ -73,7 +74,6 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		vis_runs = len(stage.vis_runs),
 		ime_stops = len(stage.ime_stops),
 		ime_glyphs = len(stage.ime_glyphs),
-		ime_rows = len(stage.ime_rows),
 		offsets = len(stage.offsets),
 		vis_offsets = len(stage.vis_offsets),
 		scalar_bytes = len(stage.scalar_bytes),
@@ -118,6 +118,7 @@ reserve_whole :: proc(stage: ^Plan_Data, counts: Whole_Counts, text_len: int, ca
 	       reserve_slab(&stage.media, counts.media) &&
 	       reserve_slab(&stage.raw_media, counts.raw_media) &&
 	       reserve_slab(&stage.backgrounds, counts.backgrounds) &&
+	       reserve_slab(&stage.background_sources, counts.background_sources) &&
 	       reserve_slab(&stage.pieces, counts.pieces) &&
 	       reserve_slab(&stage.piece_glyphs, counts.piece_glyphs) &&
 	       reserve_slab(&stage.glyphs, counts.glyphs) &&
@@ -127,7 +128,6 @@ reserve_whole :: proc(stage: ^Plan_Data, counts: Whole_Counts, text_len: int, ca
 	       reserve_slab(&stage.vis_runs, counts.vis_runs) &&
 	       reserve_slab(&stage.ime_stops, counts.ime_stops) &&
 	       reserve_slab(&stage.ime_glyphs, counts.ime_glyphs) &&
-	       reserve_slab(&stage.ime_rows, counts.ime_rows) &&
 	       reserve_slab(&stage.offsets, counts.offsets) &&
 	       reserve_slab(&stage.vis_offsets, counts.vis_offsets) &&
 	       reserve_slab(&stage.scalar_bytes, counts.scalar_bytes, scalar_limit) &&

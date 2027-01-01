@@ -37,6 +37,7 @@ Piece_Measure :: struct {
 Box_Measure :: struct {
 	line:    uint,
 	stack_h: f32,
+	top:     Content_Top,
 	id:      u64,
 	x, w, h: i32,
 }
@@ -164,13 +165,50 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 	}
 	stage: Plan_Data
 	plan_data_init(&stage, w.allocator)
-	err := refresh_stage(&stage, w, data, options, inputs, src)
+	placement := selection_placement(data, options)
+	previous := src.selection_placement
+	when ODIN_TEST && #config(RICH_LAYOUT_SCROLL_IGNORE_SELECTION_COLOR_CONTROL, false) {
+		placement.color = previous.color
+	}
+	// Backgrounds publish the original colour bits, including signed zero.
+	borrow := placement.selection == previous.selection && placement.cursor == previous.cursor &&
+		placement.stroke == previous.stroke &&
+		transmute([4]u32)placement.color == transmute([4]u32)previous.color
+	err := scroll_stage(&stage, w, inputs, src) if borrow else refresh_stage(&stage, w, data, options, inputs, src)
 	if err != .None {
 		plan_data_destroy(&stage, w.allocator)
 		return err
 	}
-	pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = true, carries_measures = true}
+	pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = true, carries_measures = true, borrows_document = borrow}
 	return .None
+}
+
+@(private)
+selection_placement :: proc(data: Content, options: Options) -> Selection_Placement {
+	stroke := f32(2) if options.cursor == .Bar else options.font.size * 0.6
+	color := DEFAULT_SELECTION if options.palette == nil else options.palette.selection
+	return {data.selection, options.cursor, stroke, color}
+}
+
+// lifetime: src owns the document. Only the new frame lists belong to stage.
+@(private)
+scroll_stage :: proc(stage: ^Plan_Data, w: ^Workspace, inputs: Inputs, src: ^Plan_Data) -> Error {
+	when ODIN_TEST {
+		before := w.audit
+	}
+	err := publish_frame(stage, src, src.text, inputs, src.measures.pen_bounds[:], src.measures.boxes[:], &w.audit)
+	when ODIN_TEST {
+		after := w.audit
+		w.audit.rows += after.clip_probes - before.clip_probes + after.clip_end_probes - before.clip_end_probes +
+			after.clip_scanned - before.clip_scanned + after.clip_candidates - before.clip_candidates +
+			after.paint_probes - before.paint_probes + after.published_rows - before.published_rows
+		when #config(EDIT_BENCH_SCROLL_COPY_CONTROL, false) {
+			one: [1]Row
+			w.audit.slab += copy(one[:], src.rows[:min(1, len(src.rows))])
+			w.audit.slab_bytes += len(one) * size_of(Row)
+		}
+	}
+	return err
 }
 
 @(private)
@@ -225,47 +263,28 @@ refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: 
 		}
 	}
 
-	if err := place_retained_rows(stage, w, data, options, inputs, &src.measures, src.rects[:], src.backgrounds[:], true); err != .None {
+	if err := place_retained_rows(stage, w, data, options, &src.measures, src.rects[:], src.background_sources[:], true); err != .None {
 		return err
 	}
-	return publish_slices(stage, src.text, inputs, &w.audit)
+	return publish_slices(stage, src.text, inputs, src.measures.pen_bounds[:], src.measures.boxes[:], &w.audit)
 }
 
 // The caller supplies the old paint geometry, and stage owns its rows and
 // their offsets. Frame-dependent rectangles are recreated in document order.
 // lifetime: m and the source arrays are borrowed until placement finishes.
 @(private)
-place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, inputs: Inputs,
-	m: ^Measures, old_rects: []Rect, old_backgrounds: []Background, audit_refresh: bool, fresh_rows := [2]int{}) -> Error {
+place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, m: ^Measures,
+	old_rects: []Rect, old_backgrounds: []Background_Source, keep_row_tops: bool, fresh_rows := [2]int{}) -> Error {
 	selection := R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)}
 	collapsed := data.selection.anchor == data.selection.head
-	color := DEFAULT_SELECTION
-	if options.palette != nil {
-		color = options.palette.selection
-	}
-	stroke := f32(2)
-	if options.cursor != .Bar {
-		stroke = options.font.size * 0.6
-	}
+	placement := selection_placement(data, options)
+	stage.selection_placement = placement
+	color, stroke := placement.color, placement.stroke
 
 	line_top: Content_Top
-	translation := frame_translation(inputs)
-	row_next, box_next, bg_next := 0, 0, 0
+	row_next, bg_next := 0, 0
 	for height, line in stage.heights {
-		when ODIN_TEST {if audit_refresh {w.audit.lines += 1}}
-		for box_next < len(m.boxes) && m.boxes[box_next].line == uint(line) {
-			box := m.boxes[box_next]
-			when ODIN_TEST {w.audit.boxes += 1}
-			top, err := offset_top(line_top, f64(box.stack_h))
-			if err != .None {return err}
-			rect := IRect{box.x, sat_i32(floor32(project_top(top, translation))), box.w, box.h}
-			if clipped, visible := clipped_media(rect, inputs.viewport); visible {
-				if !push(&stage.media, Media{box.id, clipped}) || !push(&stage.raw_media, Media{box.id, rect}) {
-					return .Out_Of_Memory
-				}
-			}
-			box_next += 1
-		}
+		when ODIN_TEST {if keep_row_tops {w.audit.lines += 1}}
 
 		first := row_next
 		for row_next < len(stage.rows) && stage.rows[row_next].visual.line == uint(line) {
@@ -286,35 +305,34 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			row := &stage.rows[index]
 			off := &stage.offsets[index]
 			old := off^
-			off.background = len(stage.backgrounds)
+			off.background = len(stage.background_sources)
 			if fresh_rows[0] <= index && index < fresh_rows[1] {
 				// The builder already used this frame's selection and y.
 				// Put the window's rectangles into the new row order.
 				bg_end := bg_next + rm.fixed_bg + (1 if rm.lead_bg else 0) + old.selection[1] - old.selection[0]
 				if !append_all(&stage.rects, old_rects[old.selection[0]:old.marked[1]]) ||
-				   !append_all(&stage.backgrounds, old_backgrounds[bg_next:bg_end]) {return .Out_Of_Memory}
+				   !append_all(&stage.background_sources, old_backgrounds[bg_next:bg_end]) {return .Out_Of_Memory}
 				delta := len(stage.rects) - old.marked[1]
 				off.selection = rebase_pair(old.selection, delta)
 				off.marked = rebase_pair(old.marked, delta)
 				bg_next = bg_end
 				continue
 			}
-			row.caret = {}
+			row.caret_local = {}
 			when ODIN_TEST {w.audit.rows += 1}
-			if !audit_refresh {
+			if !keep_row_tops {
 				top, err := offset_top(line_top, f64(rm.stack_h) + f64(rm.hsf))
 				if err != .None {return err}
 				row.content_top = top
 			}
-			row_y := project_top(row.content_top, translation)
 			if row.block.present {
-				rect := place_box(row.visual.box, sat_i32(floor32(row_y)))
+				rect := place_box(row.visual.box, 0)
 				start := len(stage.rects)
 				off.marked = {start, start}
 				off.selection = {start, start}
-				box := Rect{f32(rect.x), f32(rect.y), f32(rect.w), f32(rect.h)}
+				box := Rect{f32(rect.x), 0, f32(rect.w), f32(rect.h)}
 				if selection.from < row.segment.to && row.segment.from < selection.to {
-					if !push(&stage.rects, box) || !push(&stage.backgrounds, Background{box, color}) {
+					if !push(&stage.rects, box) || !push(&stage.background_sources, Background_Source{box, color, row.content_top, true}) {
 						return .Out_Of_Memory
 					}
 					off.selection[1] = len(stage.rects)
@@ -323,18 +341,10 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 				edge_matches := (owner.kind == .Marker_Start || owner.kind == .Marker_End) && owner.index == marker_index
 				if edge_matches && collapsed {
 					edge := Edge.Start if owner.kind == .Marker_Start else Edge.End
-					row.caret = {true, marker_caret_rect(rect, edge, stroke)}
+					row.caret_local = {true, marker_caret_local(rect, edge, stroke)}
 				}
 				marker_index += 1
 				continue
-			}
-
-			baseline := baseline_at(row_y, row.baseline_offset)
-			off.paint = {f64(baseline), f64(baseline)}
-			for p in old.pieces[0] ..< old.pieces[1] {
-				piece := &stage.pieces[p]
-				measure := m.pen_bounds[p]
-				include_piece_paint(&off.paint, measure.ordinates, piece.style, baseline, piece.rise, measure.ascent)
 			}
 
 			expanded := Expanded_Tabs{boundaries = m.bounds[rm.bounds[0]:rm.bounds[1]]}
@@ -344,12 +354,12 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 				if shown, hit := display_range_for_row(expanded, row.segment.from, selection, row.display); hit {
 					if rm.has_rtl {
 						source := Run_Source{m.row_glyphs[rm.glyphs[0]:rm.glyphs[1]], m.row_runs[rm.runs[0]:rm.runs[1]], m.order[rm.runs[0]:rm.runs[1]]}
-						if !push_run_rects(&stage.rects, source, shown, row.origin_x, row_y, row.height) {
+						if !push_run_rects(&stage.rects, source, shown, row.origin_x, 0, row.height) {
 							return .Out_Of_Memory
 						}
 					} else {
 						left, right := x_for_stops(stops, shown.from), x_for_stops(stops, shown.to)
-						if !push(&stage.rects, Rect{row.origin_x + left, row_y, right - left, row.height}) {
+						if !push(&stage.rects, Rect{row.origin_x + left, 0, right - left, row.height}) {
 							return .Out_Of_Memory
 						}
 					}
@@ -357,12 +367,8 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			}
 			off.selection = {start, len(stage.rects)}
 			off.marked = {len(stage.rects), len(stage.rects)}
-			for marked in old_rects[old.marked[0]:old.marked[1]] {
-				rect := marked
-				rect.y = row_y
-				if !push(&stage.rects, rect) {
-					return .Out_Of_Memory
-				}
+			if !append_all(&stage.rects, old_rects[old.marked[0]:old.marked[1]]) {
+				return .Out_Of_Memory
 			}
 			off.marked[1] = len(stage.rects)
 
@@ -373,27 +379,27 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 			}
 			for n in 0 ..< kept {
 				background := old_backgrounds[bg_next]
-				background.rect.y = row_y
+				background.top = row.content_top
 				if rm.lead_bg && n == 0 {
 					top, err := offset_top(line_top, f64(rm.stack_h))
 					if err != .None {return err}
-					background.rect.y = project_top(top, translation)
+					background.top = top
 				}
-				if !push(&stage.backgrounds, background) {
+				if !push(&stage.background_sources, background) {
 					return .Out_Of_Memory
 				}
 				bg_next += 1
 			}
 			bg_next += old.selection[1] - old.selection[0]
 			for rect in stage.rects[off.selection[0]:off.selection[1]] {
-				if !push(&stage.backgrounds, Background{rect, color}) {
+				if !push(&stage.background_sources, Background_Source{rect, color, row.content_top, false}) {
 					return .Out_Of_Memory
 				}
 			}
 
 			if collapsed && owner.kind == .Text {
 				if shown, has := caret_in_row(expanded, row.segment.from, data.selection.head, row.display, rm.last); has {
-					row.caret = {true, caret_rect(options, row.origin_x + x_for_stops(stops, shown), row_y, row.height)}
+					row.caret_local = {true, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height)}
 				}
 			}
 		}
@@ -401,7 +407,7 @@ place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, opt
 		if err != .None {return err}
 		line_top = next
 	}
-	if row_next != len(stage.rows) || box_next != len(m.boxes) || bg_next != len(old_backgrounds) {
+	if row_next != len(stage.rows) || bg_next != len(old_backgrounds) {
 		return .Invalid_Data
 	}
 	return .None

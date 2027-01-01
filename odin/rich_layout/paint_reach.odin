@@ -69,23 +69,27 @@ include_paint_decoration :: proc(extent: ^Paint_Extent, style: Style, baseline, 
 
 // lifetime: the layout stage owns row during publication.
 @(private)
-paint_extent :: proc(row: ^Row, off: Row_Offsets, row_y: f32) -> Paint_Extent {
+paint_extent :: proc(row: ^Row, pens: []Piece_Measure, row_y: f32) -> Paint_Extent {
 	top := f64(row_y)
-	out := off.paint
-	if row.block.present {
-		out = {top, top}
+	baseline := baseline_at(row_y, row.baseline_offset) if !row.block.present else row_y
+	out := Paint_Extent{f64(baseline), f64(baseline)}
+	underline: f64
+	for piece, index in row.pieces {
+		measure := pens[index]
+		include_piece_paint(&out, measure.ordinates, piece.style, baseline, piece.rise, measure.ascent)
+		if piece.style.underline.present {underline = max(underline, f64(piece.style.underline.value.thickness))}
 	}
 	bottom := top + f64(row.height)
 	// Underlines starting at bottom - thickness can extend above the row.
-	include_paint_y(&out, min(top, bottom - off.underline), max(bottom, top))
-	if len(row.marked) > 0 {
+	include_paint_y(&out, min(top, bottom - underline), max(bottom, top))
+	if len(row.marked_local) > 0 {
 		// The painted composition strip ends at min(baseline + 1 + thickness,
 		// bottom). Its published rectangle also fits within these row bounds.
 		edge := min(f64(baseline_at(row_y, row.baseline_offset)) + 1, bottom)
 		include_paint_y(&out, edge - PAINT_COMPOSITION_THICKNESS, edge + PAINT_COMPOSITION_THICKNESS)
 	}
-	if row.caret.present {
-		caret := row.caret.value
+	if placed := caret_at(row, row_y); placed.present {
+		caret := placed.value
 		include_paint_y(&out, f64(caret.y), f64(caret.y) + f64(caret.h))
 	}
 	return out

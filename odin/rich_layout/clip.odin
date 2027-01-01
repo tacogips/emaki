@@ -140,6 +140,21 @@ ime_bounds :: proc(rows: []Ime_Row, viewport: IRect, bytes: R) -> (IRect, bool) 
 	return {}, false
 }
 
+// lifetime: data owns the published rows and their IME slices for this call.
+@(private)
+frame_ime_bounds :: proc(data: ^Plan_Data, bytes: R) -> (IRect, bool) {
+	if bytes.to < bytes.from {return {}, false}
+	v := data.view
+	for index in data.viewport_rows[0] ..< data.viewport_rows[1] {
+		ime := &v.rows[index].ime
+		row := Ime_Row{row_rect(v, index), ime.stops, ime.glyphs}
+		if bounds, hit := ime_row_bounds(row, v.inputs.viewport, bytes); hit {
+			return bounds, true
+		}
+	}
+	return {}, false
+}
+
 @(private)
 ime_row_bounds :: proc(row: Ime_Row, viewport: IRect, bytes: R) -> (IRect, bool) {
 	visible := intersect(row.rect, viewport)

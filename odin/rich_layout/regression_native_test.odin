@@ -220,8 +220,9 @@ bidi_selection_backgrounds_match_row_selection :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, build(&p, &w, data, test_options(400)), Error.None)
 	frozen := view(&p)
 	cursor := 0
-	for row in frozen.rows {
-		for rect in row.selection {
+	for row, i in frozen.rows {
+		for _, j in row.selection_local {
+			rect := row_selection_rect(frozen, i, j)
 			testing.expect(tt, rect.w > 0)
 			if cursor < len(frozen.backgrounds) {
 				testing.expect_value(tt, frozen.backgrounds[cursor].rect, rect)
@@ -439,7 +440,7 @@ commands_content_and_build_follow_edits_and_undo :: proc(tt: ^testing.T) {
 	testing.expect(tt, !is_current(&p, stale_live))
 	marked_rects := 0
 	for row in view(&p).rows {
-		marked_rects += len(row.marked)
+		marked_rects += len(row.marked_local)
 	}
 	testing.expect(tt, marked_rects >= 1)
 }
