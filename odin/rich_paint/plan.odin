@@ -198,6 +198,12 @@ validate_meta :: proc(meta: Paint_Meta, backgrounds: int) -> Error {
 			return .Bad_Input
 		}
 	}
+	for tint, i in meta.tints {
+		if tint.bytes.from >= tint.bytes.to || (i > 0 && tint.bytes.from < meta.tints[i - 1].bytes.to) {
+			return .Bad_Meta
+		}
+		if !color_ok(tint.color) {return .Bad_Input}
+	}
 	for c, i in meta.classes {
 		if c.bytes.from > c.bytes.to {
 			return .Bad_Meta
@@ -503,9 +509,22 @@ class_sized :: proc(classes: []Segment_Class, row: ^rl.Row) -> (sized: bool, err
 	return false, .Bad_Meta
 }
 
+// Find the first tint ending after this byte. A piece may start anywhere in
+// the document, including in the middle of a tint on a wrapped row.
+@(private = "file")
+tint_start :: proc(tints: []Tint, at: uint) -> int {
+	lo, hi := 0, len(tints)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if tints[mid].bytes.to <= at {lo = mid + 1} else {hi = mid}
+	}
+	return lo
+}
+
 @(private = "file")
 build_text :: proc(b: ^Build) -> Error {
 	classes := b.params.meta.classes
+	tints := b.params.meta.tints
 	passes := 2 if len(classes) > 0 else 1
 	for pass in 0 ..< passes {
 		for &row, i in b.rows {
@@ -523,14 +542,23 @@ build_text :: proc(b: ^Build) -> Error {
 			top := rl.row_top(b.view, b.first_row + i)
 			baseline := rl.baseline_at(top, row.baseline_offset)
 			for piece in row.pieces {
-				color := piece.style.color
-				if !b.params.meta.keep_glyph_colors {
-					color = swapped_color(color, b.params.meta.swaps)
-				}
-				for g in piece.glyphs {
-					if err := build_glyph(b, color, g, baseline, piece.rise); err != .None {
-						return err
+				color := swapped_color(piece.style.color, b.params.meta.swaps)
+				if len(tints) == 0 {
+					for g in piece.glyphs {
+						if err := build_glyph(b, color, g, baseline, piece.rise); err != .None {return err}
 					}
+					continue
+				}
+				if len(piece.glyphs) == 0 {continue}
+				index := tint_start(tints, piece.glyphs[0].bytes.from)
+				for g in piece.glyphs {
+					at := g.bytes.from
+					// The visual glyph order can descend within a right-to-left run.
+					for index > 0 && at < tints[index - 1].bytes.to {index -= 1}
+					for index < len(tints) && at >= tints[index].bytes.to {index += 1}
+					ink := color
+					if index < len(tints) && at >= tints[index].bytes.from {ink = tints[index].color}
+					if err := build_glyph(b, ink, g, baseline, piece.rise); err != .None {return err}
 				}
 			}
 			if err := build_decorations(b, &row, top, baseline, false); err != .None {

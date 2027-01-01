@@ -7,6 +7,8 @@ package document_host_native
 // request. Pixels come from fixed rectangles written by hand.
 
 import "core:testing"
+import "core:mem"
+import "core:slice"
 import NS "core:sys/darwin/Foundation"
 
 import host ".."
@@ -16,6 +18,8 @@ import gt "../../../vendor/gekko/gputest"
 import text "../../../vendor/gekko/text"
 import rf "../../../vendor/gekko/gputest/frame"
 import rich "../../rich"
+import rl "../../rich_layout"
+import rp "../../rich_paint"
 
 Frame_Rec :: struct {
 	calls:       int,
@@ -39,7 +43,13 @@ frame_custom :: proc(user: rawptr, request: ^Block_Request, custom: rich.Custom)
 }
 
 // frame_shot encodes the published surface into a private target of the given size.
-frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame_Rec, size: [2]int, frame: Panel_Frame, scale := 1, clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}) -> (img: Image, ok: bool) {
+Frame_Draw_Data :: struct {
+	// lifetime: these test snapshots live in the test's temporary allocator.
+	quads: []gpu.Quad,
+	glyphs: []rp.Sprite_Draw,
+}
+
+frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame_Rec, size: [2]int, frame: Panel_Frame, scale := 1, clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}, draw_data: ^Frame_Draw_Data = nil) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	pixels := [2]int{size.x * scale, size.y * scale}
@@ -53,6 +63,16 @@ frame_shot :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, rec: ^Frame
 	seq, err := surface_encode_published(s, dst, clear, 1, frame)
 	if !testing.expectf(t, err == .None && seq != 0, "surface_encode_published: %v", err) {
 		return
+	}
+	if draw_data != nil {
+		record := &s.painter.frames[s.draw.frame.slot]
+		quads, qe := slice.clone(record.quads[:], context.temp_allocator)
+		glyphs, ge := slice.clone(record.draws[:], context.temp_allocator)
+		if !testing.expect_value(t, qe, nil) || !testing.expect_value(t, ge, nil) {
+			surface_abandoned(s, seq)
+			return
+		}
+		draw_data^ = {quads, glyphs}
 	}
 	if !testing.expect_value(t, gt.stage_bgra(&tr.work, tr.size), gt.Status.Ok) ||
 	   !testing.expect_value(t, gt.commit(&tr.work), gt.Status.Ok) {
@@ -165,4 +185,91 @@ published_panel_frame_origin_clip_and_target_reach_the_provider :: proc(t: ^test
 	testing.expect(t, is_green(clipped, 30, sy + 20), "left of the ancestor clip edge")
 	testing.expect(t, is_clear(clipped, 45, sy + 20), "right of the ancestor clip edge")
 	testing.expect_value(t, rec.calls, 5)
+}
+
+@(test)
+published_panel_meta_matches_recolored_lines :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	h: host.Host
+	if !testing.expect_value(t, host.host_init(&h), host.Error.None) {return}
+	defer host.host_destroy(&h)
+	if !testing.expect_value(t, host.bind(&h, dv.Text_Source{text = "First line\nSecond line\nLast line"}).err, host.Error.None) {return}
+	if !testing.expect_value(t, host.set_selection16(&h, {3, 18}, false).err, host.Error.None) {return}
+	fixture: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {return}
+	defer testing.expect_value(t, gt.destroy(&fixture), gt.Status.Ok)
+	tp: text.Painter
+	if !testing.expect_value(t, text.painter_init(&tp, gt.renderer(&fixture)), text.Error.None) {return}
+	defer text.painter_destroy(&tp)
+	s: Surface
+	if !testing.expect_value(t, surface_init(&s, &h), Error.None) {return}
+	defer surface_destroy(&s)
+	if !testing.expect_value(t, surface_attach(&s, gt.renderer(&fixture), &tp), Error.None) {return}
+	if !testing.expect_value(t, surface_resize(&s, 240, 120, 1), Error.None) {return}
+	if _, e := surface_prepare_published(&s); !testing.expect_value(t, e, Error.None) {return}
+	if !testing.expect_value(t, len(s.layout.plans), 3) {return}
+
+	published, err := surface_published_panels(&s)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, len(published) == 3 && len(published[1].view.backgrounds) > 0) {return}
+	before, clone_err := slice.clone(mem.slice_to_bytes(s.layout.sel_bgs[:]), context.temp_allocator)
+	if !testing.expect_value(t, clone_err, nil) {return}
+	row_bytes: [3][]byte
+	piece_bytes: [3][]byte
+	bg_bytes: [3][]byte
+	for panel, i in published {
+		if !testing.expect_value(t, len(panel.view.rows), 1) {return}
+		row_bytes[i], clone_err = slice.clone(mem.slice_to_bytes(panel.view.rows), context.temp_allocator)
+		if !testing.expect_value(t, clone_err, nil) {return}
+		piece_bytes[i], clone_err = slice.clone(mem.slice_to_bytes(panel.view.rows[0].pieces), context.temp_allocator)
+		if !testing.expect_value(t, clone_err, nil) {return}
+		bg_bytes[i], clone_err = slice.clone(mem.slice_to_bytes(panel.view.backgrounds), context.temp_allocator)
+		if !testing.expect_value(t, clone_err, nil) {return}
+	}
+	from := published[0].view.rows[0].pieces[0].style.color
+	to := rp.Color{1, 0, 0, 1}
+	swaps := [1]rp.Color_Swap{{from, to}}
+	marker := [1]rl.Background{{{18, 2, 38, 14}, {0, 1, 0, 1}}}
+	rec: Frame_Rec
+	frame := Panel_Frame{
+		caret = rp.Color{},
+		swaps = swaps[:],
+		// lifetime: this test owns the marker until frame_shot returns.
+		under = {user = &marker, marks = proc(user: rawptr, line: int, view: rl.View) -> []rl.Background {
+			return ((^[1]rl.Background)(user))[:] if line == 1 && len(view.backgrounds) > 0 else nil
+		}},
+	}
+	actual_data, expected_data: Frame_Draw_Data
+	actual, ok := frame_shot(t, &fixture, &s, &rec, {240, 120}, frame, draw_data = &actual_data)
+	if !ok {return}
+	testing.expect(t, slice.equal(before, mem.slice_to_bytes(s.layout.sel_bgs[:])))
+	for panel, i in published {
+		testing.expect(t, slice.equal(row_bytes[i], mem.slice_to_bytes(panel.view.rows)))
+		testing.expect(t, slice.equal(piece_bytes[i], mem.slice_to_bytes(panel.view.rows[0].pieces)))
+		testing.expect(t, slice.equal(bg_bytes[i], mem.slice_to_bytes(panel.view.backgrounds)))
+	}
+
+	plain, plain_ok := frame_shot(t, &fixture, &s, &rec, {240, 120}, {caret = rp.Color{}})
+	if !plain_ok {return}
+	for panel in published {
+		for &piece in panel.view.rows[0].pieces {
+			if piece.style.color == from {piece.style.color = to}
+		}
+	}
+	// The fixture owns this array. Restore the original before destroying the surface.
+	// lifetime: the temporary allocator owns the merged backgrounds through frame_shot.
+	merged, ae := make([dynamic]rl.Background, 0, len(published[1].view.backgrounds) + 1, context.temp_allocator)
+	if !testing.expect_value(t, ae, nil) {return}
+	if _, e := append(&merged, ..published[1].view.backgrounds); !testing.expect_value(t, e, nil) {return}
+	if _, e := append(&merged, marker[0]); !testing.expect_value(t, e, nil) {return}
+	owned := s.layout.sel_bgs[1]
+	s.layout.sel_bgs[1] = merged
+	expected, expected_ok := frame_shot(t, &fixture, &s, &rec, {240, 120}, {caret = rp.Color{}}, draw_data = &expected_data)
+	s.layout.sel_bgs[1] = owned
+	if !expected_ok {return}
+	testing.expect(t, len(expected_data.quads) > 1 && len(expected_data.glyphs) > 0)
+	testing.expect(t, slice.equal(actual_data.quads, expected_data.quads), "panel-witness: published and extra quads must match")
+	testing.expect(t, slice.equal(actual_data.glyphs, expected_data.glyphs), "panel-witness: swapped glyph draws must match")
+	testing.expect(t, !slice.equal(plain.px, expected.px), "reference must change the pixels")
+	testing.expect(t, slice.equal(actual.px, expected.px), "panel-witness: swaps and the second line's marks must reach the painter")
 }

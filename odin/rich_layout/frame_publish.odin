@@ -212,7 +212,6 @@ publish_frame :: proc(stage, doc: ^Plan_Data, part: ^Selection_Part, text: strin
 		faces = doc.faces[:],
 		face_ascents = doc.face_ascents[:],
 		rows = doc.rows[:],
-		document_rows = doc.rows[:],
 		paint_reach = Paint_Reach{rows = {paint_first, max(paint_first, paint_end)}, margin = margin,
 			viewport = inputs.viewport, row_count = len(doc.rows)},
 		heights = doc.heights[:],
