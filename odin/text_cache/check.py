@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import formal_part
 import fault_controls
 import raven_home
+from mise_versions import quint_version
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 
@@ -67,8 +68,8 @@ def preflight():
         raise SystemExit(f"Missing pinned Raven executable: {raven}")
     version = subprocess.run(["quint", "--version"], env=BASE_ENV, text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT).stdout
-    if "0.35.0" not in version:
-        raise SystemExit(f"Quint 0.35.0 is required, found: {version.strip()}")
+    if version.strip() != quint_version():
+        raise SystemExit(f"Quint version differs from the mise pin: {version.strip()!r}")
     log(f"quint {version.strip()}")
     # The Rust backend evaluator must already be cached: the check never uses the
     # network, and a download into a path containing spaces breaks Quint's tar call.

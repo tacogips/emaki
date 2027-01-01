@@ -41,6 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import fault_controls
 import formal_part
 import raven_home
+from mise_versions import quint_version
+import quint_evaluator
 import check_modes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -62,7 +64,6 @@ PIXEL_TESTS = ["terminal_view.gpu_emphasis_pixels_1x", "terminal_view.gpu_emphas
 WORK_TEST = "terminal_view.gpu_emphasis_per_row_work_counts"
 INK_TESTS = ["terminal_view.row_ink_maps_weight_and_slant_over_all_combinations", "terminal_view.row_ink_omits_only_plain_default_ink"]
 ATTR_TEST = "terminal_view.gpu_emphasis_attribute_change_invalidates_the_row"
-EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
 
 
 class Fail(Exception):
@@ -177,16 +178,18 @@ def require_tools(g):
         raise Fail(f"Lean is not the pinned 4.36.0: {(out + err).strip()}")
     g.facts["lean"] = (out + err).strip()
     _, out, _ = g.run("version-quint", ["quint", "--version"])
-    if out.strip() != "0.35.0":
-        raise Fail(f"Quint is not the pinned 0.35.0: {out.strip()}")
+    if out.strip() != quint_version():
+        raise Fail(f"Quint version differs from the mise pin: {out.strip()!r}")
     g.facts["quint"] = out.strip()
     _, out, err = g.run("version-mise", ["mise", "--version"])
     g.facts["mise"] = (out + err).strip()
     _, out, err = g.run("version-python", [sys.executable, "-B", "--version"])
     g.facts["python"] = (out + err).strip()
-    if not (EVALUATOR.is_file() and os.access(EVALUATOR, os.X_OK)):
-        raise Fail(f"Quint Rust evaluator is not cached (no download, no backend switch): {EVALUATOR}")
-    g.facts["quint_evaluator"] = str(EVALUATOR)
+    try:
+        evaluator = quint_evaluator.find(quint_evaluator.pinned_quint(ROOT), g.env)
+    except quint_evaluator.EvaluatorError as err:
+        raise Fail(str(err)) from err
+    g.facts["quint_evaluator"] = str(evaluator)
     emph = ROOT / "vendor" / "gekko" / "text" / "emphasis.odin"
     if sha256(emph.read_bytes()) != EMPHASIS_SHA256:
         raise Fail(f"vendor/gekko/text/emphasis.odin does not match {EMPHASIS_COMMIT} (SHA-256 {EMPHASIS_SHA256})")

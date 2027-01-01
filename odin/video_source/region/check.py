@@ -24,6 +24,7 @@ import fault_controls
 import formal_part  # noqa: E402
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
+from mise_versions import quint_version  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 def raven_output():
@@ -428,7 +429,7 @@ def region_model_control(evidence, env=None):
         *[["quint", "test", model, "--backend=rust", "--match=^" + test + "$",
            "--seed=69374795", "--max-samples=1"] for test in names],
     ], env=env, cwd=raven_output(), results=results)
-    if len(results) != 2 + len(names) or results[0][0].strip() != "0.35.0":
+    if len(results) != 2 + len(names) or results[0][0].strip() != quint_version():
         raise ValueError("incomplete region model transcript or wrong Quint version")
     for test, (stdout, stderr, status) in zip(names, results[2:]):
         audit_quint_output(stdout + "\n" + stderr, status, test)

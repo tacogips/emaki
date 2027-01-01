@@ -27,6 +27,7 @@ import fault_controls
 import formal_part
 import raven_home
 import check_modes  # noqa: E402
+from mise_versions import quint_version  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 ROOT = Path.cwd()
@@ -87,8 +88,8 @@ def preflight():
     if not (ROOT / raven).is_file() or not os.access(ROOT / raven, os.X_OK):
         raise SystemExit(f"Missing pinned Raven executable: {raven}")
     q = run("quint", "--version").stdout
-    if "0.35.0" not in q:
-        raise SystemExit(f"Quint 0.35.0 is required, found: {q.strip()}")
+    if q.strip() != quint_version():
+        raise SystemExit(f"Quint version differs from the mise pin: {q.strip()!r}")
     lv = run("mise", "x", "--", "lean", "--version").stdout
     if "4.36.0" not in lv:
         raise SystemExit(f"Lean 4.36.0 via mise is required for the vector generator, found: {lv.strip()}")

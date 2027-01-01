@@ -25,11 +25,12 @@ from unittest import mock
 
 REAL = Path(__file__).resolve().parents[2]
 sys.path.append(str(REAL / "scripts"))
+from mise_versions import quint_version
 import check_jobs  # noqa: E402
 
 GATE = "tests/ffmpeg_source/check.py"
 COPIED = (GATE, "odin/media_playback/check.py", "bin/raven", "scripts/odin_paths.py",
-          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/formal_part.py", "scripts/lean_tools.py", "scripts/raven_home.py", "scripts/quint_evaluator.py",
+          "scripts/check_modes.py", "scripts/check_jobs.py", "scripts/fault_controls.py", "scripts/formal_part.py", "scripts/lean_tools.py", "scripts/raven_home.py", "scripts/quint_evaluator.py", "scripts/mise_versions.py",
           "mise.toml")
 # Runs in a child that imported the copied gate. Every launch and wait is replaced,
 # so nothing is started and each limit is only recorded.
@@ -109,7 +110,7 @@ print(json.dumps({"seen": seen, "killed": killed, "logs": logs}))
 
 # A release no real Quint carries, so a hardcoded one cannot pass.
 RELEASE = "v99.98.97"
-OUTPUTS = {"odin": "odin version dev-2026-12-nightly:709b1cf", "quint": "0.35.0",
+OUTPUTS = {"odin": "odin version dev-2026-12-nightly:709b1cf", "quint": quint_version(),
            "lean": "Lean (version 4.36.0, test, Release)"}
 
 REPORT = """
@@ -328,8 +329,9 @@ class Placement(unittest.TestCase):
     def test_refuses_wrong_versions(self):
         for name, output in (("odin", "odin version dev-2026-11-nightly:abc"),
                              ("odin", "odin version dev-2026-12-rc1:abc"),
-                             ("odin", "odin version dev-2026-12-nightlyx:abc"), ("quint", "0.35.1"),
-                             ("quint", "10.35.0"), ("lean", "Lean (version 4.36.0-rc1, test)")):
+                             ("odin", "odin version dev-2026-12-nightlyx:abc"),
+                             ("quint", f"1{OUTPUTS['quint']}"),
+                             ("quint", f"quint {OUTPUTS['quint']}"), ("lean", "Lean (version 4.36.0-rc1, test)")):
             with self.subTest(name=name, output=output):
                 self.tool(name, output)
                 self.refuse(f"{name} ")
@@ -358,10 +360,10 @@ class Placement(unittest.TestCase):
         script(self.evaluator, "exit 0")
         self.tool("quint", OUTPUTS["quint"], release="v99.98.96")
         self.refuse("rust-evaluator-v99.98.96")
-        script(self.pinned["quint"], "echo 0.35.0")
+        script(self.pinned["quint"], f"echo {OUTPUTS['quint']}")
         self.refuse("cannot derive one evaluator release")
         script(self.pinned["quint"], '# QUINT_EVALUATOR_VERSION = "v1.0.0"\n'
-                                     '# QUINT_EVALUATOR_VERSION = "v2.0.0"\necho 0.35.0')
+                                     f'# QUINT_EVALUATOR_VERSION = "v2.0.0"\necho {OUTPUTS["quint"]}')
         self.refuse("cannot derive one evaluator release")
 
     # -- child limits -------------------------------------------------------------------------

@@ -14,6 +14,7 @@ import tempfile
 
 ROOT = Path.cwd().resolve()
 sys.path.insert(0, str(ROOT / "scripts"))
+from mise_versions import quint_version  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 RELEASE = "v99.98.97"
@@ -85,7 +86,7 @@ def load(name, path):
 
 def sprite_preflight(fx):
     module = load("sprite_check", "odin/sprite_cache/check.py")
-    versions = {"odin": "dev-2026-12", "quint": "0.35.0", "mise": "Lean (version 4.36.0)"}
+    versions = {"odin": "dev-2026-12", "quint": quint_version(), "mise": "Lean (version 4.36.0)"}
     calls = []
 
     def run(*args, **_):
@@ -183,7 +184,7 @@ def media_environment(fx):
     lean.parent.mkdir(parents=True)
     lean.write_bytes(b"")
     lean.chmod(0o755)
-    versions = {str(odin): "odin version dev-2026-12", str(fx.quint): "0.35.0", str(lean): "Lean (version 4.36.0)"}
+    versions = {str(odin): "odin version dev-2026-12", str(fx.quint): quint_version(), str(lean): "Lean (version 4.36.0)"}
     kept = quint_evaluator.find, quint_evaluator.shutil.copy2
     looked, rotated = [], []
 

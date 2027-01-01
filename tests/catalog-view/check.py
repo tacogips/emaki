@@ -44,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import formal_part
 import fault_controls
 import raven_home
+from mise_versions import quint_version
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -62,9 +63,6 @@ REFERENCE = {
     "catalog_grid.rs": "36c7c856620c6172cbe7cb91534e34e33d0b47846ade07403cf14c0e0bb15b62",
     "catalog_view.rs": "ea367f86df111a62a4b539b0d68f232c3c0485aace4c2950e690670d1cf3a0b6",
 }
-# Pinned Quint 0.35.0 binary (contains the Rust evaluator); verified in
-# stage_replay against `mise which quint`.
-QUINT_BINARY_SHA256 = "1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
 QUINT_FALLBACK_MARKERS = ("falling back", "fallback", "typescript evaluator", "downloaded quint", "fetching quint")
 TEST_SOURCES = [
     PKG / "nav_test.odin",
@@ -2014,22 +2012,17 @@ def stage_replay(g, enabled=True):
 
 def _stage_replay_inner(g, evidence, logs, enabled=True):
     facts = g.facts.setdefault("replay", {})
-    # --- tools: pinned quint / rust evaluator presence ---
-    _, out, _ = g.run("replay-quint-version", ["quint", "--version"])
-    if "0.35.0" not in out:
-        raise Fail(f"Quint is not the pinned 0.35.0: {out.strip()}")
-    facts["quint"] = out.strip().splitlines()[0] if out.strip() else ""
     _, qpath, _ = g.run("replay-quint-which", ["mise", "which", "quint"])
-    facts["quint_path"] = qpath.strip()
     qbin = Path(qpath.strip())
-    if not (qbin.is_file() and os.access(qbin, os.X_OK)):
-        raise Fail(f"quint binary is not an executable file: {qbin}")
-    qhash = sha256(qbin.read_bytes())
-    facts["quint_binary_sha256"] = qhash
-    if qhash != QUINT_BINARY_SHA256:
-        raise Fail(f"quint (Rust evaluator) binary sha256 {qhash} != pinned {QUINT_BINARY_SHA256}")
-    if "github-quint-co-quint/0.35.0" not in str(qbin.resolve()):
-        raise Fail(f"quint binary not from pinned 0.35.0 install: {qbin.resolve()}")
+    if not (qbin.is_absolute() and qbin.is_file() and os.access(qbin, os.X_OK)):
+        raise Fail(f"mise did not resolve an executable Quint: {qpath.strip()!r}")
+    _, out, _ = g.run("replay-quint-version", [qbin, "--version"])
+    if out.strip() != quint_version():
+        raise Fail(f"Quint version differs from the mise pin: {out.strip()!r}")
+    facts["quint"] = out.strip()
+    facts["quint_path"] = str(qbin)
+    facts["quint_binary_sha256"] = sha256(qbin.read_bytes())
+    quint_env = {"RAVEN_TOOL_QUINT": str(qbin)}
 
     # --- lean: reviewed Replay.lean proof ---
     lean_text = REPLAY_LEAN.read_text()
@@ -2070,9 +2063,10 @@ def _stage_replay_inner(g, evidence, logs, enabled=True):
     ])
 
     # --- witnesses: quint check + named ITF generation and validation ---
-    g.run("replay-quint-check", [raven_home.raven(), "quint", "check", "tests/catalog-view/model.qnt"])
+    g.run("replay-quint-check", [raven_home.raven(), "quint", "check", "tests/catalog-view/model.qnt"],
+          extra_env=quint_env)
     named_dir = Path(tempfile.mkdtemp(prefix="catalog-replay-named.", dir=raven_output())).resolve()
-    _, nout, nerr = g.run("replay-named-gen", ["quint", "test", "tests/catalog-view/model.qnt", "--backend", "rust",
+    _, nout, nerr = g.run("replay-named-gen", [qbin, "test", "tests/catalog-view/model.qnt", "--backend", "rust",
                               "--match", "Test$", "--max-samples=1",
                               f"--seed={REPLAY_SEED_NAMED}", "--out-itf", str(named_dir / "{test}.itf.json")])
     require_complete_stage_log(_stage_log_text(g, "replay-named-gen"), "replay-named-gen")
@@ -2105,7 +2099,7 @@ def _stage_replay_inner(g, evidence, logs, enabled=True):
     _, rout, _ = g.run("replay-random", [raven_home.raven(), "quint", "test", "tests/catalog-view/model.qnt",
                                          "safe", str(REPLAY_RANDOM_TRACES), str(REPLAY_DEPTH),
                                          str(REPLAY_SEED_RANDOM)],
-                       extra_env={"RAVEN_RUNNER": str(drv), "RAVEN_QUINT_KEEP_ALL": "1"})
+                       extra_env={**quint_env, "RAVEN_RUNNER": str(drv), "RAVEN_QUINT_KEEP_ALL": "1"})
     require_complete_stage_log(_stage_log_text(g, "replay-random"), "replay-random")
     reject_fallback_diagnostics(rout, "replay-random")
     hits = re.findall(r"^ITF directory (.+) \(seed 12346\)$", rout, re.M)

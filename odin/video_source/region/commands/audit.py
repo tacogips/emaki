@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
 import raven_home
 import fault_controls
 import check_modes  # noqa: E402
+from mise_versions import quint_version  # noqa: E402
 import quint_evaluator  # noqa: E402
 import check_jobs  # noqa: E402
 
@@ -316,7 +317,8 @@ def verify(evidence, run_stage, audit_quint_output, enabled=True):
                          f"--out-itf=random-{seed}.{{seq}}.itf.json"])
     results = []
     run_stage(evidence,"commands-quint",commands,env=quint_env,cwd=work,results=results)
-    if len(results) != len(commands) or results[0] != ("0.35.0\n","",0):
+    if (len(results) != len(commands) or results[0][0].strip() != quint_version()
+            or results[0][1:] != ("", 0)):
         raise ValueError("incomplete commands verdict or incorrect Quint version")
     if results[1:3] != [("", "", 0)] * 2:
         raise ValueError("unexpected Raven check or Quint typecheck diagnostic")

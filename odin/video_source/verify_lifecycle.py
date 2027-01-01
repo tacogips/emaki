@@ -7,6 +7,7 @@ import tempfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from mise_versions import quint_version
 import fault_controls
 import raven_home
 import check_modes  # noqa: E402
@@ -51,8 +52,9 @@ def run(directory, name, args, code=0, cwd=ROOT):
 
 def generate(work):
     model = PKG / "lifecycle.qnt"
-    if run(work, "version", ["quint", "--version"]).strip() != "0.35.0":
-        raise ValueError("Quint 0.35.0 required")
+    quint = run(work, "version", ["quint", "--version"]).strip()
+    if quint != quint_version():
+        raise ValueError(f"Quint version differs from the mise pin: {quint!r}")
     run(work, "typecheck", ["quint", "typecheck", model])
     run(work, "directed", ["quint", "test", model, "--backend=rust", "--match=Test$",
         "--seed=69374795", "--max-samples=1", f"--out-itf={work}/directed_{{test}}_{{seq}}.itf.json"])

@@ -39,6 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import formal_part
 import fault_controls
 import raven_home
+from mise_versions import quint_version
+import quint_evaluator
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tests"))
 import check_modes  # noqa: E402
 import recorded  # noqa: E402
@@ -48,7 +50,6 @@ PKG = ROOT / "odin" / "list_nav"
 def raven_output():
     return raven_home.output_dir()
 
-EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
 MODES = check_modes.modes()
 DIRECTED = ["composingTest", "staleEnterTest", "outdatedTest", "blankTest", "stepTest", "shrinkTest"]
 WITNESSES = [
@@ -169,16 +170,18 @@ def require_tools(g):
         raise Fail(f"Lean is not the pinned 4.36.0: {(out + err).strip()}")
     g.facts["lean"] = (out + err).strip()
     _, out, err = g.run("version-quint", ["quint", "--version"])
-    if out.strip() != "0.35.0":
-        raise Fail(f"Quint is not the pinned 0.35.0: {out.strip()}")
+    if out.strip() != quint_version():
+        raise Fail(f"Quint version differs from the mise pin: {out.strip()!r}")
     g.facts["quint"] = out.strip()
     _, out, err = g.run("version-mise", ["mise", "--version"])
     g.facts["mise"] = (out + err).strip()
     _, out, err = g.run("version-python", [sys.executable, "-B", "--version"])
     g.facts["python"] = (out + err).strip()
-    if not (EVALUATOR.is_file() and os.access(EVALUATOR, os.X_OK)):
-        raise Fail(f"Quint Rust evaluator is not cached (no download, no backend switch): {EVALUATOR}")
-    g.facts["quint_evaluator"] = str(EVALUATOR)
+    try:
+        evaluator = quint_evaluator.find(quint_evaluator.pinned_quint(ROOT), g.env)
+    except quint_evaluator.EvaluatorError as err:
+        raise Fail(str(err)) from err
+    g.facts["quint_evaluator"] = str(evaluator)
 
 
 def scratch_dir(g):

@@ -754,7 +754,7 @@ class ModelControlTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def run_control(self, version="0.35.0\n", second="sharedSkipTest", status=0):
+    def run_control(self, version=check.quint_version() + "\n", second="sharedSkipTest", status=0):
         outputs = [version, "", "ok skipRetryTest passed 1 test(s)\n1 passing (1ms)\n",
                    f"ok {second} passed 1 test(s)\n1 passing (1ms)\n"]
         results = [subprocess.CompletedProcess([], 0, stdout=out, stderr="") for out in outputs]
@@ -775,7 +775,8 @@ class ModelControlTests(unittest.TestCase):
 
     def test_wrong_version_wrong_test_and_failure_are_rejected(self):
         cases = (
-            ({"version": "0.34.0\n"}, "wrong Quint version"),
+            ({"version": f"1{check.quint_version()}\n"}, "wrong Quint version"),
+            ({"version": f"Quint {check.quint_version()}\n"}, "wrong Quint version"),
             ({"second": "other"}, "invalid directed Quint verdict"),
             ({"status": 1}, "region-model-control exited 1"),
         )
@@ -1169,7 +1170,7 @@ class DirectEntryEvaluator(unittest.TestCase):
     def stage(self, evidence, stage, commands, env=None, cwd=None, results=None):
         self.evaluate(stage, os.environ if env is None else env)
         if stage == "region-model-control":
-            answers = ["0.35.0\n", "", self.PASSED.format("skipRetryTest"), self.PASSED.format("sharedSkipTest")]
+            answers = [check.quint_version() + "\n", "", self.PASSED.format("skipRetryTest"), self.PASSED.format("sharedSkipTest")]
             results.extend((text, "", 0) for text in answers)
         elif stage == "region-trace-control":
             raise ValueError("stop after trace generation")

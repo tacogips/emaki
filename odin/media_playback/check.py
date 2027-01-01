@@ -42,6 +42,7 @@ import check_jobs  # noqa: E402
 import raven_home  # noqa: E402
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
+from mise_versions import quint_version  # noqa: E402
 import quint_evaluator  # noqa: E402
 
 REPO = Path.cwd().resolve()
@@ -397,7 +398,8 @@ class Gate:
         self.facts["build_root"] = str(self.build_root)
         self.facts["scratch"] = str(self.scratch)
         ok = self.need("dev-2026-12" in versions["odin"], name, f"Odin dev-2026-12 required, found {versions['odin']!r}")
-        ok &= self.need("0.35.0" in versions["quint"], name, f"Quint 0.35.0 required, found {versions['quint']!r}")
+        ok &= self.need(versions["quint"].strip() == quint_version(), name,
+                        f"Quint version differs from the mise pin: {versions['quint']!r}")
         ok &= self.need("4.36.0" in versions["lean"], name, f"Lean 4.36.0 required, found {versions['lean']!r}")
         ok &= self.need(shutil.which("otool", path=self.env["PATH"]) is not None, name, "otool is unavailable")
         for need in (

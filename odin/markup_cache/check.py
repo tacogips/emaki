@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import fault_controls
 import formal_part
 import raven_home
+from mise_versions import quint_version
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
 
@@ -288,8 +289,9 @@ def stage_preflight():
         fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
     if RAVEN is None or not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
         fail('missing bin/raven; run `mise run build:port-raven` first')
-    if "0.35.0" not in run("quint", "--version").stdout:
-        fail("Quint 0.35.0 is required")
+    quint = run("quint", "--version").stdout.strip()
+    if quint != quint_version():
+        fail(f"Quint version differs from the mise pin: {quint!r}")
     lean = subprocess.run([tool("lean"), "--version"], cwd=ROOT, env=BASE_ENV, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=60)
     if lean.returncode != 0 or "Lean" not in lean.stdout:

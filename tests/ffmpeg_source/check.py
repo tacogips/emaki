@@ -30,7 +30,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import formal_part
@@ -39,6 +38,7 @@ import raven_home
 import check_jobs  # noqa: E402
 import check_modes  # noqa: E402
 import lean_tools  # noqa: E402
+from mise_versions import quint_version, tool_versions  # noqa: E402
 
 REPO = Path.cwd().resolve()
 PKG = "odin/ffmpeg_source"
@@ -158,10 +158,10 @@ def resolve_tools(env):
 
 
 def check_versions(tools, env):
-    with open(REPO / "mise.toml", "rb") as stream:
-        pins = tomllib.load(stream)["tools"]
+    quint = capture([tools["quint"], "--version"], env)
+    need(quint == quint_version(REPO), f"quint version differs from the mise pin: {quint!r}")
+    pins = tool_versions(REPO)
     wanted = {"odin": (pins["odin"], "version"),
-              "quint": (pins["github:quint-co/quint"]["version"], "--version"),
               "lean": (pins["github:leanprover/lean4"]["version"], "--version")}
     for name, (pin, argument) in wanted.items():
         found = capture([tools[name], argument], env)
