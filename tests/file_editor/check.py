@@ -46,6 +46,7 @@ import check_modes  # noqa: E402
 
 ROOT = Path.cwd()
 PKG = Path("odin/file_editor")
+DOCUMENT_FILE = Path("odin/document_file")
 TESTS = Path("tests/file_editor")
 EXAMPLE = Path("examples/file_editor")
 RAVEN = raven_home.raven()
@@ -302,7 +303,7 @@ def deps():
     common = ("--collection", "emaki=odin", "--forbid-tests-under", "odin", "--forbid", "vendor/gekko",
               "--forbid", "vendor/raven", "--forbid", "odin/mac", "--forbid", "odin/metalview",
               "--forbid", "odin/gekko", "--forbid", "tests", "--forbid", "examples")
-    lib = run(*base, PKG, *common, label="deps package")
+    lib = run(*base, PKG, *common, "--require", DOCUMENT_FILE, label="deps package")
     ex = run(*base, EXAMPLE, "--collection", "emaki=odin", "--forbid-tests-under", "odin", "--forbid", "vendor/gekko",
              "--forbid", "vendor/raven", "--forbid", "odin/mac", "--forbid", "tests", "--require", PKG,
              "--require", "odin/editor", label="deps example")
@@ -319,7 +320,7 @@ def deps():
             if imp.startswith(("base:", "core:")):
                 if imp not in ("base:runtime", "core:c", "core:strings", "core:unicode/utf8"):
                     fail(f"{f.name}: unexpected core import {imp}")
-            elif imp.split("/")[-1] not in ("document", "editor", "highlight"):
+            elif imp.split("/")[-1] not in ("document", "document_file", "editor", "highlight"):
                 fail(f"{f.name}: import {imp} is outside the approved owner set")
         foreign = re.findall(r'^foreign import \w+ "([^"]+)"', text, re.M)
         if foreign and (f.name != "files_darwin.odin" or foreign != ["system:System"]):
@@ -512,24 +513,24 @@ def digest(path):
 
 
 def make_tree(name):
-    """A private checkout-shaped tree: symlinks to sibling packages and vendor, real copies of this
-    package and its tests."""
+    """Copy the packages that mutants can edit. Link the other dependencies."""
     tree = OUT / "mut" / name
     (tree / "odin").mkdir(parents=True)
     (tree / "tests").mkdir()
     for entry in sorted((ROOT / "odin").iterdir()):
-        if entry.name != PKG.name:
+        if entry.name not in {PKG.name, DOCUMENT_FILE.name}:
             (tree / "odin" / entry.name).symlink_to(entry)
     (tree / "vendor").symlink_to(ROOT / "vendor")
     ignore = shutil.ignore_patterns("__pycache__")
-    shutil.copytree(ROOT / PKG, tree / PKG, symlinks=True, ignore=ignore)
+    for package in (PKG, DOCUMENT_FILE):
+        shutil.copytree(ROOT / package, tree / package, symlinks=True, ignore=ignore)
     shutil.copytree(ROOT / TESTS, tree / TESTS, symlinks=True, ignore=ignore)
     return tree
 
 
 def edit_tree(tree, edits):
     for fname, old, new in edits:
-        path = tree / PKG / fname
+        path = tree / fname
         text = path.read_text()
         if text.count(old) != 1:
             fail(f"mutation: expected exactly one site in {fname}: {old!r}")
@@ -542,24 +543,24 @@ UNRELATED = re.compile(r"(?i)\bleak|bad free|segmentation|panic|sigsegv|timed ou
 MUTATIONS = {
     # Weaken target matching: the identity of the destination is no longer compared.
     "target_identity": {
-        "edits": [("files_darwin.odin", "|| !is_regular(st1) || ident_of(st1) != p.expect {",
+        "edits": [(DOCUMENT_FILE / "publish_darwin.odin", "|| !is_regular(st1) || ident_of(st1) != p.expected {",
                    "|| !is_regular(st1) || false {"),
-                  ("files_darwin.odin", "sys_fstat(fd, &st2) != 0 || ident_of(st2) != p.expect {",
-                   "sys_fstat(fd, &st2) != 0 || false {")],
+                  (DOCUMENT_FILE / "publish_darwin.odin", "sys_fstat(fd, &st2) != 0 || ident_of(st2) != want {",
+                   "sys_fstat(fd, &st2) != 0 || (ident_of(st2) != want && false) {")],
         "trace": "equalBytesReplacementTest.itf.json",
         "pick": lambda st: st["op"] == "save",
         "fields": ["field s.kind: expected 3 actual 0", "field s.err: expected 2 actual 0"],
     },
     # Skip the discard guard.
     "skip_discard": {
-        "edits": [("session.odin", "return !dirty || force || choice == .Accept", "return true")],
+        "edits": [(PKG / "session.odin", "return !dirty || force || choice == .Accept", "return true")],
         "trace": "dirtyVetoTest.itf.json",
         "pick": lambda st: st["op"] == "open" and num(st["s"]["kind"]) == 2 and num(st["s"]["err"]) == 0,
         "fields": ["field s.kind: expected 2 actual 0"],
     },
     # Block the binding only while the live text is still the saved snapshot.
     "block_unedited_only": {
-        "edits": [("session.odin", "if werr == .Post_Publish && p.bound_dest {",
+        "edits": [(PKG / "session.odin", "if werr == .Post_Publish && p.bound_dest {",
                    "if werr == .Post_Publish && p.bound_dest && ed.engine_text(s.engine) == p.data {")],
         "trace": "uncertainNewerEditTest.itf.json",
         "pick": lambda st: st["op"] == "uncertain",
@@ -567,7 +568,7 @@ MUTATIONS = {
     },
     # Mark live text clean on completion instead of installing the captured snapshot.
     "live_clean": {
-        "edits": [("session.odin", "fresh, ferr := strings.clone(p.data, s.engine.allocator)",
+        "edits": [(PKG / "session.odin", "fresh, ferr := strings.clone(p.data, s.engine.allocator)",
                    "fresh, ferr := strings.clone(ed.engine_text(s.engine), s.engine.allocator)")],
         "trace": "deferredSaveTest.itf.json",
         "pick": lambda st: st["op"] == "finish" and num(st["s"]["kind"]) == 0,
@@ -595,7 +596,7 @@ def mutation(name, spec, directed):
     idx = next(i for i, st in enumerate(states) if i and spec["pick"](st))
     action = states[idx]["op"]
     tree = make_tree(name)
-    originals = {f: (tree / PKG / f).read_bytes() for f, _, _ in spec["edits"]}
+    originals = {f: (tree / f).read_bytes() for f, _, _ in spec["edits"]}
     before = {f: hashlib.sha256(b).hexdigest() for f, b in originals.items()}
     proc = build_and_replay(tree, OUT / f"mut-{name}-clean", trace, 0)
     if "Replayed 1 traces (file_editor) leaks=0 bad_frees=0" not in proc.stdout:
@@ -611,10 +612,10 @@ def mutation(name, spec, directed):
             fail(f"mutant {name}: missing diff {want!r}")
     # Restore the original bytes and rerun the identical trace.
     for f, data in originals.items():
-        (tree / PKG / f).write_bytes(data)
-        if hashlib.sha256((tree / PKG / f).read_bytes()).hexdigest() != before[f]:
+        (tree / f).write_bytes(data)
+        if hashlib.sha256((tree / f).read_bytes()).hexdigest() != before[f]:
             fail(f"mutant {name}: restoration of {f} is not byte-identical")
-        if digest(ROOT / PKG / f) != before[f]:
+        if digest(ROOT / f) != before[f]:
             fail(f"mutant {name}: the checkout copy of {f} changed")
     proc = build_and_replay(tree, OUT / f"mut-{name}-restored", trace, 0)
     if "Replayed 1 traces (file_editor) leaks=0 bad_frees=0" not in proc.stdout:
@@ -629,7 +630,7 @@ def mutations(directed):
 
 
 def main():
-    enabled = fault_controls.wanted("verify:file-editor", [(f"{name}-{i}", PKG / file, old)
+    enabled = fault_controls.wanted("verify:file-editor", [(f"{name}-{i}", file, old)
                                       for name, spec in MUTATIONS.items()
                                       for i, (file, old, _) in enumerate(spec["edits"])])
     preflight()

@@ -6,7 +6,7 @@ Status: written to the approved design.md. Authoring happened without permission
 
 * `session.odin` holds the public types, the pure decisions, Session, begin_save, finish_save, dispatch and destroy.
 * `commands.odin` holds Vim key routing, prompt paste and the Ex mapping, including the private bang split.
-* `files_darwin.odin` holds confined Darwin IO. It is the only file with `foreign import`.
+* `files_darwin.odin` owns the confined Darwin path walk and probes. It calls `odin/document_file` to guard, stage, rename and verify. The session keeps its error mapping and the checks of the named parent before rename and after directory sync.
 * `tests/file_editor` holds the test package, `fixture` (synthetic host and temporary filesystem), `proofs` (Lean), `file_editor.qnt`, `replay` (ITF driver) and `check.py`.
 * `examples/file_editor` is the standalone public consumer.
 * `mise.toml` gains only `verify:file-editor`. The test aggregate is untouched.
@@ -20,7 +20,7 @@ The package changes nothing in editor, vim, document, highlight, mac or any othe
 | CLI path, first non-dash argument after argv[0], absolutized | same rule in session_init, grant is that exact open, failure leaves untitled and sets startup_error |
 | one unbounded granted set shared by reads and writes | root confinement, one binding plus one transient candidate, per operation |
 | read_text_file UTF-8 check, not found, read failed | Invalid_Utf8, Not_Found, Read and further typed errors |
-| write_text_file direct write | staged sibling, sync, guarded rename, verify, parent sync |
+| write_text_file direct write | shared `document_file` transaction with a staged sibling, sync, guarded rename, verification and parent sync |
 | pick_open_path, pick_save_path granting any pick | callbacks, cancel and failure are distinct, picks are bound to identity on return |
 | confirm_open_path with the full path | confirm_open_path callback receives the absolute path, only for named opens |
 | confirm_discard | confirm_discard callback, consulted before every picker or path confirmation |

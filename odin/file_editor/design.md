@@ -8,7 +8,7 @@ At 6937479572a8e8fa83aecd514469fa73a44d409d, examples/tauri-editor/src-tauri/bui
 
 Today odin/mac/file.odin retains parent identity, checks regular files and baseline bytes, stages and verifies replacement. commands.odin refuses scratch saves and active marks. host_close drains resources. These are Darwin package main internals. They cannot serve an importing caller. Leave them and their proof contracts unchanged. editor_scene already consumes editor.Engine by reference. engine_set_doc retains history, so using it for Open would allow undo into another file.
 
-Use one odin/file_editor package with session.odin, commands.odin and files_darwin.odin. Keep pure decisions separate from IO and representation helpers private. Import editor, document, highlight and vim as needed, core/base and Darwin system libc. Keep windowing, replay and fixtures outside production. One standalone examples/file_editor caller imports the public API. No framework, second document model or changes to other hosts.
+Use one odin/file_editor package with session.odin, commands.odin and files_darwin.odin. Keep pure decisions separate from IO and representation helpers private. Import document_file for guarded publication, editor, document, highlight and vim as needed, core/base and Darwin system libc. Keep windowing, replay and fixtures outside production. One standalone examples/file_editor caller imports the public API. No framework, second document model or changes to other hosts.
 
 ## Public decisions
 

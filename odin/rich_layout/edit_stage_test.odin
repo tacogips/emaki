@@ -437,6 +437,45 @@ edited_stage_places_only_changed_rows :: proc(tt: ^testing.T) {
 }
 
 @(test)
+edited_selection_stops_at_logical_line_edges :: proc(tt: ^testing.T) {
+	work: Workspace
+	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
+	defer workspace_destroy(&work)
+	options := test_options(540)
+	formats := [?]dec.Resolved_Line_Format{{line = 4, style = {gutter_marker = {text = "-", color = {1, 1, 1, 1}}}}}
+	options.formats = formats[:]
+	base := Content{text = "zero\none\ntwo\nthree\n- four\nfive\nsix\n"}
+	plan, oracle: Plan
+	defer plan_destroy(&plan)
+	defer plan_destroy(&oracle)
+	if !testing.expect_value(tt, build_with(&plan, &work, base, options, nil, capture = true), Error.None) {return}
+	invalidate(&plan)
+	next := base
+	next.text = "ZERO\none\ntwo\nthree\n- four\nfive\nsix\n"
+	cases := [?]struct {anchor, head: uint, rows: int}{
+		{6, 18, 3}, // stop at LF
+		{6, 19, 3}, // stop at the list line's start
+		{19, 6, 3}, // same line range in reverse
+		{27, uint(len(next.text)), 2}, // selection to EOF excludes the trailing empty line
+		{18, 18, 1}, // caret at LF belongs to the preceding line
+		{19, 19, 1}, // caret at a line start belongs to that line
+		{uint(len(next.text)), uint(len(next.text)), 1}, // caret at EOF owns the empty line
+	}
+	for entry in cases {
+		next.selection = {entry.anchor, entry.head}
+		pending: Pending_Build
+		defer pending_discard(&pending)
+		work.audit = {}
+		if !testing.expect_value(tt, stage_edited_content(&pending, &plan, plan.revision, &work, next, options, nil), Error.None) {return}
+		visits := work.audit.rows
+		if !testing.expect_value(tt, build_with(&oracle, &work, next, options, nil), Error.None) {return}
+		if !views_equal(tt, pending_view(&pending), view(&oracle), fmt.tprintf("selection %v", next.selection)) {return}
+		fmt.printf("Selection %v visits %d rows (want %d)\n", next.selection, visits, entry.rows)
+		testing.expect_value(tt, visits, entry.rows)
+	}
+}
+
+@(test)
 edited_stage_refuses_invalid_utf8 :: proc(tt: ^testing.T) {
 	const_body :: "first\nmiddle\nlast"
 	state := Fail_State{backing = context.allocator}

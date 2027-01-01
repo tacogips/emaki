@@ -1,13 +1,15 @@
 #+build darwin
 package file_editor
 
+import df "../document_file"
+
 // Whether two entry names would be one entry of a directory, decided from the names alone. It is
 // used only when neither entry exists. Names are compared after canonical decomposition, and after
 // full case folding on a volume that ignores case.
 
 // A name is at most MAX_NAME_BYTES, so its folded and decomposed form fits with room to spare.
 @(private = "file")
-NAME_KEY_RUNES :: 4 * MAX_NAME_BYTES
+NAME_KEY_RUNES :: 4 * df.MAX_NAME_BYTES
 
 @(private = "file")
 Key :: struct {

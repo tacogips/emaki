@@ -264,22 +264,15 @@ place_edited_selection :: proc(stage: ^Plan_Data, w: ^Workspace, placement: Sele
 	   cuts[len(lines)].rows != len(stage.rows) {return .Invalid_Data}
 	part := &stage.selection_part
 	part.placement = placement
-	anchor, head := placement.selection.anchor, placement.selection.head
-	first := edit_line_at(lines, min(anchor, head))
-	last := edit_line_at(lines, max(anchor, head))
-	// Expanded text and marker ranges belong to their logical line, so a
-	// collapsed selection cannot place a caret on either neighbouring line.
-	if anchor != head {
-		first = max(0, first - 1)
-		last = min(len(lines) - 1, last + 1)
-	}
-	if err := place_edited_selection_lines(stage, w, options, first, min(last + 1, win.first)); err != .None {return err}
+	// The edit audit counts placed rows. Refresh also counts its range-search probes.
+	first, end := selection_line_range(lines, placement.selection.anchor, placement.selection.head, nil)
+	if err := place_edited_selection_lines(stage, w, options, first, min(end, win.first)); err != .None {return err}
 	for entry in fresh.rows {
 		start := len(part.rects)
 		if !append_all(&part.rects, fresh.rects[entry.rects[0]:entry.rects[1]]) ||
 		   !record_selection_row(part, entry.row, start) {return .Out_Of_Memory}
 	}
-	return place_edited_selection_lines(stage, w, options, max(first, win.new_end), last + 1)
+	return place_edited_selection_lines(stage, w, options, max(first, win.new_end), end)
 }
 
 // lifetime: stage owns the rows and selection; w owns the marker scratch.

@@ -705,7 +705,7 @@ Duplicated code:
 |---|---|---|
 | Recovery store | `odin/recovery` | `odin/draft_recovery`. Replace its editor part later. `page` can go into the document digest |
 | Private `NSAlert` code instead of `dialogs` | `odin/drawing_window/close.odin`, `odin/file_window/dialogs_darwin.odin` | not examined in this slice |
-| Guarded file open and save | `odin/document_file` and `odin/file_editor/files_darwin.odin`, both in Emaki | |
+| Guarded file open and save | `odin/document_file` owns publication. `odin/file_editor` owns the root-confined path walk and save authorization. | |
 
 ## 12. Left open
 

@@ -102,12 +102,14 @@ UTF-8 byte offsets. The external comparison CLI may depend on the
 formatter but must stay independent of Gekko. Use `mise run test:format-native`
 to check the library, external consumer and Rust reference.
 
-`odin/document_file` owns the one Darwin file transaction for an opened
-document: guard, staged sibling, publication, verification and rollback.
-The text editor, diagram window and drawing window keep their own baseline
-bytes and name their rules (size limit, no-follow parent walk, staged and
-directory-group checks, sync order, message) in a `Policy`. It imports no
-host, Gekko or UI package. `mise run test:mac` checks its tests and imports.
+`odin/document_file` owns the one Darwin file transaction: guard, staged
+sibling, publication, verification and rollback. The text editor, diagram
+window and drawing window keep their baseline bytes and supply a `Policy`.
+`odin/file_editor` uses the same transaction and owns the root-confined path
+walk, probes, authorization, save tickets and error mapping. The file
+packages import no host, Gekko or UI package. `mise run test:mac` checks
+`document_file` and `mise run verify:file-editor` requires that import from
+`file_editor`.
 
 `odin/frame_slots` owns the two completion slots of the diagram, drawing and
 strip windows: reconciliation against the committed sequence and completion by

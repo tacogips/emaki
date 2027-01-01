@@ -21,6 +21,7 @@ import "base:runtime"
 import "core:strings"
 import "core:unicode/utf8"
 import "../document"
+import df "../document_file"
 import ed "../editor"
 import hl "../highlight"
 
@@ -147,26 +148,9 @@ Host :: struct {
 	set_title:         proc(user: rawptr, title: string) -> bool,
 }
 
-// Faults only make operations fail or interleave an external change. They cannot grant
-// anything or report success. Intended for tests.
-// Which observed metadata the meta fault may change.
-Meta_Phase :: enum u8 {
-	Existing, // the destination, in the guard of a replacement
-	Staged, // the staged sibling before the rename
-	Published, // the destination after the rename
-}
-
-Faults :: struct {
-	user:          rawptr,
-	write:         proc(user: rawptr, fd: i32, buf: rawptr, n: int) -> int, // may return fewer bytes
-	before_rename: proc(user: rawptr), // after staging, before the final guard
-	after_rename:  proc(user: rawptr), // after publication, before verification
-	fail_stage:    bool,
-	fail_rename:   bool,
-	fail_verify:   bool,
-	fail_fsync:    bool,
-	meta:          proc(user: rawptr, phase: Meta_Phase, gid, flags: ^u32), // synthetic drift
-}
+// Faults only make operations fail or interleave an external change.
+Faults :: df.File_Hooks
+Meta_Phase :: df.Meta_Phase
 
 Config :: struct {
 	root:   string, // trusted absolute directory, no trailing separator
@@ -303,8 +287,8 @@ Pending :: struct {
 	save_as:      bool,
 	bound_dest:   bool, // may write the bound file, decided before publication
 	rel:          string, // owned
-	dir:          Ident,
-	expect:       Ident,
+	dir:          df.Ident,
+	expect:       df.Ident,
 	expect_bytes: string, // owned, Save As over an existing target only
 	data:         string, // owned snapshot of the document bytes
 }
@@ -323,8 +307,8 @@ Session :: struct {
 	engine:         ^ed.Engine,
 	bound:          bool,
 	rel:            string, // owned, valid when bound
-	dir:            Ident,
-	ident:          Ident,
+	dir:            df.Ident,
+	ident:          df.Ident,
 	save_blocked:   bool,
 	generation:     u64,
 	pending:        Pending,
@@ -648,7 +632,7 @@ decline_outcome :: proc(choice: Choice, missing: bool) -> Outcome {
 
 // install replaces the engine and binding as one step. Nothing here can fail.
 @(private)
-install :: proc(s: ^Session, e: ^ed.Engine, rel: string, bound: bool, dir, ident: Ident) {
+install :: proc(s: ^Session, e: ^ed.Engine, rel: string, bound: bool, dir, ident: df.Ident) {
 	drop_engine(s, s.engine)
 	s.engine = e
 	delete(s.rel, s.allocator)

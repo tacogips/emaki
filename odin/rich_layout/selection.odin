@@ -15,11 +15,7 @@ build_selection_part :: proc(part: ^Selection_Part, w: ^Workspace, doc: ^Plan_Da
 	m := &doc.measures
 	anchor, head := placement.selection.anchor, placement.selection.head
 	collapsed := anchor == head
-	first := max(0, selection_line_search(m.lines[:], min(anchor, head), true, &w.audit) - 1)
-	end := first + 1
-	if !collapsed {
-		end = selection_line_search(m.lines[:], max(anchor, head), false, &w.audit)
-	}
+	first, end := selection_line_range(m.lines[:], anchor, head, &w.audit)
 	when ODIN_TEST && #config(RICH_LAYOUT_SELECTION_SHORT_LINES_CONTROL, false) {
 		if !collapsed {end -= 1}
 	}
@@ -48,12 +44,20 @@ build_selection_part :: proc(part: ^Selection_Part, w: ^Workspace, doc: ^Plan_Da
 	return .None
 }
 
+// lifetime: the layout owns lines. When supplied, the workspace owns audit.
+@(private)
+selection_line_range :: proc(lines: []Block_Ref, anchor, head: uint, audit: ^Work_Audit) -> (int, int) {
+	first := max(0, selection_line_search(lines, min(anchor, head), true, audit) - 1)
+	if anchor == head {return first, first + 1}
+	return first, selection_line_search(lines, max(anchor, head), false, audit)
+}
+
 @(private = "file")
 selection_line_search :: proc(lines: []Block_Ref, at: uint, inclusive: bool, audit: ^Work_Audit) -> int {
 	lo, hi := 0, len(lines)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		when ODIN_TEST {audit.rows += 1}
+		when ODIN_TEST {if audit != nil {audit.rows += 1}}
 		start := lines[mid].start
 		if start < at || (inclusive && start == at) {lo = mid + 1} else {hi = mid}
 	}
