@@ -250,6 +250,9 @@ Inputs :: struct {
 	doc_version, fold_version, font_key, content_key: u64,
 	viewport:                                          IRect,
 	scroll_y:                                          f32,
+	// Editors with window metrics set pixels per point to round scroll only.
+	// Zero leaves the scroll unchanged.
+	pixel_scale:                                       f32,
 	wrap_width:                                        i32,
 	wrap:                                              bool,
 	marked:                                            Opt_Range,

@@ -284,7 +284,10 @@ audit_matches_cold :: proc(tt: ^testing.T, f: ^Fixture, anchor, head: uint, star
 	options.inputs.scroll_y = start
 	data := rl.content(owner(&f.p))
 	data.selection = {anchor = anchor, head = head}
-	if !testing.expect_value(tt, rl.build(&at_start, &w, data, options), rl.Error.None, loc = loc) {return start}
+	// Predict the reveal target in unsnapped coordinates before comparing the snapped frames.
+	unsnapped := options
+	unsnapped.inputs.pixel_scale = 0
+	if !testing.expect_value(tt, rl.build(&at_start, &w, data, unsnapped), rl.Error.None, loc = loc) {return start}
 	cold := rl.view(&at_start)
 	area := options.inputs.viewport
 	height := f32(area.h)
