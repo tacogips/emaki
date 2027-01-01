@@ -12,15 +12,21 @@ import fault_controls
 
 SUITES = {
     "file_window": ("file_window", ("quit_while_marked", "save_while_marked", "select_all_keeps_mark")),
-    "mac": ("main", ("save_commits_mark", "refused_save_keeps_mark", "select_all_keeps_mark")),
+    "mac": ("main", ("save_commits_mark", "refused_save_keeps_mark", "select_all_keeps_mark", "kana_vim_commands")),
     "rich_editor": ("rich_editor", ("select_all_keeps_mark", "source_save_respects_focus_and_composition",
                                    "rich_save_commits_composition")),
-    "workspace_host": ("emaki_workspace_host", ("selector_keeps_mark", "rich_submit_save_shortcut_modes")),
-    "composer/native": ("composer_native", ("selector_keeps_mark",)),
-    "terminal/app": ("main", ("selector_keeps_mark",)),
+    "workspace_host": ("emaki_workspace_host", ("selector_keeps_mark", "rich_submit_save_shortcut_modes", "kana_vim_commands",
+                                                   "kana_stream_commands", "kana_reader_commands")),
+    "composer/native": ("composer_native", ("selector_keeps_mark", "kana_vim_commands")),
+    "document_host/native": ("document_host_native", ("kana_vim_commands",)),
+    "terminal/app": ("main", ("selector_keeps_mark", "kana_vim_commands")),
 }
 
 CONTROLS = {
+    "modal-plain": ("odin/key_rules/keys_darwin.odin", "key, ok := ime.ascii_key(event)",
+                    "key, ok := rune(0), false", "workspace_host", "kana_vim_commands"),
+    "search-as-command": ("odin/vim_policy/policy.odin", "return s.has_prompt && s.prompt_kind != .Ex",
+                          "return false", "workspace_host", "kana_vim_commands"),
     "quit-refused": ("odin/file_window/host_darwin.odin", "marked = !commit_mark(w),", "marked = has_marked(w),",
                      "file_window", "quit_while_marked"),
     "file-save-refused": ("odin/file_window/host_darwin.odin", "marked := !commit_mark(w)", "marked := has_marked(w)",

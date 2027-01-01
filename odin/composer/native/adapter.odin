@@ -429,13 +429,15 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
   if letter, ok := key_rules.command_character(event); ok && key_rules.printable(letter) {return .Consumed}
  }
  if history_route_key(a, code, flags) {return .Consumed}
- if history_vim_live(a) && flags & (COMMAND_MASK | CONTROL_MASK) == 0 {
+ if flags & (COMMAND_MASK | CONTROL_MASK) == 0 && (history_hop_active(a) || history_vim_live(a)) {
   chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
-  if chars != nil {
-   value, err := ime.ns_to_utf8(chars, a.allocator)
-   if err == .None {
-    defer delete(value, a.allocator)
-    _ = history_vim_key(a, code, string(value), flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
+  value, err := ime.ns_to_utf8(chars, a.allocator)
+  if err == .None {
+   defer delete(value, a.allocator)
+   buf: [4]u8
+   text := history_command_text(a, event, string(value), &buf)
+   if !history_hop_text(a, text) {
+    _ = history_vim_key(a, code, text, flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
    }
   }
   return .Consumed
@@ -541,7 +543,7 @@ history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
  if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
  if history_hop_active(a) {
   if code == win.KEY_ESCAPE {_ = history_escape(a); return true}
-  return false // the label key arrives as text
+  return false // the label key is read from the event below
  }
  if !a.history.active {return code == win.KEY_ESCAPE && history_escape(a)}
  if flags & (COMMAND_MASK | CONTROL_MASK) != 0 {

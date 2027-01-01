@@ -234,7 +234,7 @@ hop_read_event :: proc(h: ^Host, event: rawptr) -> (ev: hr.Key_Event, chars_buf,
 			ev.chars = "j"
 		}
 	}
-	if c := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers"); c != nil { // plain key: non-Command Hop input uses the typed layout.
+	if c := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers"); c != nil { // plain key: preserve the event character for Escape and Control chords.
 		if b, err := ime.ns_to_utf8(c, h.allocator); err == .None {
 			chars_buf = b
 			if !ev.command {ev.chars = string(b)}
@@ -265,6 +265,10 @@ hop_route_event :: proc(h: ^Host, s: ^msync.Sync, event: rawptr, equivalent: boo
 	defer delete(b2, h.allocator)
 	chord := hr.classify(ev)
 	owned_repeat := hr.owned_repeat_of(h.hop_own, ev) // read-only: nothing mutates before availability
+	label_buf: [4]u8
+	if !equivalent && hop.controller_phase(&h.hop) == .Choosing {
+		ev.typed = key_rules.command_text(event, ev.typed, &label_buf)
+	}
 	r, scalar := hr.decode_scalar(ev)
 	f := hr.Facts {
 		has_event    = true,

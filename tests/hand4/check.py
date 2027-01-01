@@ -26,9 +26,9 @@ SUITES = {
     "composer/native": ("composer_native", ("kana_shortcuts", "stale_return", "quit_without_menu", "marked_known_chords")),
     "mac": ("main", (
         "kana_shortcuts", "stale_return", "restore_on_first_start", "restore_marked_copy", "restore_waits",
-        "restore_pending_released", "quit_without_menu", "marked_known_chords", "kana_vim_keeps_plain",
+        "restore_pending_released", "quit_without_menu", "marked_known_chords",
     )),
-    "terminal/app": ("main", ("kana_shortcuts", "stale_return_terminal", "quit_without_menu", "marked_known_chords", "kana_vim_keeps_plain")),
+    "terminal/app": ("main", ("kana_shortcuts", "stale_return_terminal", "quit_without_menu", "marked_known_chords")),
     "document_host/native": ("document_host_native", ("kana_shortcuts",)),
     "diagram_window": ("emaki_diagram_window", ("quit_without_menu",)),
     "file_window": ("file_window", ("quit_with_menu",)),

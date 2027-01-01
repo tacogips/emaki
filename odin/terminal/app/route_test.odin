@@ -7,6 +7,8 @@ package main
 // only inline. No process runs and the clipboard is memory.
 
 import events "../../../vendor/gekko/tests/command_keys/events"
+import kana "../../key_rules/test_event"
+import hp "../../hop/session"
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
@@ -28,6 +30,8 @@ _ :: runtime.Context
 _ :: strings.Builder
 _ :: testing.T
 _ :: events.Answers
+_ :: kana.Answers
+_ :: hp.Session
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -565,7 +569,7 @@ marked_known_chords :: proc(t: ^testing.T) {
 }
 
 @(test)
-kana_vim_keeps_plain :: proc(t: ^testing.T) {
+kana_vim_commands :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 	f: Fixture
 	open(t, &f)
@@ -574,22 +578,39 @@ kana_vim_keeps_plain :: proc(t: ^testing.T) {
 	term.session_enter_normal(&f.h.sess)
 	term.session_select(&f.h.sess, 0, 0)
 	host_after(&f.h)
-	// This chosen key supplies the typed character and a different Command translation.
-	ev := events.Answers{type = events.DOWN, code = 38, plain = NS.AT("j"), command = NS.AT("k")}
-	event := events.event(&ev)
-	defer events.dispose(event)
-	cls := ObjC.object_getClass(ObjC.id(event))
-	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("characters"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> ^NS.String {
-		return NS.AT("j")
-	}, "@@:"))) {return}
-	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("timestamp"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> f64 {
-		return 1
-	}, "d@:"))) {return}
+	for row in ([?]struct {code: u16, typed: string}{{38, "ま"}, {44, "め"}, {38, "ま"}}) {
+		answers: kana.Answers
+		event := kana.event(&answers, row.code, ns(row.typed))
+		defer kana.dispose(event)
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+		testing.expect(t, term.session_selection(&f.h.sess).head > 0)
+	}
+	testing.expect_value(t, term.session_vim_snapshot(&f.h.sess).prompt_text, "ま")
+	term.session_key(&f.h.sess, "escape", false)
+	term.session_select(&f.h.sess, 0, 0)
+	host_after(&f.h)
+
+	// Stage the same Hop session as the view with an unfiltered row, so the
+	// key route can be exercised without a renderer or a shown window.
+	v, sess := &f.h.view, &f.h.sess
+	if !testing.expect(t, term.session_begin_owner(sess, .Hop)) {return}
+	v.hop_rev = term.session_revision(sess)
+	v.hop_head = term.session_selection(sess).head
+	v.hop_scroll = {v.scroll_x, v.scroll_y}
+	v.hop_size = {v.m.width, v.m.height}
+	result, err := hp.session_start(&v.hop, term.session_document(sess), .Word, {row_to = 1}, v.hop_rev)
+	v.hop_active = result.kind == .Pending && err == .None
+	if !testing.expect(t, v.hop_active) {return}
+	target, found := hp.session_target(&v.hop, 0)
+	if !testing.expect(t, found && len(hp.session_suffix(&v.hop, 0)) == 1 && hp.session_suffix(&v.hop, 0)[0] == 'a') {return}
+	label: kana.Answers
+	event := kana.event(&label, 0, ns("ち"))
+	defer kana.dispose(event)
 	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
-	testing.expect(t, term.session_selection(&f.h.sess).head > 0)
+	testing.expect_value(t, term.session_selection(sess).head, target.byte)
+	testing.expect_value(t, f.h.stats.jumps, 1)
 	testing.expect_value(t, interprets, 0)
 }
-
 
 @(test)
 selector_keeps_mark :: proc(t: ^testing.T) {

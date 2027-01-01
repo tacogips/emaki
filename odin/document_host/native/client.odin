@@ -137,22 +137,20 @@ client_surface :: proc(c: ^Client) -> ^Surface {
 // Key handling shared by performKeyEquivalent: and the keyDown: fallback.
 
 @(private)
-event_first_rune :: proc(event: rawptr) -> rune {
+// lifetime: the returned text borrows the caller's event for synchronous routing.
+event_plain_text :: proc(event: rawptr) -> string {
 	ev := (^AK.Event)(event)
-	// plain key: non-Command editing and Vim use the typed layout.
+	// plain key: the workspace gate and Control chords need the typed layout.
 	chars := ev->charactersIgnoringModifiers()
-	if chars == nil {
-		return 0
-	}
+	if chars == nil {return ""}
 	cstr := intrinsics.objc_send(cstring, (^NS.Object)(chars), "UTF8String")
-	if cstr == nil {
-		return 0
-	}
-	s := string(cstr)
-	if len(s) == 0 {
-		return 0
-	}
-	r, _ := utf8_decode_first(s)
+	if cstr == nil {return ""}
+	return string(cstr)
+}
+
+@(private)
+event_first_rune :: proc(event: rawptr) -> rune {
+	r, _ := utf8_decode_first(event_plain_text(event))
 	return r
 }
 
@@ -232,7 +230,12 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 		host.dispatch(s.host, host.Edit_Kind.Delete)
 		return true
 	}
-	r := event_first_rune(event)
+	text := event_plain_text(event)
+	buf: [4]u8
+	if !ctrl && !alt && host.wants_command_text(s.host) {
+		text = key_rules.command_text(event, text, &buf)
+	}
+	r, _ := utf8_decode_first(text)
 	if r >= 0x20 && r != 0x7F {
 		res := surface_key(s, {rune = r, ctrl = ctrl, alt = alt, shift = shift})
 		return res.consumed || res.read_only

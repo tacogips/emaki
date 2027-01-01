@@ -109,8 +109,9 @@ Example: half-width columns, no gap, last column focused, width 1728 → 1200.
 
 ## 3. Invariants
 
-- **I1** A decision about a Command key uses `ime.command_key`. Typing and Vim
-  keys use the plain character. Each remaining plain read states its reason.
+- **I1** A decision about a Command key uses `ime.command_key`. Each
+  remaining plain read states its reason. Hand5 adds the ASCII layout for
+  Vim commands while preserving typed text. [Hand5 routing](emaki-hand5.md)
 - **I2** A Command key that the program knows is never given to the input
   method, also when it is refused or cannot be carried out.
 - **I3** A Command-digit commits the mark at most once, before the pane changes.
@@ -395,7 +396,7 @@ S 1, A 0, Q 12, J 38, W 13, U 32). Do not weaken their assertions.
 | `control_table` (key_rules) | `""`, `"a"`, `"\r"`, `"\n"`, `"\r\n"`, U+0003, `"\t"`, U+0001, U+007F, U+F700, `"a\r"`, `"か"` | Text, Text, Newline ×4, Tab, Other ×3, Text, Text |
 | `quit_key_table` (key_rules) | Q with none, Command, Command+Caps Lock, +Shift, repeat, keyUp | only the 2nd and 3rd |
 | `kana_shortcuts` (workspace_host, rich_editor, composer/native, mac, terminal/app, document_host/native) | plain `つ` / Command `z`, and the package's other letters | the action of the Latin letter |
-| `kana_vim_keeps_plain` (mac, terminal/app) | Normal mode, plain `j`, no Command | `j` still moves |
+| `kana_vim_commands` (mac, terminal/app, in `verify:hand5`) | Normal mode and search with physical J producing `ま` | J moves in Normal mode and adds `ま` in a search |
 | `marked_digit_moves_focus` (workspace_host) | mark `かな` in Code, Stream, Rich; Command-2 as equivalent and then as keyDown | text `…かな…` once, one discard, one undo step, focus 2, 0 calls to the input method |
 | `marked_digit_refused` (workspace_host) | the same, undo budget 0 | mark, text and focus unchanged; consumed |
 | `marked_known_chords` (all six) | each known chord while marked | consumed, 0 calls to the input method |

@@ -491,13 +491,14 @@ event_chars :: proc(ev: ^AK.Event) -> string {
 	return string(c)
 }
 
-// Text borrows the native event for the duration of the callback.
+// lifetime: both the text and event borrow from the native delivery for the callback.
 event_key :: proc(k: window.Key) -> Key_In {
 	ki := Key_In {
-		code      = k.key_code,
-		mods      = mods_of_window(k.modifiers),
-		is_repeat = k.is_repeat,
-		text      = event_chars(k.event),
+		code         = k.key_code,
+		mods         = mods_of_window(k.modifiers),
+		is_repeat    = k.is_repeat,
+		text         = event_chars(k.event),
+		native_event = rawptr(k.event),
 	}
 	if .Command in ki.mods && k.event != nil {
 		ki.shortcut = event_shortcut(k.event)

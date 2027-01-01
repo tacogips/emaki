@@ -704,6 +704,12 @@ search :: proc(h: ^Host, query: string) -> (uint, Result) {
 	return count, Result{redraw = changed}
 }
 
+// The reader is read-only and has no search prompt. Its text keys can name
+// Vim commands or select a visible Hop label.
+wants_command_text :: proc(h: ^Host) -> bool {
+	return h != nil && h.s != nil && !h.s.busy && h.s.focused && (h.s.vim_enabled || h.s.hop_active)
+}
+
 snapshot :: proc(h: ^Host) -> (Snapshot, bool) {
 	if h == nil || h.s == nil || h.s.busy {
 		return {}, false

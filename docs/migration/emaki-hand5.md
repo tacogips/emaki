@@ -9,10 +9,7 @@ in shown windows (notes: `hand5.md`, `apple.md`, `keys-kana.log`).
 | Part | Points | State |
 |---|---|---|
 | A | 2 Quit, 3 Select All, 4 Save | Implemented, with the offscreen cases in `verify:hand5` |
-| B | 1 Vim and Hop under Kana Typing | **Blocked** until the operator adds `ime.ascii_key` to Gekko and moves the pin. Do not start it. Section 12 fixes what follows |
-
-After part A alone, Vim still does nothing under Kana Typing. The report of the
-slice must say so.
+| B | 1 Vim and Hop under Kana Typing | Implemented with Gekko pin `fdb2b75b90f224654569541214f87f19ee2e9955`. Physical Kana Typing remains open |
 
 What was run for this design:
 
@@ -149,9 +146,9 @@ included.
    synchronize the engine and no question runs with a live mark.
 6. The rules for unmarked text do not change.
 
-## 5. Package boundaries and API
+## 5. Package boundaries and API for part A
 
-No new package, no new dependency, no new public procedure.
+No new package, dependency or public procedure.
 
 | Package | New private code |
 |---|---|
@@ -488,7 +485,7 @@ and the `prebuild` type check of the brief. Build only what you then run.
     status and log path of each. The complete `mise run test` belongs to the merge.
 16. In the report state that point 1 waits for Gekko and list section 13.
 
-## 12. Part B: after the operator adds `ime.ascii_key`
+## 12. Part B: Vim and Hop command characters
 
 ### The Gekko patch
 
@@ -525,7 +522,7 @@ Checked in a scratch clone (`gekko-ascii-key.log`), all with exit 0:
 modes. No test can tell the ASCII layout from the current layout without switching the
 input source, so that needs a check by hand.
 
-### What Emaki does then
+### Emaki routing
 
 **Which text is ASCII.** Command keys, counts, pending prefixes, the `:` prompt
 and Hop labels use the ASCII character. The text of `/` and `?`, and the target
@@ -548,18 +545,31 @@ argument. Insert mode does not change.
 2. `odin/vim_policy`: `wants_typed_text :: proc(s: vim.Snapshot) -> bool`, true only for
    `s.has_prompt && s.prompt_kind != .Ex`. Hop wants typed text only in
    `Await_Query`.
-3. Use both at every site of the table in section 1. A site that has no Vim or Hop
-   owner keeps its plain character. `odin/rich_editor/window_chrome.odin:93` stays.
-4. `kana_vim_keeps_plain` (`odin/mac/hop_native_test.odin:2133`,
-   `odin/terminal/app/route_test.odin:568`, listed in `tests/hand4/check.py`) states the former rule. Replace it with
-   `kana_vim_commands`: key code 38 whose plain text is `ま` moves down, and in `/`
-   the same key adds `ま`. Cover Code, Stream, reader, HandCode, terminal and
-   Composer, each for a command, a search and a Hop label.
-5. Controls: `command_text` returning `plain`, and `wants_typed_text` returning false.
+3. The strip passes a borrowed native event with its printable text. The
+   focused Code, Stream or Document pane resolves the character after the
+   strip and its child have offered the physical key to their shortcut
+   handlers. Direct committed text carries no event. Both the native strip
+   callback and the shared view’s key-down path use this routing. Only pane
+   adapters call the Gekko translation. The strip borrows the event for the
+   synchronous callback. The tests share a fixture under `odin/key_rules/test_event`.
+4. HandCode, the native reader, Composer and the terminal resolve their
+   characters in their native adapters. An owned Composer Hop label bypasses
+   AppKit interpretation just like a history Vim command. Existing Command
+   and Control mappings and insert-mode ownership are preserved. The reader’s
+   read-only Vim subset has motions and Hop labels and no Vim search prompt.
+5. `verify:hand5` exercises the native routes using Gekko’s chosen-key events
+   with kana payloads. It covers Code, Stream, the workspace and native
+   reader, HandCode, the terminal and Composer. The cases cover movements,
+   counts, undo, deletion, operator-pending and Visual mode, Insert entry,
+   typed search text, the Ex prompt and Hop queries and labels where those
+   features exist. The two new controls force plain commands or translate
+   search text as a command. Part B changes native decoding at an existing
+   ownership boundary. The state-machine transitions and proof contracts
+   are unchanged.
 
 ## 13. Gekko gaps
 
-1. `ime.ascii_key`, above. The operator applies the patch.
+1. `ime.ascii_key` is available in the pinned Gekko. The original patch remains in the slice notes.
 2. Emaki and Bukko both need `command_text` and the split between command and
    document text. Bukko was not read for this design. When both have it, the
    helper belongs next to `ascii_key` in Gekko.
@@ -572,7 +582,14 @@ argument. Insert mode does not change.
 
 ## 14. Left open
 
-- Point 1, until the Gekko pin moves.
+- **By hand, point 1:** use actual Kana Typing in the workspace Code and
+  Stream panes, HandCode, the document reader, Composer and the terminal.
+  Check motions, counts, Visual mode, the pending operator, Hop labels and
+  kana search or query input where available. Check that Insert still
+  composes and commits once. Repeat with Dvorak – QWERTY Command as the ASCII
+  layout to verify that modal commands and Command chords use their respective
+  layers. The synthetic tests exercise routing without switching macOS input
+  sources.
 - **By hand, HandFile:** marked Command-Q, Decline, then type one more kana. The
   word must not appear twice. This is the only check of `discardMarkedText`.
 - **By hand, HandFile:** marked Command-A by key and by menu keeps the underline.

@@ -7,6 +7,8 @@ package composer_native
 // run only inline.
 
 import events "../../../vendor/gekko/tests/command_keys/events"
+import kana "../../key_rules/test_event"
+import sh "../../stream_history"
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
@@ -26,6 +28,8 @@ _ :: runtime.Context
 _ :: strings.Builder
 _ :: testing.T
 _ :: events.Answers
+_ :: kana.Answers
+_ :: sh.Pos
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -648,6 +652,34 @@ selector_keeps_mark :: proc(t: ^testing.T) {
 	testing.expect(t, composer.controller_marked(&f.c))
 	testing.expect_value(t, composer.controller_draft(&f.c), "")
 	testing.expect_value(t, c->selectedRange(), before)
+}
+
+@(test)
+kana_vim_commands :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.window), "makeFirstResponder:", f.view))
+	add(t, &f.a, "ab cd ま ef")
+	if !testing.expect(t, update_layout(&f.a, {width = 400, height = 300, revision = 1}) && history_ready(&f.a)) {return}
+	sh.place(&f.a.history, {}, false)
+	for row in ([?]struct {code: u16, typed: string}{{13, "て"}, {44, "め"}, {38, "ま"}}) {
+		answers: kana.Answers
+		event := kana.event(&answers, row.code, ns(row.typed))
+		defer kana.dispose(event)
+		testing.expect_value(t, route_text_key(&f.a, event, {}), ime.Key_Route.Consumed)
+		testing.expect_value(t, f.a.history.head, sh.Pos{0, 3})
+	}
+	testing.expect_value(t, string(f.a.history_vim.ctl.prompt_buf[:]), "ま")
+	vim_enter(t, &f.a)
+	sh.place(&f.a.history, {}, false)
+	testing.expect(t, history_hop_start(&f.a))
+	label: kana.Answers
+	event := kana.event(&label, 0, ns("ち"))
+	defer kana.dispose(event)
+	testing.expect_value(t, route_text_key(&f.a, event, {}), ime.Key_Route.Consumed)
+	testing.expect_value(t, f.a.history.head, sh.Pos{0, 3})
 }
 
 }

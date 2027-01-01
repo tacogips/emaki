@@ -2893,7 +2893,7 @@ mise exec -- python -B tests/hand4/check.py "$RAVEN_RUN_DIR/hand4"
 '''
 
 [tasks."verify:hand5"]
-description = "Verify Quit, Select All and Save while text is marked"
+description = "Verify Kana Vim and Hop commands, and Quit, Select All and Save while text is marked"
 depends = ["builds:prepare", "build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = "bin/raven builds run -- sh -e -c"

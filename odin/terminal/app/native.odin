@@ -7,6 +7,9 @@ package main
 // does.
 
 import "../../key_rules"
+import hp "../../hop"
+import policy "../../vim_policy"
+import term ".."
 import "base:intrinsics"
 import "core:unicode/utf8"
 import "core:strings"
@@ -30,7 +33,7 @@ read_key :: proc(event: rawptr) -> Key_Input {
 	ev := (^NS.Object)(event)
 	flags := intrinsics.objc_send(u64, ev, "modifierFlags")
 	mods := window.modifiers_from_flags(flags)
-	// plain key: Vim consumes the text layout's modal keys.
+	// plain key: composition and Control chords retain their established routing.
 	chars := ns_to_string(intrinsics.objc_send(^NS.String, ev, "charactersIgnoringModifiers"))
 	if .Control in mods {
 		chars = ""
@@ -187,7 +190,20 @@ route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Rout
 		return .Consumed
 	}
 	free_all(context.temp_allocator)
-	return .Interpret if host_key_input(h, read_key(event)) == .Forward else .Consumed
+	key := read_key(event)
+	buf: [4]u8
+	owner := term.session_owner(&h.sess)
+	if owner == .Hop {
+		if hp.session_phase(&h.view.hop) == .Choosing {
+			key.typed = key_rules.command_text(event, key.typed, &buf)
+		}
+	} else if owner != .Composing && !h.view.proj.composing {
+		snap := term.session_vim_snapshot(&h.sess)
+		if (snap.has_prompt || snap.mode != .Insert && snap.mode != .Replace) && !policy.wants_typed_text(snap) {
+			key.typed = key_rules.command_text(event, key.typed, &buf)
+		}
+	}
+	return .Interpret if host_key_input(h, key) == .Forward else .Consumed
 }
 
 @(private)

@@ -7,6 +7,7 @@ package document_host_native
 // activation, no system clipboard. The class is registered once per process.
 
 import events "../../../vendor/gekko/tests/command_keys/events"
+import kana "../../key_rules/test_event"
 import "base:intrinsics"
 import "base:runtime"
 import "core:testing"
@@ -36,6 +37,7 @@ _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: testing.T
 _ :: events.Answers
+_ :: kana.Answers
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -640,6 +642,35 @@ kana_shortcuts :: proc(t: ^testing.T) {
 	defer events.dispose(event)
 	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", event))
 	testing.expect_value(t, f.copies, 1)
+}
+
+@(test)
+kana_vim_commands :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "ab cd ef") {return}
+	defer client_fixture_close(t, &f)
+	_ = host.set_selection16(&f.h, {0, 0}, false)
+	answers: kana.Answers
+	event := kana.event(&answers, 13, client_str("て"))
+	defer kana.dispose(event)
+	testing.expect(t, adapter_handle_key(&f.s, event, false))
+	snap, _ := host.snapshot(&f.h)
+	testing.expect_value(t, snap.selection.head, uint(3))
+
+	_ = host.set_selection16(&f.h, {0, 0}, false)
+	testing.expect_value(t, surface_resize(&f.s, 300, 100, 1), Error.None)
+	_, err := surface_prepare_published(&f.s)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, surface_key(&f.s, {rune = 'j', cmd = true}).consumed)
+	targets, _ := host.hop_targets(&f.h)
+	testing.expect(t, len(targets) > 0)
+	label: kana.Answers
+	label_event := kana.event(&label, 0, client_str("ち"))
+	defer kana.dispose(label_event)
+	testing.expect(t, adapter_handle_key(&f.s, label_event, false))
+	snap, _ = host.snapshot(&f.h)
+	testing.expect_value(t, snap.selection.head, uint(3))
 }
 
 }

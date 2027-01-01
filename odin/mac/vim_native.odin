@@ -15,6 +15,8 @@ package main
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
+import "../key_rules"
+import policy "../vim_policy"
 import "../metalview"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -31,7 +33,7 @@ Key_Ctx :: struct {
 
 // Reads the facts the router needs from an NSEvent. `ev.chars` borrows `owned`, an explicit
 // length strict UTF-8 copy (never the NUL-terminated UTF8String); the caller deletes `owned`
-// after the delivery. A string that fails conversion leaves `chars` empty (unmapped).
+// after the delivery. If conversion fails, the plain character payload is empty.
 vim_read_event :: proc(event: rawptr) -> (ev: vr.Key_Event, owned: []u8) {
 	if event == nil {
 		return
@@ -44,7 +46,7 @@ vim_read_event :: proc(event: rawptr) -> (ev: vr.Key_Event, owned: []u8) {
 	ev.option = .Option in mods
 	ev.shift = .Shift in mods
 	ev.key_code = intrinsics.objc_send(u16, obj, "keyCode")
-	// plain key: Vim uses the typed layout for modal keys.
+	// plain key: search and control chords use the typed layout.
 	chars := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers")
 	if chars != nil {
 		bytes, err := ime.ns_to_utf8(chars, context.allocator)
@@ -132,6 +134,12 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, event: rawptr) -> (interpre
 			set_status(h, "") // new input clears obsolete host feedback and refreshes the title
 		}
 		metalview.cancel_capture(&h.view) // a stale drag never survives a keyboard action
+	}
+	command_buf: [4]u8
+	if live && !f.allows_text && !ev.control {
+		if snap, present := editor.engine_vim_snapshot(&h.eng); present && !policy.wants_typed_text(snap) {
+			ev.chars = key_rules.command_text(event, ev.chars, &command_buf)
+		}
 	}
 	ctx := Key_Ctx{h = h, event = event}
 	deps := vr.Deps {

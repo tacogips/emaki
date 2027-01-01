@@ -10,6 +10,9 @@ import ed "../editor"
 import ci "../code_input"
 import ce "../code_editor"
 import vr "../vim_policy"
+import "../key_rules"
+import hp "../hop"
+import cn "../composer/native"
 import dh "../document_host"
 import graph "./diagram_pane"
 import di "../diagram_input"
@@ -163,13 +166,30 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Text_Event:
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
-		if b.kind == .Stream {return stream_text(b,ev.text)}
+		buf: [4]u8
+		if b.kind == .Stream {
+			text := ev.text
+			if stream_wants_chars(b) {text = cn.history_command_text(&b.stream.adapter, ev.native_event, text, &buf)}
+			return stream_text(b,text)
+		}
 		if b.kind == .Draw || b.kind == .Diagram {return canvas_text(b,ev.text)}
-		if b.kind == .Document {return document_text(b,ev.text)}
+		if b.kind == .Document {
+			text := ev.text
+			if dh.wants_command_text(&b.doc_host) {text = key_rules.command_text(ev.native_event, text, &buf)}
+			return document_text(b,text)
+		}
 		if b.kind == .Code {
 			if !code_settle(b) {return {handled=true}}
-			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
-			out := ce.dispatch_text(code_host_refs(b),ev.text)
+			text := ev.text
+			if ev.native_event != nil && code_wants_chars(b) {
+				if code_hop_active(b) {
+					if hp.session_phase(&b.hop) == .Choosing {text = key_rules.command_text(ev.native_event, text, &buf)}
+				} else if snap, _ := ed.engine_vim_snapshot(&b.eng); !vr.wants_typed_text(snap) {
+					text = key_rules.command_text(ev.native_event, text, &buf)
+				}
+			}
+			if reply, owned := code_hop_text(b,text); owned {return reply}
+			out := ce.dispatch_text(code_host_refs(b),text)
 			if out.err != .None {fail(ws,.Component)}
 			return {handled=out.handled,damage=out.damage}
 		}

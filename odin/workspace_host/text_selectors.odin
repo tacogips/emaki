@@ -243,7 +243,10 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		} else if b.kind == .Stream {
 			chars = stream_wants_chars(b)
 		}
-		if chars {k.text = sw.event_chars(auto_cast event)}
+		if chars {
+			k.text = sw.event_chars(auto_cast event)
+			k.native_event = event
+		}
 		if sw.host_key(&app.host,k,sw.now_ms(app)) {return}
 		// Characters offered to Hop or a modal command are not interpreted again.
 		if b != nil && !chars && b == client_owner(w,self) {

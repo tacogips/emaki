@@ -69,6 +69,11 @@ decide :: proc(f: Facts) -> Route {
 	return .Engine
 }
 
+// Search arguments are document text. Ex prompt input belongs to the command language.
+wants_typed_text :: proc(s: vim.Snapshot) -> bool {
+	return s.has_prompt && s.prompt_kind != .Ex
+}
+
 // ---- key decoding ------------------------------------------------------------------------
 
 KEY_RETURN :: u16(36)
@@ -77,7 +82,7 @@ KEY_BACKSPACE :: u16(51)
 KEY_ESCAPE :: u16(53)
 KEY_KEYPAD_ENTER :: u16(76)
 
-// What the host reads from an NSEvent. `chars` is the plain layout character, borrowed.
+// What the host reads from an NSEvent. `chars` is the decoded key text, borrowed.
 Key_Event :: struct {
 	chars:    string,
 	key_code: u16,

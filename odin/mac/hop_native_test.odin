@@ -14,6 +14,7 @@ package main
 // is registered once per process. Run with -define:ODIN_TEST_THREADS=1.
 
 import events "../../vendor/gekko/tests/command_keys/events"
+import kana "../key_rules/test_event"
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -70,6 +71,8 @@ H_CTRL :: u64(1 << 18)
 H_OPT :: u64(1 << 19)
 @(private = "file")
 H_CAPS :: u64(1 << 16)
+@(private = "file")
+H_NO_LAYOUT_KEY :: u16(0xFF)
 
 @(private = "file")
 h_key :: proc(view: rawptr, chars: string, code: u16, flags: u64, repeat := false) {
@@ -101,7 +104,7 @@ h_type_first_code :: proc(view: rawptr, h: ^Host) {
 		n += w
 	}
 	for i := 0; i < n; i += 1 {
-		h_key(view, string(buf[i:i + 1]), 0, 0)
+		h_key(view, string(buf[i:i + 1]), H_NO_LAYOUT_KEY, 0)
 	}
 }
 
@@ -289,10 +292,10 @@ hop_mode_script :: proc(t: ^testing.T, f: ^Fixture, vim_on: bool) {
 	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
 	// Multi-scalar and dead-key input cancels and is consumed.
 	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "ab", 0, 0)
+	h_key(view, "ab", H_NO_LAYOUT_KEY, 0)
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "", 0, 0)
+	h_key(view, "", H_NO_LAYOUT_KEY, 0)
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	testing.expect_value(t, h_probe.interprets, 0)
 	unchanged(t, h, text0, rev0, "invalid input")
@@ -870,7 +873,7 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 		for bad in ([]string{"ab", "", "\x01"}) {
 			h_key(view, "j", 38, H_CMD)
 			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-			h_key(view, bad, 0, 0)
+			h_key(view, bad, H_NO_LAYOUT_KEY, 0)
 			testing.expectf(t, h_phase(h) == .Idle, "%q cancelled Choosing", bad)
 		}
 		testing.expect_value(t, h_probe.interprets, 0)
@@ -882,7 +885,7 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 		h.have_metrics = false // a start and a feed need metrics
 		feeds := h.hop_stats.feeds
 		keys := hop.DEFAULT_KEYS
-		h_key(view, keys[:1], 0, 0)
+		h_key(view, keys[:1], H_NO_LAYOUT_KEY, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.hop_stats.feeds, feeds)
 		h.have_metrics = true
@@ -1584,7 +1587,7 @@ test_native_rust_labels_28_words :: proc(t: ^testing.T) {
 
 		// Plain j narrows to the last two targets with suffixes a and s.
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used := hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(1))
@@ -1601,15 +1604,15 @@ test_native_rust_labels_28_words :: proc(t: ^testing.T) {
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
 
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "s", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "s", 1, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 54, head = 54})
 
 		// A missing suffix cancels and leaves the selection where it was.
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "d", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "d", 2, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
 
@@ -1637,7 +1640,7 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		testing.expect_value(t, hop.session_count(&h.hop.s), uint(26))
 		testing.expect(t, h_code_is(h, 25, "j"), "rank 25 is j alone")
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
 		fixture_destroy(f)
@@ -1649,7 +1652,7 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 		text0 := editor.engine_text(&h2.eng)
 		rev0 := editor.engine_revision(&h2.eng)
 		h_rust_start(t, h2, view2)
-		h_key(view2, "j", 0, 0)
+		h_key(view2, "j", 38, 0)
 		testing.expect_value(t, hop.session_count(&h2.hop.s), uint(2))
 		h_key(view2, "\x1b", 53, 0)
 		testing.expect_value(t, h_phase(h2), hop.Phase.Idle)
@@ -1701,7 +1704,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		text0 := editor.engine_text(&h.eng)
 		rev0 := editor.engine_revision(&h.eng)
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used := hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(1))
@@ -1717,7 +1720,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, short, 25)
 		testing.expect_value(t, long, 2)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used = hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(2))
@@ -1726,26 +1729,26 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		t1, _ := hop.session_target(&h.hop.s, 1)
 		testing.expect_value(t, t0.byte, uint(102))
 		testing.expect_value(t, t1.byte, uint(104))
-		h_key(view, "s", 0, 0)
+		h_key(view, "s", 1, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 104, head = 104})
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "j", 0, 0)
-		h_key(view, "d", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "d", 2, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		h_key(view, "c", 8, H_CMD)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h_probe.interprets, 0)
 		testing.expect_value(t, h.io_calls, 0)
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		intrinsics.objc_send(nil, (^NS.Object)(view), "selectAll:", rawptr(nil))
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.io_calls, 0)
@@ -2129,23 +2132,84 @@ stale_return :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+kana_press :: proc(view: rawptr, code: u16, typed: string, flags: u64 = 0) {
+	chars := ns_string(typed)
+	assert(chars != nil)
+	defer ns_release(chars)
+	answers: kana.Answers
+	event := kana.event(&answers, code, chars, flags)
+	defer kana.dispose(event)
+	intrinsics.objc_send(nil, (^NS.Object)(view), "keyDown:", event)
+}
+
 @(test)
-kana_vim_keeps_plain :: proc(t: ^testing.T) {
+kana_vim_commands :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	f, ok := fixture_make(t, hop_test_class(t), true, "a\nb\n")
+	f, ok := fixture_make(t, hop_test_class(t), true, "ab cd ef\ngh ま ij\n")
 	if !ok {return}
 	defer fixture_destroy(f)
-	if !testing.expect_value(t, vim_mode(f.h), vim.Mode.Normal) {return}
-	ev := events.Answers{type = events.DOWN, code = 38, plain = NS.AT("j"), command = NS.AT("k")}
-	event := events.event(&ev)
-	defer events.dispose(event)
-	// Hop also asks for the typed payload when inspecting a key.
-	cls := ObjC.object_getClass(ObjC.id(event))
-	if !testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("characters"), auto_cast proc "c" (_: rawptr, _: NS.SEL) -> ^NS.String {
-		return NS.AT("j")
-	}, "@@:"))) {return}
-	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
-	testing.expect_value(t, editor.engine_selection(&f.h.eng).head, uint(2))
+	h, e := f.h, &f.h.eng
+	before := h_probe.interprets
+	for row in ([?]struct {code: u16, typed: string, head: uint}{
+		{37, "り", 1}, {4, "く", 0}, {38, "ま", 9}, {40, "の", 0}, {13, "て", 3},
+		{19, "ふ", 3}, {13, "て", 9},
+	}) {
+		kana_press(f.view, row.code, row.typed)
+		testing.expect_value(t, editor.engine_selection(e).head, row.head)
+	}
+	editor.engine_set_selection(e, {0, 0})
+	kana_press(f.view, 7, "さ")
+	testing.expect_value(t, editor.engine_text(e), "b cd ef\ngh ま ij\n")
+	kana_press(f.view, 32, "な")
+	testing.expect_value(t, editor.engine_text(e), "ab cd ef\ngh ま ij\n")
+	kana_press(f.view, 2, "し")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Operator_Pending)
+	kana_press(f.view, 13, "て")
+	testing.expect_value(t, editor.engine_text(e), "cd ef\ngh ま ij\n")
+	kana_press(f.view, 9, "ひ")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
+	kana_press(f.view, 37, "り")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(1))
+	h_key(f.view, "\x1b", 53, 0)
+
+	kana_press(f.view, 44, "め")
+	kana_press(f.view, 38, "ま")
+	snap, _ := editor.engine_vim_snapshot(e)
+	testing.expect_value(t, snap.prompt_text, "ま")
+	h_key(f.view, "\x1b", 53, 0)
+
+	editor.engine_set_selection(e, {0, 0})
+	h_key(f.view, "j", 38, H_CMD)
+	testing.expect(t, hop.controller_active(&h.hop))
+	kana_press(f.view, 0, "ち")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(3))
+	testing.expect(t, !hop.controller_active(&h.hop))
+
+	kana_press(f.view, 9, "ひ", H_SHIFT)
+	testing.expect_value(t, vim_mode(h), vim.Mode.Visual_Line)
+	h_key(f.view, "\x1b", 53, 0)
+
+	// The physical colon key differs between JIS and ANSI keyboards.
+	h_key(f.view, ":", H_NO_LAYOUT_KEY, 0)
+	kana_press(f.view, 13, "て")
+	snap, _ = editor.engine_vim_snapshot(e)
+	testing.expect(t, snap.has_prompt)
+	testing.expect_value(t, snap.prompt_kind, vim.Prompt_Kind.Ex)
+	testing.expect_value(t, snap.prompt_text, "w")
+	h_key(f.view, "\x1b", 53, 0)
+
+	h_key(f.view, "j", 38, H_CMD | H_CTRL)
+	testing.expect_value(t, hop.controller_phase(&h.hop), hop.Phase.Await_Query)
+	kana_press(f.view, 38, "ま")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(9))
+	testing.expect(t, !hop.controller_active(&h.hop))
+	kana_press(f.view, 34, "に")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+	testing.expect_value(t, h_probe.interprets, before)
+	// Use a real NSEvent for the only delivery allowed through the text system.
+	h_key(f.view, "ま", 38, 0)
+	testing.expect_value(t, h_probe.interprets, before + 1)
 }
 
 @(test)
