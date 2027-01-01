@@ -259,7 +259,7 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 				}
 			}
 		}
-		for j in 0 ..< len(row.selection) {
+		for j in 0 ..< len(row.selection_local) {
 			sr := rl.row_selection_rect(view, i, j)
 			if cr, cok := clip_panel_rect(sr, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)
@@ -274,7 +274,7 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 				}
 			}
 		}
-		for j in 0 ..< len(row.marked) {
+		for j in 0 ..< len(row.marked_local) {
 			mr := rl.row_marked_rect(view, i, j)
 			if cr, cok := clip_panel_rect(mr, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)

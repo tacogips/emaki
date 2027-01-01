@@ -56,12 +56,14 @@ place_box :: proc(box: Row_Box, y: i32) -> IRect {
 	return {box.x, y, box.w, box.h}
 }
 
+// Row_Run_Geometry records a run box relative to its row and its source byte range.
 Row_Run_Geometry :: struct {
 	bytes:     R,
 	box:       Row_Box,
 	composing: bool,
 }
 
+// Row_Visual identifies one wrapped or block row and its run geometry.
 Row_Visual :: struct {
 	line:       uint,
 	wrap_index: u32,
@@ -70,6 +72,7 @@ Row_Visual :: struct {
 	runs:       []Row_Run_Geometry,
 }
 
+// Row_Ime holds the stops and glyph spans used by the input method.
 Row_Ime :: struct {
 	stops:  []Ime_Stop,
 	glyphs: []Ime_Glyph,

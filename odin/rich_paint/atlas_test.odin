@@ -537,7 +537,7 @@ non_finite_row_geometry_and_gutter_fonts_are_rejected :: proc(tt: ^testing.T) {
 	row := rl.Row {
 		height   = 20,
 		baseline_offset = {0, nan},
-		marked   = marked,
+		marked_local = marked,
 	}
 	view := synthetic_view(rl.IRect{0, 0, 100, 20}, []rl.Row{row}, nil)
 	_, err := render_expect_prepare_error(tt, &rig, logical, 1, view, default_params(view, logical))

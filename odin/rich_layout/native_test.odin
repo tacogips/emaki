@@ -270,10 +270,10 @@ selection_and_marked_rectangles_are_separate :: proc(tt: ^testing.T) {
 	}
 	testing.expect_value(tt, build(&p, &w, content_value, test_options(400)), Error.None)
 	row := view(&p).rows[0]
-	testing.expect_value(tt, len(row.selection), 1)
-	testing.expect_value(tt, len(row.marked), 1)
-	if len(row.selection) == 1 && len(row.marked) == 1 {
-		testing.expect(tt, row.selection[0].x + row.selection[0].w <= row.marked[0].x + 1e-3)
+	testing.expect_value(tt, len(row.selection_local), 1)
+	testing.expect_value(tt, len(row.marked_local), 1)
+	if len(row.selection_local) == 1 && len(row.marked_local) == 1 {
+		testing.expect(tt, row.selection_local[0].x + row.selection_local[0].w <= row.marked_local[0].x + 1e-3)
 	}
 }
 

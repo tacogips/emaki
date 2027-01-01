@@ -403,11 +403,11 @@ can rely on it.
     and an empty range is a zero width stop.
   * A row with an RTL run uses per-CTRun extents (min of x, max of x + advance
     over the run's glyphs overlapping the range, found by binary search in a
-    monotone run) for `Geom_Run`, `Ime_Glyph`, `row.selection`, `row.marked` and
+    monotone run) for `Geom_Run`, `Ime_Glyph`, `row_selection_rect`, `row_marked_rect` and
     highlight backgrounds. Logical runs split at CTRun boundaries; every box is
     positive and boxes of different runs are disjoint. No two carets are
     subtracted across a bidi boundary. Backgrounds of the selection are the
-    very rectangles of `row.selection`, so they cannot diverge.
+    very rectangles of `row_selection_rect`, so they cannot diverge.
   * Sized alignment of a row with RTL runs uses its logical width: the sum of
     glyph advances of clusters before the trimmed end, not the primary offset
     of the logical end (which is 0 in an RTL run).

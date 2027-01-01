@@ -45,7 +45,7 @@ bidi_boxes_and_selection_are_positive_and_disjoint :: proc(test: ^testing.T) {
 				testing.expect(test, run.x + run.w <= other.x || other.x + other.w <= run.x)
 			}
 		}
-		for j in 0 ..< len(row.selection) {
+		for j in 0 ..< len(row.selection_local) {
 			rect := l.row_selection_rect(frozen, i, j)
 			testing.expect(test, rect.w > 0)
 			selected += 1

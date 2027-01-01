@@ -310,6 +310,8 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 
 	builder, begin_err := begin_layout(stage, w, data, options, text, bytes, units, cache, resolved, capture)
 	if begin_err != .None {return begin_err}
+	clear(&w.frame_pens)
+	clear(&w.frame_boxes)
 	line_from: uint
 	for {
 		line_to, more := next_line(text, line_from)
@@ -322,10 +324,10 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 	}
 	inputs := layout_inputs(data, options)
 
+	stage.measures.complete = capture
 	if err := finalize(stage, &builder, inputs); err != .None {
 		return err
 	}
-	stage.measures.complete = capture
 	if source == nil {w.whole_counts = whole_counts(stage)}
 	return .None
 }
@@ -444,15 +446,9 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 		next, rect := push_block(stack, b.viewport.x, b.viewport.w, preview.height)
 		top, err := offset_top(b.line_top, f64(box_top))
 		if err != .None {return err}
-		rect.y = sat_i32(floor32(project_top(top, b.translation)))
 		stack = next
-		if b.capture && !push(&b.stage.measures.boxes, Box_Measure{b.line, box_top, id, rect.x, rect.w, rect.h}) {
+		if !record_box(b, Box_Measure{b.line, box_top, top, id, rect.x, rect.w, rect.h}) {
 			return .Out_Of_Memory
-		}
-		if clipped,visible := clipped_media(rect,b.viewport); visible {
-			if !push(&b.stage.media,Media{id,clipped}) || !push(&b.stage.raw_media,Media{id,rect}) {
-				return .Out_Of_Memory
-			}
 		}
 	}
 	if !push(&b.stage.line_offsets, b.stage.total_height) || !push(&b.stage.heights, stack.height) {
@@ -472,7 +468,7 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 		positions = {len(stage.positions), len(stage.positions)},
 		selection = {len(stage.rects), len(stage.rects)},
 		marked = {len(stage.rects), len(stage.rects)},
-		background = len(stage.backgrounds),
+		background = len(stage.background_sources),
 		runs = {len(stage.runs), len(stage.runs)},
 		ime_stops = {len(stage.ime_stops), len(stage.ime_stops)},
 		ime_glyphs = {len(stage.ime_glyphs), len(stage.ime_glyphs)},
@@ -489,6 +485,13 @@ units_at :: proc(b: ^Builder, offset: uint) -> uint {
 	}
 	count := count_le(b.scalar_bytes, offset)
 	return b.scalar_units[max(count - 1, 0)]
+}
+
+// A non-retained build needs measurements only until its first publication.
+@(private)
+record_box :: proc(b: ^Builder, box: Box_Measure) -> bool {
+	if b.capture {return push(&b.stage.measures.boxes, box)}
+	return push(&b.w.frame_boxes, box)
 }
 
 // layout_block stacks one embedded media box and its marker geometry.
@@ -520,14 +523,9 @@ layout_block :: proc(
 	if err != .None {return stack, err}
 	next, rect := push_block(stack, b.viewport.x, b.viewport.w, element.metrics.height)
 	rect.y = sat_i32(floor32(project_top(top, b.translation)))
-	if b.capture && (!push(&stage.measures.boxes, Box_Measure{b.line, stack.height, element.id, rect.x, rect.w, rect.h}) ||
-		   !push(&stage.measures.rows, Row_Measure{stack_h = stack.height})) {
+	if !record_box(b, Box_Measure{b.line, stack.height, top, element.id, rect.x, rect.w, rect.h}) ||
+	   (b.capture && !push(&stage.measures.rows, Row_Measure{stack_h = stack.height})) {
 		return stack, .Out_Of_Memory
-	}
-	if clipped, visible := clipped_media(rect, b.viewport); visible {
-		if !push(&stage.media, Media{element.id, clipped}) || !push(&stage.raw_media, Media{element.id, rect}) {
-			return stack, .Out_Of_Memory
-		}
 	}
 	offsets := new_offsets(stage)
 	ime, ime_err := marker_ime_row(rect, marker_index, w.markers[:], b.stroke, b.a)
@@ -565,9 +563,9 @@ layout_block :: proc(
 	offsets.ime_stops[1] = len(stage.ime_stops)
 	offsets.ime_glyphs[1] = len(stage.ime_glyphs)
 	offsets.positions[1] = len(stage.positions)
-	box := Rect{f32(rect.x), f32(rect.y), f32(rect.w), f32(rect.h)}
+	box := Rect{f32(rect.x), 0, f32(rect.w), f32(rect.h)}
 	if b.selection.from < segment.bytes.to && segment.bytes.from < b.selection.to {
-		if !push(&stage.rects, box) || !push(&stage.backgrounds, Background{box, b.selection_color}) {
+		if !push(&stage.rects, box) || !push(&stage.background_sources, Background_Source{box, b.selection_color, top, true}) {
 			return stack, .Out_Of_Memory
 		}
 		offsets.selection[1] = len(stage.rects)
@@ -585,7 +583,7 @@ layout_block :: proc(
 	edge_matches := (b.owner.kind == .Marker_Start || b.owner.kind == .Marker_End) && b.owner.index == marker_index
 	if edge_matches && b.collapsed {
 		edge := Edge.Start if b.owner.kind == .Marker_Start else Edge.End
-		row.caret = r.Opt(Rect){true, marker_caret_rect(rect, edge, b.stroke)}
+		row.caret_local = r.Opt(Rect){true, marker_caret_local(rect, edge, b.stroke)}
 	}
 	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
 		return stack, .Out_Of_Memory
@@ -845,7 +843,6 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	offset := alignment_offset(b.align, b.width, natural)
 	seg_top, top_err := offset_top(b.line_top, f64(stack.height))
 	if top_err != .None {return stack, top_err}
-	seg_y := project_top(seg_top, b.translation)
 	segment_measure := Row_Measure{stack_h = stack.height}
 	if b.capture {
 		segment_measure.bounds = {len(stage.measures.bounds), len(stage.measures.bounds) + len(expanded.boundaries)}
@@ -855,7 +852,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	}
 	if background, has := b.line_style.background.?; has {
 		segment_measure.lead_bg = true
-		if !push(&stage.backgrounds, Background{Rect{f32(b.viewport.x) + offset, seg_y, b.width, seg_height}, background}) {
+		if !push(&stage.background_sources, Background_Source{Rect{f32(b.viewport.x) + offset, 0, b.width, seg_height}, background, seg_top, false}) {
 			return stack, .Out_Of_Memory
 		}
 	}
@@ -1103,25 +1100,25 @@ layout_row :: proc(
 	for bg_cursor^ < len(w.bg_items) && w.bg_items[bg_cursor^].row < uint(index) {
 		bg_cursor^ += 1
 	}
-	fixed_from := len(stage.backgrounds)
+	fixed_from := len(stage.background_sources)
 	for item_index := bg_cursor^; item_index < len(w.bg_items) && w.bg_items[item_index].row == uint(index); item_index += 1 {
 		item := w.bg_items[item_index]
 		if shown, hit := display_range_for_row(expanded, range.from, item.bytes, R{from, to}); hit {
 			// One rectangle on an LTR row, one per CTRun on a row with RTL
 			// runs: highlights stay disjoint and positive across bidi runs.
 			clear(&w.extent_rects)
-			if !range_rects(&w.extent_rects, native, xmap.stops, shown, origin_x, row_y, plan.height) {
+			if !range_rects(&w.extent_rects, native, xmap.stops, shown, origin_x, 0, plan.height) {
 				return .Out_Of_Memory
 			}
 			for rect in w.extent_rects {
-				if !push(&stage.backgrounds, Background{rect, item.color}) {
+				if !push(&stage.background_sources, Background_Source{rect, item.color, top, false}) {
 					return .Out_Of_Memory
 				}
 			}
 		}
 	}
 
-	fixed_bg := len(stage.backgrounds) - fixed_from
+	fixed_bg := len(stage.background_sources) - fixed_from
 	ascent, descent := native.ascent, native.descent
 	if len(b.data.shifts) > 0 {
 		bytes := row_source(range, expanded, from, to)
@@ -1129,18 +1126,16 @@ layout_row :: proc(
 		ascent, descent = ascent * ratio, descent * ratio
 	}
 	baseline_offset := [2]f32{(plan.height - ascent - descent) / 2, ascent}
-	baseline := baseline_at(row_y, baseline_offset)
-	offsets.paint = {f64(baseline), f64(baseline)}
-	if err := emit_pieces(b, range, expanded, runs, xmap.stops, origin_x, baseline, from, to, last_row, &offsets); err != .None {
+	if err := emit_pieces(b, range, expanded, runs, xmap.stops, origin_x, from, to, last_row, &offsets); err != .None {
 		return err
 	}
-	if err := emit_rects(b, range, expanded, xmap.stops, origin_x, row_y, plan.height, from, to, &offsets); err != .None {
+	if err := emit_rects(b, range, expanded, xmap.stops, origin_x, plan.height, from, to, &offsets); err != .None {
 		return err
 	}
 	// The selection background above the highlights reuses the very rectangles
-	// of row.selection, so the two can never diverge.
+	// of row.selection_local, so the two can never diverge.
 	for rect in stage.rects[offsets.selection[0]:offsets.selection[1]] {
-		if !push(&stage.backgrounds, Background{rect, b.selection_color}) {
+		if !push(&stage.background_sources, Background_Source{rect, b.selection_color, top, false}) {
 			return .Out_Of_Memory
 		}
 	}
@@ -1162,7 +1157,7 @@ layout_row :: proc(
 	}
 	if scalars.caret_x.present {
 		x := scalars.caret_x.value
-		row.caret = r.Opt(Rect){true, caret_rect(b.options, origin_x + x, row_y, plan.height)}
+		row.caret_local = r.Opt(Rect){true, caret_local_rect(b.options, origin_x + x, plan.height)}
 	}
 	if b.capture {
 		entry := measure
@@ -1187,7 +1182,7 @@ emit_pieces :: proc(
 	expanded: Expanded_Tabs,
 	runs: []Text_Run,
 	xmap: []Stop,
-	origin_x, baseline: f32,
+	origin_x: f32,
 	from, to: uint,
 	last_row: bool,
 	offsets: ^Row_Offsets,
@@ -1249,10 +1244,6 @@ emit_pieces :: proc(
 			style = runs[min(style_index, len(runs) - 1)].style
 		}
 		ascent := w.fonts.faces[lead.face].ascent
-		include_piece_paint(&offsets.paint, pen_bounds, style, baseline, rise, ascent)
-		if style.underline.present {
-			offsets.underline = max(offsets.underline, f64(style.underline.value.thickness))
-		}
 		piece := Piece {
 			display = R{low, high},
 			pen     = Point{origin_x + lead.x + shift, lead.y},
@@ -1260,8 +1251,9 @@ emit_pieces :: proc(
 			rtl     = lead.rtl,
 			rise    = rise,
 		}
+		measures := &stage.measures.pen_bounds if b.capture else &w.frame_pens
 		if !push(&stage.pieces, piece) || !push(&stage.piece_glyphs, [2]int{first_glyph, len(stage.glyphs)}) ||
-		   (b.capture && !push(&stage.measures.pen_bounds, Piece_Measure{pen_bounds, ascent})) {
+		   !push(measures, Piece_Measure{pen_bounds, ascent}) {
 			return .Out_Of_Memory
 		}
 		index = end
@@ -1298,9 +1290,9 @@ emit_pieces :: proc(
 	return .None
 }
 
-// caret_rect is the text caret of the configured cursor shape at x.
+// caret_local_rect is the text caret of the configured cursor shape at x.
 @(private)
-caret_rect :: proc(options: Options, x, row_y, height: f32) -> Rect {
+caret_local_rect :: proc(options: Options, x, height: f32) -> Rect {
 	w, h, dy := f32(2), height, f32(0)
 	switch options.cursor {
 	case .Bar:
@@ -1309,7 +1301,7 @@ caret_rect :: proc(options: Options, x, row_y, height: f32) -> Rect {
 	case .Underline:
 		w, h, dy = options.font.size * 0.6, 2, height - 2
 	}
-	return Rect{x, row_y + dy, w, h}
+	return Rect{x, dy, w, h}
 }
 
 // emit_rects records the selection and marked rectangles. All-LTR rows use the
@@ -1321,7 +1313,7 @@ emit_rects :: proc(
 	range: R,
 	expanded: Expanded_Tabs,
 	xmap: []Stop,
-	origin_x, row_y, height: f32,
+	origin_x, height: f32,
 	from, to: uint,
 	offsets: ^Row_Offsets,
 ) -> Error {
@@ -1330,7 +1322,7 @@ emit_rects :: proc(
 	offsets.selection[0] = len(stage.rects)
 	if b.selection.from < b.selection.to {
 		if shown, hit := display_range_for_row(expanded, range.from, b.selection, R{from, to}); hit {
-			if !range_rects(&stage.rects, native, xmap, shown, origin_x, row_y, height) {
+			if !range_rects(&stage.rects, native, xmap, shown, origin_x, 0, height) {
 				return .Out_Of_Memory
 			}
 		}
@@ -1339,7 +1331,7 @@ emit_rects :: proc(
 	offsets.marked[0] = len(stage.rects)
 	if b.data.marked.present && b.data.marked.value.from < b.data.marked.value.to {
 		if shown, hit := display_range_for_row(expanded, range.from, b.data.marked.value, R{from, to}); hit {
-			if !range_rects(&stage.rects, native, xmap, shown, origin_x, row_y, height) {
+			if !range_rects(&stage.rects, native, xmap, shown, origin_x, 0, height) {
 				return .Out_Of_Memory
 			}
 		}
@@ -1379,7 +1371,7 @@ trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: u
 	return sum
 }
 
-// finalize slices the slabs, publishes ime rows and clipped visible rows, and
+// finalize slices the slabs, publishes clipped visible rows, and
 // assigns the faces and the view.
 @(private)
 finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
@@ -1387,128 +1379,7 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		return err
 	}
 	if !order_plan_faces(stage, b.a) {return .Out_Of_Memory}
-	return publish_slices(stage, b.text, inputs, &b.w.audit)
-}
-
-// publish_slices binds every slice to its slab, publishes the ime rows and the
-// clipped visible rows and assigns the view. text is borrowed by the view.
-@(private)
-publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs, audit: ^Work_Audit) -> Error {
-	for index in 0 ..< len(stage.pieces) {
-		span := stage.piece_glyphs[index]
-		stage.pieces[index].glyphs = stage.glyphs[span[0]:span[1]]
-	}
-	// Visibility is decided on the placed integer rectangles. Neither bottoms
-	// nor, after saturation or f32 rounding, row heights order them, so the
-	// search key is the greatest bottom so far.
-	below := add_i32(inputs.viewport.y, inputs.viewport.h)
-	reach := min(i32)
-	end := 0
-	// Publish space for ordinary gutter styles as well as the largest shaped face.
-	// One extra point covers f64 translation and endpoint rounding when paint
-	// uses an origin bounded by 2^32. All finite endpoints used here are bounded
-	// by 2^32 as well, so their additions lose much less than a point.
-	margin := PAINT_GUTTER_MARGIN
-	for face in stage.faces {
-		margin = max(margin, PAINT_GLYPH_REACH * f64(face.size))
-	}
-	paint_top := f64(inputs.viewport.y) - margin - 1
-	paint_bottom := f64(inputs.viewport.y) + f64(inputs.viewport.h) + margin + 1
-	translation := frame_translation(inputs)
-	paint_first, paint_end := len(stage.rows), 0
-	for index in 0 ..< len(stage.rows) {
-		when ODIN_TEST {audit.published_rows += 1}
-		row := &stage.rows[index]
-		top := project_top(row.content_top, translation)
-		rect := place_box(row.visual.box, sat_i32(floor32(top)))
-		reach = max(reach, add_i32(rect.y, rect.h))
-		stage.offsets[index].reach = reach
-		if rect.y < below {
-			end = index + 1
-		}
-		off := stage.offsets[index]
-		row.visual.runs = stage.runs[off.runs[0]:off.runs[1]]
-		row.ime = Row_Ime{stage.ime_stops[off.ime_stops[0]:off.ime_stops[1]], stage.ime_glyphs[off.ime_glyphs[0]:off.ime_glyphs[1]]}
-		row.pieces = stage.pieces[off.pieces[0]:off.pieces[1]]
-		row.positions = stage.positions[off.positions[0]:off.positions[1]]
-		row.selection = stage.rects[off.selection[0]:off.selection[1]]
-		row.marked = stage.rects[off.marked[0]:off.marked[1]]
-		extent := paint_extent(row, off, top)
-		if extent.bottom >= paint_top && extent.top <= paint_bottom {
-			paint_first = min(paint_first, index)
-			paint_end = index + 1
-		}
-		if !push(&stage.ime_rows, Ime_Row{rect, row.ime.stops, row.ime.glyphs}) {
-			return .Out_Of_Memory
-		}
-	}
-	// Only the rows from the first that reaches below the viewport top to the
-	// last that starts above its bottom can intersect it. The range is empty
-	// when they cross.
-	first := first_reaching_row(stage.offsets[:], inputs.viewport.y, audit)
-	for index in first ..< max(first, end) {
-		row := stage.rows[index]
-		when ODIN_TEST {audit.clip_candidates += 1}
-		y := sat_i32(floor32(project_top(row.content_top, translation)))
-		clipped := intersect(place_box(row.visual.box, y), inputs.viewport)
-		if is_empty(clipped) {
-			continue
-		}
-		start := len(stage.vis_runs)
-		for run in row.visual.runs {
-			when ODIN_TEST {audit.clip_runs += 1}
-			visible := intersect(place_box(run.box, y), inputs.viewport)
-			if !is_empty(visible) && !push(&stage.vis_runs, Geom_Run{run.bytes, visible, run.composing}) {
-				return .Out_Of_Memory
-			}
-		}
-		visual := Visual_Row{row.visual.line, row.visual.wrap_index, row.visual.bytes, clipped, nil}
-		when ODIN_TEST {audit.clip_visible += 1}
-		if !push(&stage.visible, visual) || !push(&stage.vis_offsets, [2]int{start, len(stage.vis_runs)}) {
-			return .Out_Of_Memory
-		}
-	}
-	for index in 0 ..< len(stage.visible) {
-		span := stage.vis_offsets[index]
-		stage.visible[index].runs = stage.vis_runs[span[0]:span[1]]
-	}
-	stage.view = View {
-		text        = text,
-		translation = translation,
-		inputs      = inputs,
-		faces       = stage.faces[:],
-		face_ascents = stage.face_ascents[:],
-		rows        = stage.rows[:],
-		paint_reach = Paint_Reach{
-			rows = {paint_first, max(paint_first, paint_end)},
-			margin = margin,
-			viewport = inputs.viewport,
-			row_count = len(stage.rows),
-		},
-		heights     = stage.heights[:],
-		line_offsets = stage.line_offsets[:],
-		total_height = stage.total_height,
-		visible     = stage.visible[:],
-		media       = stage.media[:],
-		raw_media   = stage.raw_media[:],
-		backgrounds = stage.backgrounds[:],
-		details     = stage.details[:],
-	}
-	return .None
-}
-
-// The first row whose own or an earlier placed bottom lies below `top`.
-@(private)
-first_reaching_row :: proc(offsets: []Row_Offsets, top: i32, audit: ^Work_Audit) -> int {
-	lo, hi := 0, len(offsets)
-	for lo < hi {
-		mid := lo + (hi - lo) / 2
-		when ODIN_TEST {audit.clip_probes += 1}
-		if offsets[mid].reach > top {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	return lo
+	pens := stage.measures.pen_bounds[:] if b.capture else b.w.frame_pens[:]
+	boxes := stage.measures.boxes[:] if b.capture else b.w.frame_boxes[:]
+	return publish_slices(stage, b.text, inputs, pens, boxes, &b.w.audit)
 }

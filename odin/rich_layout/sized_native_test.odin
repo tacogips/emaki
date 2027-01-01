@@ -489,8 +489,8 @@ marked_tab_span_matches_direct_coretext_offsets :: proc(tt: ^testing.T) {
 		}
 		testing.expect_value(tt, targets[1], Target{.Text, 7, R{2, 3}, box_b})
 
-		if testing.expect_value(tt, len(row.marked), 1) {
-			marked := row.marked[0]
+		if testing.expect_value(tt, len(row.marked_local), 1) {
+			marked := row_marked_rect(v, 0, 0)
 			testing.expect(tt, off[4] - off[1] > 0)
 			testing.expectf(tt, abs(marked.x - off[1]) < 0.05, "marked x got %v want %v", marked.x, off[1])
 			testing.expectf(tt, abs(marked.x + marked.w - off[4]) < 0.05, "marked right got %v want %v", marked.x + marked.w, off[4])

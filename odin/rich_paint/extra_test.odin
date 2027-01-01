@@ -235,10 +235,10 @@ caret_composition_and_decorations_land_on_their_exact_pixels :: proc(tt: ^testin
 		height   = 40,
 		baseline_offset = {0, 30},
 		pieces   = []rl.Piece{piece},
-		marked   = marked,
+		marked_local = marked,
 	}
-	row.caret.present = true
-	row.caret.value = rl.Rect{50, 4, 2, 24}
+	row.caret_local.present = true
+	row.caret_local.value = rl.Rect{50, 4, 2, 24}
 	view := synthetic_view(rl.IRect{0, 0, 100, 40}, []rl.Row{row}, nil)
 	view.faces = []rl.Face{{name, 16}}
 	logical := [2]f64{100, 40}

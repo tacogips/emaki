@@ -60,11 +60,12 @@ paint_reach_covers_emitted_geometry :: proc(tt: ^testing.T) {
 				}
 				y, end := f64(row_top(v, index)), f64(row_top(v, index)) + f64(row.height)
 				ok := clear_y(y, end, top, bottom)
-				if row.caret.present {
-					caret := row.caret.value
+				if placed := row_caret(v, index); placed.present {
+					caret := placed.value
 					ok = ok && clear_y(f64(caret.y), f64(caret.y) + f64(caret.h), top, bottom)
 				}
-				for mark in row.marked {
+				for _, i in row.marked_local {
+					mark := row_marked_rect(v, index, i)
 					ok = ok && clear_y(f64(mark.y), f64(mark.y) + f64(mark.h), top, bottom)
 					strip := min(f64(row_baseline(v, index)) + 1, end - PAINT_COMPOSITION_THICKNESS)
 					ok = ok && clear_y(strip, strip + PAINT_COMPOSITION_THICKNESS, top, bottom)

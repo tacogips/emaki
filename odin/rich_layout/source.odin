@@ -187,6 +187,13 @@ caret_owner_sorted :: proc(head: uint, markers: []R) -> Owner {
 	return Owner{.Text, 0}
 }
 
+@(private)
+marker_caret_local :: proc(rect: IRect, edge: Edge, stroke: f32) -> Rect {
+	local := rect
+	local.y = 0
+	return marker_caret_rect(local, edge, stroke)
+}
+
 marker_caret_rect :: proc(rect: IRect, edge: Edge, stroke: f32) -> Rect {
 	x: f32
 	switch edge {

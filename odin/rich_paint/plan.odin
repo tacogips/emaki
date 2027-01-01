@@ -519,15 +519,15 @@ build_text :: proc(b: ^Build) -> Error {
 build_overlays :: proc(b: ^Build) -> Error {
 	for &row, i in b.rows {
 		b.p.stats.rows_walked += 1
-		if len(row.marked) == 0 {continue}
+		if len(row.marked_local) == 0 {continue}
 		top := rl.row_top(b.view, b.first_row + i)
 		baseline := rl.baseline_at(top, row.baseline_offset)
 		if !finite32(baseline) || !finite32(top) || !finite32(row.height) {
 			return .Bad_Input
 		}
 		bottom := f64(top) + f64(row.height)
-		for m in row.marked {
-			rect := view_rect_to_rect(m, b.origin)
+		for m in row.marked_local {
+			rect := view_rect_to_rect(rl.row_local_rect_at(&row, m, top), b.origin)
 			t := f64(COMPOSITION_THICKNESS)
 			y := min(f64(baseline) + 1, bottom - t)
 			rect.y = y + b.origin.y
@@ -537,10 +537,11 @@ build_overlays :: proc(b: ^Build) -> Error {
 			}
 		}
 	}
-	for row in b.rows {
+	for &row, i in b.rows {
 		b.p.stats.rows_walked += 1
-		if row.caret.present {
-			if err := push_quad(b, view_rect_to_rect(row.caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
+		if row.caret_local.present {
+			caret := rl.caret_at(&row, rl.row_top(b.view, b.first_row + i))
+			if err := push_quad(b, view_rect_to_rect(caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
 				return err
 			}
 		}
