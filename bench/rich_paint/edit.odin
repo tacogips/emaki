@@ -8,6 +8,7 @@ import "core:time"
 import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import r "../../odin/rich"
+import rc "../../odin/rich_commands"
 import re "../../odin/rich_editor"
 import rl "../../odin/rich_layout"
 import typography "../../odin/typography"
@@ -23,13 +24,13 @@ Edit_Sample :: struct {
 
 run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) -> bool {
 	found := false
-	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048", "edit_source_2048", "edit_emoji_2048"}
+	names := [?]string{"edit_rows_2048", "edit_rows_16384", "edit_mixed_2048", "edit_media_2048", "edit_source_2048", "edit_emoji_2048", "edit_mixed_16384"}
 	for name, index in names {
 		if filter != "all" && filter != name {
 			continue
 		}
 		found = true
-		if !edit_workload(name, 16384 if index == 1 else 2048, index == 2, index == 3, warmup, samples, retained_samples, source = index == 4, emoji = index == 5) {
+		if !edit_workload(name, 16384 if index == 1 || index == 6 else 2048, index == 2 || index == 6, index == 3, warmup, samples, retained_samples, source = index == 4, emoji = index == 5) {
 			fmt.eprintf("ERROR: edit workload %s failed\n", name)
 			return false
 		}
@@ -40,8 +41,8 @@ run_edit_mode :: proc(filter: string, warmup, samples, retained_samples: int) ->
 	return found
 }
 
-// lifetime: retained_bounds is borrowed from the caller for this workload.
-edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false, emoji := false, retained_bounds: ^[Edit_Kind]Retained_Work = nil) -> bool {
+// lifetime: retained_bounds and conversion_expected are borrowed for this workload.
+edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samples, retained_samples: int, source := false, emoji := false, retained_bounds: ^[Edit_Kind]Retained_Work = nil, conversion_expected: ^[Edit_Kind][2]int = nil) -> bool {
 	body, alloc_err := make([dynamic]u8, 0, lines * 120)
 	if alloc_err != nil {return false}
 	defer delete(body)
@@ -149,9 +150,9 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 		}
 	}
 
-	layout_times, times_err := make([]i64, max(samples, retained_samples))
+	times_storage, times_err := make([]i64, max(samples, retained_samples))
 	if times_err != nil {return false}
-	defer delete(layout_times)
+	defer delete(times_storage)
 	kinds := [Edit_Kind]string{
 		.Insert = "insert", .Right = "right", .Scroll = "scroll", .Extend = "extend",
 		.Compose_Start = "compose_start", .Compose_Update = "compose_update", .Compose_Commit = "compose_commit",
@@ -182,21 +183,37 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 					counts[k].calls / i64(count), counts[k].bytes / i64(count))
 			}
 		}
-		times := layout_times[:len(by_kind[k])]
+		when ODIN_TEST {
+			work := counts[k].conversion
+			fmt.printf("EDIT_CONVERT\t%s\t%s\t%d\t%d\n", name, kind, work.calls, work.scalars)
+			if conversion_expected != nil && (k == .Insert || k == .Compose_Update) {
+				if ([2]int{work.calls, work.scalars}) != conversion_expected[k] {return false}
+			}
+		}
+		times := times_storage[:len(by_kind[k])]
 		for result, i in by_kind[k] {
 			fmt.printf("EDIT_SAMPLE\t%s\t%s\t%d\t%d\t%d\n", name, kind, i, result.dispatch_ns, result.layout_ns)
 			times[i] = result.layout_ns
 		}
-		slice.sort(times)
-		median := times[(len(times) - 1) / 2] + (times[len(times) / 2] - times[(len(times) - 1) / 2]) / 2
-		fmt.printf("EDIT_MEDIAN\t%s\t%s\t%d\n", name, kind, median)
+		layout_median := edit_median(times)
+		fmt.printf("EDIT_MEDIAN\t%s\t%s\t%d\n", name, kind, layout_median)
+		for result, i in by_kind[k] {times[i] = result.dispatch_ns}
+		fmt.printf("EDIT_SPLIT\t%s\t%s\t%d\t%d\n", name, kind, edit_median(times), layout_median)
 	}
 	return true
+}
+
+// lifetime: the caller owns the time samples, which are sorted in place.
+edit_median :: proc(times: []i64) -> i64 {
+	slice.sort(times)
+	lower := times[(len(times) - 1) / 2]
+	return lower + (times[len(times) / 2] - lower) / 2
 }
 
 Edit_Allocations :: struct {
 	calls, layout_calls, bytes, peak, cold_bytes: i64,
 	lines: int,
+	conversion: rc.Conversion_Work,
 	using retained: Retained_Sample,
 }
 
@@ -319,6 +336,7 @@ edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, 
 	count := i >= 0
 	when ODIN_TEST {
 		before: rl.Work_Audit
+		if i == 0 && track != nil {rc.conversion_work = {}}
 		if retained && i == 0 && track != nil {before = panel.work.audit}
 	}
 	calls_before, calls_layout, bytes_before: i64
@@ -345,6 +363,7 @@ edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, 
 	if count && track != nil {
 		stats := &counts[kind]
 		when ODIN_TEST {
+			if i == 0 {stats.conversion = rc.conversion_work}
 			passes := panel.work.audit_editor_pass_lines
 			stats.lines = max(stats.lines, passes[0] + passes[1])
 			if retained && i == 0 {

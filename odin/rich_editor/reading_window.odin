@@ -107,7 +107,7 @@ reading_selection :: proc(p: ^Panel) -> (Reading_Selection, bool) {
 	from, to := min(s.anchor, s.head), max(s.anchor, s.head)
 	if from == to {return {}, false}
 	text := rc.text(&p.cmds)
-	units := rc.UTF16_Range{rc.byte_to_utf16(text, from), rc.byte_to_utf16(text, to)}
+	units := rc.document_bytes_range_to_utf16(&p.cmds, {from, to})
 	bounds, visible := bounds_for_range(p, units)
 	return {text[from:to], from, to, units, bounds, visible}, true
 }

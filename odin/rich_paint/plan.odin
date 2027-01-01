@@ -340,6 +340,11 @@ build_backgrounds :: proc(b: ^Build) -> Error {
 		}
 		i += 1
 	}
+	for bg in b.params.meta.under {
+		if err := push_quad(b, view_rect_to_rect(bg.rect, b.origin), b.text_mask, bg.color); err != .None {
+			return err
+		}
+	}
 	return .None
 }
 

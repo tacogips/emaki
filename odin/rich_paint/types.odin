@@ -104,6 +104,9 @@ Paint_Meta :: struct {
 	classes:   []Segment_Class, // empty: every row is ordinary
 	selection: Selection_Mode,
 	edits:     []Background_Edit,
+	// lifetime: the caller owns these view-coordinate backgrounds until
+	// prepare_panel returns. It copies the draw data into the frame.
+	under:     []rl.Background,
 }
 
 // Stable placement data. All rectangles are target-space logical points.

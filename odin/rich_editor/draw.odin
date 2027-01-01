@@ -49,6 +49,7 @@ encode_frame :: proc(
 	media: rp.Media_Provider,
 	clear: gm.Clear_Color = BACKGROUND,
 	debt: ^bool = nil,
+	dress: Dress = {},
 ) -> (
 	frame: rp.Frame_Handle,
 	gen: u64,
@@ -73,7 +74,7 @@ encode_frame :: proc(
 	if berr != .None {
 		return {}, 0, paint_error(berr)
 	}
-	handle, perr := prepare_locked(p, painter, f, provider)
+	handle, perr := prepare_locked(p, painter, f, provider, dress)
 	if perr != .None {
 		if rp.abort(painter, f) != .None && debt != nil {debt^ = true; return f,0,.GPU}
 		return {}, 0, perr

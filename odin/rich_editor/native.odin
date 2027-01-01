@@ -181,17 +181,17 @@ native_target :: proc(b: ^Bridge, repl: ime.Range) -> (t: Native_Target, ok: boo
 	p := answer_projection(b)
 	r, err := checked_native_range(bridge_view(b).text, repl.location, repl.length)
 	if err != .None {return {}, false}
-	full := rc.text(owner(b.panel))
-	base := rc.byte_to_utf16(full, p.base)
+	o := owner(b.panel)
+	base := rc.document_byte_to_utf16(o, p.base)
 	if base > max(uint) - r.to {return {}, false}
 	t.target = {true, {base + r.from, base + r.to}}
 	if p == b.proj {
 		t.line = repl
 		return t, true
 	}
-	bytes := rc.utf16_range_to_bytes(full, t.target.value)
+	bytes := rc.document_utf16_range_to_bytes(o, t.target.value)
 	if bytes.from >= b.proj.from && bytes.to <= b.proj.to {
-		t.line = {t.target.value.from - rc.byte_to_utf16(full, b.proj.base), repl.length}
+		t.line = {t.target.value.from - rc.document_byte_to_utf16(o, b.proj.base), repl.length}
 		return t, true
 	}
 	t.line, t.cross = ime.MISSING, true
@@ -330,7 +330,7 @@ consistent :: proc(b: ^Bridge) -> bool {
 		if !m.present {
 			return false
 		}
-		mb := rc.utf16_range_to_bytes(full, m.value)
+		mb := rc.document_utf16_range_to_bytes(o, m.value)
 		if mb.from < b.proj.base || uint(v.mark_lo) != mb.from - b.proj.base || uint(v.mark_hi) != mb.to - b.proj.base {
 			return false
 		}
@@ -425,7 +425,7 @@ reseed :: proc(b: ^Bridge) -> bool {
 	if !m.present {
 		return false
 	}
-	mb := rc.utf16_range_to_bytes(full, m.value)
+	mb := rc.document_utf16_range_to_bytes(o, m.value)
 	proj := project(full, mb.from)
 	if mb.to > proj.to || mb.to < mb.from {
 		return false
@@ -609,14 +609,14 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 			return {}, 0, false
 		}
 	}
-	text := rc.text(owner(p))
+	o := owner(p)
 	at := answer_projection(b)
 	dlo, ok1 := local_to_document(at, uint(lo))
 	dhi, ok2 := local_to_document(at, uint(hi))
-	if !ok1 || !ok2 || dhi > uint(len(text)) {
+	if !ok1 || !ok2 || dhi > uint(len(rc.text(o))) {
 		return {}, 0, false
 	}
-	units := rc.UTF16_Range{rc.byte_to_utf16(text, dlo), rc.byte_to_utf16(text, dhi)}
+	units := rc.document_bytes_range_to_utf16(o, {dlo, dhi})
 	r, covered, found := bounds_for_range_ex(p, units)
 	if !found && cf.inside_mark(v, lo, hi) {
 		r, found = edge_caret(p, dlo)
@@ -632,7 +632,7 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 	// Report the endpoint the fragment really covers (a wrapped request ends at its first row).
 	actual := hi
 	if covered < units.to {
-		cb := rc.utf16_to_byte(text, covered)
+		cb := rc.document_utf16_to_byte(o, covered)
 		if local, lok := document_to_local(at, cb); lok && int(local) >= lo {
 			actual = int(local)
 		}
@@ -659,7 +659,7 @@ bridge_hit :: proc(user: rawptr, v: ime.View, pt: ime.Point) -> (offset: int, ok
 	if !found {
 		return 0, false
 	}
-	byte := rc.utf16_to_byte(rc.text(owner(p)), units)
+	byte := rc.document_utf16_to_byte(owner(p), units)
 	local, lok := document_to_local(answer_projection(b), byte)
 	if !lok {
 		return 0, false
@@ -753,7 +753,7 @@ bridge_control :: proc(b: ^Bridge, c: key_rules.Control) -> (ime.Error, Result) 
 	if b == nil || !b.inited {return .Not_Ready, {}}
 	r: Result
 	if b.panel.comp.active {
-		end := rc.byte_to_utf16(rc.text(owner(b.panel)), b.panel.comp.ins.to)
+		end := rc.document_byte_to_utf16(owner(b.panel), b.panel.comp.ins.to)
 		err, unmarked := bridge_unmark(b)
 		if err != .None {return err, unmarked}
 		r = unmarked

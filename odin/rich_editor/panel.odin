@@ -476,7 +476,7 @@ length_utf16 :: proc(p: ^Panel) -> uint {
 	if p == nil || !p.ready {
 		return 0
 	}
-	return utf16_length(rc.text(owner(p)))
+	return rc.document_byte_to_utf16(owner(p), max(uint))
 }
 
 selected_range :: proc(p: ^Panel) -> rc.UTF16_Range {
@@ -571,10 +571,10 @@ bounds_for_range_ex :: proc(p: ^Panel, units: rc.UTF16_Range) -> (rl.Rect, uint,
 	if p == nil || !p.ready || !is_current(p) || units.from > units.to {
 		return {}, 0, false
 	}
-	text := rc.text(owner(p))
+	o := owner(p)
 	view := rl.view(&p.plan)
-	lo := rc.utf16_to_byte(text, units.from)
-	hi := rc.utf16_to_byte(text, units.to)
+	bytes := rc.document_utf16_range_to_bytes(o, units)
+	lo, hi := bytes.from, bytes.to
 	origin := window_origin(p)
 	inputs := live_inputs(p)
 	if lo != hi {
@@ -587,7 +587,7 @@ bounds_for_range_ex :: proc(p: ^Panel, units: rc.UTF16_Range) -> (rl.Rect, uint,
 			if sub_lo >= sub_hi {
 				continue
 			}
-			sub := rc.UTF16_Range{rc.byte_to_utf16(text, sub_lo), rc.byte_to_utf16(text, sub_hi)}
+			sub := rc.document_bytes_range_to_utf16(o, {sub_lo, sub_hi})
 			r, ok := rl.ime_bounds_window(&p.plan, inputs, sub, origin)
 			if !ok {
 				continue
@@ -647,7 +647,7 @@ character_index :: proc(p: ^Panel, point: rl.Point) -> (uint, bool) {
 		return 0, false
 	}
 	if bytes, ok := media_hit(p, point); ok {
-		return rc.byte_to_utf16(rc.text(owner(p)), bytes), true
+		return rc.document_byte_to_utf16(owner(p), bytes), true
 	}
 	return rl.character_index_window(&p.plan, live_inputs(p), point, window_origin(p))
 }
