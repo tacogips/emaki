@@ -350,7 +350,7 @@ run_rects :: proc(want: Reference_Line, from, to: uint, origin_x, y, height: f32
 
 @(private = "file")
 compare_rects :: proc(want: []l.Rect, view: l.View, row: int) -> (Mismatch, bool) {
-	count := len(view.rows[row].selection_local)
+	count := l.row_selection_count(view, row)
 	if len(want) != count {
 		return {"rect count", -1, 0, 0, fmt.tprint(len(want)), fmt.tprint(count)}, false
 	}
@@ -574,7 +574,7 @@ mixed_fallback_bidi_matches_coretext_line :: proc(test: ^testing.T) {
 	selected := run_rects(want, 4, 15, 30, l.row_top(view, 0), height)
 	m, ok = compare_rects(selected[:], view, 0)
 	report(test, "mixed selection", m, ok)
-	ordered, alloc_err := make([]l.Rect, len(row.selection_local), context.temp_allocator)
+	ordered, alloc_err := make([]l.Rect, l.row_selection_count(view, 0), context.temp_allocator)
 	if !testing.expect_value(test, alloc_err, nil) {return}
 	for i in 0 ..< len(ordered) {ordered[i] = l.row_selection_rect(view, 0, i)}
 	slice.sort_by(ordered, proc(lhs, rhs: l.Rect) -> bool {return lhs.x < rhs.x})
@@ -717,11 +717,10 @@ mixed_ime_bounds_match_coretext_and_clip :: proc(test: ^testing.T) {
 			_, beyond := l.ime_bounds_window(&p, view.inputs, {9, 10}, origin)
 			testing.expect(test, !beyond)
 			// Row selection is not clipped, unlike the IME output.
-			row := view.rows[0]
 			selected := run_rects(want, 7, 11, 30, row_y, height)
 			m, ok := compare_rects(selected[:], view, 0)
 			report(test, "unclipped selection", m, ok)
-			if testing.expect_value(test, len(row.selection_local), 1) {
+			if testing.expect_value(test, l.row_selection_count(view, 0), 1) {
 				rect := l.row_selection_rect(view, 0, 0)
 				testing.expect(test, rect.x + rect.w > f32(viewport.x + viewport.w))
 			}

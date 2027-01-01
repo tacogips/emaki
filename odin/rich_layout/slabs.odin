@@ -16,12 +16,12 @@ Whole_Counts :: struct {
 	media: int,
 	raw_media: int,
 	backgrounds: int,
-	background_sources: int,
+	fixed_backgrounds: int,
 	pieces: int,
 	piece_glyphs: int,
 	glyphs: int,
 	positions: int,
-	rects: int,
+	marked_rects, selection_rects, selection_rows: int,
 	runs: int,
 	vis_runs: int,
 	ime_stops: int,
@@ -64,12 +64,14 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		media = len(stage.media),
 		raw_media = len(stage.raw_media),
 		backgrounds = len(stage.backgrounds),
-		background_sources = len(stage.background_sources),
+		fixed_backgrounds = len(stage.fixed_backgrounds),
 		pieces = len(stage.pieces),
 		piece_glyphs = len(stage.piece_glyphs),
 		glyphs = len(stage.glyphs),
 		positions = len(stage.positions),
-		rects = len(stage.rects),
+		marked_rects = len(stage.marked_rects),
+		selection_rects = len(stage.selection_part.rects),
+		selection_rows = len(stage.selection_part.rows),
 		runs = len(stage.runs),
 		vis_runs = len(stage.vis_runs),
 		ime_stops = len(stage.ime_stops),
@@ -118,12 +120,14 @@ reserve_whole :: proc(stage: ^Plan_Data, counts: Whole_Counts, text_len: int, ca
 	       reserve_slab(&stage.media, counts.media) &&
 	       reserve_slab(&stage.raw_media, counts.raw_media) &&
 	       reserve_slab(&stage.backgrounds, counts.backgrounds) &&
-	       reserve_slab(&stage.background_sources, counts.background_sources) &&
+	       reserve_slab(&stage.fixed_backgrounds, counts.fixed_backgrounds) &&
 	       reserve_slab(&stage.pieces, counts.pieces) &&
 	       reserve_slab(&stage.piece_glyphs, counts.piece_glyphs) &&
 	       reserve_slab(&stage.glyphs, counts.glyphs) &&
 	       reserve_slab(&stage.positions, counts.positions) &&
-	       reserve_slab(&stage.rects, counts.rects) &&
+	       reserve_slab(&stage.marked_rects, counts.marked_rects) &&
+	       reserve_slab(&stage.selection_part.rects, counts.selection_rects) &&
+	       reserve_slab(&stage.selection_part.rows, counts.selection_rows) &&
 	       reserve_slab(&stage.runs, counts.runs) &&
 	       reserve_slab(&stage.vis_runs, counts.vis_runs) &&
 	       reserve_slab(&stage.ime_stops, counts.ime_stops) &&

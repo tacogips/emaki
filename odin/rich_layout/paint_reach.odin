@@ -69,7 +69,7 @@ include_paint_decoration :: proc(extent: ^Paint_Extent, style: Style, baseline, 
 
 // lifetime: the layout stage owns row during publication.
 @(private)
-paint_extent :: proc(row: ^Row, pens: []Piece_Measure, row_y: f32) -> Paint_Extent {
+paint_extent :: proc(row: ^Row, pens: []Piece_Measure, row_y: f32, local: Maybe(Row_Caret), row_index: int) -> Paint_Extent {
 	top := f64(row_y)
 	baseline := baseline_at(row_y, row.baseline_offset) if !row.block.present else row_y
 	out := Paint_Extent{f64(baseline), f64(baseline)}
@@ -88,8 +88,8 @@ paint_extent :: proc(row: ^Row, pens: []Piece_Measure, row_y: f32) -> Paint_Exte
 		edge := min(f64(baseline_at(row_y, row.baseline_offset)) + 1, bottom)
 		include_paint_y(&out, edge - PAINT_COMPOSITION_THICKNESS, edge + PAINT_COMPOSITION_THICKNESS)
 	}
-	if placed := caret_at(row, row_y); placed.present {
-		caret := placed.value
+	if value, ok := local.?; ok && value.row == row_index {
+		caret := place_caret(row.block.present, value.rect, row_y)
 		include_paint_y(&out, f64(caret.y), f64(caret.y) + f64(caret.h))
 	}
 	return out

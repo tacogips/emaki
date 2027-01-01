@@ -42,22 +42,27 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 				bits = expect_frame_bits(tt, bits, transmute([4]u32)row_ime_rect(v, i))
 				got_caret := row_caret(v, i)
 				caret ||= got_caret.present
-				testing.expect_value(tt, got_caret.present, row.caret_local.present)
-				expected_caret := row.caret_local.value
+				stored, present := p.data.selection_part.caret.?
+				expected_caret := Rect{}
+				has_caret := present && stored.row == i
+				testing.expect_value(tt, got_caret.present, has_caret)
+				if has_caret {expected_caret = stored.rect}
 				if got_caret.present {
 					expected_caret.y = row_top(v, i) + expected_caret.y
 					if row.block.present {expected_caret.y = f32(row_rect(v, i).y)}
 				}
 				testing.expect_value(tt, transmute([4]u32)got_caret.value, transmute([4]u32)expected_caret)
 				if got_caret.present {
-					v.rows[i].caret_local.present = false
-					hidden := row_caret(v, i)
-					v.rows[i].caret_local.present = true
+					was_shown := caret_hide(&p)
+					testing.expect(tt, was_shown)
+					hidden := row_caret(view(&p), i)
+					caret_restore(&p, was_shown)
+					testing.expect_value(tt, row_caret(view(&p), i), got_caret)
 					testing.expect(tt, !hidden.present)
 					testing.expect_value(tt, transmute([4]u32)hidden.value, transmute([4]u32)got_caret.value)
 				}
-				if len(row.selection_local) > 0 {selected_rows += 1}
-				for local, j in row.selection_local {
+				if row_selection_count(v, i) > 0 {selected_rows += 1}
+				for local, j in selection_rects_for_row(v, i) {
 					rect := local
 					rect.y = f32(row_rect(v, i).y) if row.block.present else row_top(v, i)
 					testing.expect_value(tt, transmute([4]u32)row_selection_rect(v, i, j), transmute([4]u32)rect)
@@ -84,6 +89,13 @@ frame_access_matches_published_geometry :: proc(tt: ^testing.T) {
 			if collapsed {
 				testing.expect(tt, caret, "collapsed selection must have a caret")
 			} else {
+				was_shown := caret_hide(&p)
+				testing.expect(tt, !was_shown)
+				_, hidden := caret_row(view(&p))
+				testing.expect(tt, !hidden)
+				caret_restore(&p, was_shown)
+				_, shown := caret_row(view(&p))
+				testing.expect(tt, !shown)
 				testing.expect(tt, selected_rows >= 3 && background_count(v) > 0, "selection must span at least three rows and publish backgrounds")
 			}
 			testing.expect_value(tt, background_count(v), len(v.backgrounds))
@@ -209,4 +221,33 @@ FRAME_ACCESS_BASE_BITS :: [2][246]u32{
 		0x00000000, 0x00000068, 0x00000019, 0x00000014, 0x00000000, 0x42f15800, 0x00000000, 0x42f15800,
 		0x406f0000, 0x42f15800, 0x41440000, 0x42f15800, 0x41a1e000, 0x42f15800,
 	},
+}
+
+@(test)
+selection_access_follows_a_copied_row_band :: proc(tt: ^testing.T) {
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	p: Plan
+	defer plan_destroy(&p)
+	data := Content{text = "one\ntwo\nthree\nfour\nfive", selection = {14, 14}}
+	options := test_options()
+	if !testing.expect_value(tt, build(&p, &w, data, options), Error.None) {return}
+	band: [2]Row
+	full_view := view(&p)
+	copy(band[:], full_view.rows[2:4])
+	partial := full_view
+	partial.rows = band[:]
+	index, shown := caret_row(partial)
+	testing.expect(tt, shown && index == 1)
+	testing.expect_value(tt, row_caret(partial, 1), row_caret(full_view, 3))
+
+	data.selection = {9, 17}
+	if !testing.expect_value(tt, build(&p, &w, data, options), Error.None) {return}
+	full_view = view(&p)
+	copy(band[:], full_view.rows[2:4])
+	partial = full_view
+	partial.rows = band[:]
+	testing.expect_value(tt, row_selection_count(partial, 1), 1)
+	testing.expect_value(tt, row_selection_rect(partial, 1, 0), row_selection_rect(full_view, 3, 0))
 }

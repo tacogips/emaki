@@ -7,7 +7,6 @@ package rich_layout
 // wrapping or shaping any line. The y values replay the additions of the line
 // loop in the same order, so the result equals a cold build bit for bit.
 
-import "core:strings"
 import c "../rich_commands"
 
 // One entry per row. Every range indexes a Measures buffer.
@@ -125,11 +124,12 @@ capture_measure :: proc(m: ^Measures, row: Row_Measure, xmap: []Stop, native: ^N
 
 // stage_refreshed_commands stages a pure selection or scroll change from the
 // retained measurements. Only the caller can know that nothing else changed:
-// text, spans, blocks, elements, previews, formats, marks, font, cursor, wrap
+// text, spans, blocks, elements, previews, formats, marks, font, wrap
 // and viewport must be those of the owner's build. Text, revision, mark, wrap
 // and viewport are checked here; a mismatch is Invalid_Data and stages nothing.
 // The caller keeps owner pinned and exclusive until discard or commit.
-// lifetime: owner owns the text, indexes and measurements borrowed by pending.
+// lifetime: owner owns the borrowed document, measures and text, and owns the
+// selection when its placement inputs are unchanged.
 stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u64, w: ^Workspace, commands: ^c.Rich_Commands, options: Options) -> Error {
 	if pending == nil || pending.source != nil || pending.data.ready || owner == nil || w == nil || !w.ready || commands == nil {
 		return .Invalid_Data
@@ -166,7 +166,7 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 	stage: Plan_Data
 	plan_data_init(&stage, w.allocator)
 	placement := selection_placement(data, options)
-	previous := src.selection_placement
+	previous := src.selection_part.placement
 	when ODIN_TEST && #config(RICH_LAYOUT_SCROLL_IGNORE_SELECTION_COLOR_CONTROL, false) {
 		placement.color = previous.color
 	}
@@ -174,241 +174,151 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 	borrow := placement.selection == previous.selection && placement.cursor == previous.cursor &&
 		placement.stroke == previous.stroke &&
 		transmute([4]u32)placement.color == transmute([4]u32)previous.color
-	err := scroll_stage(&stage, w, inputs, src) if borrow else refresh_stage(&stage, w, data, options, inputs, src)
+	err := stage_retained_frame(&stage, w, src, inputs, options, placement, borrow)
 	if err != .None {
 		plan_data_destroy(&stage, w.allocator)
 		return err
 	}
-	pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = true, carries_measures = true, borrows_document = borrow}
+	pending^ = Pending_Build{data = stage, allocator = w.allocator, source = owner, stamp = stamp, revoked = true, carries_measures = true, borrows_document = true, borrows_selection = borrow}
 	return .None
 }
 
 @(private)
+BAR_CARET_STROKE :: f32(2)
+
+@(private)
 selection_placement :: proc(data: Content, options: Options) -> Selection_Placement {
-	stroke := f32(2) if options.cursor == .Bar else options.font.size * 0.6
+	stroke := BAR_CARET_STROKE if options.cursor == .Bar else options.font.size * 0.6
 	color := DEFAULT_SELECTION if options.palette == nil else options.palette.selection
 	return {data.selection, options.cursor, stroke, color}
 }
 
-// lifetime: src owns the document. Only the new frame lists belong to stage.
+// lifetime: src owns the document and any reused selection. Stage owns its
+// frame lists and the replacement selection when the placement changes.
 @(private)
-scroll_stage :: proc(stage: ^Plan_Data, w: ^Workspace, inputs: Inputs, src: ^Plan_Data) -> Error {
+stage_retained_frame :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, inputs: Inputs,
+	options: Options, placement: Selection_Placement, borrows_selection: bool) -> Error {
+	part := &src.selection_part
+	if !borrows_selection {
+		part = &stage.selection_part
+		if err := build_selection_part(part, w, src, placement, options); err != .None {return err}
+	}
 	when ODIN_TEST {
 		before := w.audit
 	}
-	err := publish_frame(stage, src, src.text, inputs, src.measures.pen_bounds[:], src.measures.boxes[:], &w.audit)
+	err := publish_frame(stage, src, part, src.text, inputs, src.measures.pen_bounds[:], src.measures.boxes[:], &w.audit)
 	when ODIN_TEST {
 		after := w.audit
 		w.audit.rows += after.clip_probes - before.clip_probes + after.clip_end_probes - before.clip_end_probes +
 			after.clip_scanned - before.clip_scanned + after.clip_candidates - before.clip_candidates +
 			after.paint_probes - before.paint_probes + after.published_rows - before.published_rows
-		when #config(EDIT_BENCH_SCROLL_COPY_CONTROL, false) {
+		control := #config(EDIT_BENCH_SCROLL_COPY_CONTROL, false) if borrows_selection else #config(EDIT_BENCH_ARROW_COPY_CONTROL, false)
+		if control {
 			one: [1]Row
-			w.audit.slab += copy(one[:], src.rows[:min(1, len(src.rows))])
-			w.audit.slab_bytes += len(one) * size_of(Row)
+			copied := copy(one[:], src.rows[:min(1, len(src.rows))])
+			w.audit.slab += copied
+			w.audit.slab_bytes += copied * size_of(Row)
 		}
 	}
 	return err
 }
 
+// Reposition copied rows of an edited document and compute their selection.
+// lifetime: m and the cold selection of the fresh rows are borrowed for this call.
 @(private)
-refresh_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, inputs: Inputs, src: ^Plan_Data) -> Error {
-	a := w.allocator
-	if !append_all(&stage.rows, src.rows[:]) || !append_all(&stage.offsets, src.offsets[:]) ||
-	   !append_all(&stage.pieces, src.pieces[:]) || !append_all(&stage.piece_glyphs, src.piece_glyphs[:]) ||
-	   !append_all(&stage.glyphs, src.glyphs[:]) || !append_all(&stage.positions, src.positions[:]) ||
-	   !append_all(&stage.runs, src.runs[:]) || !append_all(&stage.ime_stops, src.ime_stops[:]) ||
-	   !append_all(&stage.ime_glyphs, src.ime_glyphs[:]) || !append_all(&stage.heights, src.heights[:]) ||
-	   !append_all(&stage.line_offsets, src.line_offsets[:]) || !append_all(&stage.details, src.details[:]) ||
-	   !append_all(&stage.face_ascents, src.face_ascents[:]) {
-		return .Out_Of_Memory
-	}
-	stage.total_height = src.total_height
-	when ODIN_TEST {
-		copied := [?]struct {count, bytes_per_element: int}{
-			{len(src.rows), size_of(Row)},
-			{len(src.offsets), size_of(Row_Offsets)},
-			{len(src.pieces), size_of(Piece)},
-			{len(src.piece_glyphs), size_of([2]int)},
-			{len(src.glyphs), size_of(Glyph)},
-			{len(src.positions), size_of(Position)},
-			{len(src.runs), size_of(Row_Run_Geometry)},
-			{len(src.ime_stops), size_of(Ime_Stop)},
-			{len(src.ime_glyphs), size_of(Ime_Glyph)},
-			{len(src.heights), size_of(f32)},
-			{len(src.line_offsets), size_of(f32)},
-			{len(src.details), size_of(Face_Detail)},
-			{len(src.faces), size_of(Face)},
-			{len(src.face_ascents), size_of(f64)},
-		}
-		for slab in copied {
-			w.audit.slab += slab.count
-			w.audit.slab_bytes += slab.count * slab.bytes_per_element
-		}
-	}
-	for face in src.faces {
-		name := ""
-		if len(face.postscript_name) > 0 {
-			cloned, err := strings.clone(face.postscript_name, a)
-			if err != nil {
-				return .Out_Of_Memory
-			}
-			name = cloned
-		}
-		if !push(&stage.faces, Face{name, face.size}) {
-			if len(name) > 0 {
-				delete(name, a)
-			}
-			return .Out_Of_Memory
-		}
-	}
-
-	if err := place_retained_rows(stage, w, data, options, &src.measures, src.rects[:], src.background_sources[:], true); err != .None {
-		return err
-	}
-	return publish_slices(stage, src.text, inputs, src.measures.pen_bounds[:], src.measures.boxes[:], &w.audit)
-}
-
-// The caller supplies the old paint geometry, and stage owns its rows and
-// their offsets. Frame-dependent rectangles are recreated in document order.
-// lifetime: m and the source arrays are borrowed until placement finishes.
-@(private)
-place_retained_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, m: ^Measures,
-	old_rects: []Rect, old_backgrounds: []Background_Source, keep_row_tops: bool, fresh_rows := [2]int{}) -> Error {
-	selection := R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)}
-	collapsed := data.selection.anchor == data.selection.head
-	placement := selection_placement(data, options)
-	stage.selection_placement = placement
-	color, stroke := placement.color, placement.stroke
-
+place_edited_rows :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, m: ^Measures,
+	fresh_rows: [2]int, fresh: ^Selection_Part) -> Error {
+	part := &stage.selection_part
+	part.placement = selection_placement(data, options)
 	line_top: Content_Top
-	row_next, bg_next := 0, 0
+	row_next, fresh_next := 0, 0
 	for height, line in stage.heights {
-		when ODIN_TEST {if keep_row_tops {w.audit.lines += 1}}
-
 		first := row_next
-		for row_next < len(stage.rows) && stage.rows[row_next].visual.line == uint(line) {
-			row_next += 1
-		}
-		clear(&w.markers)
-		for row in stage.rows[first:row_next] {
-			when ODIN_TEST {w.audit.markers += 1}
-			if row.block.present && !push(&w.markers, row.segment) {
-				return .Out_Of_Memory
-			}
-		}
+		for row_next < len(stage.rows) && stage.rows[row_next].visual.line == uint(line) {row_next += 1}
+		if err := selection_markers(w, stage.rows[first:row_next]); err != .None {return err}
 		owner := caret_owner(data.selection.head, w.markers[:])
-
 		marker_index: uint
 		for index in first ..< row_next {
-			rm := m.rows[index]
 			row := &stage.rows[index]
-			off := &stage.offsets[index]
-			old := off^
-			off.background = len(stage.background_sources)
 			if fresh_rows[0] <= index && index < fresh_rows[1] {
-				// The builder already used this frame's selection and y.
-				// Put the window's rectangles into the new row order.
-				bg_end := bg_next + rm.fixed_bg + (1 if rm.lead_bg else 0) + old.selection[1] - old.selection[0]
-				if !append_all(&stage.rects, old_rects[old.selection[0]:old.marked[1]]) ||
-				   !append_all(&stage.background_sources, old_backgrounds[bg_next:bg_end]) {return .Out_Of_Memory}
-				delta := len(stage.rects) - old.marked[1]
-				off.selection = rebase_pair(old.selection, delta)
-				off.marked = rebase_pair(old.marked, delta)
-				bg_next = bg_end
+				if fresh_next < len(fresh.rows) && fresh.rows[fresh_next].row == index {
+					entry := fresh.rows[fresh_next]
+					start := len(part.rects)
+					if !append_all(&part.rects, fresh.rects[entry.rects[0]:entry.rects[1]]) ||
+					   !record_selection_row(part, index, start) {return .Out_Of_Memory}
+					fresh_next += 1
+				}
 				continue
 			}
-			row.caret_local = {}
 			when ODIN_TEST {w.audit.rows += 1}
-			if !keep_row_tops {
-				top, err := offset_top(line_top, f64(rm.stack_h) + f64(rm.hsf))
-				if err != .None {return err}
-				row.content_top = top
+			rm := m.rows[index]
+			top, top_err := offset_top(line_top, f64(rm.stack_h) + f64(rm.hsf))
+			if top_err != .None {return top_err}
+			row.content_top = top
+			span := stage.offsets[index].fixed
+			for i in span[0] ..< span[1] {stage.fixed_backgrounds[i].top = top}
+			if rm.lead_bg {
+				lead, lead_err := offset_top(line_top, f64(rm.stack_h))
+				if lead_err != .None {return lead_err}
+				stage.fixed_backgrounds[span[0]].top = lead
 			}
-			if row.block.present {
-				rect := place_box(row.visual.box, 0)
-				start := len(stage.rects)
-				off.marked = {start, start}
-				off.selection = {start, start}
-				box := Rect{f32(rect.x), 0, f32(rect.w), f32(rect.h)}
-				if selection.from < row.segment.to && row.segment.from < selection.to {
-					if !push(&stage.rects, box) || !push(&stage.background_sources, Background_Source{box, color, row.content_top, true}) {
-						return .Out_Of_Memory
-					}
-					off.selection[1] = len(stage.rects)
-				}
-				bg_next += old.selection[1] - old.selection[0]
-				edge_matches := (owner.kind == .Marker_Start || owner.kind == .Marker_End) && owner.index == marker_index
-				if edge_matches && collapsed {
-					edge := Edge.Start if owner.kind == .Marker_Start else Edge.End
-					row.caret_local = {true, marker_caret_local(rect, edge, stroke)}
-				}
-				marker_index += 1
-				continue
-			}
-
-			expanded := Expanded_Tabs{boundaries = m.bounds[rm.bounds[0]:rm.bounds[1]]}
-			stops := m.stops[rm.stops[0]:rm.stops[1]]
-			start := len(stage.rects)
-			if selection.from < selection.to {
-				if shown, hit := display_range_for_row(expanded, row.segment.from, selection, row.display); hit {
-					if rm.has_rtl {
-						source := Run_Source{m.row_glyphs[rm.glyphs[0]:rm.glyphs[1]], m.row_runs[rm.runs[0]:rm.runs[1]], m.order[rm.runs[0]:rm.runs[1]]}
-						if !push_run_rects(&stage.rects, source, shown, row.origin_x, 0, row.height) {
-							return .Out_Of_Memory
-						}
-					} else {
-						left, right := x_for_stops(stops, shown.from), x_for_stops(stops, shown.to)
-						if !push(&stage.rects, Rect{row.origin_x + left, 0, right - left, row.height}) {
-							return .Out_Of_Memory
-						}
-					}
-				}
-			}
-			off.selection = {start, len(stage.rects)}
-			off.marked = {len(stage.rects), len(stage.rects)}
-			if !append_all(&stage.rects, old_rects[old.marked[0]:old.marked[1]]) {
-				return .Out_Of_Memory
-			}
-			off.marked[1] = len(stage.rects)
-
-			// Painter order: line background, highlights, selection.
-			kept := rm.fixed_bg + (1 if rm.lead_bg else 0)
-			if kept > len(old_backgrounds) - bg_next {
-				return .Invalid_Data
-			}
-			for n in 0 ..< kept {
-				background := old_backgrounds[bg_next]
-				background.top = row.content_top
-				if rm.lead_bg && n == 0 {
-					top, err := offset_top(line_top, f64(rm.stack_h))
-					if err != .None {return err}
-					background.top = top
-				}
-				if !push(&stage.background_sources, background) {
-					return .Out_Of_Memory
-				}
-				bg_next += 1
-			}
-			bg_next += old.selection[1] - old.selection[0]
-			for rect in stage.rects[off.selection[0]:off.selection[1]] {
-				if !push(&stage.background_sources, Background_Source{rect, color, row.content_top, false}) {
-					return .Out_Of_Memory
-				}
-			}
-
-			if collapsed && owner.kind == .Text {
-				if shown, has := caret_in_row(expanded, row.segment.from, data.selection.head, row.display, rm.last); has {
-					row.caret_local = {true, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height)}
-				}
-			}
+			if err := place_selection_row(part, row, index, m, options, owner, marker_index); err != .None {return err}
+			if row.block.present {marker_index += 1}
 		}
 		next, err := offset_top(line_top, f64(height))
 		if err != .None {return err}
 		line_top = next
 	}
-	if row_next != len(stage.rows) || bg_next != len(old_backgrounds) {
-		return .Invalid_Data
+	return .None if row_next == len(stage.rows) else .Invalid_Data
+}
+
+// lifetime: w owns the marker scratch, and the current layout owns rows.
+@(private)
+selection_markers :: proc(w: ^Workspace, rows: []Row) -> Error {
+	clear(&w.markers)
+	for row in rows {
+		when ODIN_TEST {w.audit.markers += 1}
+		if row.block.present && !push(&w.markers, row.segment) {return .Out_Of_Memory}
 	}
 	return .None
+}
+
+// lifetime: part owns the output. Row and m belong to the active layout.
+@(private)
+place_selection_row :: proc(part: ^Selection_Part, row: ^Row, index: int, m: ^Measures,
+	options: Options, owner: Owner, marker_index: uint) -> Error {
+	anchor, head := part.placement.selection.anchor, part.placement.selection.head
+	selection := R{min(anchor, head), max(anchor, head)}
+	collapsed := anchor == head
+	start := len(part.rects)
+	if row.block.present {
+		rect := place_box(row.visual.box, 0)
+		if selection.from < row.segment.to && row.segment.from < selection.to &&
+		   !push(&part.rects, Rect{f32(rect.x), 0, f32(rect.w), f32(rect.h)}) {return .Out_Of_Memory}
+		edge_matches := (owner.kind == .Marker_Start || owner.kind == .Marker_End) && owner.index == marker_index
+		if edge_matches && collapsed {
+			edge := Edge.Start if owner.kind == .Marker_Start else Edge.End
+			record_caret(part, index, marker_caret_local(rect, edge, part.placement.stroke))
+		}
+	} else {
+		rm := m.rows[index]
+		expanded := Expanded_Tabs{boundaries = m.bounds[rm.bounds[0]:rm.bounds[1]]}
+		stops := m.stops[rm.stops[0]:rm.stops[1]]
+		if !collapsed {
+			if shown, hit := display_range_for_row(expanded, row.segment.from, selection, row.display); hit {
+				if rm.has_rtl {
+					source := Run_Source{m.row_glyphs[rm.glyphs[0]:rm.glyphs[1]], m.row_runs[rm.runs[0]:rm.runs[1]], m.order[rm.runs[0]:rm.runs[1]]}
+					if !push_run_rects(&part.rects, source, shown, row.origin_x, 0, row.height) {return .Out_Of_Memory}
+				} else {
+					left, right := x_for_stops(stops, shown.from), x_for_stops(stops, shown.to)
+					if !push(&part.rects, Rect{row.origin_x + left, 0, right - left, row.height}) {return .Out_Of_Memory}
+				}
+			}
+		} else if owner.kind == .Text {
+			if shown, has := caret_in_row(expanded, row.segment.from, head, row.display, rm.last); has {
+				record_caret(part, index, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height))
+			}
+		}
+	}
+	return .None if record_selection_row(part, index, start) else .Out_Of_Memory
 }

@@ -183,8 +183,8 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, build_commands(&oracle, &work, &commands, options), Error.None) {return}
 	if !testing.expect_value(tt, len(pending.data.offsets), len(oracle.data.offsets)) {return}
 	for offset, row in pending.data.offsets {
-		if !testing.expectf(tt, offset.background == oracle.data.offsets[row].background,
-			"row %d background index: %d vs %d", row, offset.background, oracle.data.offsets[row].background) {return}
+		if !testing.expectf(tt, offset.fixed == oracle.data.offsets[row].fixed,
+			"row %d background index: %d vs %d", row, offset.fixed, oracle.data.offsets[row].fixed) {return}
 	}
 }
 

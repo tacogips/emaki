@@ -69,7 +69,7 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 	inputs := layout_inputs(data, options)
 
 	placement := selection_placement(data, options)
-	stage.selection_placement = placement
+	stage.selection_part.placement = placement
 	builder := Builder {
 		stage           = stage,
 		w               = w,
@@ -87,7 +87,6 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 		head            = data.selection.head,
 		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
 		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
-		selection_color = placement.color,
 		stroke          = placement.stroke,
 		translation     = frame_translation(inputs),
 		formats_sorted  = formats_sorted(options.formats),

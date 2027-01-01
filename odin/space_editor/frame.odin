@@ -259,7 +259,7 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 				}
 			}
 		}
-		for j in 0 ..< len(row.selection_local) {
+		for j in 0 ..< rl.row_selection_count(view, i) {
 			sr := rl.row_selection_rect(view, i, j)
 			if cr, cok := clip_panel_rect(sr, pw, ph); cok {
 				q, qst := quad_of(st, b, cr)

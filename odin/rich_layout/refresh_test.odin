@@ -565,7 +565,7 @@ scroll_borrows_document_until_discard_or_commit :: proc(tt: ^testing.T) {
 	defer pending_discard(&pending)
 	for pass in 0 ..< 2 {
 		if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &work, &editor, options), Error.None) ||
-		   !testing.expect(tt, pending.borrows_document && raw_data(pending_view(&pending).rows) == rows) {return}
+		   !testing.expect(tt, pending.borrows_document && pending.borrows_selection && raw_data(pending_view(&pending).rows) == rows) {return}
 		if pass == 0 {
 			pending_discard(&pending)
 			if !views_equal(tt, view(&owner), view(&cold), "discarded scroll") {return}
@@ -586,7 +586,7 @@ scroll_borrows_document_until_discard_or_commit :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &work, &editor, options), Error.None) ||
 	   !testing.expect_value(tt, build_commands(&cold, &work, &editor, options), Error.None) ||
 	   !views_equal(tt, pending_view(&pending), view(&cold), "palette change while scrolling") {return}
-	testing.expect(tt, !pending.borrows_document)
+	testing.expect(tt, pending.borrows_document && !pending.borrows_selection)
 }
 
 // refresh_failures_keep_the_owner fails every allocation of a measuring build
@@ -685,4 +685,101 @@ scroll_refresh_respects_the_bits_of_selection_colour :: proc(tt: ^testing.T) {
 	v := pending_view(&pending)
 	if !testing.expect_value(tt, len(v.backgrounds), 1) {return}
 	testing.expect_value(tt, transmute([4]u32)v.backgrounds[0].color, transmute([4]u32)palette.selection)
+}
+
+@(test)
+selection_stage_discard_and_commit :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !refresh_fixture(tt, &editor, true) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {1, 1})
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	palette := dec.Palette{selection = DEFAULT_SELECTION}
+	options := test_options(150)
+	options.palette = &palette
+	owner, cold: Plan
+	defer plan_destroy(&owner)
+	defer plan_destroy(&cold)
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
+	   !testing.expect(tt, caret_hide(&owner)) {return}
+	before := view(&owner)
+	rows := raw_data(before.rows)
+	c.set_selection(&editor, {2, 120})
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	stamp := owner.revision
+	invalidate(&owner)
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	pending_discard(&pending)
+	if !testing.expect(tt, owner.invalidated && owner.revision == stamp &&
+		raw_data(view(&owner).backgrounds) == raw_data(before.backgrounds)) ||
+	   !views_equal(tt, view(&owner), before, "discarded selection") {return}
+
+	for event in 0 ..< 6 {
+		switch event {
+		case 0: // The same selection, staged again after discard.
+		case 1: options.inputs.scroll_y = 12.5
+		case 2: palette.selection = {0.8, 0.2, 0.1, 0.5}
+		case 3: c.set_selection(&editor, {4, 4})
+		case 4: options.cursor = .Underline
+		case 5:
+			if !testing.expect(tt, caret_hide(&owner)) {return}
+			options.inputs.scroll_y = 1.25
+		}
+		borrow := event == 1 || event == 5
+		stamp = owner.revision
+		invalidate(&owner)
+		if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) ||
+		   !testing.expect(tt, pending.borrows_document && pending.borrows_selection == borrow &&
+			raw_data(pending_view(&pending).rows) == rows) {return}
+		selection_rows := raw_data(pending_view(&pending).selection_rows)
+		if !testing.expect_value(tt, pending_commit(&pending, &owner), Error.None) ||
+		   !testing.expect(tt, owner.revision == stamp + 1 && raw_data(view(&owner).rows) == rows &&
+			raw_data(owner.data.selection_part.rows) == selection_rows) ||
+		   !testing.expect_value(tt, build_commands(&cold, &w, &editor, options), Error.None) ||
+		   !views_equal(tt, view(&owner), view(&cold), "committed selection or frame") {return}
+	}
+}
+
+@(test)
+selection_stage_faults_preserve_hidden_caret :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !refresh_fixture(tt, &editor, true) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {1, 1})
+	state := Fail_State{backing = context.allocator}
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, fail_allocator(&state)), Error.None) {return}
+	defer workspace_destroy(&w)
+	owner: Plan
+	defer plan_destroy(&owner)
+	options := test_options(150)
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
+	   !testing.expect(tt, caret_hide(&owner)) {return}
+	prior := view(&owner)
+	stamp := owner.revision
+	c.set_selection(&editor, {2, 120})
+	invalidate(&owner)
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	state.count = 0
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	count := state.count
+	pending_discard(&pending)
+	if !testing.expect(tt, count > 0) {return}
+	for ordinal in 1 ..= count {
+		state.count, state.fail_at = 0, ordinal
+		err := stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options)
+		state.fail_at = 0
+		if !testing.expectf(tt, err == .Out_Of_Memory, "selection allocation %d returned %v", ordinal, err) ||
+		   !testing.expect(tt, owner.invalidated && owner.revision == stamp && pending.source == nil &&
+			raw_data(view(&owner).rows) == raw_data(prior.rows) && raw_data(view(&owner).backgrounds) == raw_data(prior.backgrounds)) ||
+		   !views_equal(tt, view(&owner), prior, "failed selection stage") ||
+		   !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+		pending_discard(&pending)
+	}
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	testing.expect_value(tt, pending_commit(&pending, &owner), Error.None)
 }

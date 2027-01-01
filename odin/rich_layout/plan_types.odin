@@ -72,8 +72,7 @@ Row :: struct {
 	baseline_offset:               [2]f32, // center, then ascent; round in that order
 	pieces:                       []Piece,
 	positions:                    []Position,
-	selection_local, marked_local: []Rect,
-	caret_local:                  r.Opt(Rect),
+	marked_local:                 []Rect,
 	block:                        r.Opt(u64),
 }
 
@@ -82,7 +81,18 @@ Background :: struct {
 	color: Color,
 }
 
+Row_Caret :: struct {
+	row: int,
+	rect: Rect,
+}
+
 View :: struct {
+	// lifetime: the plan owns these selection slices until the next publication.
+	selection_rows:        []Selection_Row,
+	document_rows:         []Row,
+	selection_rects:       []Rect,
+	caret:                 Maybe(Row_Caret),
+	caret_hidden:          bool,
 	text:                  string,
 	translation:           f64,
 	inputs:                Inputs,
@@ -113,9 +123,9 @@ Hit :: struct {
 // reads the piece, run, selection and marked ranges again.
 @(private)
 Row_Offsets :: struct {
-	pieces, positions, selection, marked:   [2]int,
+	pieces, positions, marked:   [2]int,
 	runs, ime_stops, ime_glyphs:            [2]int,
-	background:                            int, // first painter background of the row
+	fixed:                                [2]int
 }
 
 // The owner moves this group as one value when it commits a frame-only stage.
@@ -128,18 +138,17 @@ Document_Slabs :: struct {
 	heights: [dynamic]f32,
 	line_offsets: [dynamic]f32,
 	total_height: f32,
-	background_sources: [dynamic]Background_Source,
+	fixed_backgrounds: [dynamic]Background_Source,
 	row_index: Frame_Row_Index,
 	pieces: [dynamic]Piece,
 	piece_glyphs: [dynamic][2]int,
 	glyphs: [dynamic]Glyph,
 	positions: [dynamic]Position,
-	rects: [dynamic]Rect,
+	marked_rects: [dynamic]Rect,
 	runs: [dynamic]Row_Run_Geometry,
 	ime_stops: [dynamic]Ime_Stop,
 	ime_glyphs: [dynamic]Ime_Glyph,
 	offsets: [dynamic]Row_Offsets,
-	selection_placement: Selection_Placement,
 }
 
 @(private)
@@ -150,9 +159,53 @@ Selection_Placement :: struct {
 	color: Color,
 }
 
+Selection_Row :: struct {
+	row: int,
+	rects: [2]int,
+}
+
+@(private)
+Selection_Part :: struct {
+	placement: Selection_Placement,
+	rects: [dynamic]Rect,
+	rows: [dynamic]Selection_Row,
+	caret: Maybe(Row_Caret),
+	caret_distance: f64,
+}
+
+// lifetime: the caller owns part and supplies its allocator.
+@(private)
+selection_part_init :: proc(part: ^Selection_Part, a: A) {
+	part^ = {}
+	part.rects.allocator = a
+	part.rows.allocator = a
+}
+
+@(private)
+selection_part_destroy :: proc(part: ^Selection_Part) {
+	delete(part.rects)
+	delete(part.rows)
+	part^ = {}
+}
+
+// lifetime: part belongs to the plan or stage that is building the selection.
+@(private)
+record_selection_row :: proc(part: ^Selection_Part, row, first: int) -> bool {
+	end := len(part.rects)
+	return first == end || push(&part.rows, Selection_Row{row, {first, end}})
+}
+
+// lifetime: the plan or stage owns part for this call.
+@(private)
+record_caret :: proc(part: ^Selection_Part, row: int, rect: Rect) {
+	part.caret = Row_Caret{row, rect}
+	part.caret_distance = abs(f64(rect.y)) + abs(f64(rect.h)) + 1
+}
+
 @(private)
 Plan_Data :: struct {
 	using document: Document_Slabs,
+	selection_part: Selection_Part,
 	view: View,
 	viewport_rows: [2]int, // half-open frame range in document order
 	visible: [dynamic]Visual_Row,
@@ -186,13 +239,14 @@ Pending_Build :: struct {
  data: Plan_Data,
  allocator: A,
  // lifetime: source owns the borrowed text, scalar tables, measurements and,
- // for a frame-only refresh, all document slabs until discard or commit.
+ // for a retained refresh, its document and optionally its selection until
+ // discard or commit.
  source: ^Plan,
  stamp: u64,
  revoked: bool,
  // The source's immutable measurements move to the published data at commit.
  carries_measures: bool,
- borrows_document: bool,
+ borrows_document, borrows_selection: bool,
  // Edited stages own their new text and prefix tables.
  owns_text: bool,
 }
@@ -228,6 +282,17 @@ pending_commit :: proc(pending: ^Pending_Build, owner: ^Plan) -> Error {
   pending.data.document, old.document = old.document, {}
   when ODIN_TEST && #config(RICH_LAYOUT_SCROLL_OMIT_ROWS_CONTROL, false) {
    old.rows, pending.data.rows = pending.data.rows, nil
+  }
+ }
+ if pending.borrows_selection {
+  when ODIN_TEST && #config(RICH_LAYOUT_FREE_BORROWED_SELECTION_CONTROL, false) {
+   freed := old.selection_part
+   selection_part_destroy(&freed)
+  }
+  pending.data.selection_part, old.selection_part = old.selection_part, {}
+ } else {
+  when ODIN_TEST && #config(RICH_LAYOUT_KEEP_OLD_SELECTION_CONTROL, false) {
+   pending.data.selection_part, old.selection_part = old.selection_part, pending.data.selection_part
   }
  }
  owner.data, owner.allocator = pending.data, pending.allocator
@@ -409,12 +474,13 @@ plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage.media = make([dynamic]Media, 0, 0, a)
 	stage.raw_media = make([dynamic]Media, 0, 0, a)
 	stage.backgrounds = make([dynamic]Background, 0, 0, a)
-	stage.background_sources = make([dynamic]Background_Source, 0, 0, a)
+	stage.fixed_backgrounds = make([dynamic]Background_Source, 0, 0, a)
 	stage.pieces = make([dynamic]Piece, 0, 0, a)
 	stage.piece_glyphs = make([dynamic][2]int, 0, 0, a)
 	stage.glyphs = make([dynamic]Glyph, 0, 0, a)
 	stage.positions = make([dynamic]Position, 0, 0, a)
-	stage.rects = make([dynamic]Rect, 0, 0, a)
+	stage.marked_rects = make([dynamic]Rect, 0, 0, a)
+	selection_part_init(&stage.selection_part, a)
 	stage.runs = make([dynamic]Row_Run_Geometry, 0, 0, a)
 	stage.vis_runs = make([dynamic]Geom_Run, 0, 0, a)
 	stage.ime_stops = make([dynamic]Ime_Stop, 0, 0, a)
@@ -452,12 +518,13 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 	delete(stage.media)
 	delete(stage.raw_media)
 	delete(stage.backgrounds)
-	delete(stage.background_sources)
+	delete(stage.fixed_backgrounds)
 	delete(stage.pieces)
 	delete(stage.piece_glyphs)
 	delete(stage.glyphs)
 	delete(stage.positions)
-	delete(stage.rects)
+	delete(stage.marked_rects)
+	selection_part_destroy(&stage.selection_part)
 	delete(stage.runs)
 	delete(stage.vis_runs)
 	delete(stage.ime_stops)

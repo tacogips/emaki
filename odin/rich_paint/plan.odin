@@ -537,13 +537,10 @@ build_overlays :: proc(b: ^Build) -> Error {
 			}
 		}
 	}
-	for &row, i in b.rows {
-		b.p.stats.rows_walked += 1
-		if row.caret_local.present {
-			caret := rl.caret_at(&row, rl.row_top(b.view, b.first_row + i))
-			if err := push_quad(b, view_rect_to_rect(caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
-				return err
-			}
+	if row, shown := rl.caret_row(b.view); shown && b.first_row <= row && row < b.first_row + len(b.rows) {
+		caret := rl.row_caret(b.view, row)
+		if err := push_quad(b, view_rect_to_rect(caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
+			return err
 		}
 	}
 	return .None

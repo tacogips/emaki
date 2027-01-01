@@ -88,11 +88,11 @@ stops_before_replaced_controls_keep_the_preceding_edge :: proc(tt: ^testing.T) {
 		if !testing.expect_value(tt, build(&p, &w, selected, options), Error.None) {
 			return
 		}
-		rows := view(&p).rows
-		if !testing.expect(tt, len(rows) == 1 && len(rows[0].selection_local) == 1) {
+		v := view(&p)
+		if !testing.expect(tt, len(v.rows) == 1 && row_selection_count(v, 0) == 1) {
 			return
 		}
-		testing.expect(tt, control_close(rows[0].selection_local[0].w, a_width))
+		testing.expect(tt, control_close(row_selection_rect(v, 0, 0).w, a_width))
 		blocks := []r.Block_Entry{{0, r.Block_Layout{align = .Right}}}
 		if !testing.expect_value(tt, build(&p, &w, Content{text = "a\r", blocks = blocks}, options), Error.None) {
 			return

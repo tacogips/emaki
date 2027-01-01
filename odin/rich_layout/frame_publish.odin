@@ -1,14 +1,12 @@
 #+build darwin
 package rich_layout
 
-// A background is emitted in document order. A block selection uses the
-// placed integer top, while line and text backgrounds use the projected top.
+// Line backgrounds and highlights are emitted in document order.
 @(private)
 Background_Source :: struct {
 	rect: Rect,
 	color: Color,
 	top: Content_Top,
-	placed: bool,
 }
 
 @(private)
@@ -35,8 +33,7 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs,
 		row.ime = {stage.ime_stops[off.ime_stops[0]:off.ime_stops[1]], stage.ime_glyphs[off.ime_glyphs[0]:off.ime_glyphs[1]]}
 		row.pieces = stage.pieces[off.pieces[0]:off.pieces[1]]
 		row.positions = stage.positions[off.positions[0]:off.positions[1]]
-		row.selection_local = stage.rects[off.selection[0]:off.selection[1]]
-		row.marked_local = stage.rects[off.marked[0]:off.marked[1]]
+		row.marked_local = stage.marked_rects[off.marked[0]:off.marked[1]]
 		if index > 0 && stage.rows[index - 1].content_top > row.content_top {
 			row_index.sorted = false
 		}
@@ -44,7 +41,7 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs,
 		row_index.paint_distance = max(row_index.paint_distance, row_paint_distance(&row, pens[off.pieces[0]:off.pieces[1]]))
 	}
 	stage.row_index = row_index
-	return publish_frame(stage, stage, text, inputs, pens, boxes, audit)
+	return publish_frame(stage, stage, &stage.selection_part, text, inputs, pens, boxes, audit)
 }
 
 // Bounds every intermediate paint ordinate by its distance from the row top,
@@ -54,7 +51,7 @@ publish_slices :: proc(stage: ^Plan_Data, text: string, inputs: Inputs,
 row_paint_distance :: proc(row: ^Row, pens: []Piece_Measure) -> f64 {
 	baseline := abs(f64(row.baseline_offset[0])) + abs(f64(row.baseline_offset[1]))
 	height := abs(f64(row.height))
-	result := max(baseline + 3, height, abs(f64(row.caret_local.value.y)) + abs(f64(row.caret_local.value.h)) + 1)
+	result := max(baseline + 3, height)
 	for piece, index in row.pieces {
 		measure := pens[index]
 		rise := abs(f64(piece.rise))
@@ -123,17 +120,18 @@ viewport_row_range :: proc(doc: ^Plan_Data, inputs: Inputs, translation: f64, au
 }
 
 @(private)
-frame_paint_candidates :: proc(doc: ^Plan_Data, translation, top, bottom: f64, audit: ^Work_Audit) -> [2]int {
+frame_paint_candidates :: proc(doc: ^Plan_Data, caret_distance, translation, top, bottom: f64, audit: ^Work_Audit) -> [2]int {
 	rows := doc.rows[:]
 	if len(rows) == 0 || !doc.row_index.sorted {return {0, len(rows)}}
 	magnitude := max(abs(f64(project_top(rows[0].content_top, translation))),
 	                 abs(f64(project_top(rows[len(rows) - 1].content_top, translation))))
-	limit := magnitude + doc.row_index.paint_distance
+	reach := max(doc.row_index.paint_distance, caret_distance)
+	limit := magnitude + reach
 	// At most four f32 additions/subtractions (baseline, pen and rise).
 	// Allow eight relative ulps plus one point for flooring a marker top.
 	// Outside this guard saturation and the old unbounded-extent sentinel
 	// must be evaluated by the full walk.
-	distance := doc.row_index.paint_distance + limit / (1 << 20) + 1
+	distance := reach + limit / (1 << 20) + 1
 	if !(magnitude + distance < f64(max(i32))) {return {0, len(rows)}}
 	first := frame_top_search(rows, translation, top - distance, false, false, &audit.paint_probes)
 	end := frame_top_search(rows, translation, bottom + distance, false, true, &audit.paint_probes)
@@ -141,10 +139,11 @@ frame_paint_candidates :: proc(doc: ^Plan_Data, translation, top, bottom: f64, a
 }
 
 // lifetime: doc owns the bound slabs until the pending frame is discarded or
-// takes ownership at commit. Pens and boxes are borrowed for this call only.
+// takes ownership at commit. Part belongs to the stage or document owner.
+// Pens and boxes are borrowed for this call only.
 // Stage owns its frame lists.
 @(private)
-publish_frame :: proc(stage, doc: ^Plan_Data, text: string, inputs: Inputs,
+publish_frame :: proc(stage, doc: ^Plan_Data, part: ^Selection_Part, text: string, inputs: Inputs,
 	pens: []Piece_Measure, boxes: []Box_Measure, audit: ^Work_Audit) -> Error {
 	translation := frame_translation(inputs)
 	margin := PAINT_GUTTER_MARGIN
@@ -154,12 +153,12 @@ publish_frame :: proc(stage, doc: ^Plan_Data, text: string, inputs: Inputs,
 	paint_top := f64(inputs.viewport.y) - margin - 1
 	paint_bottom := f64(inputs.viewport.y) + f64(inputs.viewport.h) + margin + 1
 	paint_first, paint_end := len(doc.rows), 0
-	paint_rows := frame_paint_candidates(doc, translation, paint_top, paint_bottom, audit)
+	paint_rows := frame_paint_candidates(doc, part.caret_distance, translation, paint_top, paint_bottom, audit)
 	for index in paint_rows[0] ..< paint_rows[1] {
 		when ODIN_TEST {audit.published_rows += 1}
 		row := &doc.rows[index]
 		span := doc.offsets[index].pieces
-		extent := paint_extent(row, pens[span[0]:span[1]], project_top(row.content_top, translation))
+		extent := paint_extent(row, pens[span[0]:span[1]], project_top(row.content_top, translation), part.caret, index)
 		if extent.bottom >= paint_top && extent.top <= paint_bottom {
 			paint_first = min(paint_first, index)
 			paint_end = index + 1
@@ -201,20 +200,19 @@ publish_frame :: proc(stage, doc: ^Plan_Data, text: string, inputs: Inputs,
 			}
 		}
 	}
-	for item in doc.background_sources {
-		top := project_top(item.top, translation)
-		rect := item.rect
-		rect.y = f32(sat_i32(floor32(top))) if item.placed else top
-		if !push(&stage.backgrounds, Background{rect, item.color}) {return .Out_Of_Memory}
-	}
+	if !publish_backgrounds(stage, doc, part, translation) {return .Out_Of_Memory}
 
 	stage.view = {
+		selection_rows = part.rows[:],
+		selection_rects = part.rects[:],
+		caret = part.caret,
 		text = text,
 		translation = translation,
 		inputs = inputs,
 		faces = doc.faces[:],
 		face_ascents = doc.face_ascents[:],
 		rows = doc.rows[:],
+		document_rows = doc.rows[:],
 		paint_reach = Paint_Reach{rows = {paint_first, max(paint_first, paint_end)}, margin = margin,
 			viewport = inputs.viewport, row_count = len(doc.rows)},
 		heights = doc.heights[:],
@@ -227,4 +225,41 @@ publish_frame :: proc(stage, doc: ^Plan_Data, text: string, inputs: Inputs,
 		details = doc.details[:],
 	}
 	return .None
+}
+
+
+// lifetime: doc owns the sources, stage owns the published background list.
+@(private = "file")
+publish_backgrounds :: proc(stage, doc: ^Plan_Data, part: ^Selection_Part, translation: f64) -> bool {
+	first := 0
+	for entry in part.rows {
+		end := doc.offsets[entry.row].fixed[1]
+		when ODIN_TEST && #config(RICH_LAYOUT_SELECTION_BEFORE_FIXED_CONTROL, false) {
+			end = doc.offsets[entry.row].fixed[0]
+		}
+		if !append_fixed_backgrounds(stage, doc.fixed_backgrounds[first:end], translation) {return false}
+		first = end
+		row := &doc.rows[entry.row]
+		top := project_top(row.content_top, translation)
+		placed := row.block.present
+		when ODIN_TEST && #config(RICH_LAYOUT_FRAME_RANGE_CONTROL, 0) == 3 {
+			placed = false
+		}
+		for local in part.rects[entry.rects[0]:entry.rects[1]] {
+			rect := row_local_rect_at(row, local, top)
+			if row.block.present && !placed {rect.y = top}
+			if !push(&stage.backgrounds, Background{rect, part.placement.color}) {return false}
+		}
+	}
+	return append_fixed_backgrounds(stage, doc.fixed_backgrounds[first:], translation)
+}
+
+@(private = "file")
+append_fixed_backgrounds :: proc(stage: ^Plan_Data, sources: []Background_Source, translation: f64) -> bool {
+	for item in sources {
+		rect := item.rect
+		rect.y = project_top(item.top, translation)
+		if !push(&stage.backgrounds, Background{rect, item.color}) {return false}
+	}
+	return true
 }

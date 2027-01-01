@@ -5,6 +5,7 @@ package rich_layout
 import "core:strings"
 import "core:testing"
 import r "../rich"
+import dec "../decor"
 
 FRAME_RANGE_CONTROL :: #config(RICH_LAYOUT_FRAME_RANGE_CONTROL, 0)
 
@@ -24,7 +25,7 @@ frame_publication_matches_walk :: proc(tt: ^testing.T) {
 		{text = "￼\nlast", elements = []r.Rich_Element{{id = 1, pos = 0, display = .Block,
 			media = r.Image{"tall", ""}, metrics = {width = 70, height = 200}}}, selection = {0, 3}},
 		{text = body, elements = elements[:], spans = spans[:], selection = {0, len(body)}},
-		{text = source[:len(source) - 1]},
+		{text = source[:len(source) - 1], selection = {0, uint(len(source) - 1)}},
 	}
 
 	work: Workspace
@@ -33,6 +34,9 @@ frame_publication_matches_walk :: proc(tt: ^testing.T) {
 	for fixture, i in content {
 		options := test_options(100 if i < 3 else 540)
 		options.inputs.viewport.h = 64
+		if i == 2 {
+			options.formats = []dec.Resolved_Line_Format{{line = 0, style = {background = Color{0, 0, 1, 1}}}}
+		}
 		plan: Plan
 		defer plan_destroy(&plan)
 		if !testing.expect_value(tt, build_with(&plan, &work, fixture, options, nil, capture = true), Error.None) {return}
@@ -77,10 +81,7 @@ check_frame_walk :: proc(tt: ^testing.T, doc: ^Plan_Data, inputs: Inputs, tall: 
 	defer plan_data_destroy(&stage, context.allocator)
 	audit: Work_Audit
 	if FRAME_RANGE_CONTROL == 2 && tall {doc.row_index.max_height /= 2}
-	if FRAME_RANGE_CONTROL == 3 && tall && len(doc.background_sources) > 0 {
-		doc.background_sources[0].placed = !doc.background_sources[0].placed
-	}
-	if !testing.expect_value(tt, publish_frame(&stage, doc, doc.text, inputs,
+	if !testing.expect_value(tt, publish_frame(&stage, doc, &doc.selection_part, doc.text, inputs,
 		doc.measures.pen_bounds[:], doc.measures.boxes[:], &audit), Error.None) {return false}
 	if FRAME_RANGE_CONTROL == 1 && stage.viewport_rows[0] < stage.viewport_rows[1] {
 		stage.viewport_rows[0] += 1
@@ -99,7 +100,7 @@ check_frame_walk :: proc(tt: ^testing.T, doc: ^Plan_Data, inputs: Inputs, tall: 
 		if greatest > inputs.viewport.y {first = min(first, i)}
 		if rect.y < add_i32(inputs.viewport.y, inputs.viewport.h) {end = i + 1}
 		span := doc.offsets[i].pieces
-		extent := paint_extent(&row, doc.measures.pen_bounds[span[0]:span[1]], row_top(v, i))
+		extent := paint_extent(&row, doc.measures.pen_bounds[span[0]:span[1]], row_top(v, i), doc.selection_part.caret, i)
 		if extent.bottom >= paint_top && extent.top <= paint_bottom {
 			first_paint = min(first_paint, i)
 			end_paint = i + 1
@@ -126,7 +127,7 @@ check_frame_walk :: proc(tt: ^testing.T, doc: ^Plan_Data, inputs: Inputs, tall: 
 	   !testing.expect_value(tt, paint.rows, [2]int{first_paint, max(first_paint, end_paint)}) {return false}
 
 	top: Content_Top
-	box, shown, row_index, bg := 0, 0, 0, 0
+	box, shown, row_index, bg, fixed := 0, 0, 0, 0, 0
 	for height, line in v.heights {
 		for box < len(doc.measures.boxes) && doc.measures.boxes[box].line == uint(line) {
 			source := doc.measures.boxes[box]
@@ -143,22 +144,27 @@ check_frame_walk :: proc(tt: ^testing.T, doc: ^Plan_Data, inputs: Inputs, tall: 
 		for row_index < len(v.rows) && v.rows[row_index].visual.line == uint(line) {
 			row := &v.rows[row_index]
 			rm := doc.measures.rows[row_index]
-			count := rm.fixed_bg + len(row.selection_local) + (1 if rm.lead_bg else 0)
+			count := rm.fixed_bg + (1 if rm.lead_bg else 0)
+			// Old emission order: line background, highlights, selection.
 			for j in 0 ..< count {
-				want := doc.background_sources[bg + j].rect
+				source := doc.fixed_backgrounds[fixed]
+				fixed += 1
+				want := source.rect
 				want.y = row_top(v, row_index)
-				if row.block.present {
-					want.y = f32(row_rect(v, row_index).y)
-				} else if rm.lead_bg && j == 0 {
+				if rm.lead_bg && j == 0 {
 					lead, err := offset_top(top, f64(rm.stack_h))
 					if !testing.expect_value(tt, err, Error.None) {return false}
 					want.y = project_top(lead, v.translation)
 				}
-				if !testing.expect(tt, bg + j < len(v.backgrounds) &&
-					transmute([4]u32)v.backgrounds[bg + j].rect == transmute([4]u32)want &&
-					v.backgrounds[bg + j].color == doc.background_sources[bg + j].color) {return false}
+				if !expect_background(tt, v.backgrounds, bg, Background{want, source.color}) {return false}
+				bg += 1
 			}
-			bg += count
+			for local in selection_rects_for_row(v, row_index) {
+				want := local
+				want.y = f32(row_rect(v, row_index).y) if row.block.present else row_top(v, row_index)
+				if !expect_background(tt, v.backgrounds, bg, Background{want, doc.selection_part.placement.color}) {return false}
+				bg += 1
+			}
 			row_index += 1
 		}
 		next, err := offset_top(top, f64(height))
@@ -167,4 +173,13 @@ check_frame_walk :: proc(tt: ^testing.T, doc: ^Plan_Data, inputs: Inputs, tall: 
 	}
 	return testing.expect_value(tt, shown, len(v.media)) && testing.expect_value(tt, shown, len(v.raw_media)) &&
 		testing.expect_value(tt, bg, len(v.backgrounds))
+}
+
+
+@(private = "file")
+expect_background :: proc(tt: ^testing.T, backgrounds: []Background, index: int, want: Background) -> bool {
+	return testing.expectf(tt, index < len(backgrounds) &&
+		transmute([4]u32)backgrounds[index].rect == transmute([4]u32)want.rect &&
+		transmute([4]u32)backgrounds[index].color == transmute([4]u32)want.color,
+		"background %v differs from row-order emission", index)
 }

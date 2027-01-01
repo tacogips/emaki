@@ -141,13 +141,18 @@ evaluates the exact extent of each candidate. Large ordinates and unordered
 rows take the complete walk. Neither search assumes that row bottoms are
 ordered. IME bounds inspect the viewport candidates in document order.
 
-A scroll with unchanged selection, cursor shape, stroke and selection colour
-stages only a frame. The pending view borrows the document slabs, text, prefix
-tables and measurements while the caller keeps the owner pinned and exclusive.
-Commit validates the owner and moves its document storage into the new
-publication before destroying the old frame. Discard frees only the frame being
-staged. A changed selection or placement style rebuilds that row-dependent
-geometry on independent slabs.
+A retained frame always borrows the document slabs, text, prefix tables and
+measurements while the caller keeps the owner pinned and exclusive. An event
+with unchanged selection placement also borrows the selection part. Otherwise
+the stage owns a new selection part, computed from the measurements of the
+logical lines the selection touches. Row-local marked rectangles and fixed
+backgrounds belong to the document. Publication merges the selection entries
+into the fixed background order and takes the caret from the selection part.
+
+Commit validates the owner, moves each borrowed part into the new publication
+and releases the preceding frame and any replaced selection. Discard releases
+only the parts allocated by the stage. A suppressed caret remains hidden if
+the stage fails or is discarded. A successful publication shows it again.
 
 A command build also keeps the ID and start of every logical line. `plan_frame`
 passes that table to `snapshot_to_targets` and `line_text` indexes it. Uncached

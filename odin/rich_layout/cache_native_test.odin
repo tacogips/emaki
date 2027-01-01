@@ -149,6 +149,7 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	}
 	check(tt, &ok, lhs.text == rhs.text, label, "text", 0, loc)
 	check(tt, &ok, lhs.paint_reach == rhs.paint_reach, label, "paint reach", 0, loc)
+	check(tt, &ok, lhs.caret == rhs.caret && lhs.caret_hidden == rhs.caret_hidden, label, "local caret", 0, loc)
 	check(tt, &ok, inputs_equal(lhs.inputs, rhs.inputs), label, "inputs", 0, loc)
 	check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
 	check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
@@ -185,8 +186,8 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 		check(tt, &ok, a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && row_rect(lhs, index) == row_rect(rhs, index) && same(a.visual.runs, b.visual.runs), label, "row visual", index, loc)
 		check(tt, &ok, row_ime_rect(lhs, index) == row_ime_rect(rhs, index) && same(a.ime.stops, b.ime.stops) && same(a.ime.glyphs, b.ime.glyphs), label, "row ime", index, loc)
 		check(tt, &ok, same(a.positions, b.positions), label, "row positions", index, loc)
-		check(tt, &ok, same(a.selection_local, b.selection_local) && same(a.marked_local, b.marked_local), label, "row selection", index, loc)
-		check(tt, &ok, a.caret_local == b.caret_local && a.block == b.block, label, "row caret", index, loc)
+		check(tt, &ok, same(selection_rects_for_row(lhs, index), selection_rects_for_row(rhs, index)) && same(a.marked_local, b.marked_local), label, "row selection", index, loc)
+		check(tt, &ok, row_caret(lhs, index) == row_caret(rhs, index) && a.block == b.block, label, "row caret", index, loc)
 		check(tt, &ok, len(a.pieces) == len(b.pieces), label, "piece count", index, loc)
 		if len(a.pieces) == len(b.pieces) {
 			for piece in 0 ..< len(a.pieces) {

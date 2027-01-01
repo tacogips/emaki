@@ -15,7 +15,7 @@ import typography "../../odin/typography"
 // Compare binaries in at least five rounds, alternating execution order.
 // Use each version's lowest round median as the comparison statistic and
 // report the pooled median alongside it. Run an A/A control first.
-Edit_Kind :: enum {Insert, Right, Scroll, Compose_Start, Compose_Update, Compose_Commit}
+Edit_Kind :: enum {Insert, Right, Scroll, Extend, Compose_Start, Compose_Update, Compose_Commit}
 
 Edit_Sample :: struct {
 	dispatch_ns, layout_ns: i64,
@@ -107,13 +107,20 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 		font_key = 1, wrap = true, cursor = .Bar,
 		foreground = {0, 0, 0, 1}, caret = {0, 0, 0, 1}, composition = {0.2, 0.2, 0.9, 1},
 	}
-	results, result_err := make([]Edit_Sample, 4 * samples + 2 * retained_samples)
+	if samples > (max(int) - 1) / 4 ||
+	   retained_samples > (max(int) - 1 - 4 * samples) / 2 {return false}
+	results, result_err := make([]Edit_Sample, 4 * samples + 2 * retained_samples + 1)
 	if result_err != nil {return false}
 	defer delete(results)
 	by_kind: [Edit_Kind][]Edit_Sample
 	offset := 0
 	for kind in Edit_Kind {
-		count := retained_samples if kind == .Right || kind == .Scroll else samples
+		count := samples
+		if kind == .Extend {
+			count = 1
+		} else if retained_edit(kind) {
+			count = retained_samples
+		}
 		by_kind[kind] = results[offset:offset + count]
 		offset += count
 	}
@@ -146,7 +153,7 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 	if times_err != nil {return false}
 	defer delete(layout_times)
 	kinds := [Edit_Kind]string{
-		.Insert = "insert", .Right = "right", .Scroll = "scroll",
+		.Insert = "insert", .Right = "right", .Scroll = "scroll", .Extend = "extend",
 		.Compose_Start = "compose_start", .Compose_Update = "compose_update", .Compose_Commit = "compose_commit",
 	}
 	for k in Edit_Kind {
@@ -155,7 +162,7 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 			fmt.printf("EDIT_PATH\t%s\t%s\t%d\t%d\n", name, kind, path[k], u64(samples) - path[k])
 			fmt.printf("EDIT_ALLOC\t%s\t%s\t%d\t%d\t%d\t%d\n", name, kind, samples, counts[k].calls, counts[k].layout_calls, counts[k].bytes)
 		}
-		if k == .Right || k == .Scroll {
+		if retained_edit(k) {
 			when ODIN_TEST {
 				work := counts[k].first
 				fmt.printf("RETAINED_WORK\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", name, kind,
@@ -170,8 +177,9 @@ edit_workload :: proc(name: string, lines: int, mixed, media: bool, warmup, samp
 					}
 				}
 			} else {
-				fmt.printf("RETAINED_ALLOC\t%s\t%s\t%d\t%d\t%d\n", name, kind, retained_samples,
-					counts[k].calls / i64(retained_samples), counts[k].bytes / i64(retained_samples))
+				count := len(by_kind[k])
+				fmt.printf("RETAINED_ALLOC\t%s\t%s\t%d\t%d\t%d\n", name, kind, count,
+					counts[k].calls / i64(count), counts[k].bytes / i64(count))
 			}
 		}
 		times := layout_times[:len(by_kind[k])]
@@ -250,6 +258,7 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 		.Insert = {kind = .Insert, text = "x"},
 		.Right = {kind = .Key, key = "right"},
 		.Scroll = {kind = .Scroll, x = 30, y = 40, dy = -2.5, precise = true},
+		.Extend = {kind = .Key, key = "down", mods = {.Shift}},
 		.Compose_Start = {kind = .Mark, text = "あ"},
 		.Compose_Update = {kind = .Mark, text = "あい"},
 		.Compose_Commit = {kind = .Commit, text = "あい"},
@@ -259,7 +268,25 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 	for first in Edit_Kind {
 		if first > .Compose_Start {break}
 		last := .Compose_Commit if first == .Compose_Start else first
-		for i in -warmup ..< len(results[first]) {
+		first_sample := -warmup
+		if first == .Extend {
+			// Longer runs can finish their insert samples at EOF. Give the
+			// caret 32 rows to extend into before timing the final press.
+			view, current := re.view(&panel)
+			row, shown := rl.caret_row(view)
+			if !current {return 0, false}
+			if !shown || len(view.rows) - row <= 32 {
+				at := units / 2
+				set_caret := re.Event{kind = .Select, target = {true, {at, at}}}
+				if re.dispatch(&panel, set_caret).err != .None || re.layout(&panel) != .None {return 0, false}
+			}
+			for _ in 0 ..< 31 {
+				reply := re.dispatch(&panel, events[.Extend])
+				if reply.err != .None || !reply.selection_changed || re.layout(&panel) != .None {return 0, false}
+			}
+			first_sample = 0
+		}
+		for i in first_sample ..< len(results[first]) {
 			if first == .Insert || first == .Compose_Start {
 				positions := [3]uint{0, middle.? or_else units / 2, units}
 				position := positions[(i + warmup) % len(positions)]
@@ -281,10 +308,14 @@ edit_pass :: proc(body: string, store: ^r.Rich_Store, style: re.Style, warmup: i
 	return cold, true
 }
 
+retained_edit :: proc(kind: Edit_Kind) -> bool {
+	return kind == .Right || kind == .Scroll || kind == .Extend
+}
+
 // lifetime: edit_pass owns the panel and borrows the caller-owned counters and samples.
 edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, results: []Edit_Sample,
 	track: ^mem.Tracking_Allocator, counts: ^[Edit_Kind]Edit_Allocations, path: ^Edit_Path) -> bool {
-	retained := kind == .Right || kind == .Scroll
+	retained := retained_edit(kind)
 	count := i >= 0
 	when ODIN_TEST {
 		before: rl.Work_Audit
@@ -308,7 +339,8 @@ edit_sample :: proc(panel: ^re.Panel, event: re.Event, kind: Edit_Kind, i: int, 
 	}
 	err := re.layout(panel)
 	if track == nil && i >= 0 {results[i] = {dispatch_ns, time.duration_nanoseconds(time.tick_since(start))}}
-	if reply.err != .None || err != .None || (count && !retained && !reply.changed) {return false}
+	if reply.err != .None || err != .None || (count && !retained && !reply.changed) ||
+	   (kind == .Extend && !reply.selection_changed) {return false}
 	if count && path != nil {path[kind] += re.edit_layout_count(panel) - edited_before}
 	if count && track != nil {
 		stats := &counts[kind]

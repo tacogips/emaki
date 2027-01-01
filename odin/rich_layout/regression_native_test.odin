@@ -220,8 +220,8 @@ bidi_selection_backgrounds_match_row_selection :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, build(&p, &w, data, test_options(400)), Error.None)
 	frozen := view(&p)
 	cursor := 0
-	for row, i in frozen.rows {
-		for _, j in row.selection_local {
+	for _, i in frozen.rows {
+		for j in 0 ..< row_selection_count(frozen, i) {
 			rect := row_selection_rect(frozen, i, j)
 			testing.expect(tt, rect.w > 0)
 			if cursor < len(frozen.backgrounds) {

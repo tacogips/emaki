@@ -102,20 +102,15 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 
 	if !order_plan_faces(stage, w.allocator) {return .Out_Of_Memory}
 
-	// The source rectangles and backgrounds hold the builder's output for the
-	// window and the former frame's output for copied rows. Move them aside
-	// while the shared refresh pass places the complete new frame.
-	rects, backgrounds := stage.rects, stage.background_sources
-	stage.rects, stage.background_sources = {}, {}
-	stage.rects.allocator, stage.background_sources.allocator = w.allocator, w.allocator
-	defer delete(rects)
-	defer delete(backgrounds)
-	if !reserve_slab(&stage.rects, len(rects)) || !reserve_slab(&stage.background_sources, len(backgrounds)) {
-		return .Out_Of_Memory
-	}
+	// Rebuild the selection around the fresh rows emitted by the builder.
+	fresh := stage.selection_part
+	selection_part_init(&stage.selection_part, w.allocator)
+	stage.selection_part.caret = fresh.caret
+	stage.selection_part.caret_distance = fresh.caret_distance
+	defer selection_part_destroy(&fresh)
 	inputs := layout_inputs(data, options)
-	if err := place_retained_rows(stage, w, data, options,
-		&stage.measures, rects[:], backgrounds[:], false, {starts[win.first].rows, window_end.rows}); err != .None {return err}
+	if err := place_edited_rows(stage, w, data, options, &stage.measures,
+		{starts[win.first].rows, window_end.rows}, &fresh); err != .None {return err}
 	stage.measures.complete = true
 	return publish_slices(stage, text, inputs, stage.measures.pen_bounds[:], stage.measures.boxes[:], &w.audit)
 }
@@ -179,8 +174,8 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	row_delta, piece_delta, glyph_delta := out.rows-a.rows, out.pieces-a.pieces, out.glyphs-a.glyphs
 	pos_delta, run_delta := out.positions-a.positions, out.runs-a.runs
 	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows)
-	rect_delta := len(stage.rects) - rects[0]
-	bg_delta := len(stage.background_sources) - backgrounds[0]
+	rect_delta := len(stage.marked_rects) - rects[0]
+	bg_delta := len(stage.fixed_backgrounds) - backgrounds[0]
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
@@ -194,8 +189,8 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&stage.runs, src.runs[a.runs:b.runs]) ||
 	   !copy_edit_slab(&stage.ime_stops, src.ime_stops[a.ime_stops:b.ime_stops]) ||
 	   !copy_edit_slab(&stage.ime_glyphs, src.ime_glyphs[a.ime_glyphs:b.ime_glyphs]) ||
-	   !copy_edit_slab(&stage.rects, src.rects[rects[0]:rects[1]]) ||
-	   !copy_edit_slab(&stage.background_sources, src.background_sources[backgrounds[0]:backgrounds[1]]) ||
+	   !copy_edit_slab(&stage.marked_rects, src.marked_rects[rects[0]:rects[1]]) ||
+	   !copy_edit_slab(&stage.fixed_backgrounds, src.fixed_backgrounds[backgrounds[0]:backgrounds[1]]) ||
 	   !copy_edit_slab(&stage.heights, src.heights[first:end]) ||
 	   !copy_edit_slab(&m.lines, old.lines[first:end]) ||
 	   !copy_edit_slab(&m.rows, old.rows[a.rows:b.rows]) ||
@@ -221,9 +216,8 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 		for &off in stage.offsets[out.rows:] {
 			off.pieces = rebase_pair(off.pieces, piece_delta)
 			off.positions = rebase_pair(off.positions, pos_delta)
-			off.selection = rebase_pair(off.selection, rect_delta)
 			off.marked = rebase_pair(off.marked, rect_delta)
-			off.background += bg_delta
+			off.fixed = rebase_pair(off.fixed, bg_delta)
 			off.runs = rebase_pair(off.runs, run_delta)
 			off.ime_stops = rebase_pair(off.ime_stops, ime_s_delta)
 			off.ime_glyphs = rebase_pair(off.ime_glyphs, ime_g_delta)
@@ -358,9 +352,9 @@ append_edit_face :: proc(out: ^[dynamic]Face, face: Face, a: A) -> bool {
 @(private)
 edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int) -> ([2]int, [2]int) {
 	start := src.offsets[first]
-	rect_end, bg_end := len(src.rects), len(src.background_sources)
+	rect_end, bg_end := len(src.marked_rects), len(src.fixed_backgrounds)
 	if end < len(src.offsets) {
-		rect_end, bg_end = src.offsets[end].selection[0], src.offsets[end].background
+		rect_end, bg_end = src.offsets[end].marked[0], src.offsets[end].fixed[0]
 	}
-	return {start.selection[0], rect_end}, {start.background, bg_end}
+	return {start.marked[0], rect_end}, {start.fixed[0], bg_end}
 }

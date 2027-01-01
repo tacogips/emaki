@@ -238,7 +238,6 @@ Builder :: struct {
 	collapsed:       bool,
 	head:            uint,
 	base_style:      Style,
-	selection_color: Color,
 	line:            uint,
 	line_from:       uint,
 	line_to:         uint,
@@ -466,9 +465,8 @@ new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
 	return Row_Offsets {
 		pieces = {len(stage.pieces), len(stage.pieces)},
 		positions = {len(stage.positions), len(stage.positions)},
-		selection = {len(stage.rects), len(stage.rects)},
-		marked = {len(stage.rects), len(stage.rects)},
-		background = len(stage.background_sources),
+		marked = {len(stage.marked_rects), len(stage.marked_rects)},
+		fixed = {len(stage.fixed_backgrounds), len(stage.fixed_backgrounds)},
 		runs = {len(stage.runs), len(stage.runs)},
 		ime_stops = {len(stage.ime_stops), len(stage.ime_stops)},
 		ime_glyphs = {len(stage.ime_glyphs), len(stage.ime_glyphs)},
@@ -528,7 +526,8 @@ layout_block :: proc(
 		return stack, .Out_Of_Memory
 	}
 	offsets := new_offsets(stage)
-	ime, ime_err := marker_ime_row(rect, marker_index, w.markers[:], b.stroke, b.a)
+	// IME stops use the bar width regardless of the drawn cursor shape.
+	ime, ime_err := marker_ime_row(rect, marker_index, w.markers[:], BAR_CARET_STROKE, b.a)
 	if ime_err != .None {
 		return stack, ime_err
 	}
@@ -564,12 +563,14 @@ layout_block :: proc(
 	offsets.ime_glyphs[1] = len(stage.ime_glyphs)
 	offsets.positions[1] = len(stage.positions)
 	box := Rect{f32(rect.x), 0, f32(rect.w), f32(rect.h)}
+	part := &stage.selection_part
 	if b.selection.from < segment.bytes.to && segment.bytes.from < b.selection.to {
-		if !push(&stage.rects, box) || !push(&stage.background_sources, Background_Source{box, b.selection_color, top, true}) {
+		selection_start := len(part.rects)
+		if !push(&part.rects, box) || !record_selection_row(part, len(stage.rows), selection_start) {
 			return stack, .Out_Of_Memory
 		}
-		offsets.selection[1] = len(stage.rects)
 	}
+
 	row := Row {
 		visual = Row_Visual{b.line, b.row_index, segment.bytes, row_box(rect), nil},
 		segment = segment.bytes,
@@ -583,7 +584,7 @@ layout_block :: proc(
 	edge_matches := (b.owner.kind == .Marker_Start || b.owner.kind == .Marker_End) && b.owner.index == marker_index
 	if edge_matches && b.collapsed {
 		edge := Edge.Start if b.owner.kind == .Marker_Start else Edge.End
-		row.caret_local = r.Opt(Rect){true, marker_caret_local(rect, edge, b.stroke)}
+		record_caret(&stage.selection_part, len(stage.rows), marker_caret_local(rect, edge, b.stroke))
 	}
 	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
 		return stack, .Out_Of_Memory
@@ -852,7 +853,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	}
 	if background, has := b.line_style.background.?; has {
 		segment_measure.lead_bg = true
-		if !push(&stage.background_sources, Background_Source{Rect{f32(b.viewport.x) + offset, 0, b.width, seg_height}, background, seg_top, false}) {
+		if !push(&stage.fixed_backgrounds, Background_Source{Rect{f32(b.viewport.x) + offset, 0, b.width, seg_height}, background, seg_top}) {
 			return stack, .Out_Of_Memory
 		}
 	}
@@ -1083,7 +1084,8 @@ layout_row :: proc(
 		marker_edges   = w.marker_edges[:],
 	}
 	offsets := new_offsets(stage)
-	if measure.lead_bg {offsets.background -= 1}
+	// The first row of this segment owns the line background emitted above.
+	if measure.lead_bg {offsets.fixed[0] -= 1}
 	clear(&w.piece_xs)
 	clear(&w.starts)
 	clear(&w.ranges)
@@ -1100,7 +1102,7 @@ layout_row :: proc(
 	for bg_cursor^ < len(w.bg_items) && w.bg_items[bg_cursor^].row < uint(index) {
 		bg_cursor^ += 1
 	}
-	fixed_from := len(stage.background_sources)
+	fixed_from := len(stage.fixed_backgrounds)
 	for item_index := bg_cursor^; item_index < len(w.bg_items) && w.bg_items[item_index].row == uint(index); item_index += 1 {
 		item := w.bg_items[item_index]
 		if shown, hit := display_range_for_row(expanded, range.from, item.bytes, R{from, to}); hit {
@@ -1111,14 +1113,15 @@ layout_row :: proc(
 				return .Out_Of_Memory
 			}
 			for rect in w.extent_rects {
-				if !push(&stage.background_sources, Background_Source{rect, item.color, top, false}) {
+				if !push(&stage.fixed_backgrounds, Background_Source{rect, item.color, top}) {
 					return .Out_Of_Memory
 				}
 			}
 		}
 	}
 
-	fixed_bg := len(stage.background_sources) - fixed_from
+	offsets.fixed[1] = len(stage.fixed_backgrounds)
+	fixed_bg := offsets.fixed[1] - fixed_from
 	ascent, descent := native.ascent, native.descent
 	if len(b.data.shifts) > 0 {
 		bytes := row_source(range, expanded, from, to)
@@ -1132,13 +1135,7 @@ layout_row :: proc(
 	if err := emit_rects(b, range, expanded, xmap.stops, origin_x, plan.height, from, to, &offsets); err != .None {
 		return err
 	}
-	// The selection background above the highlights reuses the very rectangles
-	// of row.selection_local, so the two can never diverge.
-	for rect in stage.rects[offsets.selection[0]:offsets.selection[1]] {
-		if !push(&stage.background_sources, Background_Source{rect, b.selection_color, top, false}) {
-			return .Out_Of_Memory
-		}
-	}
+	// Publication emits this row's line background and highlights before its selection.
 
 	row := Row {
 		visual = Row_Visual {
@@ -1157,7 +1154,7 @@ layout_row :: proc(
 	}
 	if scalars.caret_x.present {
 		x := scalars.caret_x.value
-		row.caret_local = r.Opt(Rect){true, caret_local_rect(b.options, origin_x + x, plan.height)}
+		record_caret(&stage.selection_part, len(stage.rows), caret_local_rect(b.options, origin_x + x, plan.height))
 	}
 	if b.capture {
 		entry := measure
@@ -1293,7 +1290,7 @@ emit_pieces :: proc(
 // caret_local_rect is the text caret of the configured cursor shape at x.
 @(private)
 caret_local_rect :: proc(options: Options, x, height: f32) -> Rect {
-	w, h, dy := f32(2), height, f32(0)
+	w, h, dy := BAR_CARET_STROKE, height, f32(0)
 	switch options.cursor {
 	case .Bar:
 	case .Block:
@@ -1319,24 +1316,25 @@ emit_rects :: proc(
 ) -> Error {
 	stage := b.stage
 	native := &b.w.seg.row
-	offsets.selection[0] = len(stage.rects)
+	part := &stage.selection_part
+	first := len(part.rects)
 	if b.selection.from < b.selection.to {
 		if shown, hit := display_range_for_row(expanded, range.from, b.selection, R{from, to}); hit {
-			if !range_rects(&stage.rects, native, xmap, shown, origin_x, 0, height) {
+			if !range_rects(&part.rects, native, xmap, shown, origin_x, 0, height) {
 				return .Out_Of_Memory
 			}
 		}
 	}
-	offsets.selection[1] = len(stage.rects)
-	offsets.marked[0] = len(stage.rects)
+	if !record_selection_row(part, len(stage.rows), first) {return .Out_Of_Memory}
+	offsets.marked[0] = len(stage.marked_rects)
 	if b.data.marked.present && b.data.marked.value.from < b.data.marked.value.to {
 		if shown, hit := display_range_for_row(expanded, range.from, b.data.marked.value, R{from, to}); hit {
-			if !range_rects(&stage.rects, native, xmap, shown, origin_x, 0, height) {
+			if !range_rects(&stage.marked_rects, native, xmap, shown, origin_x, 0, height) {
 				return .Out_Of_Memory
 			}
 		}
 	}
-	offsets.marked[1] = len(stage.rects)
+	offsets.marked[1] = len(stage.marked_rects)
 	return .None
 }
 
