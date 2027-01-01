@@ -5,11 +5,12 @@
 Two defects in the Rich lasso are repaired by two separate changes, in this
 order. Both were found by reading the source.
 
-Status at `c7752ca18a65d3a70f9b4f3459f48e354cd1b444`: the O1 change is committed.
-Its painted position check passes at 2×. At 1× it stops while measuring the last
-full stop, before any stroke, so there is no O1 result at 1× yet. The cause is the
-measurement, described under [Painted position](#painted-position). The O1
-detector and F1 have not been run.
+O1 evidence at `a398f441b29d48c7864042d3fd06efe2fdef1cc1` (2027-01-02 JST).
+The 2027-01-01 log entries at 19:11:18 in `emoi246.log` show ordinary
+passes at 1× and 2×. At 19:12:09, `emneg246b.log` records a successful
+one-replacement build and exit 1 at both scales. All 12 strokes kept the
+same ink boxes and selected the wrong text or none with the inset removed.
+`review-emaki-o1.json` accepts this O1 evidence. F1 verification is pending.
 
 * **O1, horizontal origin (P1, older than F1).** The published boxes lie 8
   points left of the painted text. A stroke over the end of one sentence
@@ -19,8 +20,8 @@ detector and F1 have not been run.
   gap. It does not establish a lost stroke.
 
 O1 comes first, so that the regression for F1 can compare boxes with painted
-text on both axes. Each change has its own commit, test and detector. Until
-both pass, O1 remains an open P1 that blocks Noko activation of the Rich lasso.
+text on both axes. Each change has its own commit, test and detector. Noko
+activation of the Rich lasso remains gated on both results.
 
 F1 is reachable at `24c68221583773266ed3e92e552d8ea0a83ceb00` at both 1× and
 2×. A previously live attachment must still return the same frame, stamp and

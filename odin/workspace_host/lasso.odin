@@ -159,21 +159,24 @@ lasso_teardown :: proc(b: ^Pane_Box) {
 	}
 }
 
-// lasso_inputs samples every live input the projection depends on. The
-// layout generation is deliberately absent: bounds, clip, extents and scale
-// already change with any layout that matters and the engine revision and
-// scroll cover edits, so a new frame generation alone never kills a stamp.
+// lasso_inputs samples every live input the projection depends on. A new
+// strip frame generation alone never kills a stamp.
 lasso_inputs :: proc(b: ^Pane_Box) -> el.Inputs {
 	pl := b.placement
 	if b.kind == .Rich {
-		// layout_gen advances with every edit, selection, style and viewport
-		// change the layout depends on. Scroll is compared separately.
 		p := &b.panel
+		view, current := rich_editor.view(p)
+		source: u64
+		scroll: f64
+		if current {
+			source = p.plan.revision
+			scroll = f64(view.inputs.viewport.y) - view.translation
+		}
 		tc := p.text_clip
 		return el.Inputs {
-			source = p.layout_gen,
+			source = source,
 			layout = p.layout_gen,
-			scroll = f64(p.scroll_y),
+			scroll = scroll,
 			font = p.style.font_key,
 			bounds = {b.body.x, b.body.y, b.body.w, b.body.h},
 			clip = {f64(tc.x), f64(tc.y), f64(tc.width), f64(tc.height)},
@@ -288,6 +291,10 @@ lasso_row :: proc(p: ^Lasso_Projection, id: uint, text: string) {
 // before clipping. Block text comes from the same revision for lines with a
 // visible target.
 lasso_project_rich :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
+	if p.inputs.source == 0 {
+		p.failed = true
+		return
+	}
 	content := rich_content_bounds(b)
 	bounds := b.panel.vp.bounds
 	inset_points := rich_content_inset(b)

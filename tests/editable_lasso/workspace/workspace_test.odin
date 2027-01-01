@@ -23,6 +23,8 @@ import "emaki:rich_editor"
 import rl "emaki:rich_layout"
 import sc "emaki:sprite_cache"
 import strip "emaki:strip"
+import ctl "emaki:strip_controller"
+import gest "emaki:strip_gesture"
 import sw "emaki:strip_window"
 import host "emaki:workspace_host"
 import NS "core:sys/darwin/Foundation"
@@ -549,13 +551,8 @@ origin_pair :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_H
 // The published boxes only enter the assertions. The stroke uses window
 // points taken from the ink and goes through normal workspace pointer routing.
 stroke_ink :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, ink: [4]f64, want_text: string, want_range: lasso.Text_Range) {
-	x0, y0, x1, y1 := ink[0] - 1, ink[1] - 1, ink[2] + 1, ink[3] + 1
 	seen^ = {}
-	pointer_at(s, .Down, {x0, y0})
-	pointer_at(s, .Move, {x1, y0})
-	pointer_at(s, .Move, {x1, y1})
-	pointer_at(s, .Move, {x0, y1})
-	pointer_at(s, .Up, {x0, y1})
+	trace_ink(s, ink)
 	got := seen_text(seen)
 	fmt.printfln("O1 %gx ink=%v events=%d kind=%v text=%q range_count=%d range=%v",
 		s.m.scale, ink, seen.count, seen.kind, got, seen.range_count, seen.first_range)
@@ -564,6 +561,15 @@ stroke_ink :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, ink: [4]f64, want_text
 	testing.expectf(t, got == want_text, "O1 %gx painted stroke: got %q, want %q", s.m.scale, got, want_text)
 	testing.expect_value(t, seen.range_count, 1)
 	testing.expect_value(t, seen.first_range, want_range)
+}
+
+trace_ink :: proc(s: ^Scene, ink: [4]f64) {
+	x0, y0, x1, y1 := ink[0] - 1, ink[1] - 1, ink[2] + 1, ink[3] + 1
+	pointer_at(s, .Down, {x0, y0})
+	pointer_at(s, .Move, {x1, y0})
+	pointer_at(s, .Move, {x1, y1})
+	pointer_at(s, .Move, {x0, y1})
+	pointer_at(s, .Up, {x0, y1})
 }
 
 // Compare the settled projection and strokes with paint at this scroll
@@ -603,13 +609,18 @@ rich_origin_frame :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.L
 	return centres[0], true
 }
 
-open_origin_scene :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, scale: int, line, filler: string) -> (host.Lasso_Handle, bool) {
+open_origin_scene :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, scale: int, line, filler: string, camera_room := false) -> (host.Lasso_Handle, bool) {
 	body, berr := strings.concatenate({"\n", line, "\n\n", filler})
 	if !testing.expect_value(t, berr, nil) {return {}, false}
 	defer delete(body)
-	specs := [1]host.Pane_Spec{{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body}}
-	if !testing.expect(t, scene_open(s, specs[:], scale)) {return {}, false}
-	key := s.ws.dec_keys[0]
+	specs := [3]host.Pane_Spec{
+		{kind = .Code, title = "Left", width = strip.fixed_width(400)},
+		{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body},
+		{kind = .Code, title = "Right", width = strip.fixed_width(400)},
+	}
+	fixture := specs[:] if camera_room else specs[1:2]
+	if !testing.expect(t, scene_open(s, fixture, scale)) {return {}, false}
+	key := s.ws.dec_keys[1 if camera_room else 0]
 	if !testing.expect_value(t, host.focus(&s.ws, key, s.now), host.Error.None) {return {}, false}
 	h, err := host.attach_lasso(&s.ws, key, el.Sink{seen, collect})
 	if !testing.expect_value(t, err, host.Error.None) {return {}, false}
@@ -689,8 +700,417 @@ rich_painted_origin :: proc(t: ^testing.T, scale: int) {
 	fmt.printfln("O1 %dx pixel step: translation %g to %g", scale, translation, next.translation)
 }
 
+FRACTIONAL_STEP :: 1.0 / 16
+
+fractional_run :: proc(frame: lasso.Frame) -> (lasso.Target, bool) {
+	for tg in frame.targets {
+		if tg.kind == .Text && tg.id == 1 && tg.from == 0 && tg.to == 7 {return tg, true}
+	}
+	return {}, false
+}
+
+// Only scalar values and the copied target survive these queries.
+Fractional_Publication :: struct {
+	stamp:              el.Stamp,
+	run:                lasso.Target,
+	target_count:       int,
+	revision, plan_rev: u64,
+	layout_gen:         u64,
+	publishes:          u64,
+	translation:       f64,
+}
+
+fractional_setup :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, p: Origin_Placement) -> (Fractional_Publication, bool) {
+	app_host := &s.app.host
+	snap, normal := ctl.snapshot(&app_host.ctl)
+	view, current := rich_editor.view(&b.panel)
+	frame, stamp, live := host.lasso_frame(&s.ws, h)
+	run, found := fractional_run(frame)
+	block, text_ok := host.lasso_block_text(&s.ws, h, stamp, run.id)
+	at := ink_centre(p.first)
+	hit, hit_ok := sw.host_hit_at(app_host, at)
+	in_content := p.clip[0] <= at[0] && at[0] < p.clip[2] && p.clip[1] <= at[1] && at[1] < p.clip[3] &&
+		p.body[0] <= at[0] && at[0] < p.body[0] + p.body[2] && p.body[1] <= at[1] && at[1] < p.body[1] + p.body[3]
+	inside_run := b.body.x + f64(run.box.x0) <= at[0] && at[0] <= b.body.x + f64(run.box.x1) &&
+		b.body.y + f64(run.box.y0) <= at[1] && at[1] <= b.body.y + f64(run.box.y1)
+	run_clipped := b.body.x + f64(run.box.x0) >= p.clip[0] && b.body.x + f64(run.box.x1) <= p.clip[2] &&
+		b.body.y + f64(run.box.y0) >= p.clip[1] && b.body.y + f64(run.box.y1) <= p.clip[3]
+	if !testing.expectf(t, current && live && found && text_ok && block == FIRST && in_content && inside_run && run_clipped &&
+	   hit_ok && hit.id == b.host_id && b.panel.plan.revision != 0 && frame.revision != 0 &&
+	   stamp.lifetime == h.lifetime && stamp.surface == frame.revision &&
+	   p.scroll == 0 && view.inputs.scroll_y == 0 && view.translation == f64(view.inputs.viewport.y) &&
+	   view.inputs.pixel_scale == f32(s.m.scale) && view.total_height - f32(view.inputs.viewport.h) > 1 &&
+	   normal && snap.mode.kind == .Normal && app_host.active && b.focused && b.panel.focused && !app_host.anim &&
+	   ctl.pan_phase(&app_host.ctl) == .Idle && !app_host.ctl.wheel_pending &&
+	   !app_host.child_cap.active && !app_host.win_capture &&
+	   app_host.pend_up == nil && !app_host.replay_has &&
+	   s.ws.st.held == 0 && !s.ws.pointer.driving && !s.ws.pointer.draining && !b.panel.comp.active &&
+	   !b.panel.dragging && b.video == nil && el.phase(&b.lasso.att) == .Idle && !s.ws.failed && !app_host.failed,
+	   "F1 %gx setup: live=%v text=%q actual wheel hit=%v content=%v run=%v clip=%v scroll=%g headroom=%g",
+	   s.m.scale, live, block, hit_ok, in_content, run, p.clip, p.scroll, view.total_height - f32(view.inputs.viewport.h)) {
+		return {}, false
+	}
+	fmt.printfln("F1 %gx setup passed: plan=%d layout=%d translation=%g stamp=%v run=%v body=%v clip=%v ink=%v",
+		s.m.scale, b.panel.plan.revision, b.panel.layout_gen, view.translation, stamp, run, p.body, p.clip, p.first)
+	return {
+		stamp = stamp, run = run, target_count = len(frame.targets), revision = frame.revision,
+		plan_rev = b.panel.plan.revision, layout_gen = b.panel.layout_gen,
+		publishes = b.lasso.att.publishes, translation = view.translation,
+	}, true
+}
+
+fractional_same_pixel :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, at: [2]f64, old: Fractional_Publication, step: int) -> bool {
+	app_host := &s.app.host
+	gen, demand, seq := app_host.lc.gen, app_host.lc.demand, s.seq
+	raw := f32(step) * FRACTIONAL_STEP
+	if !origin_wheel(t, s, at, FRACTIONAL_STEP) {return false}
+	{
+		view, current := rich_editor.view(&b.panel)
+		if !testing.expectf(t, current && !app_host.failed && !s.ws.failed && b.panel.scroll_y == raw &&
+		   view.inputs.scroll_y == raw && view.translation == old.translation && b.panel.plan.revision == old.plan_rev &&
+		   b.panel.layout_gen == old.layout_gen && app_host.lc.gen == gen && app_host.lc.demand == demand &&
+		   s.seq == seq && b.lasso.att.publishes == old.publishes,
+		   "F1 %gx step %d adoption: current=%v raw=%g view_raw=%g translation=%g plan=%d layout=%d gen=%d demand=%d seq=%d publishes=%d",
+		   s.m.scale, step, current, b.panel.scroll_y, view.inputs.scroll_y, view.translation,
+		   b.panel.plan.revision, b.panel.layout_gen, app_host.lc.gen, app_host.lc.demand, s.seq, b.lasso.att.publishes) {
+			return false
+		}
+		fmt.printfln("F1 %gx step %d adoption passed: raw=%g view_raw=%g translation=%g plan=%d layout=%d gen=%d demand=%d seq=%d publishes=%d",
+			s.m.scale, step, raw, view.inputs.scroll_y, view.translation, old.plan_rev, old.layout_gen, gen, demand, seq, old.publishes)
+	}
+
+	// Both queries use the attached workspace before any pointer or repaint.
+	// The text query deliberately uses the saved stamp even when frame fails.
+	frame, stamp, live := host.lasso_frame(&s.ws, h)
+	block, text_ok := host.lasso_block_text(&s.ws, h, old.stamp, old.run.id)
+	live_ok := testing.expectf(t, live, "F1 %gx step %d immediate lasso_frame liveness", s.m.scale, step)
+	same_text := testing.expectf(t, text_ok && block == FIRST,
+		"F1 %gx step %d immediate lasso_block_text original stamp: found=%v text=%q, want %q",
+		s.m.scale, step, text_ok, block, FIRST)
+	foreign_stamp := old.stamp
+	foreign_stamp.lifetime = 0
+	_, foreign_ok := host.lasso_block_text(&s.ws, h, foreign_stamp, old.run.id)
+	testing.expect(t, !foreign_ok, "F1 foreign stamp rejected")
+	if !live_ok || !same_text {return false}
+	run, found := fractional_run(frame)
+	fmt.printfln("F1 %gx step %d immediate queries: stamp=%v revision=%d run=%v block=%q",
+		s.m.scale, step, stamp, frame.revision, run, block)
+	return testing.expectf(t, found && run == old.run && stamp == old.stamp &&
+		frame.revision == old.revision && len(frame.targets) == old.target_count,
+		"F1 %gx step %d immediate geometry: stamp=%v revision=%d run=%v", s.m.scale, step, stamp, frame.revision, run)
+}
+
+fractional_stale :: proc(t: ^testing.T, s: ^Scene, h: host.Lasso_Handle, stamp: el.Stamp, why: string) {
+	_, _, live := host.lasso_frame(&s.ws, h)
+	_, text_ok := host.lasso_block_text(&s.ws, h, stamp, 1)
+	testing.expectf(t, !live, "F1 %gx %s old frame rejected", s.m.scale, why)
+	testing.expectf(t, !text_ok, "F1 %gx %s old stamp rejected", s.m.scale, why)
+}
+
+fractional_sentence :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, count: int) {
+	testing.expect_value(t, seen.count, count)
+	testing.expect_value(t, seen.kind, lasso.Event_Kind.Emitted)
+	testing.expectf(t, seen_text(seen) == "Aé猫.", "F1 %gx painted first stop: %q", s.m.scale, seen_text(seen))
+	testing.expect_value(t, seen.range_count, 1)
+	testing.expect_value(t, seen.first_range, lasso.Text_Range{1, 0, 7})
+}
+
+fractional_wheel_sequence :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, seen: ^Seen, reference: Origin_Placement) -> (f64, bool) {
+	p: Origin_Placement
+	{
+		px, drawn := settled(s)
+		defer delete(px)
+		if !testing.expect(t, drawn, "F1 initial offscreen frame") {return 0, false}
+		placed: bool
+		p, placed = origin_placement(t, s, b, h, px, FIRST, 0)
+		if !placed || !testing.expect_value(t, p, reference) {return 0, false}
+	}
+	old, ready := fractional_setup(t, s, b, h, p)
+	if !ready {return 0, false}
+	at := ink_centre(p.first)
+	if !fractional_same_pixel(t, s, b, h, at, old, 1) {return 0, false}
+
+	seq := s.seq
+	trace_ink(s, p.first)
+	fractional_sentence(t, s, seen, 1)
+	{
+		_, stamp, live := host.lasso_frame(&s.ws, h)
+		testing.expect(t, live && stamp == old.stamp && s.seq == seq && b.lasso.att.publishes == old.publishes,
+			"F1 same-pixel stroke emits against the original publication before paint")
+	}
+	if !repaint(t, s) {return 0, false}
+	tie := 8 / int(s.m.scale)
+	for step in 2 ..< tie {
+		if !fractional_same_pixel(t, s, b, h, at, old, step) {return 0, false}
+	}
+
+	app_host := &s.app.host
+	gen, demand := app_host.lc.gen, app_host.lc.demand
+	seq = s.seq
+	if !origin_wheel(t, s, at, FRACTIONAL_STEP) {return 0, false}
+	scroll := f64(tie) * FRACTIONAL_STEP
+	if !testing.expectf(t, f64(b.panel.scroll_y) == scroll && !app_host.failed && !s.ws.failed &&
+	   app_host.lc.gen > gen && app_host.lc.demand > demand && s.seq == seq && b.lasso.att.publishes == old.publishes,
+	   "F1 %gx tie at step %d: raw=%g gen=%d→%d demand=%d→%d seq=%d",
+	   s.m.scale, tie, b.panel.scroll_y, gen, app_host.lc.gen, demand, app_host.lc.demand, s.seq) {
+		return 0, false
+	}
+	fractional_stale(t, s, h, old.stamp, "pixel boundary")
+	// Saved ink translated by the expected device pixel. No readback occurs
+	// between the boundary wheel and the release.
+	ink := p.first
+	ink[1] -= 1 / s.m.scale
+	ink[3] -= 1 / s.m.scale
+	trace_ink(s, ink)
+	_, armed := host.lasso_wake(&s.ws, h)
+	testing.expect(t, armed && el.phase(&b.lasso.att) == .Pending && seen.count == 1 &&
+		s.seq == seq && b.lasso.att.publishes == old.publishes, "F1 tie release waits for a frame")
+	{
+		px, drawn := settled(s)
+		defer delete(px)
+		if !testing.expect(t, drawn && s.seq == seq + 1, "F1 first frame after tie release") {return 0, false}
+		placed, ok := origin_placement(t, s, b, h, px, FIRST, scroll)
+		if !ok {return 0, false}
+		testing.expect_value(t, placed.first, ink)
+		testing.expect_value(t, placed.translation, old.translation - 1 / s.m.scale)
+		frame, stamp, live := host.lasso_frame(&s.ws, h)
+		run, found := fractional_run(frame)
+		_, stale_text := host.lasso_block_text(&s.ws, h, old.stamp, old.run.id)
+		testing.expect(t, live && found && stamp != old.stamp && frame.revision > old.revision &&
+			b.panel.plan.revision > old.plan_rev && b.lasso.att.publishes == old.publishes + 1 && !stale_text,
+			"F1 tie publishes a fresh plan, frame and stamp and rejects the original stamp")
+		for tg in frame.targets {
+			box := tg.box
+			testing.expect(t, placed.clip[0] <= b.body.x + f64(box.x0) && b.body.x + f64(box.x1) <= placed.clip[2] &&
+				placed.clip[1] <= b.body.y + f64(box.y0) && b.body.y + f64(box.y1) <= placed.clip[3],
+				"F1 tie targets are clipped to the effective text clip")
+		}
+		fmt.printfln("F1 %gx tie settled: step=%d translation=%g plan=%d stamp=%v run=%v events=%d",
+			s.m.scale, tie, placed.translation, b.panel.plan.revision, stamp, run, seen.count)
+	}
+	fractional_sentence(t, s, seen, 2)
+	_, armed = host.lasso_wake(&s.ws, h)
+	testing.expect(t, !armed && el.phase(&b.lasso.att) == .Idle)
+	if !repaint(t, s) {return 0, false}
+	testing.expect_value(t, seen.count, 2)
+	return scroll, true
+}
+
+Fractional_Geometry :: enum {Body_Origin, Text_Clip, Cut_Line}
+
+fractional_geometry :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, change: Fractional_Geometry) -> bool {
+	h := &s.app.host
+	switch change {
+	case .Body_Origin:
+		s.now += 100
+		return testing.expect_value(t, sw.host_command(h, strip.cmd_set_camera_x(16), s.now), sw.Host_Status.Ok)
+	case .Text_Clip, .Cut_Line:
+		width := 140 if change == .Text_Clip else 75
+		// Limit the host's effective clip without changing drawable metrics.
+		h.cfg.clip = gest.Rect{0, 0, f32(b.body.x) + f32(width), f32(s.m.height)}
+		sw.host_damage(h)
+		return true
+	}
+	return false
+}
+
+fractional_reference :: proc(t: ^testing.T, scale: int, filler: string, start: ^Origin_Placement,
+                             refs: ^[2]Origin_Reference_Frame, cut: ^Origin_Placement) -> bool {
+	s: Scene
+	seen: Seen // lifetime: detached before scene close and before this local expires
+	defer testing.expect(t, scene_close(&s))
+	h, opened := open_origin_scene(t, &s, &seen, scale, ORIGIN_REFERENCE, filler, true)
+	if !opened {return false}
+	defer testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)
+	if !testing.expect_value(t, host.set_lasso_overlay(&s.ws, h, true), host.Error.None) {return false}
+	b := s.ws.boxes[1]
+	{
+		px, drawn := settled(&s)
+		defer delete(px)
+		if !testing.expect(t, drawn, "F1 reference initial frame") {return false}
+		p, placed := origin_placement(t, &s, b, h, px, ORIGIN_REFERENCE, 0)
+		if !placed {return false}
+		start^ = p
+	}
+	tie := 8 / scale
+	for _ in 0 ..< tie {
+		if !origin_wheel(t, &s, ink_centre(start.first), FRACTIONAL_STEP) {return false}
+	}
+	scroll := f64(tie) * FRACTIONAL_STEP
+	if !repaint(t, &s) {return false}
+	for change in Fractional_Geometry {
+		if !fractional_geometry(t, &s, b, change) {return false}
+		px, drawn := settled(&s)
+		retained := false
+		defer if !retained {delete(px)}
+		if !testing.expectf(t, drawn, "F1 %gx reference geometry %v", s.m.scale, change) {return false}
+		p, placed := origin_placement(t, &s, b, h, px, ORIGIN_REFERENCE, scroll)
+		if !placed {return false}
+		if change == .Cut_Line {
+			cut^ = p
+		} else {
+			refs[int(change)] = {placement = p, pixels = px}
+			retained = true
+		}
+	}
+	return testing.expect_value(t, seen.count, 0)
+}
+
+// Isolate each live-key field while keeping the editor view current. Restore
+// the test fixture before exercising the real camera or clip change and draw.
+fractional_geometry_fence :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle,
+                                  stamp: el.Stamp, change: Fractional_Geometry, translation: f64) {
+	switch change {
+	case .Body_Origin:
+		saved := b.body.x
+		b.body.x += 1
+		defer b.body.x = saved
+		view, current := rich_editor.view(&b.panel)
+		testing.expect(t, current && view.translation == translation, "F1 origin only keeps the editor view current")
+		fractional_stale(t, s, h, stamp, "origin only")
+	case .Text_Clip:
+		saved := b.panel.text_clip.width
+		b.panel.text_clip.width -= 1
+		defer b.panel.text_clip.width = saved
+		view, current := rich_editor.view(&b.panel)
+		testing.expect(t, current && view.translation == translation, "F1 clip only keeps the editor view current")
+		fractional_stale(t, s, h, stamp, "clip only")
+	case .Cut_Line:
+		return
+	}
+}
+
+fractional_check_geometry :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, seen: ^Seen,
+                                 scroll: f64, refs: ^[2]Origin_Reference_Frame, cut_ref: Origin_Placement) -> bool {
+	for change in Fractional_Geometry {
+		old: el.Stamp
+		body, clip: [4]f64
+		translation: f64
+		last_end: f64
+		{
+			frame, stamp, live := host.lasso_frame(&s.ws, h)
+			view, current := rich_editor.view(&b.panel)
+			if !testing.expect(t, current && live) {return false}
+			old, translation = stamp, view.translation
+			body = {b.body.x, b.body.y, b.body.w, b.body.h}
+			tc := b.panel.text_clip
+			clip = {tc.x, tc.y, tc.width, tc.height}
+			for tg in frame.targets {
+				if tg.kind == .Text && tg.id == 1 && tg.from == 8 && tg.to == 13 {
+					last_end = b.body.x + f64(tg.box.x1)
+				}
+			}
+		}
+		fractional_geometry_fence(t, s, b, h, old, change, translation)
+		if !fractional_geometry(t, s, b, change) {return false}
+		if change == .Cut_Line {
+			px, drawn := settled(s)
+			defer delete(px)
+			if !testing.expect(t, drawn, "F1 cut line frame") {return false}
+			p, placed := origin_placement(t, s, b, h, px, FIRST, scroll)
+			if !placed || !testing.expect_value(t, p, cut_ref) {return false}
+		} else {
+			_, painted := rich_origin_frame(t, s, b, h, seen, &refs[int(change)], scroll)
+			if !painted {return false}
+		}
+		view, current := rich_editor.view(&b.panel)
+		frame, stamp, live := host.lasso_frame(&s.ws, h)
+		_, stale_text := host.lasso_block_text(&s.ws, h, old, 1)
+		testing.expectf(t, current && view.translation == translation && live && stamp != old && !stale_text,
+			"F1 %gx %v translated=%g prior=%g stamp=%v old=%v old text=%v",
+			s.m.scale, change, view.translation, translation, stamp, old, stale_text)
+		tc := b.panel.text_clip
+		if change == .Body_Origin {
+			testing.expect(t, b.body.x != body[0] && b.body.y == body[1] && b.body.w == body[2] && b.body.h == body[3])
+		} else {
+			testing.expect_value(t, [4]f64{b.body.x, b.body.y, b.body.w, b.body.h}, body)
+			testing.expect(t, tc.x == clip[0] && tc.y == clip[1] && tc.width < clip[2] && tc.height == clip[3])
+		}
+		if change == .Cut_Line {
+			right := tc.x + tc.width
+			clipped_run := false
+			for tg in frame.targets {
+				end := b.body.x + f64(tg.box.x1)
+				testing.expect(t, end <= right, "F1 target stays inside the cut line's clip")
+				if tg.kind == .Text && tg.id == 1 && tg.from == 8 && tg.to == 13 {
+					clipped_run = end == right && end < last_end
+				}
+			}
+			testing.expectf(t, clipped_run, "F1 %gx second run ends at the cut edge %g (prior %g)", s.m.scale, right, last_end)
+		}
+	}
+	return true
+}
+
+fractional_final_fences :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle) -> bool {
+	_, stamp, live := host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live) || !testing.expect(t, sw.host_key(&s.app.host, {code = 7, text = "x"}, s.now)) {return false}
+	fractional_stale(t, s, h, stamp, "edit")
+	if !repaint(t, s) {return false}
+
+	_, stamp, live = host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live) ||
+	   !testing.expect_value(t, rich_editor.dispatch(&b.panel, {kind = .Mark, text = "に"}).err, rich_editor.Error.None) {
+		return false
+	}
+	fractional_stale(t, s, h, stamp, "IME mark")
+	if !repaint(t, s) {return false}
+	_, stamp, live = host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live) ||
+	   !testing.expect_value(t, rich_editor.dispatch(&b.panel, {kind = .Cancel}).err, rich_editor.Error.None) {
+		return false
+	}
+	fractional_stale(t, s, h, stamp, "IME cancel")
+	if !repaint(t, s) {return false}
+
+	_, stamp, live = host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live) {return false}
+	s.m.height -= 20
+	s.m.pixel_h = int(s.m.height * s.m.scale)
+	s.m.revision += 1
+	sw.host_resize(&s.app.host, sw.metrics_in(s.m), s.now)
+	if !repaint(t, s) {return false}
+	_, resized, resized_live := host.lasso_frame(&s.ws, h)
+	_, old_text := host.lasso_block_text(&s.ws, h, stamp, 1)
+	if !testing.expect(t, resized_live && resized != stamp && !old_text, "F1 resized frame rejects the old stamp") {return false}
+	if !testing.expect_value(t, host.lasso_revoke(&s.ws, h), host.Error.None) {return false}
+	fractional_stale(t, s, h, resized, "revoke")
+	return repaint(t, s)
+}
+
+rich_fractional_scroll :: proc(t: ^testing.T, scale: int) {
+	filler, ferr := strings.repeat("filler line\n", 80)
+	if !testing.expect_value(t, ferr, nil) {return}
+	defer delete(filler)
+	refs: [2]Origin_Reference_Frame
+	defer {
+		for &ref in refs {origin_reference_release(&ref)}
+	}
+	start, cut: Origin_Placement
+	if !fractional_reference(t, scale, filler, &start, &refs, &cut) {return}
+
+	s: Scene
+	seen: Seen // lifetime: detached before scene close and before this local expires
+	defer testing.expect(t, scene_close(&s))
+	h, opened := open_origin_scene(t, &s, &seen, scale, FIRST, filler, true)
+	if !opened {return}
+	detached := false
+	defer if !detached {testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)}
+	if !testing.expect_value(t, host.set_lasso_overlay(&s.ws, h, true), host.Error.None) {return}
+	b := s.ws.boxes[1]
+	scroll, ok := fractional_wheel_sequence(t, &s, b, h, &seen, start)
+	if !ok {return}
+	if !fractional_check_geometry(t, &s, b, h, &seen, scroll, &refs, cut) ||
+	   !fractional_final_fences(t, &s, b, h) {return}
+	_, stamp, live := host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live) {return}
+	detached = testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)
+	fractional_stale(t, &s, h, stamp, "detach")
+}
+
 run_scale :: proc(t: ^testing.T, scale: int) {
 	rich_painted_origin(t, scale)
+	rich_fractional_scroll(t, scale)
 	width := strip.proportion(1, 3)
 	specs := [3]host.Pane_Spec {
 		{kind = .Code, title = "Code", width = width, code_text = "\nAé猫. Next.\n\nsecond line here\n"},

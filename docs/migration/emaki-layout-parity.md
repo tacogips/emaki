@@ -18,7 +18,7 @@ Intentional differences preserved from `odin/rich_layout/frame-design.md` are ch
 
 ## Core Invariant
 
-`plan_frame` and `line_text` succeed if and only if the owning `rl.Plan` is live and not invalidated, its recorded `Inputs` equal the pane's live `Inputs`, and for `line_text` the requested revision equals the plan's latest published revision. Any edit, scroll, resize, IME mark or projection switch, explicit invalidation, or failed layout build immediately rejects every prior revision stamp. No zero-revision frame is ever passed to `ll.convert`.
+`plan_frame` and `line_text` succeed if and only if the owning `rl.Plan` is live and not invalidated, its recorded `Inputs` equal the pane's live `Inputs`, and for `line_text` the requested revision equals the plan's latest published revision. Any edit, invalidating scroll, resize, IME mark or projection switch, explicit invalidation, or failed layout build immediately rejects every prior revision stamp. No zero-revision frame is ever passed to `ll.convert`.
 
 ## Package Boundaries and Ownership
 
@@ -51,6 +51,8 @@ Expose two public procedures in `odin/rich_editor/layout.odin` matching `odin/ri
 ## Workspace Host Rich Pane Projection
 
 In `odin/workspace_host/lasso.odin`, replace the body of `lasso_project_rich` so it uses the `rich_editor` surface API without duplicating layout logic.
+
+The Rich attachment key uses the current plan revision and the published scroll position, `viewport.y - translation`. A precise wheel step that the editor adopts at the same painted translation keeps the live stamp while all other projection inputs match. The editor still checks the exact raw scroll. An unavailable view samples source and scroll as zero, and the Rich projector refuses source zero before considering an empty clip.
 
 1. Compute the body-local effective text clip rectangle from `b.panel.text_clip` and `b.body` using `ceil_i32` and `floor_i32`. If conversion overflows, mark `p.failed = true` and return. If the clip rectangle is empty, return cleanly with zero targets.
 2. Call `frame, present, ferr := rich_editor.plan_frame(&b.panel, a)` and `defer rl.frame_destroy(&frame)`. If `ferr != .None || !present`, mark `p.failed = true` and return.
