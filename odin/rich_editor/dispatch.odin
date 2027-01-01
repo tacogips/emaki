@@ -133,7 +133,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 				r.err = .Invalid
 			} else {
 				o := owner(p)
-				b := rc.utf16_range_to_bytes(rc.text(o), event.target.value)
+				b := rc.document_utf16_range_to_bytes(o, event.target.value)
 				rc.set_selection(o, document.Selection{b.from, b.to})
 				p.has_pref = false
 				p.reveal = true

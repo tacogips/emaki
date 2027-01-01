@@ -79,7 +79,7 @@ commit_payload :: proc(
 		if keep_selection {rc.set_selection(&p.cmds, document.selection_cursor(orig.to))}
 		return .None
 	}
-	target := rc.Optional_Range{true, rc.bytes_range_to_utf16(base, orig)}
+	target := rc.Optional_Range{true, rc.document_bytes_range_to_utf16(&p.cmds, orig)}
 	applied, err := rc.replace_ime(&p.cmds, target, owned, .Commit)
 	if err != .None || !applied {
 		if take {cancel_preview(p, r)}
@@ -107,9 +107,8 @@ accept_composition :: proc(p: ^Panel, r: ^Result, keep_selection: bool) -> Error
 
 @(private)
 start_mark :: proc(p: ^Panel, ev: Event, r: ^Result) -> Error {
-	text := rc.text(&p.cmds)
 	requested := ev.target.value if ev.target.present else rc.selected_text_range(&p.cmds)
-	b := rc.utf16_range_to_bytes(text, requested)
+	b := rc.document_utf16_range_to_bytes(&p.cmds, requested)
 	a := b.from
 	e := max(b.to, a)
 	if a == e && len(ev.text) == 0 {
@@ -170,7 +169,6 @@ splice_payload :: proc(p: ^Panel, ta, te: uint, value: string) -> (string, Error
 // selection) in the preview document, flooring interior positions.
 @(private)
 replacement_bytes :: proc(p: ^Panel, target: rc.Optional_Range) -> (ta, te: uint) {
-	pt := rc.text(&p.preview)
 	units: rc.UTF16_Range
 	if target.present {
 		units = target.value
@@ -180,7 +178,7 @@ replacement_bytes :: proc(p: ^Panel, target: rc.Optional_Range) -> (ta, te: uint
 		sel := rc.selection(&p.preview)
 		return document.selection_from(sel), document.selection_to(sel)
 	}
-	tb := rc.utf16_range_to_bytes(pt, units)
+	tb := rc.document_utf16_range_to_bytes(&p.preview, units)
 	return tb.from, max(tb.to, tb.from)
 }
 
@@ -198,7 +196,7 @@ mark_inside :: proc(p: ^Panel, ta, te: uint, ev: Event, r: ^Result) -> Error {
 	if n == 0 && ta == te {
 		return finish_at(p, r, ta)
 	}
-	units := rc.bytes_range_to_utf16(rc.text(&p.preview), document.Range{ta, te})
+	units := rc.document_bytes_range_to_utf16(&p.preview, document.Range{ta, te})
 	applied, err := rc.replace_ime(&p.preview, rc.Optional_Range{true, units}, ev.text, .Mark, ev.relative)
 	if err != .None || !applied {
 		return command_error(err) if err != .None else .Command

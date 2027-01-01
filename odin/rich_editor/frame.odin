@@ -7,9 +7,15 @@ package rich_editor
 import rl "../rich_layout"
 import rp "../rich_paint"
 
+Dress :: struct {
+	// lifetime: the caller owns these view-coordinate backgrounds until
+	// prepare returns. The painter copies what it draws during prepare_panel.
+	under: []rl.Background,
+}
+
 // prepare builds the panel's draw data from the current layout. The returned panel handle is
 // pinned to `frame` until the parent submits or aborts it. A stale layout is never painted.
-prepare :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: rp.Media_Provider) -> (rp.Panel_Handle, Error) {
+prepare :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: rp.Media_Provider, dress: Dress = {}) -> (rp.Panel_Handle, Error) {
 	if p == nil || !p.ready {
 		return {}, .Closed
 	}
@@ -21,11 +27,11 @@ prepare :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: 
 	}
 	p.busy += 1
 	defer p.busy -= 1
-	return prepare_locked(p, painter, frame, media)
+	return prepare_locked(p, painter, frame, media, dress)
 }
 
 @(private)
-prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: rp.Media_Provider) -> (rp.Panel_Handle, Error) {
+prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: rp.Media_Provider, dress: Dress = {}) -> (rp.Panel_Handle, Error) {
 	if !p.vp_valid {
 		return {}, .Invalid
 	}
@@ -46,7 +52,7 @@ prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, 
 		cursor      = caret,
 		content_key = v.inputs.content_key,
 		font_key    = v.inputs.font_key,
-		meta        = rp.Paint_Meta{selection = .Native},
+		meta        = rp.Paint_Meta{selection = .Native, under = dress.under},
 		media       = media,
 	}
 	window, range_err := rp.panel_row_range(painter, frame, v, &params)
