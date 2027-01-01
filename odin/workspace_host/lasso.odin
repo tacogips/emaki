@@ -284,11 +284,19 @@ lasso_row :: proc(p: ^Lasso_Projection, id: uint, text: string) {
 	append(&p.blocks, lasso.Block{u64(id), text})
 }
 
-// lasso_project_rich projects the current Rich layout publication. Targets of
-// the published revision are clipped to the effective text clip and block text
-// comes from the same publication, only for lines with a visible target. Plan
-// coordinates are relative to the pane body, the lasso local frame.
+// lasso_project_rich moves panel-local targets into the body-local lasso frame
+// before clipping. Block text comes from the same revision for lines with a
+// visible target.
 lasso_project_rich :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
+	content := rich_content_bounds(b)
+	bounds := b.panel.vp.bounds
+	inset_points := rich_content_inset(b)
+	inset, whole := floor_i32(inset_points)
+	if bounds.x != content.x || bounds.y != content.y || bounds.width != content.w || bounds.height != content.h ||
+	   !whole || f64(inset) != inset_points {
+		p.failed = true
+		return
+	}
 	tc := b.panel.text_clip
 	x0, ok0 := ceil_i32(f64(tc.x) - b.body.x)
 	y0, ok1 := ceil_i32(f64(tc.y) - b.body.y)
@@ -307,6 +315,14 @@ lasso_project_rich :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
 	if ferr != .None || !present {
 		p.failed = true
 		return
+	}
+	for &target in frame.targets {
+		x := i64(target.rect.x) + i64(inset)
+		if x < i64(min(i32)) || x > i64(max(i32)) {
+			p.failed = true
+			return
+		}
+		target.rect.x = i32(x)
 	}
 	lasso_project_frame(p, b, frame, clip, lasso_rich_line)
 }

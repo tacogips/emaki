@@ -12,6 +12,7 @@ package editable_lasso_workspace
 // constant. What this does not exercise is listed in
 // odin/editable_lasso/implementation.md.
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
@@ -32,12 +33,14 @@ import win "../../../vendor/gekko/window"
 FIRST :: "Aé猫. Next."
 
 Seen :: struct {
-	count:  int,
-	kind:   lasso.Event_Kind,
-	reason: lasso.Cancel_Reason,
-	text:   [128]u8,
-	n:      int,
-	id:     u64,
+	count:       int,
+	kind:        lasso.Event_Kind,
+	reason:      lasso.Cancel_Reason,
+	text:        [128]u8,
+	n:           int,
+	id:          u64,
+	range_count: int,
+	first_range: lasso.Text_Range,
 }
 
 collect :: proc(user: rawptr, ev: ^lasso.Event) {
@@ -45,8 +48,11 @@ collect :: proc(user: rawptr, ev: ^lasso.Event) {
 	s.count += 1
 	s.kind, s.reason = ev.kind, ev.reason
 	s.n = copy(s.text[:], ev.selection.text)
-	if len(ev.selection.ranges) > 0 {
+	s.range_count = len(ev.selection.ranges)
+	s.first_range = {}
+	if s.range_count > 0 {
 		s.id = ev.selection.ranges[0].id
+		s.first_range = ev.selection.ranges[0]
 	}
 }
 
@@ -164,8 +170,11 @@ settled :: proc(s: ^Scene) -> (px: []u8, ok: bool) {
 }
 
 pointer :: proc(s: ^Scene, b: ^host.Pane_Box, phase: sw.Pointer_Phase, lx, ly: i32) {
+	pointer_at(s, phase, {b.body.x + f64(lx), b.body.y + f64(ly)})
+}
+
+pointer_at :: proc(s: ^Scene, phase: sw.Pointer_Phase, at: [2]f64) {
 	h := &s.app.host
-	at := [2]f64{b.body.x + f64(lx), b.body.y + f64(ly)}
 	switch phase {
 	case .Down:
 		_ = host.route_pointer(&s.ws, {phase = .Down, button = .Left, pos = at, token = h.next_token, click_count = 1}, s.now)
@@ -338,7 +347,155 @@ attached_pane :: proc(t: ^testing.T, s: ^Scene, index: int, exact: bool, label: 
 	return true
 }
 
+// Find the full stop in BGRA readback. The UTF-16 bounds are only the
+// search window, and a clear pixel to the right of the line gives the background.
+full_stop_ink :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, px: []u8, unit: uint) -> (ink: [4]f64, ok: bool) {
+	r, found := rich_editor.bounds_for_range(&b.panel, {unit, unit + 1})
+	scale := s.m.scale
+	x0, y0 := int(math.floor(f64(r.x) * scale)), int(math.floor(f64(r.y) * scale))
+	x1, y1 := int(math.ceil(f64(r.x + r.w) * scale)), int(math.ceil(f64(r.y + r.h) * scale))
+	tc := b.panel.text_clip
+	bg_x := int(math.floor((f64(tc.x) + 0.75 * f64(tc.width)) * scale))
+	if !testing.expectf(t, found && len(px) == s.m.pixel_w * s.m.pixel_h * 4 &&
+	   0 <= x0 && x0 < x1 && x1 < bg_x && bg_x < s.m.pixel_w &&
+	   0 <= y0 && y0 < y1 && y1 <= s.m.pixel_h, "O1 %gx search bounds for UTF-16 %d: %v", scale, unit, r) {
+		return {}, false
+	}
+	bg := (y0 * s.m.pixel_w + bg_x) * 4
+	left, top, right, bottom := x1, y1, x0, y0
+	for y in y0 ..< y1 {
+		for x in x0 ..< x1 {
+			i := (y * s.m.pixel_w + x) * 4
+			if string(px[i:i+3]) == string(px[bg:bg+3]) {continue}
+			left, top = min(left, x), min(top, y)
+			right, bottom = max(right, x + 1), max(bottom, y + 1)
+		}
+	}
+	if !testing.expectf(t, left < right && top < bottom && x0 < left && right < x1 &&
+	   f64(bottom - top) < f64(r.h) * scale / 4,
+	   "O1 %gx full stop at UTF-16 %d: ink %v in search %v", scale, unit,
+	   [4]int{left, top, right, bottom}, [4]int{x0, y0, x1, y1}) {
+		return {}, false
+	}
+	return {f64(left) / scale, f64(top) / scale, f64(right) / scale, f64(bottom) / scale}, true
+}
+
+// The published boxes only enter the assertions. The stroke uses window
+// points taken from the ink and goes through normal workspace pointer routing.
+stroke_ink :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, ink: [4]f64, want_text: string, want_range: lasso.Text_Range) {
+	x0, y0, x1, y1 := ink[0] - 1, ink[1] - 1, ink[2] + 1, ink[3] + 1
+	seen^ = {}
+	pointer_at(s, .Down, {x0, y0})
+	pointer_at(s, .Move, {x1, y0})
+	pointer_at(s, .Move, {x1, y1})
+	pointer_at(s, .Move, {x0, y1})
+	pointer_at(s, .Up, {x0, y1})
+	got := seen_text(seen)
+	fmt.printfln("O1 %gx ink=%v events=%d kind=%v text=%q range_count=%d range=%v",
+		s.m.scale, ink, seen.count, seen.kind, got, seen.range_count, seen.first_range)
+	testing.expect_value(t, seen.count, 1)
+	testing.expect_value(t, seen.kind, lasso.Event_Kind.Emitted)
+	testing.expectf(t, got == want_text, "O1 %gx painted stroke: got %q, want %q", s.m.scale, got, want_text)
+	testing.expect_value(t, seen.range_count, 1)
+	testing.expect_value(t, seen.first_range, want_range)
+}
+
+// Compare the settled projection and strokes with paint at this scroll
+// position. Copy only the ink coordinates out of the readback.
+rich_origin_frame :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, seen: ^Seen, scroll: f64) -> (wheel_at: [2]f64, ok: bool) {
+	px, drawn := settled(s)
+	defer delete(px)
+	if !testing.expectf(t, drawn, "O1 %gx settled frame at scroll %g", s.m.scale, scroll) {return {}, false}
+	frame, stamp, live := host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live && frame.revision != 0 && len(frame.targets) > 0) {return {}, false}
+	block, found := host.lasso_block_text(&s.ws, h, stamp, 1)
+	selection := rich_editor.selected_range(&b.panel)
+	if !testing.expect(t, found && block == FIRST) ||
+	   !testing.expect_value(t, f64(b.panel.scroll_y), scroll) ||
+	   !testing.expect_value(t, b.panel.vp.metrics.scale, s.m.scale) ||
+	   !testing.expect(t, !s.app.host.failed && selection.from == selection.to && selection.to < 4) {
+		return {}, false
+	}
+	first, first_ok := full_stop_ink(t, s, b, px, 4)
+	last, last_ok := full_stop_ink(t, s, b, px, 10)
+	if !first_ok || !last_ok {return {}, false}
+	centres := [2][2]f64 {
+		{(first[0] + first[2]) / 2, (first[1] + first[3]) / 2},
+		{(last[0] + last[2]) / 2, (last[1] + last[3]) / 2},
+	}
+	covered: [2]bool
+	tc := b.panel.text_clip
+	clip := [4]f64{f64(tc.x), f64(tc.y), f64(tc.x) + f64(tc.width), f64(tc.y) + f64(tc.height)}
+	fmt.printfln("O1 %gx scroll=%g revision=%d stamp=%v body=%v clip=%v",
+		s.m.scale, scroll, frame.revision, stamp, b.body, clip)
+	for tg in frame.targets {
+		box := [4]f64{
+			b.body.x + f64(tg.box.x0), b.body.y + f64(tg.box.y0),
+			b.body.x + f64(tg.box.x1), b.body.y + f64(tg.box.y1),
+		}
+		testing.expectf(t, box[0] >= clip[0] && box[1] >= clip[1] &&
+			box[2] <= clip[2] && box[3] <= clip[3], "O1 target %v outside clip %v", box, clip)
+		if tg.kind != .Text || tg.id != 1 {continue}
+		fmt.printfln("O1 line 1 target %d–%d window box=%v", tg.from, tg.to, box)
+		for offset, i in ([2]uint{6, 12}) {
+			at := centres[i]
+			covered[i] = covered[i] || (tg.from <= offset && offset < tg.to &&
+				box[0] <= at[0] && at[0] <= box[2] && box[1] <= at[1] && at[1] <= box[3])
+		}
+	}
+
+	stroke_ink(t, s, seen, first, "Aé猫.", {1, 0, 7})
+	stroke_ink(t, s, seen, last, " Next.", {1, 7, 13})
+	stroke_ink(t, s, seen, {first[0], min(first[1], last[1]), last[2], max(first[3], last[3])}, FIRST, {1, 0, 13})
+	testing.expectf(t, covered[0] && covered[1], "O1 %gx full-stop centres %v covered by matching byte targets: %v",
+		s.m.scale, centres, covered)
+	return centres[0], true
+}
+
+rich_painted_origin :: proc(t: ^testing.T, scale: int) {
+	filler, ferr := strings.repeat("filler line\n", 80)
+	if !testing.expect_value(t, ferr, nil) {return}
+	defer delete(filler)
+	body, berr := strings.concatenate({"\n", FIRST, "\n\n", filler})
+	if !testing.expect_value(t, berr, nil) {return}
+	defer delete(body)
+	specs := [1]host.Pane_Spec{{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body}}
+	s: Scene
+	seen: Seen // lifetime: the sink is detached before this local goes out of scope
+	defer testing.expect(t, scene_close(&s))
+	if !testing.expect(t, scene_open(&s, specs[:], scale)) {return}
+	key := s.ws.dec_keys[0]
+	if !testing.expect_value(t, host.focus(&s.ws, key, s.now), host.Error.None) {return}
+	h, err := host.attach_lasso(&s.ws, key, el.Sink{&seen, collect})
+	if !testing.expect_value(t, err, host.Error.None) {return}
+	defer testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)
+	if !testing.expect_value(t, host.set_lasso_overlay(&s.ws, h, true), host.Error.None) {return}
+	b := s.ws.boxes[0]
+	at, ready := rich_origin_frame(t, &s, b, h, &seen, 0)
+	if !ready {return}
+
+	// Cross the first device-pixel boundary. The raw position is half a point
+	// at 1x and a quarter at 2x, and the painted translation moves by one pixel.
+	translation: f64
+	{
+		view, current := rich_editor.view(&b.panel)
+		if !testing.expect(t, current) {return}
+		translation = view.translation
+	}
+	revision := b.panel.plan.revision
+	step := 0.5 / s.m.scale
+	s.now += 100
+	if !testing.expect(t, sw.host_wheel(&s.app.host, {pos = at, dy = -step, precise = true}, s.now)) {return}
+	_, drawn := rich_origin_frame(t, &s, b, h, &seen, step)
+	if !drawn {return}
+	next, next_current := rich_editor.view(&b.panel)
+	testing.expect(t, next_current && b.panel.plan.revision > revision)
+	testing.expect_value(t, next.translation, translation - 1 / s.m.scale)
+	fmt.printfln("O1 %dx pixel step: translation %g to %g", scale, translation, next.translation)
+}
+
 run_scale :: proc(t: ^testing.T, scale: int) {
+	rich_painted_origin(t, scale)
 	width := strip.proportion(1, 3)
 	specs := [3]host.Pane_Spec {
 		{kind = .Code, title = "Code", width = width, code_text = "\nAé猫. Next.\n\nsecond line here\n"},
