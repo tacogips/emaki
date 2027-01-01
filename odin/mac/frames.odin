@@ -368,8 +368,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 
 	status_owned = false
 
-	// Approximate syntax rows remain: one coalesced follow-up through the existing
-	// deferred-damage timer (never a draw-callback request, never when exact).
+	// Service approximate syntax on the timer, outside the draw callback.
 	return schedule_refinement(h, metalview.refinement_pending(&h.view))
 }
 
@@ -443,14 +442,12 @@ register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, 
 	return true
 }
 
-// Requests the coalesced follow-up for approximate syntax rows after the frame was fully
-// encoded and registered. The result is whether Gekko should commit the command buffer:
-// always true here. If the timer cannot start, retain_damage has already latched the
-// failure and requested close; returning false would abandon a buffer whose slot and
-// completion handler are registered (drain_for_close would then wait on or mark it).
-schedule_refinement :: proc(h: ^Host, pending: bool, retain: proc(h: ^Host) -> bool = retain_damage) -> bool {
-	if pending {
-		_ = retain(h)
+// A scheduling failure latches a host error, but the registered command buffer
+// must still be committed so its completion handler can retire the slot.
+schedule_refinement :: proc(h: ^Host, pending: bool, start: proc(h: ^Host) -> bool = timer_start) -> bool {
+	h.refinement_waiting = pending
+	if pending && !start(h) {
+		fail(h, "cannot schedule syntax refinement")
 	}
 	return true
 }

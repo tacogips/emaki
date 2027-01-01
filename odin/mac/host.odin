@@ -35,6 +35,7 @@ import hr "hop_route"
 
 WINDOW_WIDTH :: 900.0
 WINDOW_HEIGHT :: 640.0
+SYNTAX_BUDGET :: 4 * time.Millisecond
 TICK_INTERVAL :: 0.02 // seconds, only while frames are pending or smoke runs
 MAX_SLOTS :: 4 // strictly more than the view's pending limit (3)
 CLOSE_WAIT_NS :: i64(3_000_000_000)
@@ -189,6 +190,7 @@ Host :: struct {
 	slots:           [MAX_SLOTS]Frame_Slot,
 	pending_frames:  int,
 	deferred_damage: bool,
+	refinement_waiting: bool,
 	frames_encoded:  int,
 	frames_ok:       int,
 	frame_errors:    int,
@@ -697,11 +699,20 @@ host_tick :: proc(h: ^Host) {
 	if !smoke_mode(h) && !h.failed && .Attached in h.up {
 		_ = cf.moved(&h.follow, rawptr(h.native.view))
 	}
+	if h.refinement_waiting && !h.failed {
+		pending, err := metalview.refine(&h.view, SYNTAX_BUDGET)
+		h.refinement_waiting = pending
+		if err != .None {
+			fail(h, "cannot refine syntax highlighting")
+		} else if !pending && metalview.refinement_pending(&h.view) {
+			h.deferred_damage = true
+		}
+	}
 	if h.deferred_damage && h.pending_frames < pending_limit(h) {
 		h.deferred_damage = false
 		request_damage(h)
 	}
-	if !smoke_mode(h) && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid {
+	if !smoke_mode(h) && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid && !h.refinement_waiting {
 		window.timer_invalidate(&h.timer) // safe inside the tick; released later outside it
 	}
 }

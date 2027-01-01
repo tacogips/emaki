@@ -40,6 +40,27 @@ open_reports_identity_and_metadata :: proc(t: ^testing.T) {
 }
 
 @(test)
+open_preserves_the_supplied_digest_and_source_id :: proc(t: ^testing.T) {
+	data := fx.one_line(0, FULL_CROP, false, "Lean")
+	defer delete(data)
+	plain := open_ok(t, data)
+	defer close(&plain)
+	digest := [32]u8{0 = 0x31, 1 = 0x42}
+	source, err, res := open_bytes(data, content_sha = digest)
+	defer close(&source)
+	testing.expect_value(t, err, Open_Error.None)
+	testing.expect_value(t, res, page.Resource_Error.None)
+	sha, ok := content_sha(source)
+	testing.expect(t, ok)
+	testing.expect_value(t, sha, digest)
+	testing.expect_value(t, page.page_source_id(page_source(source)), page.page_source_id(page_source(plain)))
+	_, ok = content_sha(plain)
+	testing.expect(t, !ok)
+	_, ok = content_sha({})
+	testing.expect(t, !ok)
+}
+
+@(test)
 open_copies_the_caller_bytes :: proc(t: ^testing.T) {
 	data := fx.two_words(0, FULL_CROP, false)
 	s := open_ok(t, data)

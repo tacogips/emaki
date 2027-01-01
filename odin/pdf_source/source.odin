@@ -41,6 +41,7 @@ MAX_RASTER_PIXELS :: u64(67_108_864)
 State :: struct {
 	allocator: runtime.Allocator,
 	id:        u64,
+	sha:       Maybe([32]u8),
 	document: pdf.Document,
 	// Immutable by-value borrow taken at open before publication; never closed. Outline reads
 	// it so it cannot race the lazy PDFKit field written into `document` under kit_mu.
@@ -142,8 +143,9 @@ state_destroy :: proc(st: ^State) {
 }
 
 // Open a PDF from caller-supplied bytes. The bytes are copied; the caller may overwrite or
-// free them after return. On any failure the result Source is zero and nothing leaks.
-open_bytes :: proc(bytes: []u8, allocator := context.allocator) -> (source: Source, err: Open_Error, res: page.Resource_Error) {
+// free them after return. content_sha is the caller's digest of bytes and is not verified.
+// On failure the result Source is zero.
+open_bytes :: proc(bytes: []u8, allocator := context.allocator, content_sha: Maybe([32]u8) = nil) -> (source: Source, err: Open_Error, res: page.Resource_Error) {
 	NS.scoped_autoreleasepool()
 	if len(bytes) == 0 {
 		return {}, .Invalid_Document, .None
@@ -155,6 +157,7 @@ open_bytes :: proc(bytes: []u8, allocator := context.allocator) -> (source: Sour
 	if st == nil { return {}, .None, .Out_Of_Memory }
 	st.allocator = allocator
 	st.id = fnv1a_64(bytes)
+	st.sha = content_sha
 	doc, facts := pdf.open_bytes(bytes, {allow_unlocked_encrypted=true})
 	st.document = doc
 	st.outline_doc = doc
@@ -294,6 +297,12 @@ locate_text :: proc(source: Source, index: u32, query: string, allocator := cont
 		return nil, .None
 	}
 	return locate_matches(state_of(source.state), index, query, allocator)
+}
+
+// Return the caller-supplied SHA-256, if any, for the immutable snapshot.
+content_sha :: proc(source: Source) -> (sha: [32]u8, ok: bool) {
+	if source.state == nil {return {}, false}
+	return state_of(source.state).sha.([32]u8)
 }
 
 // Immutable binary snapshot used by the renderer. Borrow only until close.

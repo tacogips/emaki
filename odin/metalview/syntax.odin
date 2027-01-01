@@ -22,6 +22,7 @@ package metalview
 import "base:runtime"
 import "core:math"
 import "core:slice"
+import "core:time"
 import "../document"
 import "../decor"
 import "../editor"
@@ -463,6 +464,35 @@ refinement_pending :: proc(v: ^View) -> bool {
 	return usable(v) && v.committed && !v.suspended && v.syntax.refine
 }
 
+// Advance the committed window's lexer demand without preparing a frame.
+// pending is true while another service tick is needed. When false, the next
+// prepare can fetch colors, or there is no live refinement left to schedule.
+refine :: proc(v: ^View, budget: time.Duration) -> (pending: bool, err: Error) {
+	if !refinement_pending(v) {return false, .None}
+	s := &v.syntax
+	if s.commit.revision != v.eng.revision {return false, .None}
+	if s.hold {return true, .None}
+	if s.commit.phase != .Catching_Up {return false, .None}
+	start := time.tick_now()
+	for time.tick_since(start) < budget {
+		done, catch_err := syntax_catch_up(v)
+		if catch_err != .None {return false, catch_err}
+		if done {
+			s.phase, s.commit.phase = .Requery, .Requery
+			return false, .None
+		}
+	}
+	return true, .None
+}
+
+@(private)
+syntax_catch_up :: proc(v: ^View) -> (bool, Error) {
+	done, err := editor.engine_catch_up_highlight(v.eng)
+	v.syntax.stats.catchups += 1
+	if err != .None {return false, map_engine_error(v, err)}
+	return done, .None
+}
+
 // The next prepare reuses the committed colors instead of advancing the engine (the
 // host's focus-only retry within one draw). Consumed by that prepare.
 syntax_hold_progress :: proc(v: ^View) {
@@ -570,10 +600,9 @@ syntax_begin :: proc(v: ^View, win: Window, count: uint, rows_ok: bool, hold: bo
 			published = true
 			return p, .None
 		case phase == .Catching_Up:
-			done, cerr := editor.engine_catch_up_highlight(eng)
-			s.stats.catchups += 1
+			done, cerr := syntax_catch_up(v)
 			if cerr != .None {
-				return {}, map_engine_error(v, cerr)
+				return {}, cerr
 			}
 			p.reuse = true
 			p.pending = Syntax_Phase.Catching_Up
