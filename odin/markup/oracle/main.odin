@@ -28,7 +28,7 @@ import "core:strings"
 import markup ".."
 
 Counts :: struct {
-	step, budget, merge, lf, split, doc, roman, cont, attr, bad: int,
+	step, budget, merge, lf, split, doc, roman, cont, attr, pipe, bad: int,
 }
 
 fail :: proc(c: ^Counts, line: string, why: string) {
@@ -95,6 +95,32 @@ main :: proc() {
 		}
 		fields := strings.fields(line, context.temp_allocator)
 		switch fields[0] {
+		case "pipe":
+			if len(fields) != 3 {
+				fail(&c, line, "malformed")
+			} else if row, decoded := hex_bytes(fields[1], alloc); decoded {
+				cuts, ae := make([]int, len(row), context.temp_allocator)
+				if ae != nil {
+					fail(&c, line, "allocation")
+				} else {
+					n, ok := markup.pipe_cuts(row, cuts)
+					if fields[2] == "-" {
+						ok &&= n == 0
+					} else {
+						expected := strings.split(fields[2], ",", context.temp_allocator)
+						ok &&= len(expected) == n
+						for field, i in expected[:min(n, len(expected))] {
+							value, valid := strconv.parse_int(field, 10)
+							ok &&= valid && cuts[i] == value
+						}
+					}
+					if !ok {fail(&c, line, "pipe_cuts")}
+				}
+				delete(row, alloc)
+			} else {
+				fail(&c, line, "malformed")
+			}
+			c.pipe += 1
 		case "step":
 			v: [5]int
 			if !parse_ints(fields[1:], v[:]) {
@@ -243,13 +269,13 @@ main :: proc() {
 		fmt.eprintfln("oracle: leaks=%d bad_frees=%d", leaks, bads)
 		c.bad += leaks + bads
 	}
-	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 || c.roman == 0 || c.cont == 0 || c.attr != len(markup.Attr_State) * 256 {
+	if c.step == 0 || c.budget == 0 || c.merge == 0 || c.lf == 0 || c.split == 0 || c.doc == 0 || c.roman == 0 || c.cont == 0 || c.pipe == 0 || c.attr != len(markup.Attr_State) * 256 {
 		fmt.eprintln("oracle: an expected vector family is empty")
 		os.exit(1)
 	}
 	fmt.printfln(
-		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d roman=%d cont=%d attr=%d bad=%d",
-		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.roman, c.cont, c.attr, c.bad,
+		"oracle: step=%d budget=%d merge=%d lf=%d split=%d doc=%d roman=%d cont=%d attr=%d pipe=%d bad=%d",
+		c.step, c.budget, c.merge, c.lf, c.split, c.doc, c.roman, c.cont, c.attr, c.pipe, c.bad,
 	)
 	if c.bad != 0 {
 		os.exit(1)

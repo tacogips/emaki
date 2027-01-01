@@ -79,12 +79,20 @@ frame_guards :: proc(f: Region_Frame) -> bool {
 	return true
 }
 
-// The fixture starts at the beginning of the first line. The 1-device-pixel
-// caret is black, unlike the adjacent foreground ink at RGB 20,20,26.
+// Sample the caret's last device column just before the first line's text.
+// The bar is black and stops before the two columns of its former position.
 rich_caret :: proc(f: Region_Frame) -> bool {
 	for y in 48*f.scale..<68*f.scale {
-		p := rgb_at(f,(f.left+10)*f.scale-1,y)
+		p := rgb_at(f,(f.left+8)*f.scale-1,y)
 		if max(p.r,p.g,p.b) > 5 {return false}
+	}
+	for x in (f.left+8)*f.scale..<(f.left+10)*f.scale {
+		continuous := true
+		for y in 48*f.scale..<68*f.scale {
+			p := rgb_at(f,x,y)
+			if max(p.r,p.g,p.b) > 5 {continuous = false; break}
+		}
+		if continuous {return false}
 	}
 	return true
 }

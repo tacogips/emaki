@@ -142,3 +142,8 @@ preview element validation, and the label tolerance (kept at 3, see `tests.md`).
 - Pixel oracle: 4x4 lattice, per-draw rounding, tolerance 2 (3 for labels); untouched pixels
   must match exactly.
 - Lean proofs use core only (`omega`), no Mathlib, `sorry` or axioms.
+
+
+## Pipe tables and editor geometry
+
+`label_lines` prepares text before the connector stroke. Segment clipping supplies only the portions outside the label box. Each disconnected path resumes with the dash phase at its original route distance. Arrowheads are drawn after the label.

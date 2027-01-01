@@ -183,3 +183,8 @@ move the caret past the committed text. A failed commit suppresses submission
 and keeps the preview. Modified variants pass through. The client owns storage
 and conflict handling. Rich panels that enable the save shortcut use this rule
 too. Select All preserves marked text and its selection in every panel.
+
+
+## Pipe tables and editor geometry
+
+A source panel budgets its cache from text bytes and grows it after edits. Geometry changes can refresh retained no-wrap text when style, placement origin and document inputs remain eligible.

@@ -532,4 +532,161 @@ theorem search_spec (taken : List Nat) (n : Nat) :
 
 example : (scansAfter [123, 97, 61, 34, 123, 37, 123]).length = 3 := by decide
 
+def pipeByte : Nat := 124
+def pipeBackslash : Nat := 92
+
+/-- Positions of the pipes that split a row. `esc` tells that an unpaired pipeBackslash precedes. -/
+def pipeCuts (esc : Bool) (pos : Nat) : List Nat → List Nat
+  | [] => []
+  | c :: cs =>
+    if c = pipeByte ∧ esc = false then pos :: pipeCuts false (pos + 1) cs
+    else pipeCuts (c == pipeBackslash && !esc) (pos + 1) cs
+
+/-- Raw pieces between the pipeCuts: half-open ranges. -/
+def pipeSpans (lo hi : Nat) : List Nat → List (Nat × Nat)
+  | [] => [(lo, hi)]
+  | c :: cs => (lo, c) :: pipeSpans (c + 1) hi cs
+
+theorem pipe_cuts_bounds (s : List Nat) : ∀ esc pos p, p ∈ pipeCuts esc pos s → pos ≤ p ∧ p < pos + s.length := by
+  induction s with
+  | nil => intro e pos p h; simp [pipeCuts] at h
+  | cons c cs ih =>
+    intro e pos p h
+    unfold pipeCuts at h
+    split at h
+    · rcases List.mem_cons.mp h with h | h
+      · subst h; simp
+      · have := ih _ _ _ h; simp only [List.length_cons]; omega
+    · have := ih _ _ _ h; simp only [List.length_cons]; omega
+
+theorem pipe_cuts_ascend (s : List Nat) : ∀ esc pos, (pipeCuts esc pos s).Pairwise (· < ·) := by
+  induction s with
+  | nil => intro e pos; simp [pipeCuts]
+  | cons c cs ih =>
+    intro e pos
+    unfold pipeCuts
+    split
+    · refine List.pairwise_cons.mpr ⟨?_, ih _ _⟩
+      intro p hp; have := pipe_cuts_bounds cs _ _ _ hp; omega
+    · exact ih _ _
+
+/-- Every cut is a pipe of the row. -/
+theorem pipe_cut_is_pipe (s : List Nat) : ∀ esc pos p, p ∈ pipeCuts esc pos s → s[p - pos]? = some pipeByte := by
+  induction s with
+  | nil => intro e pos p h; simp [pipeCuts] at h
+  | cons c cs ih =>
+    intro e pos p h
+    unfold pipeCuts at h
+    split at h
+    · rename_i hc
+      rcases List.mem_cons.mp h with h | h
+      · subst h; simp [hc.1]
+      · have hb := pipe_cuts_bounds cs _ _ _ h
+        have := ih _ _ _ h
+        rw [show p - pos = (p - (pos + 1)) + 1 by omega]; simpa using this
+    · have hb := pipe_cuts_bounds cs _ _ _ h
+      have := ih _ _ _ h
+      rw [show p - pos = (p - (pos + 1)) + 1 by omega]; simpa using this
+
+/-- Whether an unpaired pipeBackslash stands directly before the rest after reading `s`. -/
+def pipeEscAfter (esc : Bool) : List Nat → Bool
+  | [] => esc
+  | c :: cs => pipeEscAfter (c == pipeBackslash && !esc) cs
+
+/-- A pipe splits exactly when no unpaired pipeBackslash precedes it. -/
+theorem pipe_cut_iff (a b : List Nat) : ∀ esc pos,
+    (pos + a.length ∈ pipeCuts esc pos (a ++ pipeByte :: b)) ↔ pipeEscAfter esc a = false := by
+  induction a with
+  | nil =>
+    intro esc pos
+    cases esc
+    · simp [pipeCuts, pipeEscAfter]
+    · simp only [List.nil_append, List.length_nil, Nat.add_zero, pipeEscAfter, pipeCuts]
+      constructor
+      · intro h
+        simp at h
+        have := pipe_cuts_bounds b _ _ _ h; omega
+      · intro h; cases h
+  | cons c cs ih =>
+    intro esc pos
+    simp only [List.cons_append, List.length_cons, pipeEscAfter]
+    have e : pos + (cs.length + 1) = (pos + 1) + cs.length := by omega
+    rw [e]
+    by_cases h : c = pipeByte ∧ esc = false
+    · rw [pipeCuts, ite_eq_left h]
+      have hb : (c == pipeBackslash && !esc) = false := by rw [h.1]; rfl
+      rw [hb, ← ih false (pos + 1)]
+      simp only [List.mem_cons]
+      constructor
+      · rintro (x | x)
+        · omega
+        · exact x
+      · exact Or.inr
+    · rw [pipeCuts, ite_eq_right h]; exact ih _ _
+
+/-- How many pieces hold byte `i`. -/
+def pipeOwners (i : Nat) (r : List (Nat × Nat)) : Nat := (r.filter fun p => decide (p.1 ≤ i ∧ i < p.2)).length
+
+/-- Every byte of the row is a cut or lies in exactly one piece, never both. -/
+theorem pipe_covered_once (cs : List Nat) : ∀ lo hi i, cs.Pairwise (· < ·) → (∀ c ∈ cs, lo ≤ c ∧ c < hi) →
+    lo ≤ i → i < hi → pipeOwners i (pipeSpans lo hi cs) = if i ∈ cs then 0 else 1 := by
+  induction cs with
+  | nil => intro lo hi i _ _ h1 h2; simp [pipeOwners, pipeSpans, h1, h2]
+  | cons c cs ih =>
+    intro lo hi i hp hb h1 h2
+    have hc := hb c (by simp)
+    have hp' := List.pairwise_cons.mp hp
+    have hb' : ∀ d ∈ cs, c + 1 ≤ d ∧ d < hi := fun d hd => ⟨hp'.1 d hd, (hb d (by simp [hd])).2⟩
+    have low : ∀ (cs : List Nat) (lo : Nat), (∀ d ∈ cs, lo ≤ d) → cs.Pairwise (· < ·) → i < lo → pipeOwners i (pipeSpans lo hi cs) = 0 := by
+      intro cs
+      induction cs with
+      | nil => intro lo _ _ h; simp [pipeOwners, pipeSpans]; omega
+      | cons d ds ih2 =>
+        intro lo hl hp h
+        have hd := hl d (by simp)
+        have hq := List.pairwise_cons.mp hp
+        have := ih2 (d + 1) (fun e he => hq.1 e he) hq.2 (by omega)
+        simp only [pipeOwners, pipeSpans, List.filter_cons] at this ⊢
+        rw [ite_eq_right (by simp; omega)]; exact this
+    rcases Nat.lt_trichotomy i c with h | h | h
+    · have z := low cs (c + 1) (fun d hd => (hb' d hd).1) hp'.2 (by omega)
+      have n : i ∉ c :: cs := by
+        intro m; rcases List.mem_cons.mp m with m | m
+        · omega
+        · have := (hb' i m).1; omega
+      rw [ite_eq_right n]
+      simp only [pipeOwners, pipeSpans, List.filter_cons] at z ⊢
+      rw [ite_eq_left (by simp; omega), List.length_cons, z]
+    · have z := low cs (c + 1) (fun d hd => (hb' d hd).1) hp'.2 (by omega)
+      rw [ite_eq_left (by simp [h])]
+      simp only [pipeOwners, pipeSpans, List.filter_cons] at z ⊢
+      rw [ite_eq_right (by simp; omega)]; exact z
+    · have z := ih (c + 1) hi i hp'.2 hb' (by omega) h2
+      have e : (i ∈ c :: cs) ↔ i ∈ cs := by simp; omega
+      simp only [pipeOwners, pipeSpans, List.filter_cons, e] at z ⊢
+      rw [ite_eq_right (by simp; omega)]; exact z
+
+/-- The pieces of a row: ordered, inside the row. -/
+theorem pipe_spans_ordered (cs : List Nat) : ∀ lo hi, lo ≤ hi → cs.Pairwise (· < ·) → (∀ c ∈ cs, lo ≤ c ∧ c < hi) →
+    (∀ p ∈ pipeSpans lo hi cs, lo ≤ p.1 ∧ p.1 ≤ p.2 ∧ p.2 ≤ hi) ∧
+    (pipeSpans lo hi cs).Pairwise (fun p q => p.2 < q.1) := by
+  induction cs with
+  | nil => intro lo hi h _ _; simp [pipeSpans, h]
+  | cons c cs ih =>
+    intro lo hi h hp hb
+    have hc := hb c (by simp)
+    have hp' := List.pairwise_cons.mp hp
+    have hb' : ∀ d ∈ cs, c + 1 ≤ d ∧ d < hi := fun d hd => ⟨hp'.1 d hd, (hb d (by simp [hd])).2⟩
+    have z := ih (c + 1) hi (by omega) hp'.2 hb'
+    refine ⟨?_, List.pairwise_cons.mpr ⟨?_, z.2⟩⟩
+    · intro p hp
+      rcases List.mem_cons.mp hp with rfl | hp
+      · simp; omega
+      · have := z.1 p hp; omega
+    · intro q hq; have := (z.1 q hq).1; simp; omega
+
+theorem pipe_row_covered (s : List Nat) (i : Nat) (h : i < s.length) :
+    pipeOwners i (pipeSpans 0 s.length (pipeCuts false 0 s)) = if i ∈ pipeCuts false 0 s then 0 else 1 :=
+  pipe_covered_once _ _ _ _ (pipe_cuts_ascend _ _ _) (fun c hc => by have := pipe_cuts_bounds s _ _ _ hc; omega) (by omega) h
+
 end Emaki.Markup

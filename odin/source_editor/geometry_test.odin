@@ -18,21 +18,21 @@ place_by_hand :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.strip, gpu.Rect{10, 20, 300, 30})
 	testing.expect_value(t, f.gutter, gpu.Rect{10, 50, 40, 170})
 	testing.expect_value(t, f.text, gpu.Rect{50, 50, 260, 170})
-	testing.expect_value(t, f.max_x, 264.0)
-	testing.expect_value(t, f.bounds, gpu.Rect{-50, 50, 772, 170})
+	testing.expect_value(t, f.max_x, 266.0)
+	testing.expect_value(t, f.bounds, gpu.Rect{-48, 50, 770, 170})
 }
 
 @(test)
 offset_stays_in_range :: proc(t: ^testing.T) {
-	for tc in ([?]struct{offset, want: f64}{{-5, 0}, {900, 264}, {10.3, 10.5}}) {
+	for tc in ([?]struct{offset, want: f64}{{-5, 0}, {900, 266}, {10.3, 10.5}}) {
 		f := place({10, 20, 300, 200}, 30, 40, 500, tc.offset, 2, false)
 		testing.expect_value(t, f.scroll_x, tc.want)
 	}
 	f := place({10, 20, 300, 200}, 30, 40, 500, 100, 2, true)
 	testing.expect_value(t, f.scroll_x, 0.0)
-	testing.expect_value(t, f.bounds, f.text)
+	testing.expect_value(t, f.bounds, gpu.Rect{52, 50, 258, 170})
 	fractional := place({0, 0, 260, 50}, 0, 0, 500.3, 900, 2, false)
-	testing.expect_value(t, fractional.scroll_x, 264.0)
+	testing.expect_value(t, fractional.scroll_x, 266.0)
 	empty := place({0, 0, 6, 5}, 7, 40, 500, 100, 1, false)
 	testing.expect_value(t, empty.text, gpu.Rect{6, 5, 0, 0})
 	testing.expect_value(t, empty.max_x, 0.0)

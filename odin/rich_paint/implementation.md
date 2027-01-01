@@ -312,3 +312,8 @@ docs. Commands are in `tests.md`.
   allocation-sweep comment) corrected.
 - Status: written without a shell; nothing compiled or run this round. The coordinator should
   run `odin check`, the three `odin test` modes (79 tests), Lean, Quint and replay.
+
+
+## Pipe tables and editor geometry
+
+`Row_Caret.bar` distinguishes the text bar from block-edge carets. The overlay widens its paint mask toward the text clip and target edge and excludes the gutter. Layout and input method queries retain the logical caret rectangle.

@@ -542,14 +542,14 @@ connector_label_paints_over_the_shaft_and_under_both_heads :: proc(t: ^testing.T
 	rig: Rig
 	if !rig_init(t, &rig) {return}
 	defer rig_destroy(&rig)
-	// Width 6 gives heads of size 24 and half base 12. The line runs from logical (43.25, 62.5)
-	// to (163.25, 62.5) and the label box is 200 by 24 around the middle (103.25, 62.5).
+	// Width 6 gives heads of size 24 and half base 12. The line runs from logical (20.25, 62.5)
+	// to (186.25, 62.5) and the label box is 200 by 24 around the middle (103.25, 62.5).
 	conns := [1]dg.Connector {
 		{
 			id = "c",
 			z = "1",
-			from = dg.Free_Endpoint{pt = {40, 60}},
-			to = dg.Free_Endpoint{pt = {160, 60}},
+			from = dg.Free_Endpoint{pt = {17, 60}},
+			to = dg.Free_Endpoint{pt = {183, 60}},
 			style = dg.Visual_Style{stroke_width = 6.0},
 			heads = dg.Arrowheads{start = dg.Arrowhead_Kind.Triangle, end = dg.Arrowhead_Kind.Triangle},
 		},
@@ -567,7 +567,7 @@ connector_label_paints_over_the_shaft_and_under_both_heads :: proc(t: ^testing.T
 	if !ok {return}
 	glyphs := oracle_init(img.w, img.h)
 	oracle_label(&glyphs, &in_, {3.25, 50.5}, {203.25, 74.5}, "MMMM", 40)
-	on_shaft, on_head := 0, 0
+	in_gap, on_left, on_right := 0, 0, 0
 	for y in 0 ..< img.h {
 		for x in 0 ..< img.w {
 			// Only texels with full glyph coverage, which show exactly the label gray.
@@ -575,17 +575,17 @@ connector_label_paints_over_the_shaft_and_under_both_heads :: proc(t: ^testing.T
 			if abs(p[0] - 0.15) > 0.003 || abs(p[2] - 0.15) > 0.003 {continue}
 			px, py := f64(x) + 0.5, f64(y) + 0.5
 			// Half height of the heads at this column, with a one point safety margin.
-			half := max((px - 43.25) / 2 if px <= 66 else 0, (163.25 - px) / 2 if px >= 140.5 else 0) - 1
+			half := max((px - 20.25) / 2 if px <= 43 else 0, (186.25 - px) / 2 if px >= 163.5 else 0) - 1
 			if abs(py - 62.5) <= half {
-				on_head += 1
+				if px < 103.25 {on_left += 1} else {on_right += 1}
 				expect_rgb(t, img, x, y, RED_PX, "head painted over the label")
 			} else if px > 69 && px < 137 && abs(py - 62.5) <= 2 {
-				on_shaft += 1
-				expect_rgb(t, img, x, y, {38, 38, 38}, "label painted over the shaft")
+				in_gap += 1
+				expect_rgb(t, img, x, y, {38, 38, 38}, "label centered in the shaft gap")
 			}
 		}
 	}
-	testing.expectf(t, on_shaft > 0 && on_head > 0, "no discriminating glyph pixels: shaft %d head %d", on_shaft, on_head)
+	testing.expectf(t, in_gap > 0 && on_left > 0 && on_right > 0, "no discriminating glyph pixels: gap %d left head %d right head %d", in_gap, on_left, on_right)
 }
 
 @(test)

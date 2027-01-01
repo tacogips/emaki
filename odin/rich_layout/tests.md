@@ -87,3 +87,8 @@ lattice having no interior stop.
 ## layout.rs contract tests
 
 `layout_contract_test.odin` is pure and adds nine tests. They cover `split_runs` with a partial offset, unsorted boundaries, empty, blank and multibyte text, `clip_rows` and `clipped_media` edges, text and media targets and plan freshness for every compared input field. The tests have not been recorded as run here. Run `mise run test:rich-layout`.
+
+
+## Pipe tables and editor geometry
+
+`columns_test.odin` checks wrapped Latin and Japanese, cell hits, right-aligned edges, bad ranges, and width-only refresh against a cold publication.

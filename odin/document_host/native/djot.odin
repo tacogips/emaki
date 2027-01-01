@@ -116,12 +116,13 @@ measure_cells :: proc(k: ^Shape_Key, view: rl.View, cells: []mv.Cell, base: uint
 	return true
 }
 
-// Second pass over table rows: pads every column to its widest cell. Row counts never
-// change, so rows and heights derived later see one consistent plan per line.
+// Second pass over table rows: pad the natural widths or lay out independent columns.
 @(private)
 align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, rebuilt: ^u64) -> bool {
 	if m == nil {return true}
 	scratch := context.temp_allocator
+	measure: rl.Plan
+	defer rl.plan_destroy(&measure)
 	palette := dec.Palette{selection = rl.DEFAULT_SELECTION}
 	font, status := t_.named_font("Helvetica")
 	if status != .Ok {return false}
@@ -129,48 +130,83 @@ align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, 
 		rows := m.rows[table.rows[0]:table.rows[1]]
 		widths := make([dynamic]f32, scratch)
 		gap, indent: f32
-		plain := true
+		plain, can_grid := true, true
 		for row in rows {
 			key := &s.layout.cache_keys[row.line]
 			cells := m.cells[row.cells[0]:row.cells[1]]
-			if len(cells) == 0 {continue}
+			if len(cells) == 0 {can_grid = false; continue}
+			can_grid &&= len(key.blocks) == 0
 			// The widths belong to the unpadded plan. A padded plan keeps the ones it came from.
-			if len(key.widths) != len(cells) && !measure_cells(key, views[row.line], cells, row.from) {return false}
+			if !key.measured {
+				view := views[row.line]
+				if len(view.rows) != 1 {
+					options := line_options(s, &palette, font, key.marks[:])
+					options.inputs.wrap = false
+					data := rl.Content{text = string(key.display[:]), spans = key.spans[:], blocks = key.blocks[:], shifts = key.shifts[:]}
+					if rl.build(&measure, &s.layout.work, data, options) != .None {return false}
+					view = rl.view(&measure)
+				}
+				if !measure_cells(key, view, cells, row.from) {return false}
+				key.measured = true
+			}
 			plain &&= key.plain
 			gap = max(gap, key.gap)
 			indent = max(indent, key.indent)
-			append(&widths, ..key.widths[:])
+			if _, err := append(&widths, ..key.widths[:]); err != nil {return false}
 		}
-		fits := make([]mv.Row_Fit, len(rows), scratch)
-		columns := make([]i64, table.columns, scratch)
-		pads := make([dynamic]mv.Pad, scratch)
+		fits, fe := make([]mv.Row_Fit, len(rows), scratch)
+		if fe != nil {return false}
+		columns, ce := make([]i64, table.columns, scratch)
+		if ce != nil {return false}
+		pads: [dynamic]mv.Pad
+		pads.allocator = scratch
 		aligned := plain && mv.fit_table(m, ti, widths[:], gap, f32(s.width) - indent, columns, fits, &pads)
+		shared: []i64
+		grid := false
+		if !aligned && plain && can_grid {
+			se: runtime.Allocator_Error
+			shared, se = make([]i64, table.columns, scratch)
+			if se != nil {return false}
+			grid = grid_columns(m, ti, widths[:], gap, indent, f32(s.width), columns, shared)
+		}
 		for row, i in rows {
 			li := int(row.line)
 			key := &s.layout.cache_keys[li]
 			lead: f32
-			local := make([dynamic]rl.Row_Pad, scratch)
+			local: [dynamic]rl.Row_Pad
+			local.allocator = scratch
+			boxes: []rl.Column_Box
+			if grid {
+				grid_row, ok := grid_boxes(m, row, columns, shared, gap, indent, scratch)
+				if !ok {return false}
+				boxes = grid_row[:]
+			}
 			if aligned {
 				lead = fits[i].lead
-				for p in pads[fits[i].pads[0]:fits[i].pads[1]] {append(&local, rl.Row_Pad{p.at - row.from, p.width})}
+				for p in pads[fits[i].pads[0]:fits[i].pads[1]] {
+					if _, err := append(&local, rl.Row_Pad{p.at - row.from, p.width}); err != nil {return false}
+				}
 			}
-			same := lead == key.lead && len(local) == len(key.pads)
+			same := lead == key.lead && len(local) == len(key.pads) && len(boxes) == len(key.columns)
 			if same {
 				for p, j in local {same &&= p == key.pads[j]}
+				for box, j in boxes {same &&= box == key.columns[j]}
 			}
 			if same {continue}
 			options := line_options(s, &palette, font, key.marks[:])
 			options.foreground = key.foreground
-			content := rl.Content{text = string(key.display[:]), spans = key.spans[:], blocks = key.blocks[:], shifts = key.shifts[:], pads = local[:], lead = lead}
+			content := rl.Content{text = string(key.display[:]), spans = key.spans[:], blocks = key.blocks[:], shifts = key.shifts[:], pads = local[:], lead = lead, columns = boxes}
 			// Until the new pads are stored the key does not describe the plan.
 			key.valid = false
 			if rl.build(&s.layout.plans[li], &s.layout.work, content, options) != .None {return false}
 			clear(&key.pads)
 			if _, err := append(&key.pads, ..local[:]); err != nil {return false}
+			clear(&key.columns)
+			if _, err := append(&key.columns, ..boxes); err != nil {return false}
 			key.lead, key.valid = lead, true
 			rebuilt^ += 1
 			views[li] = rl.view(&s.layout.plans[li])
-			if len(views[li].rows) != 1 {return false}
+			if aligned && len(views[li].rows) != 1 {return false}
 			if s.layout.sel_bgs[li] != nil {
 				delete(s.layout.sel_bgs[li])
 				s.layout.sel_bgs[li] = nil

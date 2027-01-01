@@ -105,3 +105,13 @@ font and width need not cause the heuristic to choose an invalid break.
 For a space followed by U+0301, removing the exact boundary comparison
 accepts both the start of the combining mark and a byte within it.
 The regression exercises both positions and their valid neighbours.
+
+
+## Pipe tables and editor geometry
+
+`rich_editor/source_resize_test.odin` exercises budget growth through the source panel and checks misses during resize.
+`victims_follow_the_scan_order` compares the next victim and both age lists
+against a full scan before each step of a seeded sequence. It covers publication,
+acquisition, release, frame advance, clear and invalidation. The
+`victim-order` control in `verify:pipe-tables` makes recent entries eligible
+first and requires this test to fail.

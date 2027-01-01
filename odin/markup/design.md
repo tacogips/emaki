@@ -689,3 +689,8 @@ design-review.md and .raven/markup-djot-check.log if present.
    pristine comparisons. Summarize exercised cases, limits, proof scope,
    sampled coverage, remaining differences and final evidence in local
    implementation.md and tests.md during implementation.
+
+
+## Pipe tables and editor geometry
+
+`pipe_table_read` recognizes a header and delimiter in a caller-supplied Markdown block. The caller finds the block, strips prefixes, and reads inline syntax. Cells carry trimmed original byte spans and runs into the owned cooked text.

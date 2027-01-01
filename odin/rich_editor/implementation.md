@@ -222,3 +222,8 @@ Japanese text and caret on success. Each sweep includes a control with
 failure injection disabled. An isolated mutation that continued into
 copy_selection on acceptance failure was rejected at allocation 1
 (`.raven/co-cut-mutant.log`).
+
+
+## Pipe tables and editor geometry
+
+The panel first tries the existing staged refresh for size-only changes. If the layout requires width-dependent measurements, the call falls back to its cold path. An edit coupled with a size change takes the cold path.

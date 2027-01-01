@@ -96,7 +96,7 @@ edit_inputs_destroy :: proc(e: ^Edit_Inputs) {
 
 @(private)
 edit_scope :: proc(data: Content) -> bool {
-	return len(data.shifts) == 0 && len(data.pads) == 0
+	return len(data.shifts) == 0 && len(data.pads) == 0 && len(data.columns) == 0
 }
 
 @(private)

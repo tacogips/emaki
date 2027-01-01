@@ -130,10 +130,9 @@ measure :: proc(s: ^Source, v: rl.View) {
 	if s.measures.known && s.measures.key == v.inputs.content_key {return}
 	m := Measures{known = true, key = v.inputs.content_key, lines = len(v.heights)}
 	if !v.inputs.wrap {
-		for row in v.rows {
-			if !row.block.present && len(row.positions) > 0 {
-				m.width = max(m.width, f64(row.positions[len(row.positions)-1].x))
-			}
+		for row, i in v.rows {
+			if row.block.present {continue}
+			if _, hi, ok := rl.row_extent(v, i); ok {m.width = max(m.width, f64(hi))}
 		}
 	}
 	s.measures = m

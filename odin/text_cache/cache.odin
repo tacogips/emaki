@@ -107,6 +107,8 @@ Node :: struct($S: typeid, $L: typeid) {
 	bucket_next:      ^Node(S, L),
 	all_prev:         ^Node(S, L),
 	all_next:         ^Node(S, L),
+	// lifetime: age links borrow cache-owned nodes. retire unlinks them before reclaim.
+	age_prev, age_next: ^Node(S, L),
 	skey:             Shape_Key,
 	lkey:             Layout_Key,
 	cost:             Cost,
@@ -134,6 +136,7 @@ Cache :: struct($S: typeid, $L: typeid) {
 	active:          u64,
 	buckets:         []^Node(S, L),
 	head:            ^Node(S, L), // every live node, visible or retired
+	age_first, age_last: [Kind]^Node(S, L),
 	visible:         u64,
 	retired:         u64,
 	nodes_charge:    u64,
@@ -523,7 +526,35 @@ find_layout :: proc(c: ^Cache($S, $L), hash: u64, parent: ^Node(S, L), key: Layo
 
 @(private)
 touch :: proc(c: ^Cache($S, $L), node: ^Node(S, L)) {
+	if node.last_epoch == c.epoch {return}
+	if node.visible {age_unlink(c, node)}
 	node.last_epoch = c.epoch
+	if node.visible {age_link(c, node)}
+}
+
+// Each kind keeps its visible nodes in ascending (last_epoch, id) order.
+@(private)
+age_link :: proc(c: ^Cache($S, $L), node: ^Node(S, L)) {
+	after := c.age_last[node.kind]
+	for after != nil && (after.last_epoch > node.last_epoch || after.last_epoch == node.last_epoch && after.id > node.id) {
+		after = after.age_prev
+	}
+	node.age_prev = after
+	if after != nil {
+		node.age_next = after.age_next
+		after.age_next = node
+	} else {
+		node.age_next = c.age_first[node.kind]
+		c.age_first[node.kind] = node
+	}
+	if node.age_next != nil {node.age_next.age_prev = node} else {c.age_last[node.kind] = node}
+}
+
+@(private)
+age_unlink :: proc(c: ^Cache($S, $L), node: ^Node(S, L)) {
+	if node.age_prev != nil {node.age_prev.age_next = node.age_next} else {c.age_first[node.kind] = node.age_next}
+	if node.age_next != nil {node.age_next.age_prev = node.age_prev} else {c.age_last[node.kind] = node.age_prev}
+	node.age_prev, node.age_next = nil, nil
 }
 
 @(private)
@@ -650,6 +681,7 @@ reclaim :: proc(c: ^Cache($S, $L), node: ^Node(S, L)) {
 @(private)
 retire :: proc(c: ^Cache($S, $L), node: ^Node(S, L)) {
 	bucket_unlink(c, node)
+	age_unlink(c, node)
 	node.visible = false
 	c.visible -= 1
 	c.retired += 1
@@ -846,35 +878,19 @@ Plan :: struct($S: typeid, $L: typeid) {
 // (is_recent, is_shape, last_epoch, id). A shape needs all children planned.
 @(private)
 pick_victim :: proc(c: ^Cache($S, $L)) -> ^Node(S, L) {
-	best: ^Node(S, L)
-	cursor := c.head
-	for cursor != nil {
-		eligible := cursor.visible && !cursor.planned && cursor.pins == 0
-		if eligible && cursor.kind == .Shape && cursor.edges - cursor.planned_children != 0 {
-			eligible = false
+	for recent in ([2]bool{false, true}) {
+		for kind in ([2]Kind{.Layout, .Shape}) {
+			for node := c.age_first[kind]; node != nil; node = node.age_next {
+				age := is_recent(c.epoch, node.last_epoch)
+				if age && !recent {break}
+				if age != recent {continue}
+				if node.planned || node.pins != 0 {continue}
+				if kind == .Shape && node.edges != node.planned_children {continue}
+				return node
+			}
 		}
-		if eligible && (best == nil || victim_before(c, cursor, best)) {
-			best = cursor
-		}
-		cursor = cursor.all_next
 	}
-	return best
-}
-
-@(private)
-victim_before :: proc(c: ^Cache($S, $L), lhs, rhs: ^Node(S, L)) -> bool {
-	lr, rr := is_recent(c.epoch, lhs.last_epoch), is_recent(c.epoch, rhs.last_epoch)
-	if lr != rr {
-		return !lr
-	}
-	ls, rs := lhs.kind == .Shape, rhs.kind == .Shape
-	if ls != rs {
-		return !ls
-	}
-	if lhs.last_epoch != rhs.last_epoch {
-		return lhs.last_epoch < rhs.last_epoch
-	}
-	return lhs.id < rhs.id
+	return nil
 }
 
 @(private)
@@ -988,6 +1004,7 @@ commit :: proc(c: ^Cache($S, $L), node: ^Node(S, L), plan: ^Plan(S, L), hash: u6
 	c.next_id += 1
 	node.last_epoch = c.epoch
 	node.visible = true
+	age_link(c, node)
 	bucket_link(c.buckets, node)
 	node.all_next = c.head
 	if c.head != nil {
@@ -1096,4 +1113,11 @@ publish_layout :: proc(c: ^Cache($S, $L), parent_ticket: Ticket, key: Layout_Key
 	parent.edges += 1
 	touch(c, parent)
 	return issue(c, slot, node), .Ok
+}
+
+// Existing charges remain valid when an enabled cache's budget increases.
+raise_budget :: proc(c: ^Cache($S, $L), budget: u64) {
+	if c != nil && c.ready && c.budget > 0 && budget > c.budget {
+		c.budget = budget
+	}
 }

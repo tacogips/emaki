@@ -159,6 +159,13 @@ Exercise first responder before setup and after leaving Rich, one delivery per s
 4. Draw owns drawing.Canvas_Doc and drawing_input.Controller. Dispatch bounds, tool, down, move, up and cancel, showing the controller preview and committing persistent strokes on release. Use drawing_view.frame_prepare and frame_encode. Store the returned Submission, call frame_done once before frame_destroy. Verify edits survive focus, clipping and remount.
 5. Diagram owns catalog, document/session, diagram_input state, camera, diagram_presenter and diagram_view.View. Keep borrowed session revisions and shape definitions valid through presenter_assemble and view_prepare. Encode with view_encode and settle each acquired submission with view_submission_done. Release cached view and presenter before the source session and catalog. Use production geometry, labels, ports and connectors.
 
+The Rich editor clip may extend up to two logical points into the left inset
+when the start of the text is visible. That strip stays inside both the pane
+body and the placement clip. This gives a leading insertion caret room before
+the first glyph. The offscreen consumer samples the last device column of the
+bar at 1x and 2x and checks that the adjacent text columns are free of a
+continuous bar.
+
 ### Installed Diagram navigation
 
 Show “Space + drag · Scroll to zoom · F to fit” in Diagram's gesture hint. These bindings use the installed input paths and respect the workspace admission and publication gates.

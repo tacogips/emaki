@@ -92,3 +92,8 @@ copy_selection on acceptance failure was rejected at allocation 1
 - With Metal validation enabled, the GPU test compares the same selection before formatting, after each shortcut and after undo at both 1× and 2×. Every style changes the rendered bytes. Undo restores the entire original frame.
 
 The Lean toggle lemmas and Quint history model cover the underlying style operations. Native key routing and GPU output are checked by Odin tests.
+
+
+## Pipe tables and editor geometry
+
+`source_resize_test.odin` checks layout and shape counters over 20 widths for 400 and 5,000 lines. It also checks cache budget boundaries and growth after inserting text.

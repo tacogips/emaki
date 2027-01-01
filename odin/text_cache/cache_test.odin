@@ -1005,7 +1005,10 @@ planner_picks_a_newly_free_stale_parent_before_remaining_recent_layouts :: proc(
 	}
 	// The public API refreshes a parent with its child, so the order the
 	// planner must handle (stale parent, recent child) is built directly.
-	node_with_id(&f.cache, 1).last_epoch = 0
+	stale := node_with_id(&f.cache, 1)
+	age_unlink(&f.cache, stale)
+	stale.last_epoch = 0
+	age_link(&f.cache, stale)
 	testing.expect(t, !is_recent(f.cache.epoch, 0))
 	testing.expect(t, is_recent(f.cache.epoch, node_with_id(&f.cache, 2).last_epoch))
 	testing.expect_value(t, stats(&f.cache).retained, retained)
@@ -1025,6 +1028,110 @@ planner_picks_a_newly_free_stale_parent_before_remaining_recent_layouts :: proc(
 	release(&f.cache, kept)
 	release(&f.cache, p3)
 	ledger(t, &f)
+}
+
+@(test)
+victims_follow_the_scan_order :: proc(t: ^testing.T) {
+	f: Fixture
+	status := fixture_init(&f, 2800)
+	defer fixture_destroy(&f)
+	if !testing.expect_value(t, status, Status.Ok) {return}
+	stores: [6]Key_Store
+	keys: [6]Shape_Key
+	for text, i in ([6]string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}) {
+		keys[i] = base_key(text, &stores[i])
+	}
+
+	// Seed one old and one recent eligible node so the order is observable.
+	old, old_status := add_shape(&f, keys[0], 8)
+	testing.expect_value(t, old_status, Status.Ok)
+	testing.expect_value(t, release(&f.cache, old), Status.Ok)
+	for _ in 0 ..< 3 {begin_frame(&f.cache)}
+	recent, recent_status := add_shape(&f, keys[1], 8)
+	testing.expect_value(t, recent_status, Status.Ok)
+	testing.expect_value(t, release(&f.cache, recent), Status.Ok)
+
+	held: [6]Ticket
+	random: u64 = 5731
+	for step in 0 ..< 1200 {
+		check_victim_order(t, &f.cache, step)
+		random = (48271 * random) % 2147483647
+		i := int(random / 16 % u64(len(keys)))
+		switch random % 16 {
+		case 0:
+			clear_all(&f.cache)
+		case 1, 2:
+			invalidate_shape(&f.cache, keys[i])
+		case 3, 4, 5, 6:
+			begin_frame(&f.cache)
+		case 7, 8:
+			if held[i] != (Ticket{}) {
+				testing.expect_value(t, release(&f.cache, held[i]), Status.Ok)
+				held[i] = {}
+			}
+		case 9, 10:
+			if held[i] == (Ticket{}) {
+				ticket, result := acquire_shape(&f.cache, keys[i])
+				if result == .Hit {held[i] = ticket}
+			}
+		case 11, 12:
+			if held[i] == (Ticket{}) {
+				ticket, result := add_shape(&f, keys[i], 8)
+				if result == .Ok {held[i] = ticket}
+			}
+		case 13, 14, 15:
+			parent, result := acquire_shape(&f.cache, keys[i])
+			if result == .Hit {
+				width := f32(10 + random % 3)
+				child, published := add_layout(&f, parent, wrap_key(width), 8)
+				if published == .Ok {release(&f.cache, child)}
+				release(&f.cache, parent)
+			}
+		}
+	}
+	for ticket in held {
+		if ticket != (Ticket{}) {testing.expect_value(t, release(&f.cache, ticket), Status.Ok)}
+	}
+	check_victim_order(t, &f.cache, 1200)
+	ledger(t, &f)
+}
+
+check_victim_order :: proc(t: ^testing.T, c: ^Test_Cache, step: int) {
+	counts: [Kind]u64
+	best: ^Node(Payload, Payload) // lifetime: cache owns all nodes for this check.
+	best_rank: [4]u64
+	for node := c.head; node != nil; node = node.all_next {
+		if !node.visible {
+			testing.expect(t, node.age_prev == nil && node.age_next == nil)
+			continue
+		}
+		counts[node.kind] += 1
+		if node.pins != 0 || node.planned || node.kind == .Shape && node.edges != node.planned_children {continue}
+		rank := [4]u64{u64(c.epoch - node.last_epoch <= 2), u64(node.kind == .Shape), node.last_epoch, node.id}
+		for component, index in rank {
+			if best != nil && component == best_rank[index] {continue}
+			if best == nil || component < best_rank[index] {best, best_rank = node, rank}
+			break
+		}
+	}
+	testing.expectf(t, pick_victim(c) == best, "eviction order at step %d", step)
+
+	for kind in ([2]Kind{.Shape, .Layout}) {
+		previous: ^Node(Payload, Payload) // lifetime: cache owns the list nodes.
+		seen: u64
+		for node := c.age_first[kind]; node != nil; node = node.age_next {
+			seen += 1
+			if !testing.expect(t, seen <= counts[kind]) {return}
+			testing.expect(t, node.visible && node.kind == kind && node.age_prev == previous)
+			testing.expect(t, node_with_id(c, node.id) == node)
+			if previous != nil {
+				testing.expect(t, previous.last_epoch < node.last_epoch ||
+					previous.last_epoch == node.last_epoch && previous.id < node.id)
+			}
+			previous = node
+		}
+		testing.expect(t, seen == counts[kind] && previous == c.age_last[kind])
+	}
 }
 
 @(test)

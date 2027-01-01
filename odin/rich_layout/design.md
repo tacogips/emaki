@@ -508,3 +508,8 @@ mise exec -- odin test odin/rich_layout -vet -o:speed -define:ODIN_TEST_FAIL_ON_
 Capture complete foreground logs and final exit statuses under .raven for
 each gate. The coordinator runs the differential and `mise run test` after
 integration. This design makes no implementation, proof or passing-test claim.
+
+
+## Pipe tables and editor geometry
+
+`Column_Box` partitions one logical line into byte segments with separate x origins, widths, alignment and wrap settings. All cells start at a shared top. The tallest cell determines the logical line height.

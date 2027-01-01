@@ -95,6 +95,7 @@ plans_clear :: proc(l: ^Layout) {
 			delete(key.marks)
 			delete(key.shifts)
 			delete(key.pads)
+			delete(key.columns)
 			delete(key.widths)
 		}
 		delete(l.cache_keys, context.allocator)

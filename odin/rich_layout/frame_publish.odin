@@ -170,7 +170,7 @@ publish_frame :: proc(stage, doc: ^Plan_Data, part: ^Selection_Part, text: strin
 		row := &doc.rows[index]
 		when ODIN_TEST {audit.clip_candidates += 1}
 		y := placed_row_top(row.content_top, translation)
-		clipped := intersect(place_box(row.visual.box, y), inputs.viewport)
+		clipped := intersect(place_box(text_row_box(row^, inputs), y), inputs.viewport)
 		if is_empty(clipped) {continue}
 		start := len(stage.vis_runs)
 		for run in row.visual.runs {

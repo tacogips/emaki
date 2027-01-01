@@ -30,7 +30,7 @@ SUITES = (
               "pad_moves_only_later_stops", "shift_splits_an_unstyled_piece",
               "shift_and_pad_input_is_validated")),
     (NATIVE, ("djot_scripts_and_marks_paint", "djot_columns_line_up", "djot_queries_follow_glyphs",
-              "djot_loan_ends_with_its_source", "djot_narrow_table_keeps_natural_rows",
+              "djot_loan_ends_with_its_source", "narrow_djot_table_wraps_in_columns",
               "djot_quoted_table_counts_its_marker")),
     (VIEWER, ("djot_viewer_starts_and_replaces",)),
     (PANE, ("djot_pane_at_1x", "djot_pane_at_2x")),

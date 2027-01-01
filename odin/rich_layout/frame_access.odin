@@ -37,7 +37,7 @@ row_baseline :: proc(view: View, row: int) -> f32 {
 // row_rect returns the integer row rectangle in view coordinates of the frame this View was published for.
 row_rect :: proc(view: View, row: int) -> IRect {
 	if row < 0 || row >= len(view.rows) {return {}}
-	return place_box(view.rows[row].visual.box, sat_i32(floor32(row_top(view, row))))
+	return place_box(text_row_box(view.rows[row], view.inputs), sat_i32(floor32(row_top(view, row))))
 }
 
 // row_ime_rect returns the IME rectangle in view coordinates of the frame this View was published for.
@@ -181,4 +181,21 @@ rows_reaching :: proc(view: View, top, bottom: f32) -> [2]int {
 	end := lo
 	for end < len(view.rows) && row_top(view, end) <= bottom {end += 1}
 	return {lo, end}
+}
+
+// Returns the horizontal extent of the pens and advances, in view coordinates.
+// Positions supply the extent of a glyphless row.
+row_extent :: proc(view: View, row: int) -> (lo, hi: f32, ok: bool) {
+	if row < 0 || row >= len(view.rows) {return}
+	r := &view.rows[row]
+	for piece in r.pieces {
+		for glyph in piece.glyphs {
+			left, right := min(glyph.pen.x, glyph.pen.x + glyph.advance.x), max(glyph.pen.x, glyph.pen.x + glyph.advance.x)
+			if !ok {lo, hi, ok = left, right, true} else {lo, hi = min(lo, left), max(hi, right)}
+		}
+	}
+	if !ok && len(r.positions) > 0 {
+		return r.positions[0].x, r.positions[len(r.positions) - 1].x, true
+	}
+	return
 }

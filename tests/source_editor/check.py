@@ -1,6 +1,7 @@
 """Compile the clean source editor once per mode and reject four isolated mutations."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,14 +14,15 @@ import check_modes  # noqa: E402
 
 PACKAGE = Path("odin/source_editor")
 PREFIX = "emaki_source_editor."
-TEST_COUNT = 14
+TEST_COUNT = sum(len(re.findall(r"(?m)^@\(test\)", path.read_text()))
+                 for path in (ROOT / PACKAGE).glob("*_test.odin"))
 CONTROLS = (
     ("no-reveal", "source.odin",
      "offset := reveal_x(x, next.text.width, next.scroll_x, MARGIN)",
      "offset := 0 * reveal_x(x, next.text.width, next.scroll_x, MARGIN)",
      "caret_past_the_edge_scrolls", "End reveals the IME rectangle"),
     ("untranslated-bounds", "geometry.odin",
-     "bounds = {text.x - offset,", "bounds = {text.x,",
+     "bounds = {text.x + CARET_ROOM - offset,", "bounds = {text.x + CARET_ROOM,",
      "hit_after_sideways_scroll", "pointer selects the drawn stop at offset 137"),
     ("wide-text-clip", "source.odin",
      "clip = next.text, metrics = metrics", "clip = area, metrics = metrics",

@@ -80,6 +80,7 @@ CONTROL_FILES = {
     "tests/last_markup/check.py": "verify:last-markup",
     "tests/markup_rest/check.py": "verify:emaki-rest-markup",
     "tests/markup_styles/check.py": "verify:markup-styles",
+    "tests/pipe_tables/check.py": "verify:pipe-tables",
     "tests/pdf_hit_outline/check.py": "verify:pdf-hit-outline",
     "tests/reading_media/check.py": "verify:reading-media",
     "tests/reading_session/check.py": "verify:reading-session",

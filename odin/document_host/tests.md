@@ -168,3 +168,8 @@ Added coverage, each inside existing test procedures (headless and native totals
 - `check.py`: three new single-change mutants, each with a clean baseline and the predicted diagnostic — `row_window_rows_touching_bottom` (`rows[mid].y >= clip_bottom` → `>` at `publication.odin:272`, "row window mismatch:"), `slot_window_rows_touching_top` (`snapped_slot_doc(...) + slots[mid].h > clip_top` → `>=` at `publication.odin:300`, "slot window mismatch:"), and `count_plus_one` (`min(st.count * 10 + u32(key - '0'), COUNT_MAX)` → `+ 1` at `vim.odin:95`, "count mismatch:"). Each anchor occurs exactly once in its production file; the killing cases are the grid clip (0,10) for rows, the scroll-0 clip top 10 for slots, and the count vector c=0,d=1 from the existing counterexample/grid/oracle inventories.
 
 Expected observations for this visit: `lean` proves and audits six more theorems (the exact audited count is the fresh log's `lean: <n> theorems audited` line); `mutations` adds 6 commands (clean+mutant per new mutant); `odin test` headless runs the same test count with the extended procedures in both modes; `native_render` still runs 17 tests in both modes. All of these remain pending the verify step.
+
+
+## Pipe tables and editor geometry
+
+`cells_test.odin` checks a short cell beside a tall one, navigation, home and end, and atomic rejection of invalid cells. `native/grid_test.odin` covers pipe and Djot publication, Japanese wrapping, selection and Find.

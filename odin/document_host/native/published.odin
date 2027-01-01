@@ -159,7 +159,7 @@ media_reserved :: proc(s: ^Surface, line_count: uint) -> ([]f64, bool) {
 @(private)
 append_split_run :: proc(
 	runs: ^[dynamic]dv.Run, row: rl.Row, base: uint, ry0: i32, rh: i32, box: lasso.Box, from_b, to_b: uint,
-) {
+) -> bool {
 	ux0, ux1 := 0.0, 0.0
 	found := false
 	for g in row.ime.glyphs {
@@ -186,17 +186,18 @@ append_split_run :: proc(
 			}
 		}
 		if !found {
-			return
+			return true
 		}
 	}
 	rb := host.Box{i64(i32(math.floor(ux0))), i64(ry0), i64(i32(math.ceil(ux1))), i64(ry0 + rh)}
 	want := host.Box{i64(box.x0), i64(box.y0), i64(box.x1), i64(box.y1)}
 	inter, iok := host.visible_intersection(rb, want)
 	if !iok {
-		return
+		return true
 	}
 	clipped := lasso.Box{i32(inter.x0), i32(inter.y0), i32(inter.x1), i32(inter.y1)}
-	append(runs, dv.Run{from = from_b, to = to_b, box = clipped})
+	_, err := append(runs, dv.Run{from = from_b, to = to_b, box = clipped})
+	return err == nil
 }
 
 // sorted_elements copies cloned elements in document order (temp scratch).
@@ -344,6 +345,8 @@ Shape_Key :: struct {
 	// Table rows only: the pads of the current plan and the natural cell widths.
 	lead: f32,
 	pads: [dynamic]rl.Row_Pad,
+	columns: [dynamic]rl.Column_Box,
+	measured: bool,
 	widths: [dynamic]f32,
 	gap: f32,
 	indent: f32, // text before the first cell, such as quote markers
@@ -370,6 +373,8 @@ shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, block
 	append(&k.shifts, ..shifts)
 	k.lead = 0
 	clear(&k.pads)
+	clear(&k.columns)
+	k.measured = false
 	clear(&k.widths)
 	k.valid = len(k.shifts) == len(shifts) && len(k.display) == len(display) && len(k.spans) == len(spans) &&
 	          len(k.blocks) == len(blocks) && len(k.marks) == len(marks)
@@ -442,6 +447,12 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 						if _, err := append(&spans, Sel_Span{lo_x, hi_x}); err != nil {return nil, false}
 					}
 				}
+			}
+		}
+		if row.column[1] > row.column[0] {
+			for &span in spans {
+				span.x0 = max(span.x0, f64(row.column[0]))
+				span.x1 = min(span.x1, f64(row.column[1]))
 			}
 		}
 		if len(spans) == 0 {
@@ -523,6 +534,12 @@ surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, han
 			return {}, fail_published(s), true
 		}
 		dy := s.layout.tops[li] - f64(scroll)
+		if len(s.layout.cache_keys[li].columns) > 0 {
+			row, complete := grid_geometry(view, uint(li), ln.range.from, dy, s.width, s.height)
+			if !complete {return {}, fail_published(s), true}
+			if _, e := append(&geo_rows, row); e != nil {return {}, fail_published(s), true}
+			continue
+		}
 		for vr, wrap in view.visible {
 			full_row := view.rows[wrap]
 			top := dy + f64(rl.row_top(view, wrap))
@@ -733,7 +750,6 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	}
 	line_views := make([]rl.View, int(line_count), scratch)
 	line_froms := make([]uint, int(line_count), scratch)
-	total_rows := 0
 	for li in 0 ..< int(line_count) {
 		ln, lok := host.line(s.host, uint(li))
 		if !lok {
@@ -792,7 +808,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		key := &s.layout.cache_keys[li]
 		s.lines_compared += 1
 		// Pads outlive the shape inputs only while their view is still lent.
-		padded := key.lead != 0 || len(key.pads) > 0
+		padded := key.lead != 0 || len(key.pads) > 0 || len(key.columns) > 0
 		if key.foreground == options.foreground && (markup != nil || !padded) && shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:], content.shifts) {
 			s.lines_reused += 1
 		} else {
@@ -813,10 +829,13 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		if len(line_views[li].rows) == 0 {
 			return {}, fail_published(s)
 		}
-		total_rows += len(line_views[li].rows)
 	}
 	if !align_tables(s, markup, line_views, line_froms, &rebuilt_lines) {
 		return {}, fail_published(s)
+	}
+	total_rows := 0
+	for view, li in line_views {
+		total_rows += 1 if len(s.layout.cache_keys[li].columns) > 0 else len(view.rows)
 	}
 	// Per-line backgrounds incl. the current selection (rebuilt every
 	// non-warm prepare; plans above are reused on exact shape match).
@@ -844,6 +863,15 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	for li in 0 ..< int(line_count) {
 		base := line_froms[li]
 		s.layout.tops[li] = cursor
+		if len(s.layout.cache_keys[li].columns) > 0 {
+			row, ok := make_grid_row(line_views[li], grid_cells_for_line(markup, uint(li)), base, cursor)
+			if !ok {return {}, fail_published(s)}
+			rows[ri], row_line[ri] = row, uint(li)
+			ri += 1
+			s.layout.heights[li] = row.h
+			cursor += row.h + reserved[li]
+			continue
+		}
 		text_h: f64
 		wrap: uint
 		for rrow in line_views[li].rows {
@@ -932,6 +960,12 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		r := rows[ri2]
 		li := int(row_line[ri2])
 		top := r.y - f64(scroll)
+		if len(r.cells) > 0 {
+			row, complete := grid_geometry(line_views[li], row_line[ri2], r.start, top, s.width, s.height)
+			if !complete {return {}, fail_published(s)}
+			geo_rows[ri2 - vf] = row
+			continue
+		}
 		ct := max(top, 0)
 		cb := min(top + r.h, f64(s.height))
 		box := lasso.Box{0, i32(math.floor(ct)), s.width, i32(math.ceil(cb))}

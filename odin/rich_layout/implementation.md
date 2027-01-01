@@ -131,3 +131,8 @@ mise exec -- odin test tests/rich_layout_integration -vet -define:ODIN_TEST_FAIL
 Capture each log and exit status under `.raven`. The coordinator runs the Rust
 differential (`tests/rich_layout_oracle`, extended for empty and reversed
 spans) and `mise run test`.
+
+
+## Pipe tables and editor geometry
+
+`columns.odin` validates the byte partition and lays each cell out from an empty paragraph stack. The hit query chooses a column by x before choosing a visual line by y. `row_extent` measures glyph advances and uses caret stops in a glyphless row.

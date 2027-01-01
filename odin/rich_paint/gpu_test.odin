@@ -44,7 +44,7 @@ backgrounds_keep_literal_order_and_multiplicity :: proc(tt: ^testing.T) {
 	}
 	rows := []rl.Row{row}
 	view := synthetic_view(rl.IRect{0, 0, 100, 50}, rows, backgrounds)
-	view.caret = rl.Row_Caret{0, rl.Rect{50, 0, 2, 20}}
+	view.caret = rl.Row_Caret{0, rl.Rect{50, 0, 2, 20}, false}
 	params := default_params(view, {200, 100})
 	params.origin = {10, 5}
 	_, err := prepare_panel(&rig.painter, of.frame, view, &params)
@@ -563,7 +563,7 @@ media_slots_are_clipped_ordered_above_the_caret_and_failures_poison :: proc(tt: 
 			baseline_offset = {0, 15},
 		}
 		view := synthetic_view(rl.IRect{0, 0, 100, 30}, []rl.Row{row}, nil)
-		view.caret = rl.Row_Caret{0, rl.Rect{12, 2, 2, 20}}
+		view.caret = rl.Row_Caret{0, rl.Rect{12, 2, 2, 20}, false}
 		view.media = pub
 		view.raw_media = raw
 		log := Media_Log {

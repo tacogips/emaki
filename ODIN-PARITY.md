@@ -257,3 +257,13 @@ Run `mise run verify:page-images` on macOS. The [port decisions](odin/page_image
 ## test
 
 - [x] `test/fixtures/languages/rust.rs` → [Odin](odin/highlight/lexers.odin) · [tests](tests/highlight_oracle/) · [fixture test](odin/highlight/highlight_test.odin) · [review](odin/highlight/review.md)
+
+## Pipe tables and source resize
+
+Emaki exposes a reader for Markdown pipe-table blocks and uses the shared Djot
+surface to lay out their columns. This is an Emaki extension. Bukko integration
+and native hand runs remain open. Source editor resize, the bar caret, and
+connector label gaps are covered by the focused migration checks. Cache
+eviction preserves the original victim order as the source budget grows.
+The offscreen workspace consumer checks the Rich pane caret at 1x and 2x. See
+[Pipe tables](docs/migration/emaki-pipe-tables.md).

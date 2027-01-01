@@ -110,6 +110,7 @@ hit_local :: proc(p: ^Plan, point: Point) -> (Hit, bool) {
 		return {}, false
 	}
 	rows := p.data.view.rows
+	if len(rows) > 0 && rows[0].column[1] > rows[0].column[0] {return hit_column(p.data.view, point)}
 	// First row whose bottom edge lies below the point.
 	lo, hi := 0, len(rows)
 	for lo < hi {

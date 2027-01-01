@@ -300,3 +300,8 @@ Remaining limitations: multi-line inline or display math inside a quote or list 
 source `body` and `Request.text` that include the container prefixes of continuation lines; only
 opaque fences and divs get cooked quote text. The Quint model has no quotes, so quoted regions are
 checked only by native tests and the consumer. Block text is not compared by the replay.
+
+
+## Pipe tables and editor geometry
+
+`pipe_table.odin` preflights limits and counts output before allocating its exact slabs. `pipe_cut` handles backslash parity in one loop. `pipe_source_at` maps cooked offsets through the run intervals. The returned owner releases every slab through `pipe_table_destroy`.

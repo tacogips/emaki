@@ -102,3 +102,8 @@ Paint order with per-path fill rules, dash phase and zoom, crossing and overlap 
 `handles_rotate_with_the_element_at_the_rust_values` checks the rotate handle at 50, -12 and the first resize handle at 0, 0 for a 100 by 40 element at zoom 2. It then checks 82, 20 after a 90 degree rotation. The literal values come from the Rust render.rs test and not from Odin code. The coordinator runs it with `test:diagram-view`.
 
 `single_selection_paints_the_diamond_handle_and_other_selections_do_not` reads back the adjust diamond for single, empty, multiple and moved selections. The coordinator runs it with `test:diagram-view`.
+
+
+## Pipe tables and editor geometry
+
+`label_gap_test.odin` exercises segment clipping and samples offscreen pixels inside and outside the gap and around a short connector.

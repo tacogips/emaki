@@ -3,6 +3,7 @@ package emaki_workspace_host
 
 import controls "../controls"
 import pb "../pdf_bridge"
+import rl "../rich_layout"
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
@@ -111,6 +112,12 @@ rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !valid {pane_note(b, "viewport metrics mismatch"); return false}
 	content := rich_content_bounds(b)
 	clip_r := rich_clip(b, pl)
+	// The bar caret stands before the text, inside the pane's inset.
+	if !dec.rect_empty(clip_r) && clip_r.x == content.x {
+		room := min(f64(rl.PAINT_CARET_BAR), content.x - b.body.x, max(clip_r.x - pl.clip.x, 0))
+		clip_r.x -= room
+		clip_r.w += room
+	}
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
 		bounds  = gm.Rect{content.x, content.y, content.w, content.h},

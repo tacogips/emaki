@@ -2,6 +2,7 @@
 package emaki_source_editor
 
 import "core:math"
+import rl "../rich_layout"
 import ed "../rich_editor"
 import gpu "../../vendor/gekko/gpu"
 
@@ -12,6 +13,9 @@ Frame :: struct {
 
 @(private)
 MARGIN :: 24.0
+
+@(private)
+CARET_ROOM :: f64(rl.PAINT_CARET_BAR)
 
 @(private)
 gutter_width :: proc(lines: int, digit: f64) -> f64 {
@@ -29,14 +33,14 @@ place :: proc(area: gpu.Rect, strip, gutter, content, scroll_x, scale: f64, wrap
 	text := gpu.Rect{area.x + gw, y, w - gw, h - sh}
 	max_x := f64(0)
 	if !wrap && text.width > 0 && text.height > 0 {
-		max_x = max(0, clamp(content, 0, 4e6) + MARGIN - text.width)
+		max_x = max(0, clamp(content, 0, 4e6) + MARGIN + CARET_ROOM - text.width)
 	}
 	offset := min(math.round(clamp(scroll_x, 0, max_x) * scale), math.floor(max_x * scale)) / scale
 	return {
 		strip = {area.x, area.y, w, sh},
 		gutter = {area.x, y, gw, h - sh},
 		text = text,
-		bounds = {text.x - offset, text.y, text.width + math.ceil(max_x / 256) * 256, text.height},
+		bounds = {text.x + CARET_ROOM - offset, text.y, max(0, text.width - CARET_ROOM) + math.ceil(max_x / 256) * 256, text.height},
 		scroll_x = offset,
 		max_x = max_x,
 	}

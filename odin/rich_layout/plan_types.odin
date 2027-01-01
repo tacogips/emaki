@@ -69,6 +69,7 @@ Row :: struct {
 	display:                      R,
 	content_top:                   Content_Top,
 	height, origin_x:              f32,
+	column:                        [2]f32,
 	baseline_offset:               [2]f32, // center, then ascent; round in that order
 	pieces:                       []Piece,
 	positions:                    []Position,
@@ -84,6 +85,7 @@ Background :: struct {
 Row_Caret :: struct {
 	row: int,
 	rect: Rect,
+	bar: bool,
 }
 
 View :: struct {
@@ -197,8 +199,8 @@ record_selection_row :: proc(part: ^Selection_Part, row, first: int) -> bool {
 
 // lifetime: the plan or stage owns part for this call.
 @(private)
-record_caret :: proc(part: ^Selection_Part, row: int, rect: Rect) {
-	part.caret = Row_Caret{row, rect}
+record_caret :: proc(part: ^Selection_Part, row: int, rect: Rect, bar := false) {
+	part.caret = Row_Caret{row, rect, bar}
 	part.caret_distance = abs(f64(rect.y)) + abs(f64(rect.h)) + 1
 }
 

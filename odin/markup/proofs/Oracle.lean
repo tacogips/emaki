@@ -144,7 +144,19 @@ def attrVectors : List String :=
   Attr.all.flatMap (fun s => (List.range 256).map (fun c =>
     s!"attr {attrCode s} {c} {attrCode (attrStep s c)}"))
 
+def pipeWords : Nat → List (List Nat)
+  | 0 => [[]]
+  | n + 1 => (pipeWords n).flatMap (fun w => [124, 92, 97].map (· :: w))
+
+def pipeVectors : List String :=
+  ((List.range 7).flatMap pipeWords ++
+    [jp ++ [124, 92, 124] ++ emoji, List.replicate 31 92 ++ [124, 124],
+     List.replicate 32 92 ++ [124]]).map fun bs =>
+    let cuts := pipeCuts false 0 bs
+    let offsets := if cuts.isEmpty then "-" else String.intercalate "," (cuts.map toString)
+    s!"pipe {hexOf bs} {offsets}"
+
 def main : IO Unit := do
   for l in stepVectors ++ budgetVectors ++ mergeVectors ++ lfVectors ++ splitVectors ++ docVectors ++
-      romanVectors ++ contVectors ++ attrVectors do
+      romanVectors ++ contVectors ++ attrVectors ++ pipeVectors do
     IO.println l

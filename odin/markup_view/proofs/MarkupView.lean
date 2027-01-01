@@ -41,4 +41,63 @@ theorem shipped_faces_fit :
     ∀ m ∈ [(771, 230), (880, 120), (880, 230)],
       15 * m.1 + 50 * m.2 ≤ 27500 ∧ m.1 + m.2 ≤ 1250 ∧ 50 * m.1 + 15 * m.2 ≤ 47500 := by decide
 
+/-- Widths under cap `c`, with one more unit for the first `extra` capped columns. -/
+def share (c : Nat) : Nat → List Nat → List Nat
+  | _, [] => []
+  | extra, n :: ns => if c < n ∧ 0 < extra then (c + 1) :: share c (extra - 1) ns else min n c :: share c extra ns
+
+def capped (c : Nat) (ns : List Nat) : Nat := (ns.filter fun n => decide (c < n)).length
+def level (c : Nat) (ns : List Nat) : Nat := (ns.map fun n => min n c).sum
+
+theorem share_sum (c : Nat) (ns : List Nat) : ∀ extra, extra ≤ capped c ns → (share c extra ns).sum = level c ns + extra := by
+  induction ns with
+  | nil => intro e h; simp [capped] at h; simp [share, level, h]
+  | cons n ns ih =>
+    intro e h
+    unfold share
+    by_cases hc : c < n
+    · simp only [capped, List.filter_cons, hc, decide_true, ite_true, List.length_cons] at h
+      by_cases he : 0 < e
+      · have := ih (e - 1) (by simp only [capped]; omega)
+        simp only [hc, he, and_self, ite_true, List.sum_cons, this, level, List.map_cons]
+        omega
+      · have := ih e (by simp only [capped]; omega)
+        rw [ite_eq_right (by omega)]
+        simp only [List.sum_cons, this, level, List.map_cons]; omega
+    · simp only [capped, List.filter_cons, hc, decide_false] at h
+      have := ih e (by simpa [capped] using h)
+      rw [ite_eq_right (by omega)]
+      simp only [List.sum_cons, this, level, List.map_cons]; omega
+
+/-- No column is wider than its content and none falls below the smaller of content and cap. -/
+theorem share_bounds (c : Nat) (ns : List Nat) : ∀ (extra i w n : Nat), (share c extra ns)[i]? = some w → ns[i]? = some n → min n c ≤ w ∧ w ≤ n := by
+  induction ns with
+  | nil => intro e i w n h1 h2; simp at h2
+  | cons m ns ih =>
+    intro e i w n h1 h2
+    unfold share at h1
+    cases i with
+    | zero =>
+      simp at h2; subst h2
+      split at h1 <;> simp at h1 <;> omega
+    | succ i =>
+      simp at h2
+      split at h1
+      · simp at h1; exact ih _ _ _ _ h1 h2
+      · simp at h1; exact ih _ _ _ _ h1 h2
+
+theorem level_step (c : Nat) (ns : List Nat) : level (c + 1) ns = level c ns + capped c ns := by
+  induction ns with
+  | nil => rfl
+  | cons n ns ih =>
+    simp only [level, capped, List.map_cons, List.sum_cons, List.filter_cons] at ih ⊢
+    by_cases h : c < n
+    · simp only [h, decide_true, ite_true, List.length_cons]; omega
+    · simp only [h, decide_false]; simp; omega
+
+/-- With the largest cap that fits, the columns use the pane exactly. -/
+theorem share_fills (c avail : Nat) (ns : List Nat) (h1 : level c ns ≤ avail) (h2 : avail < level (c + 1) ns) :
+    (share c (avail - level c ns) ns).sum = avail := by
+  rw [share_sum c ns _ (by rw [level_step] at h2; omega)]; omega
+
 end MarkupView

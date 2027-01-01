@@ -596,7 +596,20 @@ build_overlays :: proc(b: ^Build) -> Error {
 	}
 	if row, shown := rl.caret_row(b.view); shown && b.first_row <= row && row < b.first_row + len(b.rows) {
 		caret := rl.row_caret(b.view, row)
-		if err := push_quad(b, view_rect_to_rect(caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
+		rect := view_rect_to_rect(caret.value, b.origin)
+		mask := b.text_mask
+		if value, ok := b.view.caret.?; ok && value.bar && !rect_empty(mask) {
+			left := max(mask.x - rect.width, b.params.clip.x, 0)
+			if b.params.gutter.enabled {left = max(left, b.gutter_mask.x + b.gutter_mask.width)}
+			if rect.x - rect.width >= left {
+				rect.x -= rect.width
+				mask.width += mask.x - left
+				mask.x = left
+			} else {
+				rect.width = min(rect.width, 1)
+			}
+		}
+		if err := push_quad(b, rect, mask, b.params.cursor); err != .None {
 			return err
 		}
 	}

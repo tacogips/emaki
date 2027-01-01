@@ -101,6 +101,7 @@ staged_layout_free :: proc(s: ^State) {
 		delete(s.staged_layout.rows, s.allocator)
 		delete(s.staged_layout.stops, s.allocator)
 		delete(s.staged_layout.media, s.allocator)
+		delete(s.staged_layout.cells, s.allocator)
 	}
 	s.staged_layout = {}
 	s.sample_installed = false

@@ -223,6 +223,7 @@ Content :: struct {
 	elements:  []r.Rich_Element,
 	shifts:    []Baseline_Shift,
 	pads:      []Row_Pad,
+	columns:   []Column_Box,
 	lead:      f32,
 }
 

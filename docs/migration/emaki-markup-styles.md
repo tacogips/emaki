@@ -217,9 +217,9 @@ DOC_STYLE :: mv.Style{text = DOC_TEXT, heading = DOC_HEADING}
   View text. It retires cached plans and records the source epoch. A later bind
   changes the epoch, so an old loan is ignored without a callback.
 * In `align_tables` the cache key is invalid from before a row is rebuilt until
-  its pads are stored. A failure never leaves a key that describes another plan.
+  its pads or column boxes are stored. A failure never leaves a key that describes another plan.
 * If memory runs out while pads are collected, `fit_table` returns false and the
-  table keeps its natural rows.
+  surface uses the measured widths to try wrapped columns before falling back to natural rows.
 * A plan with pads is not reused once its loan has ended.
 * Reload stages a complete new Host, Surface and View. Until commit the live
   ones are only read. Invalid UTF-8 returns `.Invalid_Source`, allocation
@@ -294,7 +294,7 @@ without the shape cache.
 | `djot_columns_line_up` | 1x and 2x. The right-aligned column ends at the same x in all three rows, with 日本 in column one |
 | `djot_queries_follow_glyphs` | hit test, bounds at 53.94, copy `222  \|  a`, search `[n]` twice, lasso text, no reshaping after selection |
 | `djot_loan_ends_with_its_source` | the same text rebound as plain text has no pads; a foreign View is refused |
-| `djot_narrow_table_keeps_natural_rows` | wrapped at width 90, aligned again at 300 |
+| `narrow_djot_table_wraps_in_columns` | columns wrap at width 130, full widths return at 300 |
 | `djot_quoted_table_counts_its_marker` | a quoted table needs its marker width too |
 
 **`tests/document_viewer/djot_test.odin`**: `djot_viewer_starts_and_replaces`
@@ -360,7 +360,7 @@ failure and the ten mutation controls, at most four builds at a time. It took
 
 * **Jump between footnote reference and definition.** Rust has none. It would
   need link targets in the parser output and a click route in the Host.
-* Wrapping inside cells when a table is wider than the pane.
+* Panes below the minimum usable column widths keep the natural paragraph layout. Wrapped column behavior is described in [Pipe tables](emaki-pipe-tables.md).
 * Alignment of tables with right-to-left text, and of rows whose cell text
   contains an escaped separator such as `a  \|  b`.
 * The underline of inserted subscript or superscript stays at the row baseline.

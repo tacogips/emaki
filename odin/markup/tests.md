@@ -383,3 +383,8 @@ deletions, quotes, dash and dot source positions, labels with brackets, captions
 depth, allocation failure and 6,000 seeded inputs with and without a final LF. It
 compares 656 strict cases and 31 declared divergences with Rust, renders the figure
 and table documents and requires nine mutation controls to fail.
+
+
+## Pipe tables and editor geometry
+
+`verify:pipe-tables` exercises limits, delimiter recognition, escapes and source mapping. The Lean oracle in `verify:markup` compares production cuts with the proved splitter.

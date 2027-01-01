@@ -266,11 +266,10 @@ wrap_hard_line :: proc(b: ^Builder, hard: string, size: f64, width: f64, rgba: R
 	return .None
 }
 
-// Draws `str` upright, centered in `bounds` (logical), clipped to `bounds` ∩ the effective
-// clip. Font size is `font_pt` logical points, at least one. Lines are 1.2 x size apart and
-// the block is centered vertically.
+// Prepares the wrapped lines independently of their eventual placement.
 @(private)
-draw_label :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> Error {
+label_lines :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> Error {
+	clear(&b.vis_lines)
 	if len(str) == 0 {return .None}
 	if !dg.is_finite(font_pt) || !dg.is_finite(bounds.x) || !dg.is_finite(bounds.y) || !dg.is_finite(bounds.width) || !dg.is_finite(bounds.height) {
 		return .Bad_Input
@@ -280,15 +279,26 @@ draw_label :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> 
 	if len(str) > b.v.limits.label_bytes - b.label_bytes {return .Limit}
 	b.label_bytes += len(str)
 	if !text.utf8_strict_valid(str) {return .Bad_Input}
-	clip := rect_intersect(b.eff, bounds)
-	if rect_empty(clip) {return .None}
-
+	if rect_empty(rect_intersect(b.eff, bounds)) {return .None}
 	rgba := hsl_to_rgba(GRAY_15_HSL, 1.0)
 	if e := split_hard_lines(str, &b.hard_lines); e != .None {return e}
-	clear(&b.vis_lines)
 	for hard in b.hard_lines {
 		if e := wrap_hard_line(b, hard, size, bounds.width, rgba); e != .None {return e}
 	}
+	return .None
+}
+
+@(private)
+draw_label :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> Error {
+	if e := label_lines(b, str, bounds, font_pt); e != .None {return e}
+	return draw_label_lines(b, bounds, max(font_pt, 1))
+}
+
+@(private)
+draw_label_lines :: proc(b: ^Builder, bounds: gpu.Rect, size: f64) -> Error {
+	clip := rect_intersect(b.eff, bounds)
+	if rect_empty(clip) {return .None}
+	rgba := hsl_to_rgba(GRAY_15_HSL, 1.0)
 	n := len(b.vis_lines)
 	line_h := 1.2 * size
 	y0 := bounds.y + (bounds.height - line_h * f64(n)) / 2.0
@@ -297,10 +307,14 @@ draw_label :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> 
 		if len(piece) == 0 {continue}
 		rec, aerr := sprite_acquire(b, piece, size, rgba)
 		if aerr != .None {return aerr}
-		top := y0 + line_h * f64(i)
-		baseline := text.baseline_y(rec.metrics, top, line_h)
-		pen := text.centered_pen_x(rec.metrics, cx)
-		if e := push_sprite(b, rec, {pen, baseline}, clip); e != .None {return e}
+		if e := draw_label_line(b, rec, cx, y0 + line_h * f64(i), line_h, clip); e != .None {return e}
 	}
 	return .None
+}
+
+@(private)
+draw_label_line :: proc(b: ^Builder, rec: ^Sprite_Rec, cx, top, line_h: f64, clip: gpu.Rect) -> Error {
+	baseline := text.baseline_y(rec.metrics, top, line_h)
+	pen := text.centered_pen_x(rec.metrics, cx)
+	return push_sprite(b, rec, {pen, baseline}, clip)
 }

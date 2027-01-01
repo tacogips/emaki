@@ -205,3 +205,8 @@ use the same generic binary search in geometry.odin. Cold publication iterates
 the half-open interval directly and writes at the row index minus its start.
 It allocates neither a copy of all bands nor a list of visible indices.
 Media slots retain their separate scroll-dependent pixel snapping.
+
+
+## Pipe tables and editor geometry
+
+`cells.odin` validates byte and stop partitions and uses column x, then visual-line y, for hits. Up and down preserve the preferred x across visual lines and logical rows. The native cold and warm paths publish the same logical band and the clipped runs of its visible cell lines.

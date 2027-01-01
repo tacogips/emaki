@@ -68,3 +68,8 @@ Run from the repository root in the foreground. Retain complete combined output 
 | --- | --- | --- |
 | `odin test odin/diagram_view -vet -out:.raven/diagram-view` | Not run, no Odin sources or tests yet | `.raven/diagram-view-test.log` |
 | `.raven/raven lean prove odin/diagram_view/Paint.lean` | Not run, theorem file pending | `.raven/diagram-view-proof.log` |
+
+
+## Pipe tables and editor geometry
+
+A connector label interrupts its own shaft with a three-point margin around the shaped label. A short connector keeps its shaft and places the label beside it.

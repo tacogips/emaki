@@ -196,23 +196,11 @@ fit_table :: proc(v: ^View, table: int, widths: []f32, gap, pane: f32, columns: 
 	if v == nil || !v.ready || table < 0 || table >= len(v.tables) {return}
 	t := v.tables[table]
 	rows := v.rows[t.rows[0]:t.rows[1]]
-	if len(columns) < t.columns || len(fits) < len(rows) || !(gap >= 0) || !(pane > 0) || gap > pane {return}
-	for &c in columns {c = 0}
-	n := 0
-	for row in rows {
-		for i in 0 ..< row.cells[1] - row.cells[0] {
-			if n >= len(widths) || !(widths[n] >= 0) || widths[n] > pane {return}
-			c := &columns[row.skipped + i]
-			c^ = max(c^, units(widths[n]))
-			n += 1
-		}
-	}
-	if n != len(widths) {return}
+	if len(fits) < len(rows) {return}
+	total, measured := measure_columns(v, table, widths, gap, pane, columns)
+	if !measured || f64(total) > f64(pane) * UNIT {return}
 	sep := units(gap)
-	total := sep * i64(max(t.columns - 1, 0))
-	for c in columns[:t.columns] {total += c}
-	if f64(total) > f64(pane) * UNIT {return}
-	n = 0
+	n := 0
 	for row, r in rows {
 		cells := v.cells[row.cells[0]:row.cells[1]]
 		first := len(pads)
@@ -232,7 +220,9 @@ fit_table :: proc(v: ^View, table: int, widths: []f32, gap, pane: f32, columns: 
 					lead, before = before, 0
 				}
 			}
-			if before > 0 && !put_pad(pads, cell.from - 1, before) {return}
+			if before > 0 {
+				if cell.from == 0 || v.buf[cell.from - 1] != ' ' || !put_pad(pads, cell.from - 1, before) {return}
+			}
 			if after > 0 && i + 1 < len(cells) && !put_pad(pads, cell.to, after) {return}
 		}
 		fits[r] = {f32(f64(lead) / UNIT), {first, len(pads)}}

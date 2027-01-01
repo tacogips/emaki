@@ -167,34 +167,51 @@ djot_loan_ends_with_its_source :: proc(t: ^testing.T) {
 	testing.expect_value(t, surface_set_markup(&d.s, &d.m), Error.Bad_Input)
 }
 
-// Columns 222 (26.69) and aaaa (35.6) with a separator need 84.2 pt, and the quote marker
-// 13.8 more. Both natural rows fit in 90, the aligned quoted table does not.
+// The quote prefix consumes 13.8 points. The narrower pane keeps the first cell's
+// right edge and wraps the second column.
 @(test)
 djot_quoted_table_counts_its_marker :: proc(t: ^testing.T) {
 	d := djot_open(t, "> | 222 | a |\n> |--:|---|\n> | 2 | aaaa |", 90, 100)
 	defer djot_close(t, d)
-	for width, i in ([?]i32{90, 120}) {
+	for width in ([?]i32{90, 120}) {
 		djot_prepare(t, d, width, 100, 1)
 		short := rl.view(&d.s.layout.plans[1])
-		x, ok := position_x(short.rows[0], 2)
-		testing.expect(t, ok && len(short.rows) == 1)
-		// Right alignment moves the "2" by 17.8 pt only when the table is aligned.
-		djot_near(t, x, i == 0 ? 13.8 : 31.6, 0.1, "quoted first cell")
+		x: f32
+		ok := false
+		for row in short.rows {
+			if len(short.rows) > 1 && row.segment.from != 2 {continue}
+			if x, ok = position_x(row, 2); ok {break}
+		}
+		testing.expect(t, ok)
+		djot_near(t, x, 31.6, 0.1, "quoted first cell")
 	}
 }
 
 @(test)
-djot_narrow_table_keeps_natural_rows :: proc(t: ^testing.T) {
-	d := djot_open(t, DJOT, 90, 260)
+narrow_djot_table_wraps_in_columns :: proc(t: ^testing.T) {
+	d := djot_open(t, DJOT, 130, 260)
 	defer djot_close(t, d)
 	v := rl.view(&d.s.layout.plans[2])
-	testing.expect(t, len(v.rows) > 1)
+	testing.expect(t, v.heights[0] > LINE_HEIGHT)
+	want: [2]f32
+	for li in 2 ..= 4 {
+		view := rl.view(&d.s.layout.plans[li])
+		row_info := d.m.rows[li - 2]
+		cell := d.m.cells[row_info.cells[0] + 1 - row_info.skipped]
+		found := false
+		for row in view.rows {
+			if row.segment.from == cell.from - row_info.from && row.segment.to == cell.to - row_info.from {
+				if li == 2 {want = row.column}
+				testing.expect_value(t, row.column, want)
+				found = row.column[1] > row.column[0]
+				break
+			}
+		}
+		testing.expect(t, found)
+	}
+	djot_prepare(t, d, 300, 260, 1)
 	last := rl.view(&d.s.layout.plans[4])
 	x, ok := position_x(last.rows[0], 0)
-	testing.expect(t, ok && x == 0)
-	djot_prepare(t, d, 300, 260, 1)
-	last = rl.view(&d.s.layout.plans[4])
-	x, ok = position_x(last.rows[0], 0)
 	testing.expect(t, ok)
 	djot_near(t, x, 53.94, 0.1, "aligned after widening")
 }

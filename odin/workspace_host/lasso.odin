@@ -354,6 +354,7 @@ lasso_project_code :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
 			revision  = live.doc_version,
 			marked    = live.marked,
 		}
+		rl.workspace_raise_budget(&b.code_work, rl.source_budget(len(data.text)))
 		options := rl.Options {
 			inputs = live,
 			font = typography.Text_Style_Spec{size = editor.engine_font_size(eng), weight = CODE_FONT_WEIGHT, line_height = heightmap.line_height(editor.engine_heightmap(eng))},

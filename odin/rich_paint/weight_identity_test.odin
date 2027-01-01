@@ -730,14 +730,14 @@ fallback_clusters_keep_their_exact_faces :: proc(tt: ^testing.T) {
 		}
 		testing.expectf(tt, difference < 8, "%vx: fallback ink differs from CoreText by %v", scale, difference)
 		testing.expect(tt, string(warm.px) == string(cold.px))
-		// Hiding the caret removes its own box, 2 by 20 logical at the text
-		// start, and changes no pixel outside it.
+		// The panel starts at its clip edge, so the leading caret uses a
+		// 1 by 20 logical box. Hiding it changes no pixel outside that box.
 		shown, ok3 := render(tt, &rig, LOGICAL, scale, []Panel_Case{{view, default_params(view, LOGICAL)}})
 		if !ok3 {return}
 		wrong, outside := 0, 0
 		for y in 0 ..< shown.h {
 			for x in 0 ..< shown.w {
-				if x < int(2 * scale) && y < int(20 * scale) {
+				if x < int(1 * scale) && y < int(20 * scale) {
 					wrong += int(pixel(shown, x, y) != [4]int{0, 0, 0, 255})
 				} else {
 					outside += int(pixel(shown, x, y) != pixel(cold, x, y))

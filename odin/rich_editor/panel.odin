@@ -204,6 +204,7 @@ Panel :: struct {
 init_source :: proc(p: ^Panel, text: string, style: Style, allocator := context.allocator, previews := Source_Previews{}) -> Error {
 	if e := init(p,text,nil,style,allocator); e != .None {return e}
 	p.source_mode = true
+	rl.workspace_raise_budget(&p.work, rl.source_budget(len(text)))
 	p.source_previews = previews
 	return .None
 }

@@ -74,8 +74,9 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 			r.selection_changed = true // directed endpoints only
 		}
 	}
-	if !snapshot_equal(before, viewport_snapshot(p)) || was_focused != focus {
-		bump(p)
+	after := viewport_snapshot(p)
+	if !snapshot_equal(before, after) || was_focused != focus {
+		bump(p, preserve = was_focused == focus && resize_compatible(before, after))
 		r.redraw = true
 		r.input_changed = true // geometry changed: the native input context must re-query
 	} else {
@@ -151,6 +152,16 @@ layout :: proc(p: ^Panel) -> Error {
 }
 
 @(private)
+resize_compatible :: proc(old, next: Snapshot) -> bool {
+	if old.style.wrap || next.style.wrap || old.vp.metrics.scale != next.vp.metrics.scale {return false}
+	resized := old
+	resized.vp.bounds.width, resized.vp.bounds.height = next.vp.bounds.width, next.vp.bounds.height
+	resized.vp.clip.width, resized.vp.clip.height = next.vp.clip.width, next.vp.clip.height
+	resized.vp.metrics = next.vp.metrics
+	return snapshot_equal(resized, next)
+}
+
+@(private)
 build_locked :: proc(p: ^Panel) -> Error {
 	p.built = false
 	completed := false
@@ -163,11 +174,14 @@ build_locked :: proc(p: ^Panel) -> Error {
 		}
 		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
+	if p.source_mode {rl.workspace_raise_budget(&p.work, rl.source_budget(len(rc.text(owner(p)))))}
 	now := observe(p)
 	saved := p.retained_observed
 	vp := viewport_snapshot(p)
 	vp.scroll = p.retained_vp.scroll
-	retained := p.retained && p.plan.invalidated && p.plan.revision == p.retained_stamp && snapshot_equal(p.retained_vp, vp)
+	size_change := !snapshot_equal(p.retained_vp, vp)
+	retained := p.retained && p.plan.invalidated && p.plan.revision == p.retained_stamp &&
+		(!size_change || resize_compatible(p.retained_vp, vp))
 	when ODIN_TEST {retained &= !force_whole_edit_layout}
 	same_owner := now.prev == saved.prev && now.active == saved.active && now.serial == saved.serial
 	compatible := retained && same_owner && now.rev == saved.rev && now.mark == saved.mark && now.len == saved.len
@@ -181,7 +195,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 			p.preview_slots = src.resolve(src.user,body)
 		}
 	}
-	edited := retained && !compatible
+	edited := retained && !compatible && !size_change
 	if p.plan.revision == max(u64) {
 		return layout_error(.Overflow)
 	}
@@ -198,6 +212,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 		options := build_options(p)
 		if compatible {
 			build_err = rl.stage_refreshed_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), options)
+			if size_change && build_err == .Invalid_Data {compatible = false}
 		} else if edited {
 			build_err = rl.stage_edited_commands(&pending, &p.plan, p.retained_stamp, &p.work, owner(p), options)
 			if build_err == .Whole_Build {edited = false}

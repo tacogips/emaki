@@ -442,6 +442,7 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 		caret := rl.row_caret(view, 0)
 		if !testing.expect(tt, caret.present) {return}
 		c := caret.value
+		if shape == .Bar {c.w = 1} // This panel starts at its clip edge.
 		for scale in SCALES {
 			s := int(scale)
 			with_caret := default_params(view, logical)
@@ -459,7 +460,7 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 			testing.expect_value(tt, count_where(img, ring, is_red), (box.right - box.left) * (box.bottom - box.top))
 			switch shape {
 			case .Bar:
-				testing.expect_value(tt, box.right - box.left, 2 * s)
+				testing.expect_value(tt, box.right - box.left, s)
 			case .Block:
 				// The glyph under the block would be black without the caret; the caret wins.
 				testing.expect(tt, count_where(bare, box, is_black) > 0, "the block caret must sit over ink")

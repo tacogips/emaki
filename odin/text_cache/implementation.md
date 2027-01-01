@@ -15,7 +15,8 @@ for scope and reproduction.
 - `cache.odin` – generic `Cache($S,$L)`: two layers (width-independent shape,
   width-dependent layout), stable nodes, chained index, 64 inline tickets,
   pins plus parent edges, retired-but-charged entries, atomic admission with an
-  intrusive victim list, checked epoch/serial/pin/id/edge counters.
+  intrusive victim list, separate age-ordered lists for layouts and shapes,
+  and checked epoch/serial/pin/id/edge counters.
 - `cache_test.odin` – collision, lifecycle, ownership, budget, exhaustion and
   allocation-failure tests with a ledger allocator.
 - `cache.qnt` – Quint model (`safe` invariant, `no_*` reachability witnesses,
@@ -36,8 +37,9 @@ for scope and reproduction.
 - A width miss reuses the cached shape and only recomputes the layout.
 - Admission is atomic (plan, then commit) rather than evicting stale entries
   with overdraft permitted; bounded bytes include shared references.
-- Eviction ordering: (recent, shape-before-layout, last epoch, id); a shape is
-  evictable only when no layout child edge remains.
+- Eviction orders stale entries first, then layouts before shapes within each
+  age class, then last epoch and ID. A shape becomes eligible after the plan
+  accounts for every child edge.
 - `Limits.min_buckets` and the intrusive victim list make failure injection
   deterministic.
 - CoreFoundation ownership is counted completely by a per-thread ledger in
@@ -68,3 +70,13 @@ checks. The gate is included in `mise run test`. See [tests](tests.md).
 - Lean proves the mathematical statements; the Odin helpers are tied to them
   only by exact-arithmetic tests.
 - No timing claims; the measurement reports counters only.
+
+
+## Pipe tables and editor geometry
+
+`raise_budget` updates the byte budget only when the cache is ready, enabled and the new budget is larger. The retained-byte invariant continues to hold.
+Publishing or advancing a node's epoch inserts it in its kind's list by
+`(last_epoch, id)`. Retirement unlinks it before reclamation. The two node
+links add 16 charged bytes per node on arm64 and require no separate allocation.
+Resize timing and retained bytes are recorded in
+[Pipe tables](../../docs/migration/emaki-pipe-tables.md#results).

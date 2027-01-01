@@ -101,7 +101,7 @@ validate :: proc(data: Content, options: Options) -> Error {
 			return .Invalid_Data
 		}
 	}
-	if !shifts_valid(data.text, data.shifts) || !pads_valid(data.text, data.pads, data.lead) {
+	if !columns_valid(data, options) || !shifts_valid(data.text, data.shifts) || !pads_valid(data.text, data.pads, data.lead) {
 		return .Invalid_Data
 	}
 	for index in 1 ..< len(data.blocks) {
@@ -232,6 +232,8 @@ Builder :: struct {
 	size:            f32,
 	line_height:     f32,
 	width:           f32,
+	column_x:        f32,
+	in_column:       bool,
 	wrap:            bool,
 	stroke:          f32,
 	selection:       R,
@@ -410,14 +412,18 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 
 	stack := Paragraph_Stack{}
 	marker_index: uint
-	if len(segments) == 0 {
+	if len(b.data.columns) > 0 {
+		err: Error
+		stack, err = layout_columns(b)
+		if err != .None {return err}
+	} else if len(segments) == 0 {
 		err: Error
 		stack, err = layout_text(b, line, stack)
 		if err != .None {
 			return err
 		}
 	}
-	for segment in segments {
+	for segment in segments[:0 if len(b.data.columns) > 0 else len(segments)] {
 		switch segment.kind {
 		case .Block:
 			err: Error
@@ -841,7 +847,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		}
 	}
 	natural := min(widest, b.width)
-	offset := alignment_offset(b.align, b.width, natural)
+	offset := b.column_x + alignment_offset(b.align, b.width, natural)
 	seg_top, top_err := offset_top(b.line_top, f64(stack.height))
 	if top_err != .None {return stack, top_err}
 	segment_measure := Row_Measure{stack_h = stack.height}
@@ -1017,8 +1023,8 @@ layout_row :: proc(
 	visible_end := to - uint(trailing_space(row_text))
 	row_width := trimmed_row_width(native, w.row_stops[:], visible_end)
 	row_offset := offset
-	if sized {
-		row_offset = alignment_offset(b.align, b.width, row_width)
+	if sized || b.in_column {
+		row_offset = b.column_x + alignment_offset(b.align, b.width, row_width)
 	}
 	origin_x := f32(b.viewport.x) + row_offset
 
@@ -1152,9 +1158,13 @@ layout_row :: proc(
 		baseline_offset = baseline_offset,
 		origin_x = origin_x,
 	}
+	if b.in_column {
+		left := f32(b.viewport.x) + b.column_x
+		row.column = {left, left + b.width}
+	}
 	if scalars.caret_x.present {
 		x := scalars.caret_x.value
-		record_caret(&stage.selection_part, len(stage.rows), caret_local_rect(b.options, origin_x + x, plan.height))
+		record_caret(&stage.selection_part, len(stage.rows), caret_local_rect(b.options, origin_x + x, plan.height), b.options.cursor == .Bar)
 	}
 	if b.capture {
 		entry := measure

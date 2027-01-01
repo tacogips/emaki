@@ -327,3 +327,8 @@ rejected. If the painter should reject the load-action mismatch, that is a produ
 
 Commands (foreground, logs under `.raven`) are the ones listed under Round 5 above; the new tests
 run with them. Focused run: `odin test odin/rich_paint -vet -debug -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=rich_paint.begin_frame_validates_the_pass_descriptor_matrix_without_reserving_a_slot,rich_paint.prepare_panel_rolls_back_atomically_for_every_failing_allocation -out:.raven/rich-paint-r5b`.
+
+
+## Pipe tables and editor geometry
+
+`caret_room_test.odin` compares renders with and without the caret at 1× and 2×. The comparison covers the reserved area, glyph pixels and the one-point edge fallback.

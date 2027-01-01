@@ -125,7 +125,7 @@ capture_measure :: proc(m: ^Measures, row: Row_Measure, xmap: []Stop, native: ^N
 // stage_refreshed_commands stages a pure selection or scroll change from the
 // retained measurements. Only the caller can know that nothing else changed:
 // text, spans, blocks, elements, previews, formats, marks, font, wrap
-// and viewport must be those of the owner's build. Text, revision, mark, wrap
+// and viewport origin must be those of the owner's build. Text, revision, mark, wrap
 // and viewport are checked here; a mismatch is Invalid_Data and stages nothing.
 // The caller keeps owner pinned and exclusive until discard or commit.
 // lifetime: owner owns the borrowed document, measures and text, and owns the
@@ -151,8 +151,9 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 	if !m.complete || len(m.rows) != len(src.rows) || len(m.pen_bounds) != len(src.pieces) ||
 	   len(src.offsets) != len(src.rows) ||
 	   len(m.lines) != len(src.heights) || !prefix_tables_valid(src) ||
-	   old.doc_version != inputs.doc_version || old.marked != inputs.marked || old.viewport != inputs.viewport ||
-	   old.wrap != inputs.wrap || old.wrap_width != inputs.wrap_width || old.font_key != inputs.font_key ||
+	   old.doc_version != inputs.doc_version || old.marked != inputs.marked ||
+	   ((old.viewport != inputs.viewport || old.wrap_width != inputs.wrap_width) && !width_free(src, data, options)) ||
+	   old.wrap != inputs.wrap || old.font_key != inputs.font_key ||
 	   old.fold_version != inputs.fold_version {
 		return .Invalid_Data
 	}
@@ -185,6 +186,8 @@ stage_refreshed_commands :: proc(pending: ^Pending_Build, owner: ^Plan, stamp: u
 
 @(private)
 BAR_CARET_STROKE :: f32(2)
+
+PAINT_CARET_BAR :: BAR_CARET_STROKE
 
 @(private)
 selection_placement :: proc(data: Content, options: Options) -> Selection_Placement {
@@ -316,9 +319,30 @@ place_selection_row :: proc(part: ^Selection_Part, row: ^Row, index: int, m: ^Me
 			}
 		} else if owner.kind == .Text {
 			if shown, has := caret_in_row(expanded, row.segment.from, head, row.display, rm.last); has {
-				record_caret(part, index, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height))
+				record_caret(part, index, caret_local_rect(options, row.origin_x + x_for_stops(stops, shown), row.height), options.cursor == .Bar)
 			}
 		}
 	}
 	return .None if record_selection_row(part, index, start) else .Out_Of_Memory
+}
+
+@(private)
+width_free :: proc(src: ^Plan_Data, data: Content, options: Options) -> bool {
+	old, new := src.view.inputs, options.inputs
+	if old.wrap || new.wrap || old.viewport.x != new.viewport.x || old.viewport.y != new.viewport.y ||
+	   len(data.elements) > 0 || len(options.previews) > 0 || len(src.measures.boxes) > 0 {return false}
+	for block in data.blocks {
+		if block.layout.align != .Left {return false}
+	}
+	for format in options.formats {
+		if format.style.background != nil {return false}
+	}
+	return true
+}
+
+@(private)
+text_row_box :: proc(row: Row, inputs: Inputs) -> Row_Box {
+	box := row.visual.box
+	if !inputs.wrap && !row.block.present {box.w = sat_i32(f32(max(inputs.viewport.w, 0)))}
+	return box
 }

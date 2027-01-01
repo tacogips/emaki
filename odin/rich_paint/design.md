@@ -88,3 +88,8 @@ RAVEN_RUNNER=odin/rich_paint/replay .raven/raven quint test odin/rich_paint/pain
 odin test odin/rich_paint -vet -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-default
 odin test odin/rich_paint -vet -o:speed -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-speed
 ```
+
+
+## Pipe tables and editor geometry
+
+A text bar paints before the insertion x when there are two points available. At the left clip edge it paints a one-point bar. Block and underline shapes use their layout rectangles.

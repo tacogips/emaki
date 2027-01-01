@@ -338,3 +338,12 @@ the Gekko gaps. Run `mise run verify:document-blocks` for the checks.
 and the handover of the Gekko text view. Callers draw the pane and strip
 through Gekko. `document_blocks.run_viewer_with` installs the Blocks hooks.
 The portable document host keeps its existing import boundary.
+
+## Pipe tables
+
+`markup` owns allocation-bounded block recognition and source mapping.
+`markup_view` owns text projection and column arithmetic. The native document
+surface combines those APIs with `rich_layout` for independent cell wrapping
+and with `document_host` for navigation within the resulting logical bands.
+Cell and caret painting use the pinned Gekko text and rendering APIs. The
+headless packages retain their original dependency direction.

@@ -1,6 +1,7 @@
 package document_host
 
 import "core:math"
+import "base:runtime"
 
 import "../document"
 import dv "../document_view"
@@ -15,6 +16,7 @@ Row :: struct {
 	start: uint, // first byte of the row
 	end:   uint, // one past the last byte of the row (the next row's start when wrapped)
 	stops: []Stop, // caret stops inside [start, end]; borrowed during install_rows only
+	cells: []Row_Cell, // lifetime: the caller owns cells until install returns
 }
 
 @(private)
@@ -23,6 +25,7 @@ Stored_Row :: struct {
 	start, end:  uint,
 	first, count: int, // slice of State.stops
 	wrap_index: uint,
+	cells: [2]int,
 }
 
 // Media_Slot is one fitted below-line media band in unscrolled document
@@ -41,6 +44,8 @@ Layout :: struct {
 	rows:  []Stored_Row,
 	stops: []Stop,
 	media: []Media_Slot,
+	cells: []Row_Cell,
+	grid: bool,
 	epoch: u64,
 	ok:    bool,
 }
@@ -52,6 +57,7 @@ layout_free :: proc(s: ^State) {
 		delete(s.layout.rows, s.allocator)
 		delete(s.layout.stops, s.allocator)
 		delete(s.layout.media, s.allocator)
+		delete(s.layout.cells, s.allocator)
 	}
 	s.layout = {}
 	s.layout_measured = false
@@ -322,7 +328,7 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 	if len(rows) > max(int) / size_of(Stored_Row) {
 		return .Overflow
 	}
-	total := 0
+	total, total_cells := 0, 0
 	prev_bottom := math.inf_f64(-1)
 	prev_end: uint
 	for r, i in rows {
@@ -376,6 +382,9 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 			return .Overflow
 		}
 		total = next_total
+		if !cells_valid(r, body) {return .Invalid_Data}
+		if len(r.cells) > max(int) / size_of(Row_Cell) - total_cells {return .Overflow}
+		total_cells += len(r.cells)
 		prev_bottom, prev_end = r.y + r.h, r.end
 	}
 	if rows[len(rows) - 1].end != uint(len(body)) {
@@ -402,7 +411,19 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 		delete(new_media, s.allocator)
 		return .Out_Of_Memory
 	}
-	at := 0
+	// lifetime: these slabs belong to the staged layout once installation succeeds.
+	new_cells: []Row_Cell
+	if total_cells > 0 {
+		e3: runtime.Allocator_Error
+		new_cells, e3 = make([]Row_Cell, total_cells, s.allocator)
+		if e3 != nil {
+			delete(new_stops, s.allocator)
+			delete(new_rows, s.allocator)
+			delete(new_media, s.allocator)
+			return .Out_Of_Memory
+		}
+	}
+	at, cell_at := 0, 0
 	wrap_index: uint
 	for r, i in rows {
 		if i > 0 {
@@ -413,12 +434,15 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 			}
 		}
 		copy(new_stops[at:], r.stops)
-		new_rows[i] = Stored_Row{r.y, r.h, r.start, r.end, at, len(r.stops), wrap_index}
+		end := cell_at + len(r.cells)
+		copy(new_cells[cell_at:end], r.cells)
+		new_rows[i] = Stored_Row{r.y, r.h, r.start, r.end, at, len(r.stops), wrap_index, {cell_at, end}}
+		cell_at = end
 		at += len(r.stops)
 	}
 	layout_free(s)
 	bump_stat(&s.stats.installs)
-	s.layout = Layout{rows = new_rows, stops = new_stops, media = new_media, epoch = s.epoch, ok = true}
+	s.layout = Layout{rows = new_rows, stops = new_stops, media = new_media, cells = new_cells, grid = total_cells > 0, epoch = s.epoch, ok = true}
 	s.row_revision += 1
 	s.pref_ok = false
 	return .None
@@ -480,7 +504,7 @@ row_of_byte :: proc(s: ^State, b: uint) -> int {
 
 @(private)
 stop_x :: proc(s: ^State, row: int, b: uint) -> (x: f64, ok: bool) {
-	stops := row_stops(s, s.layout.rows[row])
+	stops := stops_at_byte(s, row, b)
 	found := false
 	best: Stop
 	for st in stops {
@@ -511,8 +535,13 @@ stop_x :: proc(s: ^State, row: int, b: uint) -> (x: f64, ok: bool) {
 }
 
 @(private)
-pick_in_row :: proc(s: ^State, row: int, x: f64) -> (b: uint, ok: bool) {
+pick_in_row :: proc(s: ^State, row: int, x: f64, y := f64(0)) -> (b: uint, ok: bool) {
 	stops := row_stops(s, s.layout.rows[row])
+	cells := row_cells(s, row)
+	if i := cell_at(cells, x, y - s.layout.rows[row].y); i >= 0 {
+		part := cells[i].stops
+		stops = stops[part[0]:part[1]]
+	}
 	i, found := choose_stop(stops, x)
 	if !found {
 		r := s.layout.rows[row]
@@ -537,7 +566,7 @@ hit :: proc(h: ^Host, x, y: f64) -> (at: uint, err: Error) {
 	if _, ok := lattice_key(y); !ok {
 		return 0, .Invalid_Data
 	}
-	b, _ := pick_in_row(s, row_for_y(s, y), x)
+	b, _ := pick_in_row(s, row_for_y(s, y), x, y)
 	return b, .None
 }
 
@@ -583,7 +612,7 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 	if !layout_current(s) {
 		return Result{err = .Needs_Layout, needs_layout = true}
 	}
-	b, _ := pick_in_row(s, row_for_y(s, y), x)
+	b, _ := pick_in_row(s, row_for_y(s, y), x, y)
 	switch phase {
 	case .Down:
 		sel, _ := dv.selection(&s.view)
@@ -651,7 +680,9 @@ vertical :: proc(s: ^State, down: bool, extend: bool, count: u32) -> Result {
 		target -= int(min(distance, u64(row)))
 	}
 	head := sel.head
-	if target != row {
+	if s.layout.grid {
+		head = grid_vertical(s, row, head, down, count)
+	} else if target != row {
 		head, _ = pick_in_row(s, target, s.pref_x)
 	} else { // At the edge, stay on a shaped caret stop in that row.
 		stops := row_stops(s, s.layout.rows[row])
@@ -679,24 +710,8 @@ row_edge :: proc(s: ^State, end: bool, extend: bool) -> Result {
 		return Result{consumed = true, needs_layout = true, err = .Needs_Layout}
 	}
 	sel, _ := dv.selection(&s.view)
-	row := s.layout.rows[row_of_byte(s, sel.head)]
-	head := row.start
-	if end {
-		head = row.start
-		for st in row_stops(s, row) {
-			head = max(head, st.byte)
-		}
-		if len(row_stops(s, row)) == 0 {
-			head = row.end
-		}
-	} else {
-		// A row's byte range can begin inside a shaped cluster. Home must land
-		// on an installed caret stop, not on that range boundary.
-		head = row_stops(s, row)[0].byte
-		for st in row_stops(s, row) {
-			head = min(head, st.byte)
-		}
-	}
+	row := row_of_byte(s, sel.head)
+	head := edge_stop(stops_at_byte(s, row, sel.head), end)
 	anchor := sel.anchor if extend else head
 	r := set_sel(s, document.Selection{anchor, head})
 	if r.err == .None {

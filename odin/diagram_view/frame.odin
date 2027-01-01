@@ -500,28 +500,63 @@ build_connector :: proc(b: ^Builder, conn: ^dg.Connector) -> Error {
 	}
 	width_pt := sw * zoom
 
-	if width_pt > 0 && routed.count >= 2 {
-		conv_reset(&b.conv)
-		for p, i in pts {
-			pp := project(&b.pj, p.x, p.y)
-			if i == 0 {
-				conv_move(&b.conv, pp)
-			} else {
-				conv_line(&b.conv, pp)
-			}
-		}
-		phase, dok := resolve_dash(&fields, false, zoom, &b.dash)
-		if !dok {return .Allocation}
-		stl := stroke_style_of(&fields, width_pt, b.dash[:], phase)
-		if e := stroke_path(b, stl, color, b.eff); e != .None {return e}
+	label, has_label := sidecar_connector_label(b.sidecar, conn.id)
+	// lifetime: this local list owns one reference per prepared sprite until
+	// draw_label_line takes it, or cleanup releases it.
+	sprites: [dynamic]^Sprite_Rec
+	sprites.allocator = b.allocator
+	defer {
+		for rec in sprites {rec_release(rec)}
+		delete(sprites)
 	}
-
-	if str, ok := sidecar_connector_label(b.sidecar, conn.id); ok {
+	gap, label_bounds: gpu.Rect
+	label_size: f64
+	if has_label {
 		p := project(&b.pj, routed.label_pos.x, routed.label_pos.y)
 		box := LABEL_BOX_PT
 		font_world := 14.0
 		if fs, fok := fields.font_size.?; fok {font_world = fs}
-		if e := draw_label(b, str, gpu.Rect{p.x - box.x / 2, p.y - box.y / 2, box.x, box.y}, font_world * zoom); e != .None {return e}
+		label_size = max(font_world * zoom, 1)
+		label_bounds = {p.x - box.x / 2, p.y - box.y / 2, box.x, box.y}
+		if e := label_lines(b, label, label_bounds, font_world * zoom); e != .None {return e}
+		if err := resize(&sprites, len(b.vis_lines)); err != nil {return .Allocation}
+		width: f64
+		rgba := hsl_to_rgba(GRAY_15_HSL, 1.0)
+		for line, i in b.vis_lines {
+			if line == "" {continue}
+			rec, e := sprite_acquire(b, line, label_size, rgba)
+			if e != .None {return e}
+			sprites[i] = rec
+			width = max(width, rec.metrics.advance - rec.metrics.trailing_whitespace)
+		}
+		if width > 0 && width_pt > 0 && routed.count >= 2 {
+			width = min(width, box.x)
+			height := min(1.2 * label_size * f64(len(sprites)), box.y)
+			gap = {p.x - width / 2 - 3, p.y - height / 2 - 3, width + 6, height + 6}
+			if fits, dir := label_gap_fits(b, pts, gap); !fits {
+				gap = {}
+				if abs(dir.x) >= abs(dir.y) {label_bounds.y -= height / 2 + 3}
+				else {label_bounds.x += width / 2 + 3}
+			}
+		}
+	}
+	if width_pt > 0 && routed.count >= 2 {
+		phase, dok := resolve_dash(&fields, false, zoom, &b.dash)
+		if !dok {return .Allocation}
+		stl := stroke_style_of(&fields, width_pt, b.dash[:], phase)
+		if e := stroke_connector(b, pts, gap, stl, color); e != .None {return e}
+	}
+	if len(sprites) > 0 {
+		clip := rect_intersect(b.eff, label_bounds)
+		line_h := 1.2 * label_size
+		y0 := label_bounds.y + (label_bounds.height - line_h * f64(len(sprites))) / 2
+		cx := label_bounds.x + label_bounds.width / 2
+		for &rec, i in sprites {
+			if rec == nil {continue}
+			item := rec
+			rec = nil
+			if e := draw_label_line(b, item, cx, y0 + line_h * f64(i), line_h, clip); e != .None {return e}
+		}
 	}
 
 	Head :: struct {
