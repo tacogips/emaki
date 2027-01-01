@@ -9,6 +9,7 @@ import check_modes
 CONTROL_FILES = {
     "tests/hand4/check.py": "verify:hand4",
     "tests/hand5/check.py": "verify:hand5",
+    "tests/hand6/check.py": "verify:hand6",
     "tests/recovery/check.py": "verify:recovery",
     "tests/recovery_gaps/check.py": "verify:recovery-gaps",
     "tests/code_undo/check.py": "verify:code-undo",

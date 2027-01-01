@@ -219,6 +219,7 @@ Staged_Click :: struct {
 Workspace :: struct {
 	recovery: Workspace_Recovery,
 	save_note: u64,
+	hop_note: u64,
 	follow: cf.Follow,
 	book: Book,
 	scans: Book,

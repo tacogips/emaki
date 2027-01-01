@@ -19,6 +19,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:time"
+import modal_focus "../modal_focus"
 import NS "core:sys/darwin/Foundation"
 import d "../drawing"
 import g "../drawing_input"
@@ -1125,6 +1126,9 @@ host_run_decision :: proc(h: ^Host) {
 	// it asks for was just made.
 	h.close_intent = false
 	host_unwind(h, false)
+	if h.lc.phase == .Live && h.native.window != nil && h.native.view != nil {
+		_ = modal_focus.restore(h.native.window, h.native.view)
+	}
 	switch choice {
 	case .Cancel:
 		set_status(h, "")

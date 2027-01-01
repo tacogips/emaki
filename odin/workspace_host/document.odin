@@ -133,6 +133,10 @@ document_prepare :: proc(b: ^Pane_Box) -> bool {
 }
 
 document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
+	if b.doc_hop_refused {
+		b.doc_hop_refused = false
+		document_hop_end(b)
+	}
 	if !b.doc_ready || !fill_body_clip(b, pl, c, DOC_BG) {pane_note(b, "document background rejected"); return .Failed}
 	document_layout(b, pl)
 	if dec.rect_empty(b.body_clip) || b.doc_surface.width < 1 || b.doc_surface.height < 1 {return .Ok}
@@ -146,8 +150,20 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 	result := custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
 	if result != .Ok {return result}
 	document_lasso_settle(b)
-	if !draw_ranges(b,c) {pane_note(b, "document ranges rejected", c.text_status); return .Failed}
-	if !document_hop_paint(b,c) {pane_note(b, "document Hop overlay rejected", c.text_status); return .Failed}
+	mark := sw.canvas_mark(c)
+	if !draw_ranges(b, c) && !overlay_withdrawn(c, mark) {
+		pane_note(b, "document ranges rejected", c.text_status)
+		return .Failed
+	}
+	mark = sw.canvas_mark(c)
+	if !document_hop_paint(b, c) {
+		if !overlay_withdrawn(c, mark) {
+			pane_note(b, "document Hop overlay rejected", c.text_status)
+			return .Failed
+		}
+		b.doc_hop_refused = true
+		hop_refused(b)
+	}
 	document_lasso_paint(b, c)
 	return result
 }

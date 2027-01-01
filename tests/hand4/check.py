@@ -77,7 +77,8 @@ def run_suite(out, package, mode, *, control=None):
     if control:
         rel, old, new, _, name = CONTROLS[control]
         root = work / "src"
-        shutil.copytree(ROOT / "odin", root / "odin", symlinks=True, ignore=shutil.ignore_patterns("*.md"))
+        # Some test packages #load Markdown fixtures at compile time.
+        shutil.copytree(ROOT / "odin", root / "odin", symlinks=True)
         (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
         path = root / rel
         source = path.read_text()

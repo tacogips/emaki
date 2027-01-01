@@ -67,6 +67,7 @@ File_Window :: struct {
 	unfaithful:          bool, // the control cannot show the document bytes exactly
 	bom:                 bool, // a leading U+FEFF is kept outside the control
 	stop:                bool,
+	refocus:             bool, // typing still has to return to the view
 	depth:               int,
 	answer:              fe.Choice, // last discard answer
 	last:                fe.Outcome,
@@ -195,22 +196,9 @@ window_open :: proc(w: ^File_Window, opts: Options, allocator := context.allocat
 		window := Id(w.window)
 		intrinsics.objc_send(nil, window, "center")
 		intrinsics.objc_send(nil, window, "makeKeyAndOrderFront:", Id(nil))
-		intrinsics.objc_send(bool, window, "makeFirstResponder:", Id(w.view))
 	}
+	intrinsics.objc_send(bool, Id(w.window), "makeFirstResponder:", Id(w.view))
 	return .None
-}
-
-// AppKit otherwise treats command line arguments as files to open, which would bypass the
-// session's own single initial selection. The registration lives only in this process.
-@(private)
-disable_argument_opening :: proc() {
-	key := ns_string("NSTreatUnknownArgumentsAsOpen")
-	value := ns_string("NO")
-	defer release_obj(key)
-	defer release_obj(value)
-	dict := intrinsics.objc_send(Id, class_id("NSDictionary"), "dictionaryWithObject:forKey:", value, key)
-	defaults := intrinsics.objc_send(Id, class_id("NSUserDefaults"), "standardUserDefaults")
-	intrinsics.objc_send(nil, defaults, "registerDefaults:", dict)
 }
 
 // window_destroy releases a window whose close was approved. It is inert afterwards.
@@ -603,6 +591,7 @@ run_command :: proc(w: ^File_Window, cmd: fe.Command) -> (out: fe.Outcome, ran: 
 	project(w, replaced)
 	file_recovery_command(w, cmd, out, replaced)
 	show_outcome(w, out)
+	restore_typing(w)
 	return out, true
 }
 
@@ -623,7 +612,10 @@ should_close :: proc(w: ^File_Window) -> bool {
 		sync_text(w)
 		w.answer = .Decline
 		hooks := w.recovery.hooks
-		if !fe.session_dirty(&w.session) && hooks.may_close != nil && !hooks.may_close(hooks.user) {return false}
+		if !fe.session_dirty(&w.session) && hooks.may_close != nil && !hooks.may_close(hooks.user) {
+			restore_typing(w)
+			return false
+		}
 		w.busy = true
 		out = fe.dispatch(&w.session, fe.Cmd_Close{})
 		w.busy = false
@@ -646,6 +638,7 @@ should_close :: proc(w: ^File_Window) -> bool {
 			set_status(w, "Finish the text composition first")
 		} else if !facts.busy {
 			show_outcome(w, out)
+			restore_typing(w)
 		}
 	}
 	return step.close

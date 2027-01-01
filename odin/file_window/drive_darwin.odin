@@ -26,6 +26,7 @@ window_pump :: proc(w: ^File_Window, wait: bool) {
 		return
 	}
 	NS.scoped_autoreleasepool()
+	restore_typing_later(w)
 	app := Id(w.app)
 	date: Id
 	if wait {

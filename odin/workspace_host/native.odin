@@ -286,6 +286,13 @@ workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 }
 
 NOT_SAVED :: "Not saved: this window does not write files"
+HOP_REFUSED :: "Hop labels could not be drawn"
+
+@(private)
+hop_refused :: proc(b: ^Pane_Box) {
+	b.ws.hop_note = b.ws.dec_keys[b.spec_index]
+	sw.host_damage(&b.ws.app.host)
+}
 
 @(private)
 save_refused :: proc(ws: ^Workspace) -> bool {
@@ -298,8 +305,8 @@ save_refused :: proc(ws: ^Workspace) -> bool {
 
 @(private)
 clear_save_note :: proc(ws: ^Workspace) {
-	if ws.save_note == 0 do return
-	ws.save_note = 0
+	if ws.save_note == 0 && ws.hop_note == 0 do return
+	ws.save_note, ws.hop_note = 0, 0
 	if ws.app != nil do sw.host_damage(&ws.app.host)
 }
 

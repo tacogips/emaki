@@ -104,3 +104,16 @@ launch_directory :: proc(buf: []u8) -> (path: string, ok: bool) {
 	}
 	return string(cstring(raw_data(buf))), true
 }
+
+// AppKit otherwise treats command line arguments as files to open, which would bypass the
+// session's own single initial selection. The registration lives only in this process.
+@(private)
+disable_argument_opening :: proc() {
+	key := ns_string("NSTreatUnknownArgumentsAsOpen")
+	value := ns_string("NO")
+	defer release_obj(key)
+	defer release_obj(value)
+	dict := intrinsics.objc_send(Id, class_id("NSDictionary"), "dictionaryWithObject:forKey:", value, key)
+	defaults := intrinsics.objc_send(Id, class_id("NSUserDefaults"), "standardUserDefaults")
+	intrinsics.objc_send(nil, defaults, "registerDefaults:", dict)
+}

@@ -91,6 +91,8 @@ stream_layout :: proc(b: ^Pane_Box) -> bool {
 @(private = "file")
 Stream_Paint :: struct {
 	canvas: ^sw.Canvas,
+	pane:   ^Pane_Box,
+	mark:   sw.Canvas_Mark,
 	clip:   dec.Rect, // the strip clip intersected with the body
 }
 
@@ -125,6 +127,20 @@ stream_glyphs :: proc(user: rawptr, value: string, x, top, height, size: f64, cl
 	return drawn
 }
 
+@(private = "file")
+stream_mark :: proc(user: rawptr) {
+	p := (^Stream_Paint)(user)
+	p.mark = sw.canvas_mark(p.canvas)
+}
+
+@(private = "file")
+stream_undo :: proc(user: rawptr) -> bool {
+	p := (^Stream_Paint)(user)
+	if !overlay_withdrawn(p.canvas, p.mark) {return false}
+	hop_refused(p.pane)
+	return true
+}
+
 stream_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	if b.stream == nil || !b.stream.open {pane_note(b, "Stream pane not open"); return .Failed}
 	context.allocator = b.allocator
@@ -134,8 +150,12 @@ stream_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_St
 	if !cn.embedded_prepare(a) {pane_note(b, "Stream embedded_prepare rejected"); return .Failed}
 	scale := pl.scale[0]
 	if !(scale > 0) {scale = 1}
-	p := Stream_Paint{c, clip}
-	sink := cn.Paint_Sink{user = &p, scale = f64(scale), fill = stream_fill, text = stream_glyphs}
+	// lifetime: embedded_paint borrows the canvas and pane for this draw.
+	p := Stream_Paint{canvas = c, pane = b, clip = clip}
+	sink := cn.Paint_Sink{
+		user = &p, scale = f64(scale), fill = stream_fill, text = stream_glyphs,
+		mark = stream_mark, undo = stream_undo,
+	}
 	if !cn.embedded_paint(a, sink) || c.failed {pane_note(b, "Stream embedded_paint rejected"); return .Failed}
 	return .Ok
 }

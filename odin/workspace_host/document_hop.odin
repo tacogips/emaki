@@ -7,6 +7,7 @@ package emaki_workspace_host
 
 import sw "../strip_window"
 import ce "../code_editor"
+import hp "../hop/session"
 import doc_host "../document_host"
 import native_doc "../document_host/native"
 import dec "./decision"
@@ -26,7 +27,8 @@ document_hop_paint :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 	count := document_hop_count(b)
 	if count == 0 {return true}
 	style := ce.hop_style_default()
-	badges := make([dynamic]ce.Badge, 0, count, context.temp_allocator)
+	badges, alloc_err := make([dynamic]ce.Badge, 0, count, context.temp_allocator)
+	if alloc_err != nil {return false}
 	buf: [64]u8
 	// Farthest first, so the nearest label is painted last.
 	for i := count - 1; i >= 0; i -= 1 {
@@ -36,8 +38,8 @@ document_hop_paint :: proc(b: ^Pane_Box, c: ^sw.Canvas) -> bool {
 		badge.x = b.body.x + DOC_PAD + x
 		badge.y = b.body.y + y0
 		badge.h = y1 - y0 if y1 - y0 > 0 else DOC_HOP_HEIGHT
-		badge.label_len = copy(badge.label[:], label)
-		width := measure_text(label, DOC_HOP_SIZE) + 2 * style.pad_x
+		badge.label_len = hp.label_copy(badge.label[:], label)
+		width := measure_text(ce.badge_label(&badge), DOC_HOP_SIZE) + 2 * style.pad_x
 		rect := dec.rect_intersect({badge.x, badge.y, width, badge.h}, b.body_clip)
 		if dec.rect_empty(rect) {continue}
 		badge.rect = {rect.x, rect.y, rect.w, rect.h}

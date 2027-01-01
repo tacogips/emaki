@@ -32,6 +32,8 @@ LINE_BYTE_LIMIT :: 4096
 Paint_Sink :: struct {
  user: rawptr,
  scale: f64, // pixels per point, positive
+ mark: proc(user: rawptr), // record the paint position before Hop labels
+ undo: proc(user: rawptr) -> bool, // withdraw the labels, or refuse the frame
  fill: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool,
  text: proc(user: rawptr, value: string, x, top, height, size: f64, clip: gm.Rect, rgba: [4]f32) -> bool,
 }

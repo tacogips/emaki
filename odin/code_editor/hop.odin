@@ -163,12 +163,7 @@ hop_place_badges :: proc(
 			at := int(target.byte - row.range.from)
 			if at > len(row.text) || at < len(row.text) && !utf8.rune_start(row.text[at]) {return false}
 			badge: Badge
-			for scalar in hp.session_suffix(s, uint(i)) {
-				bytes, n := utf8.encode_rune(scalar)
-				if badge.label_len + n > len(badge.label) {return false}
-				copy(badge.label[badge.label_len:], bytes[:n])
-				badge.label_len += n
-			}
+			badge.label_len = hp.label_write(badge.label[:], hp.session_suffix(s, uint(i)))
 			offset, dy, height: f64
 			offset_ok: bool
 			if place != nil {
@@ -193,8 +188,14 @@ hop_place_badges :: proc(
 hop_paint_badges :: proc(badges: []Badge, font_size: f64, style: Hop_Style, sink: Overlay_Sink) -> bool {
 	for &badge in badges {
 		if !sink.fill(sink.user, badge.rect, style.fill) {return false}
-		if _, ok := sink.text(sink.user, badge_label(&badge), badge.x + style.pad_x, badge.y, badge.h, font_size, style.text); !ok {
-			return false
+		label := badge_label(&badge)
+		x := badge.x + style.pad_x
+		for len(label) > 0 {
+			n := hp.label_run(label)
+			advance, ok := sink.text(sink.user, label[:n], x, badge.y, badge.h, font_size, style.text)
+			if !ok {return false}
+			x += advance
+			label = label[n:]
 		}
 	}
 	return true

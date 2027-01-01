@@ -31,10 +31,15 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	compute_bands(b, pl)
 	// Composition started since the last frame disarms the button before it paints.
 	lasso_yield(b)
-	if !paint_chrome(b, c, pl) || !canvas_tools_paint(b, c) {
+	chrome_ok, hint_at := paint_chrome(b, c, pl)
+	if !chrome_ok || !canvas_tools_paint(b, c) {
 		pane_note(b, "pane toolbar canvas rejected", c.text_status)
 		return .Failed
 	}
+	// The note takes cache space only after the body has finished drawing.
+	key := b.ws.dec_keys[b.spec_index]
+	note := pl.focused && b.ws.hop_note == key && b.ws.save_note != key
+	defer if note {paint_hop_note(b, c, pl, hint_at)}
 	switch b.kind {
 	case .Code:
 		return code_draw(b, pl, c)
@@ -384,4 +389,21 @@ diagram_retire_proc :: proc(user: rawptr) {
 		s.dg_sub = {}
 	}
 	ticket_finish(b, s)
+}
+
+// True when the overlay is gone and the document stands.
+@(private)
+overlay_withdrawn :: proc(c: ^sw.Canvas, mark: sw.Canvas_Mark) -> bool {
+	return !sw.canvas_contended(c) && sw.canvas_rollback(c, mark)
+}
+
+@(private = "file")
+paint_hop_note :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement, x: f64) {
+	if !sw.canvas_ok(c) {return}
+	mark := sw.canvas_mark(c)
+	c.clip = sw.rect_intersect(to_sw_rect(b.chrome), pl.clip)
+	if _, drawn := sw.canvas_text(c, HOP_REFUSED, x, b.chrome.y, b.chrome.h, 11, {0.26, 0.08, 0.05, 1}); !drawn {
+		_ = sw.canvas_rollback(c, mark)
+	}
+	c.clip = mark.clip
 }

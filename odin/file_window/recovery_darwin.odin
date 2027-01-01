@@ -170,6 +170,7 @@ file_recovery_offer :: proc(w: ^File_Window) {
 	e := fe.session_engine(&w.session)
 	baseline := ed.engine_clean_baseline(e)
 	row, restore := r.hooks.pick(r.hooks.user, r.key, baseline, r.opened == file_recovery_generation(w), r.hooks.keeper.allocator)
+	restore_typing(w)
 	if !restore do return
 	defer recovery.record_destroy(&row)
 	body, err := recovery.effective_text(&row, w.allocator)

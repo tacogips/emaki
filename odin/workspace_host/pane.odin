@@ -163,6 +163,7 @@ Pane_Box :: struct {
 	doc_drag:   bool,
 	doc_lasso_done: bool, // the Surface pick holds an emitted stroke
 	doc_pages: [dynamic]pb.Media_Page,
+	doc_hop_refused: bool,
 	doc_press: Page_Press,
 
 	// Rich
@@ -709,10 +710,11 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 	service_retirement(b)
 }
 
-paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
+paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, f64) {
 	// Temporarily narrow the canvas clip per band, restoring on every exit.
 	saved_clip := c.clip
 	ok := true
+	hint_at: f64
 	// Chrome band.
 	ch := dec.rect_intersect(b.chrome, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
 	if !dec.rect_empty(ch) {
@@ -735,7 +737,7 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		hint := gesture_hint(b.kind)
 		color := CHROME_BG if pl.focused else HINT_TEXT
 		// The hint and any feedback start after the Lasso button.
-		hint_at := title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
+		hint_at = title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
 		if button := lasso_button(b); !dec.rect_empty(button) {
 			ok = paint_lasso_button(b, c, button) && ok
 			hint_at = max(hint_at, button.x + button.w + CHROME_GAP)
@@ -756,16 +758,18 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		ok = book_toolbar(b,c) && ok
 		if b.chrome.w >= 270 {hint = ""}
 		}
-		save_note := b.ws.save_note == b.ws.dec_keys[b.spec_index] && pl.focused
+		key := b.ws.dec_keys[b.spec_index]
+		save_note := b.ws.save_note == key && pl.focused
+		hop_note := b.ws.hop_note == key && pl.focused && !save_note
 		if save_note {
 			hint, color = NOT_SAVED, [4]f32{0.26,0.08,0.05,1}
 		}
-		if len(hint) > 0 && (ch.w > 200 || save_note) {
+		if !hop_note && len(hint) > 0 && (ch.w > 200 || save_note) {
 			_, _ = sw.canvas_text(c, hint, hint_at, b.chrome.y, b.chrome.h, 11, color)
 		}
 		c.clip = saved_clip
 	}
-	return ok && !c.failed
+	return ok && !c.failed, hint_at
 }
 
 shortcut_label :: proc(b: ^Pane_Box) -> string {

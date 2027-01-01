@@ -14,6 +14,12 @@ This boundary applies to tests and benchmarks throughout the migration.
 
 `odin/key_rules` classifies text controls and delegates Darwin shortcut translation to Gekko.
 
+`odin/modal_focus` restores AppKit keyboard focus for HandFile, Drawing and
+Diagram after application-modal questions. HandFile's native package has no
+Gekko dependency. The wrapper borrows the window and view for a synchronous
+main-thread call. The [Hand6 design](docs/migration/emaki-hand6.md) records the
+Gekko API needed to share this behavior at the framework boundary.
+
 ## Platform selection
 
 macOS is the only implemented target. Keep product behavior in Odin packages
