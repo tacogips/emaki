@@ -26,7 +26,7 @@ still preserve NaN and clamp infinities to the endpoints.
 
 ## Matching policy
 
-The matcher lives in [Gekko text](../../vendor/gekko/text/font_match.odin).
+Gekko text supplies both [the base font](../../vendor/gekko/text/font.odin) and [the matcher](../../vendor/gekko/text/font_match.odin).
 
 Keep catalog order, system stops, configured slots, absent catalog parsing
 and ordinary family probing unchanged. Start from the actual sized base,

@@ -78,7 +78,7 @@ variation_endpoints_and_fractions_are_recreated_exactly :: proc(tt: ^testing.T) 
 	NS.scoped_autoreleasepool()
 	start := cf_ledger_snapshot()
 	{
-		base := create_base_font("", 16)
+		base := native_base_font("", 16)
 		if !testing.expect(tt, base != nil) {return}
 		defer cf_release(base)
 		axes, axes_ok := gt.font_axes(CT.FontRef(base))

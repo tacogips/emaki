@@ -280,7 +280,7 @@ face_from_origin :: proc(origin: Face_Origin, name: rawptr, size: f32, want: Fac
 	origin := origin
 	base: rawptr
 	if origin.system {
-		base = create_base_font("", f64(origin.base_size))
+		base = native_base_font("", f64(origin.base_size))
 	} else {
 		base_name := cf_utf8(string(origin.name[:origin.name_len]))
 		if base_name == nil {

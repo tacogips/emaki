@@ -20,6 +20,16 @@ map_font_error :: proc(err: gt.Error) -> Error {
 	return .Invalid_Data
 }
 
+// Gekko owns the resolution temporaries. The layout ledger takes the font.
+@(private)
+native_base_font :: proc(family: string, size: f64) -> rawptr {
+	font, err := gt.font_base(family, size)
+	if err != .None {
+		return nil
+	}
+	return cf_made(rawptr(font))
+}
+
 // The caller lends base for the match. The layout ledger takes one owned
 // reference on success.
 @(private)

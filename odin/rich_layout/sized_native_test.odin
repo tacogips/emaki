@@ -90,7 +90,7 @@ ct_witness_widths :: proc(text: string, cuts: []uint, sizes: []f32, out: []f32) 
 		return false
 	}
 	defer cf_release(cf_text)
-	base := create_base_font("", 16)
+	base := native_base_font("", 16)
 	if base == nil {
 		return false
 	}
@@ -227,7 +227,7 @@ ct_witness_positions :: proc(text: string, size: f32, xs, advs: ^[dynamic]f32) -
 		return false
 	}
 	defer cf_release(cf_text)
-	base := create_base_font("", 16)
+	base := native_base_font("", 16)
 	if base == nil {
 		return false
 	}
@@ -389,7 +389,7 @@ ct_witness_offsets :: proc(text: string, size: f32, out: ^[dynamic]f32) -> bool 
 		return false
 	}
 	defer cf_release(cf_text)
-	base := create_base_font("", 16)
+	base := native_base_font("", 16)
 	if base == nil {
 		return false
 	}

@@ -72,12 +72,10 @@ foreign corefoundation {
 	cf_retain_raw :: proc(object: rawptr) -> rawptr ---
 }
 
-// Cf_Ledger counts every CoreFoundation ownership operation made by this
-// package (Create/Copy results, CFRetain, CFRelease). Objects Gekko creates
-// and destroys inside its own line are outside the ledger. Counters only
-// increase and are kept per thread, so concurrent test threads cannot disturb
-// each other; a test compares two snapshots taken on the thread that did the
-// work, and a balanced window has creates + retains == releases.
+// Cf_Ledger counts CoreFoundation creates, retains and releases owned by this
+// package, including references Gekko hands it. Gekko accounts for its own
+// temporaries. Counters are per thread: in a balanced interval on that thread,
+// creates + retains == releases.
 @(private)
 Cf_Ledger :: struct {
 	creates, retains, releases: u64,
@@ -186,32 +184,6 @@ cf_utf8 :: proc(text: string) -> rawptr {
 	return cf_made(rawptr(CF.StringCreateWithBytes(nil, pointer, CF.Index(len(text)), UTF8_ENCODING, false)))
 }
 
-// Same resolution as Gekko's line_init: empty family is the system UI font.
-@(private)
-create_base_font :: proc(family: string, size: f64) -> rawptr {
-	if len(family) == 0 {
-		return cf_made(rawptr(CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil)))
-	}
-	name := cf_utf8(family)
-	if name == nil {
-		return nil
-	}
-	defer cf_release(name)
-	keys := [1]rawptr{rawptr(CT.kFontFamilyNameAttribute)}
-	values := [1]rawptr{name}
-	dict := CF.DictionaryCreate(nil, &keys[0], &values[0], 1, &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
-	if cf_made(rawptr(dict)) == nil {
-		return nil
-	}
-	defer cf_release(rawptr(dict))
-	descriptor := CT.FontDescriptorCreateWithAttributes(dict)
-	if cf_made(rawptr(descriptor)) == nil {
-		return nil
-	}
-	defer cf_release(rawptr(descriptor))
-	return cf_made(rawptr(CT.FontCreateWithFontDescriptor(descriptor, CG.Float(size), nil)))
-}
-
 // cf_to_owned copies a CFString into an owned UTF-8 string. A missing or
 // inconsistent string is Native; only the allocator failing is Out_Of_Memory.
 @(private)
@@ -268,7 +240,7 @@ pick_family :: proc(names: []string, a: A) -> (int, Error) {
 		return 0, .None
 	}
 	for name, index in names {
-		font := create_base_font(name, 12)
+		font := native_base_font(name, 12)
 		if font == nil {
 			continue
 		}
@@ -314,7 +286,7 @@ native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, reso
 			}
 			nf.family = cloned
 		}
-		nf.base = create_base_font(nf.family, f64(spec.size))
+		nf.base = native_base_font(nf.family, f64(spec.size))
 		if nf.base == nil {
 			native_fonts_destroy(nf)
 			return .Native
@@ -353,7 +325,7 @@ native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, reso
 		}
 		t.destroy_family_list(&list)
 	}
-	nf.base = create_base_font(nf.family, f64(spec.size))
+	nf.base = native_base_font(nf.family, f64(spec.size))
 	if nf.base == nil {
 		native_fonts_destroy(nf)
 		return .Native
