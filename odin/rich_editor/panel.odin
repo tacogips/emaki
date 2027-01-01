@@ -538,12 +538,14 @@ live_inputs :: proc(p: ^Panel) -> rl.Inputs {
 	o := owner(p)
 	content := rl.content(o)
 	area := text_area(p)
+	scale := p.vp.metrics.scale
 	return rl.Inputs {
 		doc_version = rc.revision(o),
 		font_key = p.style.font_key,
 		content_key = p.layout_gen,
 		viewport = area,
 		scroll_y = p.scroll_y,
+		pixel_scale = f32(scale) if scale > 0 && scale <= f64(max(f32)) else 0,
 		wrap_width = area.w,
 		wrap = p.style.wrap,
 		marked = content.marked,

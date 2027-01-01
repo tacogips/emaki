@@ -15,6 +15,12 @@ pen_y :: proc(baseline, y, rise: f32) -> f32 {
 	return baseline - y - rise
 }
 
+// frame_scroll returns the scroll this View was published for.
+frame_scroll :: proc(view: View) -> f32 {
+	if view.inputs.pixel_scale == 0 {return view.inputs.scroll_y}
+	return f32(f64(view.inputs.viewport.y) - view.translation)
+}
+
 // row_top returns the top in view coordinates of the frame this View was published for.
 row_top :: proc(view: View, row: int) -> f32 {
 	if row < 0 || row >= len(view.rows) {return 0}

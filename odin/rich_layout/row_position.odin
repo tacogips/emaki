@@ -32,7 +32,13 @@ offset_top :: proc(line: Content_Top, points: f64) -> (Content_Top, Error) {
 
 @(private)
 frame_translation :: proc(inputs: Inputs) -> f64 {
-	return f64(inputs.viewport.y) - f64(inputs.scroll_y)
+	scroll := f64(inputs.scroll_y)
+	scale := f64(inputs.pixel_scale)
+	if scale > 0 {
+		// Device pixel ties round half away from zero.
+		scroll = math.round(scroll * scale) / scale
+	}
+	return f64(inputs.viewport.y) - scroll
 }
 
 @(private)

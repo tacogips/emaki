@@ -22,6 +22,7 @@ inputs_equal :: proc(lhs, rhs: Inputs) -> bool {
 		lhs.content_key == rhs.content_key &&
 		lhs.viewport == rhs.viewport &&
 		lhs.scroll_y == rhs.scroll_y &&
+		lhs.pixel_scale == rhs.pixel_scale &&
 		lhs.wrap_width == rhs.wrap_width &&
 		lhs.wrap == rhs.wrap &&
 		opt_range_equal(lhs.marked, rhs.marked) &&
