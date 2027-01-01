@@ -88,40 +88,55 @@ rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, boo
 	return m, true
 }
 
+// The editor clip is empty while less than the movie border shows.
+rich_clip :: proc(b: ^Pane_Box, pl: sw.Placement) -> dec.Rect {
+	clip := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	return video_clip(b, pl, clip)
+}
+
 rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !b.panel_ready || dec.rect_empty(b.body) {
+		pane_note(b, "viewport requires a ready panel and a nonempty body")
 		return false
 	}
 	m, valid := rich_metrics_now(b, pl)
-	if !valid {return false}
-	clip_r := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
-	clip_r = video_clip(b, pl, clip_r)
+	if !valid {pane_note(b, "viewport metrics mismatch"); return false}
+	clip_r := rich_clip(b, pl)
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
 		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
 		clip    = gm.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h},
 		metrics = m,
-		focused = pl.focused,
+		focused = pl.focused || holding_mark(b),
 	}
 	// A new strip generation alone does not invalidate the editor viewport.
 	// layout still checks for content changes after an edit.
 	if !b.panel.vp_valid || b.panel.vp != vp || b.panel.style != b.rich_style {
 		r := rich_editor.configure(&b.panel, vp, b.rich_style)
 		if r.err != .None {
-			rich_settle_result(b, r)
+			pane_note(b, "configure", r.err)
 			return false
 		}
 	}
-	if rich_editor.layout(&b.panel) != .None {
+	if err := rich_editor.layout(&b.panel); err != .None {
+		pane_note(b, "layout", err)
 		return false
 	}
 	// One insertion for the pane lifetime. Undo removes it and redo restores it.
 	if b.video != nil && !b.video_inserted && len(b.ws.cfg.video) > 0 {
 		b.video_inserted = true
+		baseline: ^Recovery_Pane // lifetime: this pane's workspace owns the recovery slots
+		for &p in b.ws.recovery.panes[:b.ws.recovery.count] {
+			if p.index == b.spec_index && workspace_generation(&p) == p.opened {
+				baseline = &p
+				break
+			}
+		}
 		if !video_insert(b, vp) {
-			fail(b.ws, .Component)
+			pane_note(b, "video insertion refused")
 			return false
 		}
+		if baseline != nil do recovery_movie_baseline(baseline)
 	}
 	return true
 }
@@ -208,8 +223,6 @@ rich_settle_result :: proc(b: ^Pane_Box, r: rich_editor.Result) {
 	if b.bridge_up && (r.changed || r.selection_changed || r.input_changed) && !b.bridge.in_delivery {
 		if rich_editor.bridge_sync(&b.bridge) != .None {
 			fail(b.ws, .Component)
-		} else if b.session_attached && b.ws.app != nil {
-			text_invalidate(rawptr(b.ws.app.native.view))
 		}
 	}
 }
@@ -313,7 +326,7 @@ rich_cleanup_failure :: proc(b: ^Pane_Box) -> bool {
 }
 
 rich_detach_session :: proc(b: ^Pane_Box) -> bool {
-	if text_pinned(b) {return false}
+	if text_pinned(b) || !settle_pane_mark(b) {return false}
 	return detach_session(b, &b.bridge.session)
 }
 
@@ -331,6 +344,7 @@ detach_session :: proc(b: ^Pane_Box, session: ^ime.Session) -> bool {
 		return rich_cleanup_failure(b)
 	}
 	if ws.text_client.owner == b {
+		ws.follow = {}
 		ws.text_client.owner = nil
 		ws.ime_registered = false
 	}
@@ -340,7 +354,7 @@ detach_session :: proc(b: ^Pane_Box, session: ^ime.Session) -> bool {
 
 rich_retire :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
-	if b.bridge_up && (b.panel.comp.active || ime.has_marked_text(&b.bridge.session)) {
+	if !settle_pane_mark(b) && b.bridge_up {
 		err, result := rich_editor.bridge_cancel(&b.bridge)
 		if err == .Busy || result.err == .Busy {return false}
 		if err != .None || result.err != .None {return rich_cleanup_failure(b)}

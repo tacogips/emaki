@@ -52,15 +52,16 @@ clipped_marker_ime :: proc(t: ^testing.T) {
 			testing.expect_value(t,rect,l.Rect{0,20,250,60})
 			continue
 		}
-		clipped, found := l.ime_bounds([]l.Ime_Row{first.ime},{0,0,250,80},{8,11})
+		clipped, found := l.ime_bounds([]l.Ime_Row{{l.row_ime_rect(v, 1), first.ime.stops, first.ime.glyphs}},{0,0,250,80},{8,11})
 		testing.expect(t,found)
 		testing.expect_value(t,clipped,l.IRect{0,20,250,60})
 		painted := 0
-		for row in v.rows {
-			if row.caret.present {
+		for row, index in v.rows {
+			caret := l.row_caret(v, index)
+			if caret.present {
 				painted += 1
 				testing.expect(t,row.block.present && row.block.value == (9 if double else 7))
-				testing.expect_value(t,row.caret.value.x,f32(298 if n==11 && !double else 0))
+				testing.expect_value(t,caret.value.x,f32(298 if n==11 && !double else 0))
 			}
 			if !row.block.present {
 				for stop in row.ime.stops {

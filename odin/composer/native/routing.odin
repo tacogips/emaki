@@ -34,7 +34,15 @@ routing_hooks :: proc(h: win.Hooks) -> win.Hooks {
  result.disposition = route_disposition
  if result.resize == nil {result.resize = route_resize}
  if result.close == nil {result.close = route_close}
+ if result.close_request == nil {result.close_request = route_close_request}
  return result
+}
+
+@(private)
+route_close_request :: proc(w: ^win.Window, user: rawptr, _: win.Close_Request) -> win.Close_Answer {
+ a := (^Adapter)(user)
+ if a == nil || a.controller == nil {return .Allow}
+ return .Allow if !a.busy && commit_mark(a) else .Refuse
 }
 
 @(private)
@@ -63,6 +71,14 @@ route_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
   }
   return
  }
+ if composer.controller_marked(a.controller) {
+  // A press in the editor can ask the responder to return focus after a
+  // refused focus request. Place the caret only after settling the mark.
+  if !composer.controller_focused(a.controller) && a.editor_target != 0 &&
+     route_pick(a, e.x, e.y) == a.editor_target && !set_focus(a, true) {return}
+  if !commit_mark(a) {return}
+  repaint(a)
+ }
  if a.history_target != 0 && route_pick(a, e.x, e.y) == a.history_target {
   _ = history_press(a, e.x, e.y, .Shift in e.modifiers, .Option in e.modifiers)
   return
@@ -71,7 +87,7 @@ route_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
  if !set_focus(a, true) {return}
  history_leave(a)
  hit, ok := draft_hit_test(a, e.x, e.y)
- if ok && !composer.controller_marked(a.controller) {
+ if ok {
   composer.controller_set_selection(a.controller, document.selection_cursor(hit.byte_offset))
   repaint(a)
  }
@@ -113,5 +129,12 @@ route_key :: proc(w: ^win.Window, user: rawptr, e: win.Key) -> bool {
 route_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil || a.busy {return}
- if !active {blur(a); repaint(a)}
+ if active {return}
+ if w != nil && !w.native_state.focus.key && composer.controller_marked(a.controller) {
+  history_cancel(a)
+  history_vim_blur(a)
+ } else {
+  _ = blur(a)
+ }
+ repaint(a)
 }

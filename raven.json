@@ -1,6 +1,10 @@
 {
   "version": 1,
   "models": {
+    "odin/recovery/recovery.qnt": {"runs": "Test$"},
+    "odin/caret_follow/follow.qnt": {"runs": "Test$"},
+    "odin/draw_gate/gate.qnt": {"runs": "Test$"},
+    "odin/editor/undo_cases.qnt": {"runs": "Test$", "init": "start", "step": "mix", "invariant": "safeCases"},
     "odin/document/history.qnt": {
       "verify": [
         "safe"
@@ -30,6 +34,7 @@
     "odin/markup/markup.qnt": [{}, {"seed": 194, "samples": 2000}],
     "odin/markup_cache/cache.qnt": [{}, {"seed": 194, "samples": 2000}],
     "odin/typeset/typeset.qnt": [{}, {"seed": 194, "samples": 3000}],
+    "odin/typeset/guard.qnt": [{}, {"seed": 194, "samples": 3000}],
     "odin/typeset/grammar.qnt": [{}, {"seed": 194, "samples": 3000}],
     "odin/page_images/images.qnt": [{}, {"seed": 165, "samples": 2000, "invariant": "leaseStable"}],
     "odin/pdf_embed/embed.qnt": [{}, {"seed": 20261221, "samples": 200}],
@@ -37,6 +42,9 @@
     "odin/viewer_blocks/lease.qnt": [{}, {"seed": 17, "samples": 1000}, {"seed": 41, "samples": 1000}, {"seed": 97, "samples": 1000}]
   },
   "replays": {
+    "odin/recovery/replay": {"inputs": []},
+    "odin/caret_follow/replay": {"inputs": []},
+    "odin/draw_gate/replay": {"inputs": []},
     "odin/bento_view/replay": {"inputs": []},
     "odin/chart_view/metal_notes/replay": {"inputs": []},
     "odin/chart_view/replay": {"inputs": []},
@@ -53,7 +61,7 @@
     "odin/document_view/replay": {"inputs": []},
     "odin/drawing_window/replay": {"inputs": []},
     "odin/editable_lasso/replay": {"inputs": []},
-    "odin/editor/replay": {"inputs": []},
+    "odin/editor/replay": {"inputs": [], "models": ["odin/editor/editor.qnt", "odin/editor/undo_cases.qnt"]},
     "odin/editor/style_replay": {"inputs": []},
     "odin/editor/vim_replay": {"inputs": []},
     "odin/element_host/replay": {"inputs": []},
@@ -160,6 +168,7 @@
     "odin/strip/tests/basic.itf.json": "odin/strip/replay",
     "odin/strip_controller/tests": "odin/strip_controller/replay",
     "odin/strip_gesture/tests": "odin/strip_gesture/replay",
+    "tests/typeset/traces/missing-last-page.itf.json": "odin/typeset/replay",
     "tests/typeset/traces/prepare.itf.json": "odin/typeset/replay"
   },
   "skip": {

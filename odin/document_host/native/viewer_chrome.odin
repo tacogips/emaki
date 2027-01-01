@@ -90,6 +90,7 @@ viewer_apply_focus :: proc(a: ^Viewer, closing: bool = false) -> bool {
 			return false
 		}
 	}
+	a.follow = {}
 	a.at, a.lent = .Document, false
 	// Leave callbacks can change the wish. The current owner is already released.
 	to := a.want if !closing else .Document

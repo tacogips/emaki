@@ -1,6 +1,8 @@
 #+build darwin
 package composer_native
 
+import "../../key_rules"
+import cf "../../caret_follow"
 import "base:runtime"
 import "core:unicode/utf8"
 import "base:intrinsics"
@@ -8,6 +10,7 @@ import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
 import ime "../../../vendor/gekko/ime"
 import composer ".."
+import document "../../document"
 import stream "../../stream"
 import rich_commands "../../rich_commands"
 import sh "../../stream_history"
@@ -17,6 +20,7 @@ import ui "../../../vendor/gekko/ui"
 // Adapter borrows the controller, window, callback, and callback user until detach.
 // It must remain at a stable address while attached.
 Adapter :: struct {
+ caret_follow: cf.Follow,
  controller: ^composer.Controller,
  window: ^win.Window,
  on_submitted: proc(user: rawptr, event: composer.Submitted),
@@ -114,7 +118,7 @@ attach :: proc(a: ^Adapter, controller: ^composer.Controller, w: ^win.Window, na
 // AppKit must accept the request and name exactly this view.
 @(private)
 acquire_responder :: proc(native: win.Native) -> bool {
- return intrinsics.objc_send(bool, native.window, "makeFirstResponder:", native.view) && intrinsics.objc_send(rawptr, native.window, "firstResponder") == rawptr(native.view)
+ return win.focus_content(native)
 }
 
 // The composer's focus request: forwards focus to the attached editor view.
@@ -127,7 +131,7 @@ set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
   granted = acquire_responder(a.native)
  }
  // A refused grant is not a blur: the preedit stays.
- if focused {composer.controller_set_focus(a.controller, granted)} else {blur(a)}
+ if focused {composer.controller_set_focus(a.controller, granted)} else if !blur(a) {return false}
  repaint(a)
  return !focused || granted
 }
@@ -140,12 +144,11 @@ detach :: proc(a: ^Adapter) -> bool {
  if a.session.pins != 0 {a.detach_pending = true; return false}
  if a.busy || a.session.busy != 0 {return false}
  a.busy = true
+ if !commit_mark(a) {a.busy = false; return false}
  view := rawptr(a.native.view)
  if ime.detach(view) != .None {a.busy = false; return false}
- marked := composer.controller_marked(a.controller)
  composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
- if marked {ime.discard_marked_text(view)} // unbound: late text reaches nothing
  ime.session_destroy(&a.session)
  render_close(a)
  history_overlay_free(a)
@@ -156,20 +159,43 @@ detach :: proc(a: ^Adapter) -> bool {
  return true
 }
 
-// Losing focus ends the preedit first, then the input method's composition while
-// this pane refuses text.
 @(private)
-blur :: proc(a: ^Adapter) {
+blur :: proc(a: ^Adapter) -> bool {
+ if !commit_mark(a) {return false}
  history_cancel(a)
  history_vim_blur(a)
- marked := composer.controller_marked(a.controller)
- composer.controller_cancel_preedit(a.controller)
  composer.controller_set_focus(a.controller, false)
- if !marked {return}
- was := a.busy
- a.busy = true
- ime.discard_marked_text(rawptr(a.native.view))
- a.busy = was
+ return true
+}
+
+// Gekko reads session.last after the delivery to learn that the document refused the text.
+@(private)
+deliver_outcome :: proc(a: ^Adapter, outcome: Edit_Outcome) -> bool {
+ if outcome != .Applied && a.session.last == .None {a.session.last = .Rejected if outcome == .Refused else .Allocation}
+ return outcome == .Applied
+}
+
+// The composer's document lives outside the Gekko session.
+@(private)
+report_mark_end :: proc(a: ^Adapter) {
+ ime.composition_ended(&a.session)
+}
+
+@(private)
+commit_mark :: proc(a: ^Adapter) -> bool {
+ if !composer.controller_marked(a.controller) {return true}
+ ok, err := composer.controller_commit_preedit(a.controller)
+ if !ok || err != .None {return false}
+ report_mark_end(a)
+ return true
+}
+
+@(private)
+cancel_mark :: proc(a: ^Adapter) -> bool {
+ if !composer.controller_marked(a.controller) {return false}
+ composer.controller_cancel_preedit(a.controller)
+ report_mark_end(a)
+ return true
 }
 
 // Dirty tracking is conservative if allocating an ID fails.
@@ -286,8 +312,20 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
  code := u16(ev->keyCode())
  if flags & COMMAND_MASK == 0 {return false}
  if code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER {history_leave(a); _, _, _ = submit(a); return true}
- if code == win.KEY_C || code == win.KEY_A || code == win.KEY_J {return history_shortcut(a, code)}
- if code == win.KEY_Z {
+ letter, _ := key_rules.command_character(event)
+ if letter == 'c' || letter == 'a' || letter == 'j' {
+  return history_shortcut(a, letter) || composer.controller_marked(a.controller)
+ }
+ if letter == 'z' {
+  if composer.controller_marked(a.controller) {
+   at := a.controller.mark_from
+   _ = cancel_mark(a)
+   if flags & SHIFT_MASK == 0 {
+    composer.controller_set_selection(a.controller, document.selection_cursor(at))
+   }
+   repaint(a)
+   return true
+  }
   history_leave(a)
   if flags & SHIFT_MASK != 0 {_, _ = composer.controller_redo(a.controller)} else {_, _ = composer.controller_undo(a.controller)}
   repaint(a)
@@ -298,14 +336,14 @@ native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
 // Command chords of the history of a windowed pane. Nothing is taken during a
 // composition, and Command-C and Command-A only while the history owns the keys.
 @(private)
-history_shortcut :: proc(a: ^Adapter, code: u16) -> bool {
+history_shortcut :: proc(a: ^Adapter, letter: rune) -> bool {
  if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
- switch code {
- case win.KEY_J:
+ switch letter {
+ case 'j':
   return history_hop_start(a)
- case win.KEY_A:
+ case 'a':
   return a.history.active && history_key(a, .Select_All, false)
- case win.KEY_C:
+ case 'c':
   if !history_can_copy(a) || a.clip_write == nil {return false}
   _, _ = history_copy(a, a.clip_user, a.clip_write)
   return true
@@ -339,11 +377,33 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
  case .Insert:
   a.text_receipts += 1
   if history_hop_text(a, m.text) || history_vim_key(a, 0, m.text, false, false, false) {return .Handled}
-  if embedded_insert(a, m.text, m.replacement) == .Applied {history_leave(a)}
+  outcome: Edit_Outcome
+  if c := key_rules.control_text(m.text); composer.controller_marked(a.controller) && c != .Text {
+   outcome = embedded_control(a, c)
+  } else {
+   outcome = embedded_insert(a, m.text, m.replacement)
+  }
+  if deliver_outcome(a, outcome) {history_leave(a)}
  case .Mark:
-  if embedded_mark(a, m.text, m.selected, m.replacement) == .Applied {history_leave(a)}
+  if deliver_outcome(a, embedded_mark(a, m.text, m.selected, m.replacement)) {history_leave(a)}
  case .Unmark:
-  _ = embedded_unmark(a)
+  marked := composer.controller_marked(a.controller)
+  outcome := embedded_unmark(a)
+  if marked {_ = deliver_outcome(a, outcome)}
+ case .Command:
+  if composer.controller_marked(a.controller) {
+   name := ime.selector_name(m.selector)
+   if name == "noop:" {return .Handled}
+   c := key_rules.Control.Other
+   if op, ok := ime.edit_command(name); ok {
+    #partial switch op.op {
+    case .Newline: c = .Newline
+    case .Tab: c = .Tab
+    case .Select_All: return .Handled
+    }
+   }
+   _ = deliver_outcome(a, embedded_control(a, c))
+  }
  case .Cancel:
   composer.controller_cancel_preedit(a.controller)
   repaint(a)
@@ -357,23 +417,32 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
  a := route_adapter(user)
  if a.detach_pending {return .Consumed}
  a.key_receipts += 1
+ if key_rules.quit_key(event) {
+  if a.window != nil {win.perform_close(a.window)}
+  return .Consumed
+ }
  if native_shortcut(a, event) || !native_focused(a) {return .Consumed}
  ev := (^AK.Event)(event)
  code := u16(ev->keyCode())
  flags := transmute(u64)ev->modifierFlags()
+ if flags & COMMAND_MASK != 0 {
+  if letter, ok := key_rules.command_character(event); ok && key_rules.printable(letter) {return .Consumed}
+ }
  if history_route_key(a, code, flags) {return .Consumed}
- if history_vim_live(a) && flags & (COMMAND_MASK | CONTROL_MASK) == 0 {
+ if flags & (COMMAND_MASK | CONTROL_MASK) == 0 && (history_hop_active(a) || history_vim_live(a)) {
   chars := intrinsics.objc_send(rawptr, (^NS.Object)(event), "characters")
-  if chars != nil {
-   value, err := ime.ns_to_utf8(chars, a.allocator)
-   if err == .None {
-    defer delete(value, a.allocator)
-    _ = history_vim_key(a, code, string(value), flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
+  value, err := ime.ns_to_utf8(chars, a.allocator)
+  if err == .None {
+   defer delete(value, a.allocator)
+   buf: [4]u8
+   text := history_command_text(a, event, string(value), &buf)
+   if !history_hop_text(a, text) {
+    _ = history_vim_key(a, code, text, flags & SHIFT_MASK != 0, false, flags & OPTION_MASK != 0)
    }
   }
   return .Consumed
  }
- if code == win.KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return .Consumed}
+ if code == win.KEY_ESCAPE {_ = cancel_mark(a); repaint(a); return .Consumed}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
  if !composer.controller_marked(a.controller) && (code == win.KEY_RETURN || code == win.KEY_KEYPAD_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {
@@ -391,7 +460,7 @@ route_text_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key
 @(private)
 route_equivalent :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> bool {
  a := route_adapter(user)
- return !a.detach_pending && native_shortcut(a, event)
+ return !a.detach_pending && !key_rules.quit_key(event) && native_shortcut(a, event)
 }
 
 @(private)
@@ -428,7 +497,7 @@ route_settled :: proc(user: rawptr) {
  event := a.pending_event
  a.pending_event = nil
  if a.detach_pending {
-  detach(a)
+  if !detach(a) {a.detach_pending = false}
   return
  }
  if event != nil {commit_dropped_key(a, event)}
@@ -443,8 +512,18 @@ route_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect, 
  want := ime.bytes_to_range(v.text, lo, hi) or_return
  draft, offset, cok := draft_caret_rect(a, want.location)
  // Past the shaped prefix the caret sits at its clipped end, which may lie before the request.
- if !cok || rich_commands.utf16_to_byte(v.text, offset) < uint(lo) {return {}, 0, false}
+ if cok && rich_commands.utf16_to_byte(v.text, offset) < uint(lo) {return {}, 0, false}
+ visible := cok
+ if cf.inside_mark(v, lo, hi) {
+  if cok {
+   draft, cok = clip_mark_caret(a, draft)
+  } else {
+   draft, cok = draft_mark_rect(a, want.location)
+  }
+ }
+ if !cok {return {}, 0, false}
  screen := ime.view_to_screen(rawptr(a.native.view), {draft.x, draft.y, draft.width, draft.height}) or_return
+ if !visible {return screen, hi, true}
  _, width := utf8.decode_rune_in_string(v.text[lo:])
  return screen, min(hi, lo + width), true
 }
@@ -464,7 +543,7 @@ history_route_key :: proc(a: ^Adapter, code: u16, flags: u64) -> bool {
  if a.embedded || a.history_layout.chunks == nil || composer.controller_marked(a.controller) {return false}
  if history_hop_active(a) {
   if code == win.KEY_ESCAPE {_ = history_escape(a); return true}
-  return false // the label key arrives as text
+  return false // the label key is read from the event below
  }
  if !a.history.active {return code == win.KEY_ESCAPE && history_escape(a)}
  if flags & (COMMAND_MASK | CONTROL_MASK) != 0 {

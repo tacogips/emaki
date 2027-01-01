@@ -139,7 +139,7 @@ same :: proc(a, b: []$T) -> bool {
 	return true
 }
 
-views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #caller_location, faces_by_value := false) -> bool {
+views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #caller_location) -> bool {
 	ok := true
 	check :: proc(tt: ^testing.T, ok: ^bool, condition: bool, label, what: string, index: int, loc: runtime.Source_Code_Location) {
 		if !condition {
@@ -149,20 +149,19 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	}
 	check(tt, &ok, lhs.text == rhs.text, label, "text", 0, loc)
 	check(tt, &ok, lhs.paint_reach == rhs.paint_reach, label, "paint reach", 0, loc)
+	check(tt, &ok, lhs.caret == rhs.caret && lhs.caret_hidden == rhs.caret_hidden, label, "local caret", 0, loc)
 	check(tt, &ok, inputs_equal(lhs.inputs, rhs.inputs), label, "inputs", 0, loc)
-	if !faces_by_value {
-		check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
-		check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
-		check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)
-		if len(lhs.details) == len(rhs.details) {
-			for index in 0 ..< len(lhs.details) {
-				check(tt, &ok, lhs.details[index] == rhs.details[index], label, "detail", index, loc)
-			}
+	check(tt, &ok, same(lhs.face_ascents, rhs.face_ascents), label, "face ascents", 0, loc)
+	check(tt, &ok, len(lhs.faces) == len(rhs.faces), label, "face count", 0, loc)
+	check(tt, &ok, len(lhs.details) == len(rhs.details), label, "detail count", 0, loc)
+	if len(lhs.details) == len(rhs.details) {
+		for index in 0 ..< len(lhs.details) {
+			check(tt, &ok, lhs.details[index] == rhs.details[index], label, "detail", index, loc)
 		}
-		if len(lhs.faces) == len(rhs.faces) {
-			for index in 0 ..< len(lhs.faces) {
-				check(tt, &ok, lhs.faces[index] == rhs.faces[index], label, "face", index, loc)
-			}
+	}
+	if len(lhs.faces) == len(rhs.faces) {
+		for index in 0 ..< len(lhs.faces) {
+			check(tt, &ok, lhs.faces[index] == rhs.faces[index], label, "face", index, loc)
 		}
 	}
 	check(tt, &ok, same(lhs.heights, rhs.heights), label, "heights", 0, loc)
@@ -182,18 +181,18 @@ views_equal :: proc(tt: ^testing.T, lhs, rhs: View, label: string, loc := #calle
 	}
 	for index in 0 ..< len(lhs.rows) {
 		a, b := lhs.rows[index], rhs.rows[index]
-		scalar := a.segment == b.segment && a.display == b.display && a.y == b.y && a.height == b.height && a.baseline == b.baseline && a.origin_x == b.origin_x
+		scalar := a.segment == b.segment && a.display == b.display && a.content_top == b.content_top && row_top(lhs, index) == row_top(rhs, index) && a.height == b.height && a.baseline_offset == b.baseline_offset && a.origin_x == b.origin_x
 		check(tt, &ok, scalar, label, "row metrics", index, loc)
-		check(tt, &ok, a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && a.visual.rect == b.visual.rect && same(a.visual.runs, b.visual.runs), label, "row visual", index, loc)
-		check(tt, &ok, a.ime.rect == b.ime.rect && same(a.ime.stops, b.ime.stops) && same(a.ime.glyphs, b.ime.glyphs), label, "row ime", index, loc)
+		check(tt, &ok, a.visual.line == b.visual.line && a.visual.wrap_index == b.visual.wrap_index && a.visual.bytes == b.visual.bytes && row_rect(lhs, index) == row_rect(rhs, index) && same(a.visual.runs, b.visual.runs), label, "row visual", index, loc)
+		check(tt, &ok, row_ime_rect(lhs, index) == row_ime_rect(rhs, index) && same(a.ime.stops, b.ime.stops) && same(a.ime.glyphs, b.ime.glyphs), label, "row ime", index, loc)
 		check(tt, &ok, same(a.positions, b.positions), label, "row positions", index, loc)
-		check(tt, &ok, same(a.selection, b.selection) && same(a.marked, b.marked), label, "row selection", index, loc)
-		check(tt, &ok, a.caret == b.caret && a.block == b.block, label, "row caret", index, loc)
+		check(tt, &ok, same(selection_rects_for_row(lhs, index), selection_rects_for_row(rhs, index)) && same(a.marked_local, b.marked_local), label, "row selection", index, loc)
+		check(tt, &ok, row_caret(lhs, index) == row_caret(rhs, index) && a.block == b.block, label, "row caret", index, loc)
 		check(tt, &ok, len(a.pieces) == len(b.pieces), label, "piece count", index, loc)
 		if len(a.pieces) == len(b.pieces) {
 			for piece in 0 ..< len(a.pieces) {
 				p, q := a.pieces[piece], b.pieces[piece]
-				check(tt, &ok, p.display == q.display && p.origin == q.origin && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && (edit_glyphs_equal(p.glyphs, q.glyphs, lhs, rhs) if faces_by_value else same(p.glyphs, q.glyphs)), label, "piece", index * 1000 + piece, loc)
+				check(tt, &ok, p.display == q.display && p.pen == q.pen && p.style == q.style && p.rtl == q.rtl && p.rise == q.rise && same(p.glyphs, q.glyphs), label, "piece", index * 1000 + piece, loc)
 			}
 		}
 	}

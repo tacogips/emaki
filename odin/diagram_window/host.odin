@@ -16,6 +16,7 @@ package emaki_diagram_window
 // Teardown order: close hook (timer, completions, view, painters) while Gekko still owns
 // the renderer; after run presenter, controller, session, catalog, file state, strings.
 
+import "../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -94,6 +95,7 @@ Host_Slot :: struct {
 }
 
 Host :: struct {
+	recovery: Diagram_Recovery,
 	ctx:            runtime.Context,
 	allocator:      runtime.Allocator,
 	mode:           Mode,
@@ -386,11 +388,7 @@ update_title :: proc(h: ^Host) {
 	}
 	copy(h.title[:len(title)], title)
 	h.title_len = len(title)
-	s := ns_string(title)
-	if s != nil {
-		intrinsics.objc_send(nil, (^NS.Object)(h.native.window), "setTitle:", s)
-		(^NS.Object)(s)->release()
-	}
+	window.set_title(h.native, title)
 }
 
 // ---- document ownership ------------------------------------------------------------------
@@ -959,6 +957,10 @@ host_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
 		}
 		return false
 	}
+	if k.kind == .Down && key_rules.quit_key(k.event) {
+		window.perform_close(w)
+		return true
+	}
 	drafting := h.ctrl.draft.active
 	chars := ""
 	if k.kind == .Down {
@@ -1064,6 +1066,7 @@ host_cycle_shape :: proc(h: ^Host, delta: int) {
 
 // Explicit Cmd+S. Never called from close and never from draw.
 host_save :: proc(h: ^Host) {
+	diagram_recovery_retry(h)
 	if !host_enter(h) {
 		return
 	}
@@ -1108,6 +1111,7 @@ host_save :: proc(h: ^Host) {
 		h.disk = next_disk
 		h.canon = next_canon
 		lc_save_end(&h.lc, .Verified, true)
+		diagram_recovery_saved(h)
 		set_save_failure(h, "")
 		set_status(h, "saved")
 	case .Post_Rename:

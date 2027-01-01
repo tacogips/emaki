@@ -67,7 +67,7 @@ The brief is correct on both gaps. The missing Document copy sink and the row he
 
 **S5 Late work.** After pane removal, close, failure or destroy, no stream callback runs and every stream call returns an error without mutation. An append or finish for an unknown or finished id returns `applied = false`.
 
-**S6 Draft.** Streaming, scrolling, blur, focus change and offscreen travel never change the committed draft, its selection or its undo history. Blur discards an unfinished mark only.
+**S6 Draft.** Streaming and scrolling leave the draft alone. Key-window loss holds a live mark. A pane transfer or detachment commits the composition as one undo step.
 
 **S7 Follow.** While `follow` is set, the history offset equals its limit after every layout or refresh. `follow` starts true, a submission sets it, and a wheel sets it exactly when the new offset is at the limit. Otherwise the existing anchor rule applies.
 
@@ -124,7 +124,7 @@ Edit_Outcome :: enum u8 {Refused, Applied, Failed} // Failed is allocation or ov
 embedded_open      :: proc(a: ^Adapter, c: ^composer.Controller, on_submitted: proc(user: rawptr, event: composer.Submitted), user: rawptr, allocator := context.allocator) -> bool
 embedded_close     :: proc(a: ^Adapter) -> bool // false while busy, pinned or bound to a view
 embedded_layout    :: proc(a: ^Adapter, x, y, w, h: f64) -> bool // false for an empty body
-embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool // loss cancels the mark
+embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool // loss commits the mark
 embedded_prepare   :: proc(a: ^Adapter) -> bool // refresh rows, apply S7
 embedded_paint     :: proc(a: ^Adapter, sink: Paint_Sink) -> bool
 embedded_scroll    :: proc(a: ^Adapter, x, y, dy: f64) -> (changed, hit: bool)
@@ -207,7 +207,7 @@ echo_service   :: proc(user: rawptr, key: u64, now: u64) -> bool
 - Selection comes from `build_code_decorations`, called with a quad list that is forwarded to `fill`. Its caret quad is included. For a marked preview, that procedure already returns the preedit caret.
 - The mark underline is 1.5 points tall at the row bottom, from `caret_at` of both ends within each hard line.
 - **Long lines.** The glyph cache rejects a bitmap wider than 16384 pixels, and a rejected text fails the whole canvas. If a shaped line is wider than 8192 pixels, cut it at a scalar boundary near `n * 8192 / width`, reshape and repeat until it fits. Each step must shorten the text. History rows and input rows use the same helper.
-- **Edits.** Move the conversion-free parts of `native_insert` and `native_mark` into `embedded_insert` and `embedded_mark`, and make the native procedures call them. This keeps one implementation. An explicit range during a mark stays refused, as today.
+- **Edits.** Move the conversion-free parts of `native_insert` and `native_mark` into `embedded_insert` and `embedded_mark`, and make the native procedures call them. This keeps one implementation. Explicit marked replacements address the preview's UTF-16 ranges. They keep the rest of the preview until commit or cancel. Gekko reports the ends caused by the host. See [the Gekko input migration](emaki-gekko-input.md).
 - `embedded_reveal` runs after each applied edit, mark or caret command. It clamps the input offset so that the caret row is inside the inset viewport.
 
 ### Host pane
@@ -227,7 +227,7 @@ stream: ^Stream_Box,
 
 - **Init.** Allocate, `controller_init`, `embedded_open`. On error the ordinary `box_destroy_local` path releases exactly what was made.
 - **Layout and draw.** `embedded_layout(body)`, `embedded_prepare`, then paint with `c.clip` intersected with `body_clip` and restored on return. An empty body or clip returns `.Ok`.
-- **Pointer.** Down in the input cancels a mark, places the caret, or extends with Shift, and acquires capture. Move extends. Up releases. Down in the history is handled without capture. `pane_cancel_local` clears `drag`.
+- **Pointer.** Down commits the mark before routing. Down in the input then places the caret, or extends with Shift, and acquires capture. Move extends. Up releases. Down in the history is handled without capture. `pane_cancel_local` clears `drag`.
 - **Wheel.** `embedded_scroll` with the already scaled `dy`. The half under the pointer scrolls.
 - **Keys**, in order:
   1. With a mark, Escape cancels and every other key is handled without effect. Native keys never get here, because `client_key` hands them to AppKit while composing.
@@ -245,7 +245,7 @@ stream: ^Stream_Box,
 - `pane_composing`: `controller_marked`.
 - `text_pinned`: adapter busy, or session `pins` or `busy` nonzero. Branch on kind before touching `b.bridge`.
 - `text_current`: stream open, controller focused, nonempty `body_clip`.
-- `service_text_client`: attach `&adapter.session` like Rich but without a bridge. Detach cancels the mark first. Share the detach body of `rich_detach_session` by passing the session.
+- `service_text_client`: attach `&adapter.session` like Rich but without a bridge. Detach commits the mark first. Share the detach body of `rich_detach_session` by passing the session.
 - `client_owner`: bound session is the adapter session, and it is neither busy nor pinned by a conversion.
 - `client_edit`: a `.Stream` branch, `stream_client_edit`. Conversion raises `session.busy` and lowers it afterwards. Then recheck owner, `ime_pending_detach`, `text_current` and the bound session before applying, exactly as the Rich branch does. `Failed` calls `fail(ws, .Component)`.
 - Command selectors: `cancelOperation:` cancels. Without a mark, `insertNewline:` and `insertTab:` insert. Everything else goes to the next responder.
@@ -254,7 +254,7 @@ stream: ^Stream_Box,
 
 ### Retirement
 
-`bridge_gone` starts false for Stream. `service_retirement` calls `stream_retire`: return false while pinned, clear `servicing`, cancel the mark, detach, `embedded_close`, `controller_destroy`. `box_destroy_local` runs the same steps for an unregistered pane and frees `Stream_Box`. `session_clear` also requires that no Stream session is attached. An unfinished stream needs no special step because its entry belongs to the controller.
+`bridge_gone` starts false for Stream. `service_retirement` calls `stream_retire`: return false while pinned, clear `servicing`, commit the mark, detach, `embedded_close`, `controller_destroy`. `box_destroy_local` runs the same steps for an unregistered pane and frees `Stream_Box`. `session_clear` also requires that no Stream session is attached. An unfinished stream needs no special step because its entry belongs to the controller.
 
 ### Service
 
@@ -309,7 +309,7 @@ Expected values below are literals or are measured by the test with Gekko text, 
 1. `embedded_panes_follow_body_origin`. Body (100, 50, 300, 201). History is (100, 50, 300, 100.5), input starts at y 150.5, the first caret is at (106, 156.5). Point (110, 150.4) scrolls history, (110, 150.6) scrolls input, (99, 60) hits nothing. At scale 1 the recorded background edge is 150, at scale 2 it is 150.5.
 2. `embedded_rows_share_one_height`. Draft `a\nb`. The caret at UTF-16 offset 2 is at y 176.5 with height 20. A hit at y 175 is on the first line and at y 178 on the second. The recorded top of `b` is 176.5.
 3. `embedded_follow_and_anchor`. Append 40 rows with a measured row height r. Offset is 40r − 100.5. Scroll up 50, append one row, offset unchanged. Scroll to the end, append, offset is at the new limit. Insert 30 input lines: input offset is 600 − 88.5 = 511.5.
-4. `embedded_preedit_and_submit`. Insert `A😀`. Mark `かな` with its selection at the end. Marked range is (3, 2), draft is still 5 bytes. Submit gives `Deferred`. Insert `仮名`. Draft is 11 bytes. Submit gives id 0 and the exact text, draft is empty. Undo restores the 11 bytes. Blur with a new mark cancels it and keeps the draft.
+4. `embedded_preedit_and_submit`. Insert `A😀`. Mark `かな` with its selection at the end. Marked range is (3, 2), draft is still 5 bytes. Submit gives `Deferred`. Insert `仮名`. Draft is 11 bytes. Submit gives id 0 and the exact text, draft is empty. Undo restores the 11 bytes. Pane blur commits a new mark. Key-window loss keeps it live.
 5. `embedded_long_line_is_bounded`. A 200,000 byte ASCII line paints. Every recorded text shapes to at most 8192 pixels at scale 2, and is a prefix of the line.
 
 ### `odin/workspace_host/stream_pane_test.odin` (3, windowless)

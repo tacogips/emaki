@@ -371,7 +371,7 @@ Expected values come from the test: hand-written numbers, or a `gtext.Line` that
 8. `wrap_off_leaves_heights_alone`: heightmap revision and storage do not change, and no index exists.
 9. `preview_and_commit_share_the_index`: a Japanese composition that adds a row, then cancel, then commit. The heights follow the shown text each time.
 10. `vim_switch_changes_the_band`, both ways, without `Pane_Spec.vim`. Text, selection, undo depth and scroll stay.
-11. `vim_switch_during_composition`: the composition is rolled back and the document is unchanged. During a pointer capture the call answers `.Busy`.
+11. `vim_switch_during_composition`: the composition is committed as one undo step. During a pointer capture the call answers `.Busy`.
 12. `document_vim_motions`: `j`, `w`, `G`, `$`, `3j` and `v` move or select through `sw.host_key` with event text. `x`, `i`, `d` and Control-R are consumed and change nothing. Hop labels still win.
 
 **`consumer`, pixel readback at 1x and 2x (4 tests)**

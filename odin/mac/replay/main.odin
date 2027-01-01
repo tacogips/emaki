@@ -20,6 +20,7 @@ package main
 // session, rollback storage and cached snapshots use context.allocator, which run_cli wraps
 // in a tracking allocator. cleanup releases everything on every exit path.
 
+import "../../document/edit_texts"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -140,21 +141,15 @@ entry_key :: proc(before, after: []int, bsa, bsh, asa, ash: int, allocator: mem.
 	return fmt.aprintf("%v|%v|%d|%d|%d|%d", before, after, bsa, bsh, asa, ash, allocator = allocator)
 }
 
-stack_keys :: proc(h: ^document.History, done: bool, allocator: mem.Allocator) -> [dynamic]string {
-	out := make([dynamic]string, 0, 4, allocator)
-	depth := document.history_undo_depth(h) if done else document.history_redo_depth(h)
-	for i in 0 ..< depth {
-		view: document.History_Entry_View
-		ok: bool
-		if done {
-			view, ok = document.history_undo_at(h, i)
-		} else {
-			view, ok = document.history_redo_at(h, i)
-		}
-		if !ok {
-			append(&out, fmt.aprintf("<missing>", allocator = allocator))
-			continue
-		}
+stack_keys :: proc(h: ^document.Edit_History, text: string, done: bool, allocator: mem.Allocator) -> [dynamic]string {
+	entries, ok := edit_texts.stack(h, text, done, allocator)
+	defer edit_texts.destroy(entries, allocator)
+	out := make([dynamic]string, 0, len(entries), allocator)
+	if !ok {
+		append(&out, fmt.aprintf("<invalid history>", allocator = allocator))
+		return out
+	}
+	for view in entries {
 		b := ids_from_text(view.before_doc, context.temp_allocator)
 		a := ids_from_text(view.after_doc, context.temp_allocator)
 		append(
@@ -226,8 +221,8 @@ snapshot :: proc(s: ^State, allocator: mem.Allocator) -> Snap {
 		out.mu_lo = int(mr.location)
 		out.mu_hi = int(mr.location + mr.length)
 	}
-	out.done = stack_keys(editor.engine_history(e), true, allocator)
-	out.undone = stack_keys(editor.engine_history(e), false, allocator)
+	out.done = stack_keys(editor.engine_history(e), editor.engine_text(e), true, allocator)
+	out.undone = stack_keys(editor.engine_history(e), editor.engine_text(e), false, allocator)
 	out.rev = int(editor.engine_revision(e))
 	out.foc = s.foc
 	out.cmds = s.cmds

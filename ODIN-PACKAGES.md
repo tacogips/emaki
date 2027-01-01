@@ -12,6 +12,14 @@ as a selection in a page, and Bukko chooses how to use the selection.
 Keep native GPU calls, shaders and GPU test instrumentation inside Gekko.
 This boundary applies to tests and benchmarks throughout the migration.
 
+`odin/key_rules` classifies text controls and delegates Darwin shortcut translation to Gekko.
+
+`odin/modal_focus` restores AppKit keyboard focus for HandFile, Drawing and
+Diagram after application-modal questions. HandFile's native package has no
+Gekko dependency. The wrapper borrows the window and view for a synchronous
+main-thread call. The [Hand6 design](docs/migration/emaki-hand6.md) records the
+Gekko API needed to share this behavior at the framework boundary.
+
 ## Platform selection
 
 macOS is the only implemented target. Keep product behavior in Odin packages
@@ -123,6 +131,10 @@ and uses Gekko's quad_store for persistent rectangle instances.
 Gekko. `source_editor` borrows a rich editor panel and owns the gutter sprites
 for the active renderer. Layered callers manage encoding and retirement.
 `verify:source-editor` checks its production import closure and behavior.
+
+`view_access` owns one Gekko accessibility bridge and its painted control regions
+for a window. Hosts keep it at a stable address and close it before releasing
+the view. The Rich toolbar supplies button nodes and handles queued presses.
 
 Use gputest in test harnesses, benchmarks and replay tools. Import
 `vendor/gekko/gputest/frame` for windowless frames with optional RGBA readback. Run
@@ -269,8 +281,8 @@ headless `vendor/gekko/spawn_attrs` package. The dependency direction is
 the compiler. Its public surface is `Config`, `render`, `render_cached`,
 `Image`, `decode_image`, `image_destroy`, `Stats` and the publication machine
 (`Flight`, `flight_step`). Everything else is package private. The compiler is
-a separately pinned Typst 0.15.1 supplied by absolute path and run directly in
-a private scratch tree. There is no operating system sandbox. Read
+a Typst 0.15.1 compiler supplied by absolute path and run under the macOS sandbox profile in
+a private scratch tree. The host can require the recorded compiler pin and supply a session stop history and document budget. Read
 `odin/typeset/design.md` for the contract and its recorded gaps.
 
 `mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the

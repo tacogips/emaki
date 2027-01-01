@@ -18,7 +18,8 @@
 // wheel scroll and reveal in whole lines (viewport of two lines), the panel generation, layout
 // publication (`fresh`), the dirty flag, and the frame slots with their obligations.
 //
-// Undo restores directed selection. Redo restores the post-edit caret.
+// Undo cancels a live preview without committing it. Otherwise it restores the directed selection.
+// Redo accepts a live preview first, then attempts to restore the post-edit caret.
 //
 // Every post-state records the operation and all of its inputs (op = "init" initially) plus
 // the observable result: `res` (the event had its effect), `err` (a failure was reported)
@@ -104,19 +105,22 @@ module editor {
 
   pure def bump(w: World): World = { ...w, gen: w.gen + 1, fresh: false, dirty: true }
 
-  // Accept an active composition: one history entry, the preview becomes the document.
-  pure def resolve(w: World): World =
-    if (not(w.comp)) w
-    else {
-      ...w, text: vtext(w), sa: vcaret(w), sh: vcaret(w), selk: true, comp: false, mk: List(),
-      us: w.us.append({ old: w.text, updated: vtext(w), anchor: w.sa, headPos: w.sh, caret: vcaret(w) }), rs: List(), rv: true
-    }
-
   // A new edit of [a, b) with `ins` on the (not composing) document.
   pure def edit(w: World, a: int, b: int, ins: List[int]): World = {
     ...w, text: splice(w.text, a, b, ins), sa: a + ins.length(), sh: a + ins.length(), selk: true,
     us: w.us.append({ old: w.text, updated: splice(w.text, a, b, ins), anchor: w.sa, headPos: w.sh, caret: a + ins.length() }), rs: List(), rv: true
   }
+
+  pure def accept_mark(w: World, ins: List[int]): World = {
+    val idle = { ...w, comp: false, mk: List() }
+    val caret = w.ofr + ins.length()
+    if (ins == w.text.slice(w.ofr, w.oto))
+      { ...idle, sa: caret, sh: caret, selk: true, rv: true }
+    else edit(idle, w.ofr, w.oto, ins)
+  }
+
+  // Accept the preview, adding one history entry only when the text changes.
+  pure def resolve(w: World): World = if (w.comp) accept_mark(w, w.mk) else w
 
   pure def sel_from(w: World): int = imin(w.sa, w.sh)
   pure def sel_to(w: World): int = imax(w.sa, w.sh)
@@ -131,7 +135,9 @@ module editor {
   action emit(o: str, a1: int, a2: int, b1: bool, b2: bool, w: World, ok: bool, bad: bool): bool = all {
     op' = o, i1' = a1, i2' = a2, f1' = b1, f2' = b2, res' = ok, err' = bad,
     bumped' = (w.gen != gen),
-    resolvedIme' = (comp and not(w.comp) and w.text == vt and w.us.length() == us.length() + 1),
+    resolvedIme' = (comp and not(w.comp) and w.text == vt and
+      (if (vt == text) not(Set("undo", "cancel").contains(o)) and w.us == us and w.rs == rs
+       else w.us.length() == us.length() + 1)),
     text' = w.text, vt' = vtext(w), sa' = w.sa, sh' = w.sh, vsa' = vsa_of(w), vsh' = vsh_of(w),
     selk' = w.selk, foc' = w.foc, comp' = w.comp, ofr' = w.ofr, oto' = w.oto, mk' = w.mk,
     us' = w.us, rs' = w.rs, clip' = w.clip, drag' = w.drag, sc' = w.sc, rv' = w.rv,
@@ -223,10 +229,8 @@ module editor {
     t >= 0 and t <= 2, selk, text.length() < MAXTEXT,
     if (not(foc)) nochange("commit", t, 0, false, false, false)
     else {
-      val a = if (comp) ofr else sel_from(cur)
-      val b = if (comp) oto else sel_to(cur)
-      val w = { ...cur, comp: false, mk: List() }
-      emit("commit", t, 0, false, false, bump(edit(w, a, b, List(t))), true, false)
+      val w = if (comp) accept_mark(cur, List(t)) else edit(cur, sel_from(cur), sel_to(cur), List(t))
+      emit("commit", t, 0, false, false, bump(w), true, false)
     },
   }
 
@@ -238,10 +242,13 @@ module editor {
 
   action undo_a: bool =
     if (not(foc)) nochange("undo", 0, 0, false, false, false)
+    else if (comp)
+      emit("undo", 0, 0, false, false,
+           bump({ ...cur, comp: false, mk: List(), sa: ofr, sh: ofr, rv: true }), true, false)
     else {
-      val w = resolve(cur)
+      val w = cur
       if (w.us.length() == 0)
-        emit("undo", 0, 0, false, false, if (cur.comp) bump({ ...w, rv: true }) else { ...w, rv: true }, false, false)
+        emit("undo", 0, 0, false, false, { ...w, rv: true }, false, false)
       else {
         val prev = w.us.nth(w.us.length() - 1)
         val w2 = { ...w, text: prev.old, us: w.us.slice(0, w.us.length() - 1), rs: w.rs.append(prev),
@@ -267,21 +274,19 @@ module editor {
   // A pointer hit is generated on a current layout, on a visible line of the document.
   def on_screen(i: int): bool = fresh and line_of(text, i) >= sc and line_of(text, i) < sc + VIEW_LINES
 
-  // Primary down: i is the token boundary hit (when `hit`). Without focus only a focus
-  // request is made; a miss captures nothing.
+  // A marked hit uses the accepted text. The generated hits keep both the
+  // clicked boundary and the accepted caret in the current viewport.
   action down_a(i: int, ext: bool, hit: bool): bool = all {
-    i >= 0 and i <= text.length(), selk or not(ext), not(comp), (not(hit) or on_screen(i)),
-    if (not(foc)) nochange("down", i, 0, ext, hit, true)
+    i >= 0 and i <= vt.length(), selk or not(ext),
+    not(comp) or not(hit) or (line_of(vt, vsh) >= sc and line_of(vt, vsh) < sc + VIEW_LINES),
+    not(hit) or (fresh and line_of(vt, i) >= sc and line_of(vt, i) < sc + VIEW_LINES),
+    if (not(foc) or not(hit)) nochange("down", i, 0, ext, hit, true)
     else {
       val w = resolve(cur)
-      if (not(hit)) emit("down", i, 0, ext, hit, if (cur.comp) bump(w) else w, true, false)
-      else {
-        val pos = imin(i, w.text.length())
-        val anchor = if (ext) w.sa else pos
-        val w2 = { ...w, sa: anchor, sh: pos, drag: true, selk: true }
-        emit("down", i, 0, ext, hit, if (cur.comp or anchor != cur.sa or pos != cur.sh) bump(w2) else w2, true, false)
-      }
-    },
+      val anchor = if (ext) w.sa else i
+      val w2 = { ...w, sa: anchor, sh: i, drag: true, selk: true, rv: if (comp) false else w.rv }
+      emit("down", i, 0, ext, hit, if (comp or anchor != sa or i != sh) bump(w2) else w2, true, false)
+    }
   }
 
   action drag_a(i: int): bool = all {
@@ -463,7 +468,9 @@ module editor {
   val focus_ok: bool = (not(drag) or foc)
   val scroll_ok: bool = sc >= 0 and (not(fresh) or sc <= max_scroll(vt))
   val rejected_ok: bool = res or err or not(bumped) or (resolvedIme and Set("copy", "cut", "redo", "paste").contains(op))
-  val safe: bool = slots_ok and oblig_ok and cuts_ok and comp_ok and focus_ok and scroll_ok and rejected_ok
+  // Undo never commits a mark. The named run also checks both stacks and the caret.
+  val undo_never_commits: bool = op != "undo" or not(resolvedIme)
+  val safe: bool = slots_ok and oblig_ok and cuts_ok and comp_ok and focus_ok and scroll_ok and rejected_ok and undo_never_commits
 
   // ---------------------------------------------------------------------------
   // Named witnesses
@@ -488,6 +495,35 @@ module editor {
     .then(all { assert(not(comp) and text == List(0, 1) and us.length() == 1), undo_a })
     .then(all { assert(text == List(0) and rs.length() == 1 and us.length() == 0), redo_a })
     .then(all { assert(text == List(0, 1) and rs.length() == 0), layout_a })
+
+  run ime_undo_preview_run = init_a(1)
+    .then(insert_a(1))
+    .then(insert_a(2))
+    .then(undo_a)
+    .then(select_a(0, 1))
+    .then(mark_a(2))
+    .then(undo_a)
+    .then(all { assert(safe and res and not(comp) and text == List(1, 0) and sa == 0 and sh == 0
+      and us.length() == 1 and rs.length() == 1), redo_a })
+
+  run equal_reconversion_run = init_a(1)
+    .then(insert_a(1))
+    .then(undo_a)
+    .then(select_a(0, 1))
+    .then(mark_a(0))
+    .then(commit_a(0))
+    .then(all { assert(not(comp) and text == List(0) and sa == 1 and sh == 1
+      and us.length() == 0 and rs.length() == 1), select_a(0, 1) })
+    .then(mark_a(0))
+    .then(focus_a(false))
+    .then(all { assert(not(comp) and not(foc) and text == List(0) and sa == 1 and sh == 1
+      and us.length() == 0 and rs.length() == 1), focus_a(true) })
+    .then(select_a(0, 1))
+    .then(mark_a(1))
+    .then(layout_a)
+    .then(down_a(0, false, true))
+    .then(all { assert(not(comp) and text == List(1) and sa == 0 and sh == 0
+      and us.length() == 1 and rs.length() == 0), up_a })
 
   run shift_drag_blur_run = init_a(3)
     .then(down_a(1, false, true))

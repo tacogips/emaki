@@ -68,9 +68,11 @@ stopped_queries :: proc(ws: ^host.Workspace) -> bool {
 
 missing_queries :: proc(view: ^NS.Object) -> bool {
 	nf := host.missing_range()
-	if intrinsics.objc_send(bool,view,"hasMarkedText") ||
-	   intrinsics.objc_send(NS._NSRange,view,"selectedRange") != nf ||
-	   intrinsics.objc_send(NS._NSRange,view,"markedRange") != nf {return false}
+	// While bound, Gekko repeats the last range answers for a denied query.
+	if ime.bound_session(rawptr(view)) == nil &&
+	   (intrinsics.objc_send(bool,view,"hasMarkedText") ||
+	    intrinsics.objc_send(NS._NSRange,view,"selectedRange") != nf ||
+	    intrinsics.objc_send(NS._NSRange,view,"markedRange") != nf) {return false}
 	r, actual := NS._NSRange{0,1}, NS._NSRange{}
 	sub := intrinsics.objc_send(^NS.Object,view,"attributedSubstringForProposedRange:actualRange:",r,&actual)
 	if sub != nil || actual != nf {return false}
@@ -143,7 +145,12 @@ smoke_interpret :: proc "c" (self: rawptr,_: NS.SEL,events: rawptr) {
 		s.successor.revision += 1
 		host.workspace_resize(w,app,s.successor)
 	}
-	s.refused = session.pins != 0 && ime.bound_session(self) == session && refuses_queries(view)
+	same_binding := session.pins != 0 && ime.bound_session(self) == session
+	if s.stage == 0 {
+		s.refused = same_binding && !app.host.active && current_queries(view)
+	} else {
+		s.refused = same_binding && refuses_queries(view)
+	}
 }
 
 probe_interpretation :: proc(ws: ^host.Workspace,s: ^Smoke) -> bool {
@@ -160,7 +167,7 @@ probe_interpretation :: proc(ws: ^host.Workspace,s: ^Smoke) -> bool {
 		c.test_view,c.test_payload,c.test_sel = view,nil,intrinsics.objc_find_selector("cancelOperation:")
 		intrinsics.objc_send(nil,view,"cancelOperation:",rawptr(nil))
 		s.stage += 1
-		fmt.eprintln("workspace IME rejected stale queries during pinned blur and resize, then recovered")
+		fmt.eprintln("workspace IME held pinned text through key loss and rejected stale queries during resize")
 		return !host.composing(ws) && re.state(&b.panel).content.text == ws.specs[2].rich_text
 	}
 	obj := test_string("仮")
@@ -178,9 +185,12 @@ probe_interpretation :: proc(ws: ^host.Workspace,s: ^Smoke) -> bool {
 	intrinsics.objc_send(nil,view,"keyDown:",event)
 	if s.interpretations != s.stage+1 || !s.refused || b.bridge.session.pins != 0 || ws.st.panes[2].ime_pinned {return false}
 	if s.stage == 0 {
-		if c.owner != nil || ime.bound_session(view) != nil || host.composing(ws) ||
-		   re.state(&b.panel).content.text != ws.specs[2].rich_text {return false}
+		if c.owner != b || ime.bound_session(view) != &b.bridge.session ||
+		   !host.composing(ws) || !current_queries(view) {return false}
 		host.workspace_focus(ws.app.win,ws.app,true)
+		c.test_view,c.test_payload,c.test_sel = view,nil,intrinsics.objc_find_selector("cancelOperation:")
+		intrinsics.objc_send(nil,view,"cancelOperation:",rawptr(nil))
+		if host.composing(ws) || re.state(&b.panel).content.text != ws.specs[2].rich_text {return false}
 	}
 	s.stage += 1
 	return true

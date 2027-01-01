@@ -506,6 +506,14 @@ theorem first_match_minimal : ∀ (l : List Bool) (i : Nat), fidx l = some i →
         | zero => rfl
         | succ j' => exact hih.2 j' (by omega)
 
+/-- Searching for the first top at least `viewportTop - maxHeight` may
+    skip the earlier placed rows. Saturating an upper endpoint can only
+    bring it closer to the top. -/
+theorem viewport_row_can_skip (top height bottom maxHeight viewportTop : Int)
+    (height_ok : height ≤ maxHeight) (bottom_ok : bottom ≤ top + height)
+    (before : top < viewportTop - maxHeight) : bottom ≤ viewportTop := by
+  omega
+
 /-! ## Round 2: stop ownership, row ownership, stable dedup, rectangles
 
 These close the model gaps of the first review: stable first-wins deduplication

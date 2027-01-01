@@ -3,6 +3,7 @@ package composer
 
 import "core:mem"
 import "core:testing"
+import "../document"
 
 Fail_Allocator :: struct { backing: mem.Allocator, calls, fail_at: int, failed: bool }
 fail_allocator_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
@@ -145,4 +146,35 @@ public_allocator_failure_sweep :: proc(t: ^testing.T) {
    }
   }
  }
+}
+
+@(test)
+marked_splice_allocation_failure_keeps_preview :: proc(t: ^testing.T) {
+ f := Fail_Allocator{backing = context.allocator}
+ // lifetime: f owns the allocator state until the controller is destroyed.
+ allocator := mem.Allocator{procedure = fail_allocator_proc, data = &f}
+ c: Controller
+ if !testing.expect(t, controller_init(&c, config_default(), allocator) == .None) {return}
+ defer controller_destroy(&c)
+ controller_set_focus(&c, true)
+ ok, err := controller_insert(&c, "abcd")
+ testing.expect(t, ok && err == .None)
+ rel := document.selection_cursor(1)
+ testing.expect_value(t, controller_set_marked(&c, "xy", rel, true, 3, 3), Edit_Error.None)
+ for ordinal in 1..=3 {
+  arm_failure(&f, ordinal)
+  testing.expect_value(t, controller_replace_marked(&c, "W", rel, 4, 6), Edit_Error.Out_Of_Memory)
+  lo, hi, marked := controller_mark_range(&c)
+  testing.expect(t, f.failed && marked && lo == 3 && hi == 5)
+  testing.expect_value(t, controller_preview(&c), "abcxyd")
+  testing.expect_value(t, controller_draft(&c), "abcd")
+ }
+ arm_failure(&f, 1)
+ ok, err = controller_commit_marked_range(&c, "W", 4, 6)
+ testing.expect(t, !ok && f.failed && err == .Out_Of_Memory)
+ testing.expect_value(t, controller_preview(&c), "abcxyd")
+ arm_failure(&f, 0)
+ ok, err = controller_commit_marked_range(&c, "W", 4, 6)
+ testing.expect(t, ok && err == .None && !controller_marked(&c))
+ testing.expect_value(t, controller_draft(&c), "abcxW")
 }

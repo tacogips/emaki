@@ -6,6 +6,7 @@ package composer_native
 // never call a window, take the responder or open an encoder. Coordinates are
 // window points with y down. See docs/migration/emaki-stream-pane.md.
 
+import "../../key_rules"
 import "core:math"
 import "core:unicode/utf8"
 import composer ".."
@@ -31,6 +32,8 @@ LINE_BYTE_LIMIT :: 4096
 Paint_Sink :: struct {
  user: rawptr,
  scale: f64, // pixels per point, positive
+ mark: proc(user: rawptr), // record the paint position before Hop labels
+ undo: proc(user: rawptr) -> bool, // withdraw the labels, or refuse the frame
  fill: proc(user: rawptr, rect, clip: gm.Rect, rgba: [4]f32) -> bool,
  text: proc(user: rawptr, value: string, x, top, height, size: f64, clip: gm.Rect, rgba: [4]f32) -> bool,
 }
@@ -93,13 +96,11 @@ embedded_layout :: proc(a: ^Adapter, x, y, w, h: f64) -> bool {
  return true
 }
 
-// Losing focus discards an unfinished mark and nothing else.
+// Losing focus commits the draft before releasing focus.
 embedded_set_focus :: proc(a: ^Adapter, focused: bool) -> bool {
  if !embedded_ready(a) {return false}
- if !focused {
-  history_vim_blur(a)
-  composer.controller_cancel_preedit(a.controller)
- }
+ if !focused && !commit_mark(a) {return false}
+ if !focused {history_vim_blur(a)}
  composer.controller_set_focus(a.controller, focused)
  repaint(a)
  return true
@@ -370,8 +371,8 @@ edit_outcome :: proc(a: ^Adapter, applied: bool, e: composer.Edit_Error) -> Edit
  return .Applied
 }
 
-// Text for the committed selection, the mark, or an explicit preview range. An
-// explicit range during a mark is refused.
+// Text for the committed selection, the mark, or an explicit preview range. During a
+// mark either form commits the whole composition as one edit.
 embedded_insert :: proc(a: ^Adapter, value: string, r: ime.Range) -> Edit_Outcome {
  if a == nil || a.controller == nil || a.busy || !composer.controller_focused(a.controller) {return .Refused}
  c := a.controller
@@ -385,14 +386,31 @@ embedded_insert :: proc(a: ^Adapter, value: string, r: ime.Range) -> Edit_Outcom
   selection := composer.controller_selection(c)
   from, to = document.selection_from(selection), document.selection_to(selection)
  } else {
-  if composer.controller_marked(c) {return .Refused}
   valid: bool
   from, to, valid = preview_range(composer.controller_preview(c), r)
   if !valid {return .Refused}
+  if composer.controller_marked(c) {
+   ok, e := composer.controller_commit_marked_range(c, value, from, to)
+   return edit_outcome(a, ok, e)
+  }
  }
  if uint(len(value)) > max(uint) - from {return .Failed}
  ok, e := composer.controller_replace(c, document.Edit{from, to, value}, document.selection_cursor(from + uint(len(value))))
  return edit_outcome(a, ok, e)
+}
+
+// Ends preedit before inserting the control, with the caret beyond any selected clause.
+embedded_control :: proc(a: ^Adapter, c: key_rules.Control) -> Edit_Outcome {
+	if a == nil || a.controller == nil || a.busy || !composer.controller_focused(a.controller) {return .Refused}
+	if _, end, marked := composer.controller_mark_range(a.controller); marked {
+		outcome := embedded_unmark(a)
+		if outcome != .Applied {return outcome}
+		composer.controller_set_selection(a.controller, document.selection_cursor(end))
+	}
+	if text := key_rules.control_value(c); text != "" {
+		return embedded_insert(a, text, ime.MISSING)
+	}
+	return .Applied
 }
 
 // selected is relative to value and r is a preview range, both in UTF-16 units.
@@ -410,11 +428,16 @@ embedded_mark :: proc(a: ^Adapter, value: string, selected, r: ime.Range) -> Edi
  explicit := !ime.is_missing(r)
  from, to: uint
  if explicit {
-  if composer.controller_marked(a.controller) {return .Refused}
   from, to, valid = preview_range(composer.controller_preview(a.controller), r)
   if !valid {return .Refused}
  }
  history_vim_boundary(a)
+ // An empty mark ends the composition: only the deletion of its target remains.
+ if value == "" {return embedded_insert(a, value, r)}
+ if explicit && composer.controller_marked(a.controller) {
+  e := composer.controller_replace_marked(a.controller, value, document.Selection{anchor = lo, head = hi}, from, to)
+  return edit_outcome(a, e == .None, e)
+ }
  e := composer.controller_set_marked(a.controller, value, document.Selection{anchor = lo, head = hi}, explicit, from, to)
  return edit_outcome(a, e == .None, e)
 }
@@ -425,9 +448,24 @@ embedded_unmark :: proc(a: ^Adapter) -> Edit_Outcome {
  return edit_outcome(a, ok, e)
 }
 
-embedded_cancel :: proc(a: ^Adapter) -> bool {
+embedded_commit :: proc(a: ^Adapter) -> bool {
+ if !embedded_ready(a) || !commit_mark(a) {return false}
+ repaint(a)
+ return true
+}
+
+embedded_undo_mark :: proc(a: ^Adapter) {
+ if !embedded_ready(a) || !composer.controller_marked(a.controller) {return}
+ at := a.controller.mark_from
+ _ = cancel_mark(a)
+ composer.controller_set_selection(a.controller, document.selection_cursor(at))
+ repaint(a)
+}
+
+// The input method already knows about its own cancellation.
+embedded_cancel :: proc(a: ^Adapter, host := true) -> bool {
  if a == nil || a.controller == nil || a.busy || !composer.controller_marked(a.controller) {return false}
- composer.controller_cancel_preedit(a.controller)
+ if host {_ = cancel_mark(a)} else {composer.controller_cancel_preedit(a.controller)}
  repaint(a)
  return true
 }
@@ -441,7 +479,7 @@ preview_range :: proc(value: string, r: ime.Range) -> (from, to: uint, ok: bool)
 
 // The visible projection, its selection and mark in bytes, borrowed until the next mutation.
 embedded_snapshot :: proc(a: ^Adapter) -> (ime.View, bool) {
- if a == nil || a.controller == nil || a.detach_pending {return {}, false}
+ if a == nil || a.controller == nil {return {}, false}
  s := composer.controller_preedit_selection(a.controller)
  v := ime.View{text = composer.controller_preview(a.controller), sel_lo = int(document.selection_from(s)), sel_hi = int(document.selection_to(s))}
  if from, to, ok := composer.controller_mark_range(a.controller); ok {

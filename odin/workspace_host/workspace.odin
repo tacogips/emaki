@@ -1,8 +1,10 @@
 #+build darwin
 package emaki_workspace_host
 
+import cf "../caret_follow"
 import watch "../diagram_watch"
 import eh "../element_host"
+import va "../view_access"
 
 // Central workspace assembly: five core panes in one live Gekko strip window.
 // The portable routing/lease decisions live in ./decision; this package owns
@@ -13,6 +15,7 @@ import "core:strings"
 import strip "../strip"
 import re "../rich_editor"
 import rt "../rich_tools"
+import rh "../recovery_host"
 import carousel "../strip_controller"
 import sw "../strip_window"
 import hl "../highlight"
@@ -116,6 +119,8 @@ Observer :: struct {
 }
 
 Config :: struct {
+	recovery: rh.Config,
+	code_path: string,
 	// Optional immutable Markdown PDF grants, borrowed through destroy.
 	// With no provider Document and Rich retain literal seed text.
 	embeds: eh.Provider,
@@ -212,12 +217,17 @@ Staged_Click :: struct {
 }
 
 Workspace :: struct {
+	recovery: Workspace_Recovery,
+	save_note: u64,
+	hop_note: u64,
+	follow: cf.Follow,
 	book: Book,
 	scans: Book,
 	click: Staged_Click,
 	admitted_clicks: u64,
 	published_metrics: window.Metrics,
 	render_fault: Render_Fault,
+	refused_pane: string,
 	driver: Window_Options,
 	startup: Startup_State,
 	allocator: runtime.Allocator,
@@ -254,6 +264,8 @@ Workspace :: struct {
 
 	// A Reader selection not yet inserted into the Rich pane, owned.
 	quote: string,
+	access: va.Access,
+	access_dirty: bool,
 
 	// Rich IME state.
 	ime_pending_detach: bool,
@@ -412,6 +424,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		ws.boxes[ws.nboxes] = box
 		ws.nboxes += 1
 	}
+	workspace_recovery_bind(ws)
 	completed = true
 	return .None
 }
@@ -484,6 +497,7 @@ destroy :: proc(ws: ^Workspace) -> Error {
 			return .Busy
 		}
 	}
+	if !workspace_recovery_destroy(ws) {return .Busy}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil {
 			when STARTUP_FIXTURE {ws.startup.local[b.spec_index] += 1}
@@ -511,6 +525,10 @@ close :: proc(ws: ^Workspace) {
 	if ws == nil || !ws.modal_ok || ws.closed {
 		return
 	}
+	// A failed host asks to close once, so a refused commit may not hold it open.
+	forced := ws.failed || (ws.app != nil && ws.app.host.failed)
+	if owner := ws.text_client.owner; owner != nil && !text_pinned(owner) && !settle_mark(ws) && !forced {return}
+	rh.end(&ws.recovery.guard)
 	middle_stop(ws)
 	ws.closed = true
 	ws.ime_pending_detach = true
@@ -621,6 +639,7 @@ focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
 	if !ok {
 		return .Stale
 	}
+	if owner := ws.text_client.owner; owner != nil && owner != b && !text_pinned(owner) && !settle_mark(ws) {return .Busy}
 	if st := sw.host_command(h, strip.cmd_focus_column(loc.column), now); st != .Ok {
 		return .Component
 	}
@@ -700,15 +719,21 @@ frame_end :: proc(ws: ^Workspace) {
 		if pl.generation != h.hits_gen || pl.id != b.host_id {return}
 		b.placement, b.has_placement = pl,true
 		compute_bands(b,pl)
-		if b.kind == .Code && pl.visible && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {
-			fail(ws,.Component)
+		if b.kind == .Code && rec.drawn && pl.visible && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {
+			pane_note(b, "Code layout rejected")
+			sw.host_refuse_pane(h, b.host_id, sw.now_ms(ws.app))
 			return
 		}
-		if b.kind == .Rich && pl.visible && b.panel.vp.metrics != ws.metrics {
-			if text_pinned(b) || !rich_configure(b,pl) {return}
+		if b.kind == .Rich && rec.drawn && pl.visible && !dec.rect_empty(rich_clip(b, pl)) && b.panel.vp.metrics != ws.metrics {
+			if text_pinned(b) {return}
+			if !rich_configure(b,pl) {
+				sw.host_refuse_pane(h, b.host_id, sw.now_ms(ws.app))
+				return
+			}
 		}
 	}
 	ws.published, ws.published_generation, ws.published_metrics = true,h.hits_gen,ws.metrics
+	if !h.anim {ws.access_dirty = true}
 }
 
 // current_metrics returns the last validated window metrics, if any.

@@ -13,6 +13,8 @@ package main
 // One test procedure runs both editor modes because the view class (and the saved IMP table)
 // is registered once per process. Run with -define:ODIN_TEST_THREADS=1.
 
+import events "../../vendor/gekko/tests/command_keys/events"
+import kana "../key_rules/test_event"
 import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
@@ -69,6 +71,8 @@ H_CTRL :: u64(1 << 18)
 H_OPT :: u64(1 << 19)
 @(private = "file")
 H_CAPS :: u64(1 << 16)
+@(private = "file")
+H_NO_LAYOUT_KEY :: u16(0xFF)
 
 @(private = "file")
 h_key :: proc(view: rawptr, chars: string, code: u16, flags: u64, repeat := false) {
@@ -100,7 +104,7 @@ h_type_first_code :: proc(view: rawptr, h: ^Host) {
 		n += w
 	}
 	for i := 0; i < n; i += 1 {
-		h_key(view, string(buf[i:i + 1]), 0, 0)
+		h_key(view, string(buf[i:i + 1]), H_NO_LAYOUT_KEY, 0)
 	}
 }
 
@@ -154,7 +158,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = 
 	if !hop_init(h) {
 		testing.fail_now(t, "hop_init failed")
 	}
-	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
+	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator, true)
 	if host_start_text(h) != .None {
 		testing.fail_now(t, "host_start_text failed")
 	}
@@ -288,10 +292,10 @@ hop_mode_script :: proc(t: ^testing.T, f: ^Fixture, vim_on: bool) {
 	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
 	// Multi-scalar and dead-key input cancels and is consumed.
 	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "ab", 0, 0)
+	h_key(view, "ab", H_NO_LAYOUT_KEY, 0)
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	h_key(view, "j", 38, H_CMD | H_CTRL)
-	h_key(view, "", 0, 0)
+	h_key(view, "", H_NO_LAYOUT_KEY, 0)
 	testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 	testing.expect_value(t, h_probe.interprets, 0)
 	unchanged(t, h, text0, rev0, "invalid input")
@@ -533,9 +537,9 @@ test_native_hop_conversion_failure_fails_closed :: proc(t: ^testing.T) {
 		}
 		defer h.allocator = real
 
-		// Idle Command key: consumed, not interpreted, nothing started.
+		// An idle unknown shortcut with a failed conversion is consumed.
 		fo.armed = true
-		h_key(view, "q", 12, H_CMD)
+		h_key(view, "y", 16, H_CMD)
 		testing.expect_value(t, fo.failed, 1)
 		testing.expect_value(t, h.hop_stats.conv_failures, 1)
 		testing.expect_value(t, h_probe.interprets, 0)
@@ -869,7 +873,7 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 		for bad in ([]string{"ab", "", "\x01"}) {
 			h_key(view, "j", 38, H_CMD)
 			testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
-			h_key(view, bad, 0, 0)
+			h_key(view, bad, H_NO_LAYOUT_KEY, 0)
 			testing.expectf(t, h_phase(h) == .Idle, "%q cancelled Choosing", bad)
 		}
 		testing.expect_value(t, h_probe.interprets, 0)
@@ -881,7 +885,7 @@ test_native_hop_ime_invalid_input_permission_and_recursion :: proc(t: ^testing.T
 		h.have_metrics = false // a start and a feed need metrics
 		feeds := h.hop_stats.feeds
 		keys := hop.DEFAULT_KEYS
-		h_key(view, keys[:1], 0, 0)
+		h_key(view, keys[:1], H_NO_LAYOUT_KEY, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.hop_stats.feeds, feeds)
 		h.have_metrics = true
@@ -1583,7 +1587,7 @@ test_native_rust_labels_28_words :: proc(t: ^testing.T) {
 
 		// Plain j narrows to the last two targets with suffixes a and s.
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used := hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(1))
@@ -1600,15 +1604,15 @@ test_native_rust_labels_28_words :: proc(t: ^testing.T) {
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
 
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "s", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "s", 1, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 54, head = 54})
 
 		// A missing suffix cancels and leaves the selection where it was.
 		h_rust_start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "d", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "d", 2, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
 
@@ -1636,7 +1640,7 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		testing.expect_value(t, hop.session_count(&h.hop.s), uint(26))
 		testing.expect(t, h_code_is(h, 25, "j"), "rank 25 is j alone")
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 52, head = 52})
 		fixture_destroy(f)
@@ -1648,7 +1652,7 @@ test_native_rust_labels_26_and_escape :: proc(t: ^testing.T) {
 		text0 := editor.engine_text(&h2.eng)
 		rev0 := editor.engine_revision(&h2.eng)
 		h_rust_start(t, h2, view2)
-		h_key(view2, "j", 0, 0)
+		h_key(view2, "j", 38, 0)
 		testing.expect_value(t, hop.session_count(&h2.hop.s), uint(2))
 		h_key(view2, "\x1b", 53, 0)
 		testing.expect_value(t, h_phase(h2), hop.Phase.Idle)
@@ -1700,7 +1704,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		text0 := editor.engine_text(&h.eng)
 		rev0 := editor.engine_revision(&h.eng)
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used := hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(1))
@@ -1716,7 +1720,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, short, 25)
 		testing.expect_value(t, long, 2)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Choosing)
 		_, used = hop.session_depth(&h.hop.s)
 		testing.expect_value(t, used, uint(2))
@@ -1725,26 +1729,26 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 		t1, _ := hop.session_target(&h.hop.s, 1)
 		testing.expect_value(t, t0.byte, uint(102))
 		testing.expect_value(t, t1.byte, uint(104))
-		h_key(view, "s", 0, 0)
+		h_key(view, "s", 1, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 104, head = 104})
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
-		h_key(view, "j", 0, 0)
-		h_key(view, "d", 0, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "j", 38, 0)
+		h_key(view, "d", 2, 0)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, editor.engine_selection(&h.eng), document.Selection{anchor = 0, head = 0})
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		h_key(view, "c", 8, H_CMD)
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h_probe.interprets, 0)
 		testing.expect_value(t, h.io_calls, 0)
 
 		start(t, h, view)
-		h_key(view, "j", 0, 0)
+		h_key(view, "j", 38, 0)
 		intrinsics.objc_send(nil, (^NS.Object)(view), "selectAll:", rawptr(nil))
 		testing.expect_value(t, h_phase(h), hop.Phase.Idle)
 		testing.expect_value(t, h.io_calls, 0)
@@ -1762,7 +1766,7 @@ test_native_rust_mixed_depth_and_narrowed_cancel :: proc(t: ^testing.T) {
 Fake_Context :: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
+	calls, invalidations: int,
 }
 @(private = "file")
 fake: Fake_Context
@@ -1789,7 +1793,7 @@ imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 @(private = "file")
 send_text :: proc(view: rawptr, text: string) {
@@ -1812,7 +1816,7 @@ arm_input_context :: proc(cls: NS.Class, view: rawptr) {
 		ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")
 		fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiMacFakeInputContext", 0)
 		ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+		ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 		ObjC.objc_registerClassPair(fc)
 		raw := intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")
 		fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(raw), "init")
@@ -1853,4 +1857,412 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	h.mode = .Smoke
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, editor.engine_text(&h.eng), "かなabc\n")
+}
+
+
+@(test)
+routed_host_ends :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for action in ([?]string{"blur", "key loss", "refused press", "click", "paste", "undo", "close", "input method"}) {
+		f, ok := fixture_make(t, cls, false, "abc\n")
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native.view = auto_cast f.view
+		defer h.native = {}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		send_mark(f.view, "かな", 2)
+		c := (^AK.TextInputClient)(f.view)
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "blur":
+			h.mode = .Edit
+			host_focus(nil, h, false)
+		case "key loss":
+			w: window.Window
+			host_focus(&w, h, false)
+			testing.expect(t, bool(c->hasMarkedText()) && fake.calls == 0, "key loss keeps the mark")
+			send_mark(f.view, "か", 1)
+			testing.expect_value(t, editor.engine_text(&h.eng), "かabc\n")
+			send_mark(f.view, "かな", 2)
+			w.native_state.focus.key = true
+			host_focus(&w, h, true)
+			testing.expect(t, finish_mark(h))
+		case "refused press":
+			budget := h.eng.history.budget
+			h.eng.history.budget = 0
+			h.mode = .Edit
+			host_pointer(nil, h, {kind=.Down, x=100, y=100})
+			testing.expect(t, bool(c->hasMarkedText()) && !h.failed && fake.calls == 0, "refused press keeps the mark")
+			h.eng.history.budget = budget
+			testing.expect(t, finish_mark(h))
+		case "click":
+			h.mode = .Edit
+			host_pointer(nil, h, {kind = .Down, x = 100, y = 100})
+		case "paste":
+			h.test_paste = proc(allocator: runtime.Allocator) -> ([]u8, bool) {
+				value, err := make([]u8, 1, allocator)
+				if err != nil {return nil, false}
+				value[0] = 'P'
+				return value, true
+			}
+			intrinsics.objc_send(nil, (^NS.Object)(f.view), "paste:", rawptr(nil))
+		case "undo": intrinsics.objc_send(nil, (^NS.Object)(f.view), "undo:", rawptr(nil))
+		case "close": host_close(nil, h, h.native, .Requested)
+		case "input method": c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+		}
+		want := 0 if action == "input method" else 1
+		testing.expectf(t, fake.calls == want && !bool(c->hasMarkedText()), "%s: got %d discards, expected %d and an ended mark", action, fake.calls, want)
+		expected := "abc\n" if action == "undo" || action == "input method" else "かなabc\n"
+		if action == "paste" {expected = "かなPabc\n"}
+		testing.expect_value(t, editor.engine_text(&h.eng), expected)
+		if action == "undo" {testing.expect_value(t, document.history_redo_depth(&h.eng.history), uint(0))}
+		testing.expect_value(t, h.io_calls, 0)
+	}
+}
+
+@(test)
+follow_window_move :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f, ok := fixture_make(t, cls, false, "abc\n")
+	if !ok {return}
+	defer fixture_destroy(f)
+	h := f.h
+	w: window.Window
+	h.win, h.native = &w, {window = (^AK.Window)(f.window), view = auto_cast f.view}
+	h.mode = .Edit
+	defer {
+		window.timer_invalidate(&h.timer)
+		testing.expect_value(t, window.timer_release(&h.timer), window.Timer_Error.None)
+		h.win, h.native = nil, {}
+	}
+	arm_input_context(cls, f.view)
+	fake.armed = true
+	defer fake.armed = false
+	host_disposition(h, 1, true)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 0)
+	send_mark(f.view, "かな", 2)
+	host_disposition(h, 2, true)
+	testing.expect(t, window.timer_active(&h.timer), "a followed mark starts the service timer")
+	testing.expect_value(t, fake.invalidations, 1)
+	host_tick(h)
+	testing.expect(t, window.timer_active(&h.timer) && fake.invalidations == 1)
+	obj := (^NS.Object)(f.window)
+	frame := intrinsics.objc_send(NS.Rect, obj, "frame")
+	before := h.follow.seen[0]
+	intrinsics.objc_send(nil, obj, "setFrameOrigin:", NS.Point{frame.origin.x + 30, frame.origin.y + 20})
+	loop := intrinsics.objc_send(^NS.Object, (^NS.Object)(intrinsics.objc_find_class("NSRunLoop")), "mainRunLoop")
+	intrinsics.objc_send(nil, loop, "runUntilDate:", NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(TICK_INTERVAL * 4)))
+	testing.expect_value(t, fake.invalidations, 2)
+	testing.expect_value(t, h.follow.seen[0], ime.Rect{before.x + 30, before.y + 20, before.w, before.h})
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "unmarkText")
+	host_disposition(h, 3, true)
+	host_tick(h)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+	h.mode = .Smoke
+	send_mark(f.view, "か", 1)
+	host_disposition(h, 4, true)
+	testing.expect(t, !window.timer_active(&h.timer) && fake.invalidations == 2)
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for vim_on in ([2]bool{false, true}) {
+		f, ok := fixture_make(t, cls, vim_on, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native = {window = (^AK.Window)(f.window), view = auto_cast f.view}
+		h.mode = .Edit
+		defer {
+			window.timer_invalidate(&h.timer)
+			testing.expect_value(t, window.timer_release(&h.timer), window.Timer_Error.None)
+			h.native = {}
+		}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		if vim_on {h_key(f.view, "i", 34, 0)}
+		editor.engine_set_selection(&h.eng, document.selection_cursor(14))
+		if !testing.expect(t, after_engine_change(h, true)) {return}
+		send_mark(f.view, "かな", 2)
+		host_disposition(h, 1, false)
+		testing.expect_value(t, fake.invalidations, 0)
+		host_disposition(h, 1, true)
+		before := h.follow.seen[0]
+		host_disposition(h, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		host_scroll(nil, h, {x = 80, y = 80, dy = -5, precise = true})
+		host_disposition(h, 3, true)
+		testing.expect_value(t, fake.invalidations, 2)
+		testing.expect_value(t, h.follow.seen[0], ime.Rect{before.x, before.y + 5, before.w, before.h})
+		host_scroll(nil, h, {x = 80, y = 80, dy = -500, precise = true})
+		host_disposition(h, 4, true)
+		c := (^AK.TextInputClient)(f.view)
+		loc := c->markedRange().location
+		actual := H_NF
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, uint(loc) != ime.NOT_FOUND && actual.location == loc && edge.size.height == 1 && f64(edge.origin.x) == before.x)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		host_disposition(h, 5, true)
+		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
+	}
+}
+
+@(test)
+routed_equal_reconversion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	for action in ([?]string{"insert", "unmark", "transfer"}) {
+		f, ok := fixture_make(t, cls, false, "a日本b\n")
+		if !ok {return}
+		defer fixture_destroy(f)
+		h := f.h
+		h.native.view = auto_cast f.view
+		defer h.native = {}
+		arm_input_context(cls, f.view)
+		fake.armed = true
+		defer fake.armed = false
+		editor.engine_set_selection(&h.eng, {1, 7})
+		testing.expect(t, msync.resync(&h.sync))
+		c := (^AK.TextInputClient)(f.view)
+		word := ns_string("日本")
+		defer ns_release(word)
+		c->setMarkedText(NS.id(word), {0, 2}, H_NF)
+		testing.expect(t, bool(c->hasMarkedText()))
+		switch action {
+		case "insert": c->insertText(NS.id(word), H_NF)
+		case "unmark": c->unmarkText()
+		case "transfer":
+			h.mode = .Edit
+			host_focus(nil, h, false)
+		}
+		testing.expectf(t, editor.engine_selection(&h.eng) == document.selection_cursor(7), "%s: caret after reconversion", action)
+		testing.expect_value(t, editor.engine_text(&h.eng), "a日本b\n")
+		testing.expect_value(t, document.history_undo_depth(&h.eng.history), uint(0))
+		testing.expect_value(t, document.history_redo_depth(&h.eng.history), uint(0))
+		testing.expect(t, !bool(c->hasMarkedText()))
+		testing.expect_value(t, fake.calls, 1 if action == "transfer" else 0)
+	}
+}
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	plain := ns_string("つ")
+	if !testing.expect(t, plain != nil) {return}
+	defer ns_release(plain)
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 6, plain = (^NS.String)(plain), command = NS.AT("z")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	req, _ := shortcut_request(event)
+	testing.expect_value(t, req.cmd, Command.Undo)
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+	if !ok {return}
+	defer fixture_destroy(f)
+	h := f.h
+	edits_before := h_probe.interprets
+	c := (^AK.TextInputClient)(f.view)
+	peek := ns_string("かな")
+	if !testing.expect(t, peek != nil) {return}
+	defer ns_release(peek)
+	c->setMarkedText(NS.id(peek), {0, 1}, H_NF)
+	testing.expect(t, msync.composing(&h.sync))
+	closes := 0
+	// lifetime: the test owns the close counter, backend, and window until Quit returns.
+	backend := window.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^window.Backend, _: ^window.Window) -> bool {return false},
+		close_now = proc(b: ^window.Backend, _: ^window.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^window.Backend, _: ^window.Window) {},
+	}
+	w := window.Window{b = &backend, ctx = context, user = h, phase = .Live, callbacks = true,
+		hooks = {close_request = host_close_request}}
+	h.win = &w
+	defer h.win = nil
+	testing.expect(t, !h_equivalent(f.view, "q", 12, H_CMD))
+	testing.expect_value(t, closes, 0)
+	h_key(f.view, "q", 12, H_CMD)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !msync.composing(&h.sync))
+	testing.expect_value(t, editor.engine_text(&h.eng), "かなZ")
+	testing.expect_value(t, h_probe.interprets, edits_before)
+}
+
+@(test)
+stale_return :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+		if !ok {return}
+		defer fixture_destroy(f)
+		c := (^AK.TextInputClient)(f.view)
+		mark := ns_string("かな")
+		if !testing.expect(t, mark != nil) {return}
+		defer ns_release(mark)
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			text := ns_string(value)
+			if !testing.expect(t, text != nil) {return}
+			defer ns_release(text)
+			c->insertText(NS.id(text), H_NF)
+		}
+		testing.expect(t, !msync.composing(&f.h.sync))
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ" if value == "\x01" else "かな\nZ")
+		if value != "\x01" {
+			testing.expect(t, run_command(f.h, {.Undo, false}))
+			testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ")
+		}
+		testing.expect(t, run_command(f.h, {.Undo, false}))
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "Z")
+	}
+}
+
+@(private = "file")
+kana_press :: proc(view: rawptr, code: u16, typed: string, flags: u64 = 0) {
+	chars := ns_string(typed)
+	assert(chars != nil)
+	defer ns_release(chars)
+	answers: kana.Answers
+	event := kana.event(&answers, code, chars, flags)
+	defer kana.dispose(event)
+	intrinsics.objc_send(nil, (^NS.Object)(view), "keyDown:", event)
+}
+
+@(test)
+kana_vim_commands :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), true, "ab cd ef\ngh ま ij\n")
+	if !ok {return}
+	defer fixture_destroy(f)
+	h, e := f.h, &f.h.eng
+	before := h_probe.interprets
+	for row in ([?]struct {code: u16, typed: string, head: uint}{
+		{37, "り", 1}, {4, "く", 0}, {38, "ま", 9}, {40, "の", 0}, {13, "て", 3},
+		{19, "ふ", 3}, {13, "て", 9},
+	}) {
+		kana_press(f.view, row.code, row.typed)
+		testing.expect_value(t, editor.engine_selection(e).head, row.head)
+	}
+	editor.engine_set_selection(e, {0, 0})
+	kana_press(f.view, 7, "さ")
+	testing.expect_value(t, editor.engine_text(e), "b cd ef\ngh ま ij\n")
+	kana_press(f.view, 32, "な")
+	testing.expect_value(t, editor.engine_text(e), "ab cd ef\ngh ま ij\n")
+	kana_press(f.view, 2, "し")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Operator_Pending)
+	kana_press(f.view, 13, "て")
+	testing.expect_value(t, editor.engine_text(e), "cd ef\ngh ま ij\n")
+	kana_press(f.view, 9, "ひ")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Visual)
+	kana_press(f.view, 37, "り")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(1))
+	h_key(f.view, "\x1b", 53, 0)
+
+	kana_press(f.view, 44, "め")
+	kana_press(f.view, 38, "ま")
+	snap, _ := editor.engine_vim_snapshot(e)
+	testing.expect_value(t, snap.prompt_text, "ま")
+	h_key(f.view, "\x1b", 53, 0)
+
+	editor.engine_set_selection(e, {0, 0})
+	h_key(f.view, "j", 38, H_CMD)
+	testing.expect(t, hop.controller_active(&h.hop))
+	kana_press(f.view, 0, "ち")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(3))
+	testing.expect(t, !hop.controller_active(&h.hop))
+
+	kana_press(f.view, 9, "ひ", H_SHIFT)
+	testing.expect_value(t, vim_mode(h), vim.Mode.Visual_Line)
+	h_key(f.view, "\x1b", 53, 0)
+
+	// The physical colon key differs between JIS and ANSI keyboards.
+	h_key(f.view, ":", H_NO_LAYOUT_KEY, 0)
+	kana_press(f.view, 13, "て")
+	snap, _ = editor.engine_vim_snapshot(e)
+	testing.expect(t, snap.has_prompt)
+	testing.expect_value(t, snap.prompt_kind, vim.Prompt_Kind.Ex)
+	testing.expect_value(t, snap.prompt_text, "w")
+	h_key(f.view, "\x1b", 53, 0)
+
+	h_key(f.view, "j", 38, H_CMD | H_CTRL)
+	testing.expect_value(t, hop.controller_phase(&h.hop), hop.Phase.Await_Query)
+	kana_press(f.view, 38, "ま")
+	testing.expect_value(t, editor.engine_selection(e).head, uint(9))
+	testing.expect(t, !hop.controller_active(&h.hop))
+	kana_press(f.view, 34, "に")
+	testing.expect_value(t, vim_mode(h), vim.Mode.Insert)
+	testing.expect_value(t, h_probe.interprets, before)
+	// Use a real NSEvent for the only delivery allowed through the text system.
+	h_key(f.view, "ま", 38, 0)
+	testing.expect_value(t, h_probe.interprets, before + 1)
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+	if !ok {return}
+	defer fixture_destroy(f)
+	mark := ns_string("かな")
+	if !testing.expect(t, mark != nil) {return}
+	defer ns_release(mark)
+	c := (^AK.TextInputClient)(f.view)
+	for row in ([?]struct {letter: string, code: u16, extra: u64}{
+		{"a", 0, 0}, {"s", 1, 0}, {"z", 6, 0}, {"z", 6, events.SHIFT}, {"x", 7, 0},
+		{"c", 8, 0}, {"v", 9, 0}, {"j", 38, 0}, {"j", 38, events.SHIFT},
+		{"", 123, 0}, {"", 124, 0}, {"", 125, 0}, {"", 126, 0},
+		{"", 123, events.SHIFT}, {"", 124, events.SHIFT}, {"", 125, events.SHIFT}, {"", 126, events.SHIFT},
+	}) {
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if !testing.expect(t, msync.composing(&f.h.sync)) {return}
+		before := h_probe.interprets
+		h_key(f.view, row.letter, row.code, H_CMD | row.extra)
+		testing.expectf(t, h_probe.interprets == before, "Command key code %d bypasses interpretation", row.code)
+		c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	}
+}
+
+@(test)
+select_all_keeps_mark :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	mark := ns_string("かな")
+	if !testing.expect(t, mark != nil) {return}
+	defer ns_release(mark)
+	for entry in ([4]string{"keyDown:", "performKeyEquivalent:", "selectAll:", "doCommandBySelector:"}) {
+		f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+		if !ok {return}
+		defer fixture_destroy(f)
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if !testing.expect(t, msync.composing(&f.h.sync)) {return}
+		selection := editor.engine_selection(&f.h.eng)
+		switch entry {
+		case "keyDown:":
+			h_key(f.view, "a", 0, H_CMD)
+		case "performKeyEquivalent:":
+			testing.expect(t, h_equivalent(f.view, "a", 0, H_CMD))
+		case "selectAll:":
+			intrinsics.objc_send(nil, (^NS.Object)(f.view), "selectAll:", rawptr(nil))
+		case "doCommandBySelector:":
+			c->doCommandBySelector(intrinsics.objc_find_selector("selectAll:"))
+		}
+		testing.expectf(t, msync.composing(&f.h.sync), "%s keeps the mark", entry)
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ")
+		testing.expect_value(t, editor.engine_selection(&f.h.eng), selection)
+	}
 }

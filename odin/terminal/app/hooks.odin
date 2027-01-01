@@ -1,9 +1,9 @@
 #+build darwin
 package main
 
+import cf "../../caret_follow"
 import "base:intrinsics"
 import "core:time"
-import NS "core:sys/darwin/Foundation"
 import "../../../vendor/gekko/ime"
 import gm "../../../vendor/gekko/gpu"
 import window "../../../vendor/gekko/window"
@@ -28,7 +28,9 @@ host_hooks :: proc() -> window.Hooks {
 		key = h_key,
 		focus = h_focus,
 		draw = h_draw,
+		disposition = host_disposition,
 		close = h_close,
+		close_request = h_close_request,
 	}
 }
 
@@ -51,13 +53,23 @@ h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer:
 		return false
 	}
 	h.up += {.Attached}
-	intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view))
+	window.focus_content(native)
 	if err := window.timer_start(&h.timer, TICK_INTERVAL, host_tick, h); err != .None {
 		host_fail(h, "could not start the service timer")
 		return false
 	}
 	h.up += {.Timer}
 	return true
+}
+
+h_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
+	h := (^Host)(user)
+	if h.in_native != 0 || h.in_command {return .Refuse}
+	if .Proj in h.up {
+		session := tv.view_ime_session(&h.view)
+		if ime.has_marked_text(session) && ime.unmark(session) != .None {return .Refuse}
+	}
+	return .Allow
 }
 
 h_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
@@ -121,6 +133,10 @@ h_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	if h.mode == .Smoke && !h.smoke.focus_from_window {
 		return // smoke drives focus itself
 	}
+	if !active && w != nil && !w.native_state.focus.key && h.sess.owner == .Composing {
+		h.view.drag = false
+		return
+	}
 	host_focus(h, active)
 }
 
@@ -142,6 +158,13 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return ok
 }
 
+host_disposition :: proc(user: rawptr, sequence: u32, committed: bool) {
+	// lifetime: the terminal run owns the host through the last disposition.
+	h := (^Host)(user)
+	if !committed || h == nil || h.closing || h.closed || .Attached not_in h.up {return}
+	_ = cf.presented(&h.follow, rawptr(h.native.view))
+}
+
 host_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
 	h := (^Host)(user)
 	context = h.ctx
@@ -149,6 +172,7 @@ host_tick :: proc(timer: ^window.Service_Timer, user: rawptr) {
 		return
 	}
 	host_service(h)
+	if !h.closing && !h.closed {_ = cf.moved(&h.follow, rawptr(h.native.view))}
 	if tv.view_tick(&h.view, i64(time.since(h.started))) {
 		host_damage(h)
 	}
@@ -179,9 +203,6 @@ host_stop_timer :: proc(h: ^Host) -> bool {
 
 // Detach the text client once no callback is active, then destroy the projection.
 host_detach_text :: proc(h: ^Host) -> bool {
-	if .Proj in h.up && h.view.proj.composing {
-		h.discard_pending = true
-	}
 	if h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
 		h.detach_pending = true
 		return false
@@ -191,11 +212,7 @@ host_detach_text :: proc(h: ^Host) -> bool {
 			h.detach_pending = true
 			return false
 		}
-		if h.discard_pending {
-			ime.discard_marked_text(rawptr(h.native.view)) // unbound: late text reaches nothing
-		}
 	}
-	h.discard_pending = false
 	h.up -= {.Attached}
 	if .Proj in h.up {
 		if !tv.view_proj_destroy(&h.view) {
@@ -217,11 +234,11 @@ host_close :: proc(h: ^Host) {
 		return
 	}
 	h.closing = true
+	h.follow = {}
 	stop := term.session_close(&h.sess)
 	host_forward_stop(h, stop)
 	_ = host_stop_timer(h)
 	if .Proj in h.up {
-		h.discard_pending = h.view.proj.composing // view_proj_cancel clears `composing`
 		tv.view_proj_cancel(&h.view)
 	}
 	detached := host_detach_text(h)

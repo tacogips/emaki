@@ -19,15 +19,18 @@ lives beneath the hashed build root resolved by scripts/odin_paths.py. Controls 
 <out>/controls. No tracked file is edited.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -55,6 +58,7 @@ SEED = "194"
 # The exact number of @(test) procedures per file. The total is the expected count in every mode.
 TESTS_PER_FILE = {
     "grammar_test.odin": 15,
+    "guard_test.odin": 11,
     "core_test.odin": 12,
     "process_test.odin": 21,
     "cache_test.odin": 6,
@@ -84,11 +88,20 @@ REQUIRED_FILES = [
     "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
     "cleanup_test.odin", "spawn_test.odin", "document.odin", "document_test.odin", "document_raster_test.odin", "document-grammar.md",
     "grammar.qnt", "tests/grammar/grammar_replay_test.odin",
+    "collect.odin", "guard.odin", "compiler_darwin.odin", "guard_test.odin", "guard.qnt",
+    "tests/guard/guard_replay_test.odin", "tests/orphan/main.odin",
 ]
 MODEL = PKG / "typeset.qnt"
 GRAMMAR = PKG / "grammar.qnt"
+GUARD = PKG / "guard.qnt"
+LAUNCH_TEXT = '''ulimit -t "$1" && ulimit -f "$2" || exit 71
+shift 2
+( exec 0<&3 3<&-; read -r line; kill -9 -$$ ) >/dev/null 2>&1 &
+exec 3<&-
+exec "$@"'''
+
 FAMILIES = ("fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold", "ordinal", "usable",
-            "wrap")
+            "wrap", "pageset", "rerun", "allow")
 
 HOME_ENV = dict(os.environ)
 OUT = None
@@ -99,7 +112,8 @@ NOTES = {}
 RUN_DIR = None
 BASE_ENV = dict(HOME_ENV)
 FAILURES = {}
-LAST = {"command": None}
+LAST = threading.local()
+LOG_LOCK = threading.Lock()
 CONFIG = {"path": None, "compiler": None}
 VECTORS = None
 
@@ -115,9 +129,10 @@ class Unexecuted(Exception):
 
 
 def log(text):
-    print(text, flush=True)
-    with LOG.open("a") as f:
-        f.write(text + "\n")
+    with LOG_LOCK:
+        print(text, flush=True)
+        with LOG.open("a") as f:
+            f.write(text + "\n")
 
 
 def fail(message):
@@ -141,7 +156,7 @@ def run(*args, expect=0, cwd=None, timeout=3600, env=None, label=None):
     argv = [str(a) for a in args]
     cwd = Path(cwd) if cwd else ROOT
     command = shlex.join(argv)
-    LAST["command"] = command
+    LAST.command = command
 
     def bad(message):
         error = Gate(message)
@@ -149,25 +164,22 @@ def run(*args, expect=0, cwd=None, timeout=3600, env=None, label=None):
         raise error
 
     child_env = {**BASE_ENV, **(env or {})}
-    log(f"$ {command}")
-    log(f"cwd {cwd}")
-    started = time.time()
+    started = time.monotonic()
+    heading = f"$ {command}\ncwd {cwd}"
     try:
         proc = subprocess.run(argv, cwd=cwd, env=child_env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        log(out)
-        log(f"exit timeout after {timeout}s")
+        log(f"{heading}\n{out}\nexit timeout after {timeout}s")
         bad(f"timeout after {timeout}s")
     except OSError as e:
-        log(f"exit not started: {e}")
+        log(f"{heading}\nexit not started: {e}")
         bad(f"cannot execute {argv[0]}: {e}")
-    took = time.time() - started
-    log(re.sub(r"(?m)^(\$ |exit |expected |=== stage )", r"| \1", proc.stdout))
+    took = time.monotonic() - started
+    output = re.sub(r"(?m)^(\$ |exit |expected |=== stage )", r"| \1", proc.stdout)
     want = "nonzero" if expect is None else str(expect)
-    log(f"exit {proc.returncode}")
-    log(f"expected {want}; duration {took:.1f}s [end of command]")
+    log(f"{heading}\n{output}\nexit {proc.returncode}\nexpected {want}; duration {took:.1f}s [end of command]")
     if proc.returncode < 0:
         bad(f"terminated by signal {-proc.returncode}")
     if (expect is None and proc.returncode == 0) or (expect is not None and proc.returncode != expect):
@@ -250,18 +262,16 @@ def clean_detection(output, status, expected):
     return re.search(r"^\s*-\s+typeset\." + re.escape(expected) + r"\s", output, re.M) is not None
 
 
-def test_flags(names=None, real=True):
+def odin_test(target, tag, mode_flags, names=None, expect=0, env=None, real=True):
     flags = [ONE, TRACK, FAIL_BAD]
     if real:
         flags += [f"-define:TYPESET_CONFIG={CONFIG['path']}", f"-define:TYPESET_FIXTURES={ROOT / 'tests/typeset/fixtures'}"]
-    if names:
-        flags.append("-define:ODIN_TEST_NAMES=" + ",".join(f"typeset.{n}" for n in names))
-    return flags
-
-
-def odin_test(target, tag, mode_flags, names=None, expect=0, env=None, real=True):
-    return run("odin", "test", target, "-vet", *mode_flags, *test_flags(names, real), f"-out:{RUN_DIR}/{tag}",
-               expect=expect, env=env, label=f"odin test {tag}")
+    exe = OUT / tag
+    run("odin", "check", target, "-no-entry-point", "-vet", label=f"check {tag}")
+    run("odin", "build", target, "-build-mode:test", "-vet", *mode_flags, *flags, f"-out:{exe}",
+        label=f"build {tag}")
+    selection = ["-tests:" + ",".join(f"typeset.{n}" for n in names)] if names else []
+    return run(exe, *selection, expect=expect, env=env, label=f"odin test {tag}")
 
 
 def copy_ignore():
@@ -315,11 +325,12 @@ def stage_preflight():
     scratch = RUN_DIR / "scratch"
     scratch.mkdir()
     # The program that the tests run in place of the compiler when they need a child.
-    stall = RUN_DIR / "stall"
+    stall = OUT / "stall"
+    run("odin", "check", PKG / "tests/stall", "-vet", label="check stall program")
     run("odin", "build", PKG / "tests/stall", "-vet", "-o:none", f"-out:{stall}", label="build stall program")
     cfg = RUN_DIR / "typeset.cfg"
     cfg.write_text(f"{typst}\n{scratch}\n{stall}\n")
-    CONFIG["path"], CONFIG["compiler"] = str(cfg), typst
+    CONFIG.update(path=str(cfg), compiler=typst, stall=stall)
     log(f"output {OUT}")
 
 
@@ -329,6 +340,12 @@ def stage_structure():
         fail(f"missing required files: {missing}")
     names = test_names()
     log(f"{len(names)} tests: {names}")
+    launcher_paths = [f.name for f in pkg_files(tests=False) for _ in re.finditer(r'"/bin/', f.read_text())]
+    confine = (PKG / "confine.odin").read_text()
+    if launcher_paths != ["confine.odin"] or 'LAUNCHER :: "/bin/dash"' not in confine or (
+        f"LAUNCH_TEXT :: `{LAUNCH_TEXT}`" not in confine
+    ):
+        fail("the fixed launcher path or shell text differs from the reviewed command")
     for f in pkg_files(tests=False):
         for imp in re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', f.read_text(), re.M):
             if not (imp.startswith(("base:", "core:")) or imp in ("../markup", "../markup_cache", "../../vendor/gekko/spawn_attrs")):
@@ -401,7 +418,8 @@ def stage_consumer():
     shutil.rmtree(probe_root, ignore_errors=True)
     copy_trees(probe_root)
     for ident, ok in (("render", True), ("render_cached", True), ("flight_step", True), ("run_request", False),
-                      ("Hooks", False), ("translate", False), ("png_validate", False), ("Frame", False)):
+                      ("Hooks", False), ("translate", False), ("png_validate", False), ("Frame", False),
+                      ("compiler_admit", False), ("Stops", True), ("COMPILER_PIN", True)):
         d = probe_root / PKG / f"probe_{ident}"
         d.mkdir()
         (d / "main.odin").write_text(f'package main\n\nimport typeset ".."\n\nmain :: proc() {{\n\t_ = typeset.{ident}\n}}\n')
@@ -441,6 +459,7 @@ REQUIRED_THEOREMS = (
     "foldCap_sum", "foldCap_cap", "foldCap_complete", "admitPage_spec", "admitPage_inv", "admitPages_inv",
     "axisMatches_fixed", "axisMatches_auto", "useFixedHeight_mono", "useFixedHeight_boundary", "consume_progress",
     "depthRun_bound", "itemOrdinal_range", "usableWidth_pos", "wrapLines_sufficient",
+    "pageSet_complete", "pageSet_missing", "reruns_cost", "allowance_fits",
 )
 
 
@@ -564,6 +583,7 @@ def replay_tree(name, mutant=None):
 
 def build_replay(tree, tag, flags):
     binary = OUT / tag
+    run("odin", "check", tree / PKG / "replay", "-vet", label=f"check replay {tag}")
     run("odin", "build", tree / PKG / "replay", "-vet", "-vet-packages:main,typeset", *flags, f"-out:{binary}",
         label=f"build replay {tag}")
     return binary
@@ -667,6 +687,12 @@ def stage_quint_replay(enabled=True):
     witnesses = re.findall(r"^\s*val (no_\w+)\s*(?::[^=\n]+)?=", (ROOT / MODEL).read_text(), re.M)
     if len(witnesses) < 5:
         fail("no reachability witnesses in the model")
+    # The directed count-cap trace reaches 32 pages. Reuse this deterministic
+    # witness instead of searching thousands of random traces for two pages.
+    count_cap = next(t for t in dtraces if t.name == "pageCountCapTest.itf.json")
+    if "no_second_page" not in witnesses or not any(num(s["f"]["pages"]) >= 2 for s in itf_states(count_cap)):
+        fail("the directed trace did not witness two admitted pages")
+    witnesses.remove("no_second_page")
     for name in witnesses:
         w = run("quint", "run", model, "--backend", "rust", f"--invariant={name}", "--max-samples=10000",
                 "--max-steps=40", f"--seed={SEED}", "--verbosity=1", expect=1, label=f"witness {name}")
@@ -707,6 +733,7 @@ def stage_quint_replay(enabled=True):
     # The checked in minimized regression pair: the valid trace replays and its altered twin diverges.
     traces = ROOT / "tests/typeset/traces"
     for mode, _flags in MODES:
+        replay_trace(binaries[mode], traces / "missing-last-page.itf.json", f"missing last page -o:{mode}")
         replay_trace(binaries[mode], traces / "prepare.itf.json", f"minimized valid trace -o:{mode}")
         expect_replay_mismatch(binaries[mode], traces / "prepare-altered-phase.itf.json", 1, "STATE_MISMATCH", "phase")
     if not enabled:
@@ -728,14 +755,19 @@ def stage_quint_replay(enabled=True):
     qcopy = qdir / "typeset.qnt"
     qcopy.write_text(qsrc.replace(needle, "true,"))
     run("quint", "typecheck", qcopy, cwd=qdir, label="control quint typecheck")
-    w = run("quint", "run", qcopy, "--backend", "rust", "--invariant=safe", "--max-samples=10000", "--max-steps=40",
-            f"--seed={SEED}", "--verbosity=1", expect=1, cwd=qdir, label="control quint dropped aggregate violation")
-    if "[violation]" not in w.stdout:
-        fail("the dropped aggregate Quint control did not report an invariant violation")
+    w = run("quint", "test", qcopy, "--match", "^aggregatePixelsTest$", "--backend", "rust",
+            f"--seed={SEED}", expect=1, cwd=qdir, label="control quint dropped aggregate violation")
+    if ("aggregatePixelsTest failed after 1 test(s)" not in w.stdout
+            or not re.search(r"(?m)^\s*1 failed\s*$", w.stdout)
+            or "Error [QNT508]: Expect condition does not hold true" not in w.stdout
+            or ".expect(safe)" not in w.stdout):
+        fail("the dropped aggregate Quint control did not fail the directed invariant assertion")
 
 
 # ---------------------------------------------------------------------------------------------
 REPLAY_MUTANTS = [
+    ("undeclared-total", PKG / "model.odin", " && a.n == s.totals.pages", "",
+     "missingLastPageTest", "verdict"),
     # (id, file, old, new, directed trace, mismatch field)
     ("signal-as-exit", PKG / "model.odin", "n.verdict = Verdict.Temporary if a.kind == 1 else Verdict.Worker_Failed",
      "n.verdict = Verdict.Worker_Failed", "signalDeathTest", "verdict"),
@@ -747,6 +779,14 @@ REPLAY_MUTANTS = [
      "aggregatePixelsTest", "pixels"),
 ]
 NATIVE_MUTANTS = [
+    ("incomplete-set", PKG / "limits.odin", " || u64(len(pages)) != total", "", "page_sets_must_be_complete"),
+    ("silent-kill", PKG / "confine.odin", "kill -9 -$$", "kill -9 -- -$$", "closing_the_lifeline_ends_the_compiler"),
+    ("no-cpu-limit", PKG / "confine.odin", 'ulimit -t "$1" && ', "", "a_loop_ends_without_polling"),
+    ("forgotten-stop", PKG / "guard.odin", "s.count = stops_record(s.items[:], s.count, record)", "_ = record",
+     "a_stopped_source_runs_once"),
+    ("remembered-cancel", PKG / "guard.odin", "if cancelled(cfg) do return", "", "a_cancelled_run_is_not_remembered"),
+    ("any-compiler", PKG / "compiler_darwin.odin", "if actual == expected else", "if true else",
+     "the_compiler_is_checked"),
     # (id, file, old, new, test expected to fail)
     ("skipped-reap", PKG / "model.odin", "n.phase, n.owned = .Reaped, false", "n.phase = .Reaped",
      "no_path_publishes_early_or_with_a_live_child"),
@@ -852,6 +892,112 @@ def stage_grammar_replay(enabled=True):
         log(f"grammar mutant {mid}: detected by {trace_name}")
 
 
+def stage_guard_replay():
+    model = (ROOT / GUARD).resolve()
+    formal_part.modelled(GUARD)
+    directory = OUT / "guard-traces"
+    directory.mkdir()
+    run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
+        "--out-itf", directory / "{test}.itf.json", label="guard directed traces")
+    traces = sorted(directory.glob("*.itf.json"))
+    if len(traces) != 5:
+        fail("expected all five directed guard traces")
+    run("quint", "run", model, "--backend", "rust", "--invariant=safe", "--max-samples=3000",
+        "--max-steps=40", "--n-traces=40", f"--seed={SEED}", "--verbosity=1",
+        f"--out-itf={directory / 'random-{seq}.itf.json'}", label="guard invariant and random traces")
+    random = sorted(directory.glob("random-*.itf.json"))
+    if len(random) != 40:
+        fail("expected 40 random guard traces")
+    traces += random
+    # The directed model tests assert all four reachability witnesses.
+    stage = OUT / "stage" / "guard"
+    for d in (MARKUP, CACHE, SPAWN_ATTRS):
+        shutil.copytree(ROOT / d, stage / d, ignore=copy_ignore())
+    pkg = stage / PKG
+    pkg.mkdir(parents=True)
+    for f in pkg_files(tests=False):
+        shutil.copy(f, pkg / f.name)
+    shutil.copy(PKG / "tests/guard/guard_replay_test.odin", pkg)
+    listing = stage / "traces.txt"
+    listing.write_text("".join(f"{trace}\n" for trace in traces))
+    states = sum(len(itf_states(t)) for t in traces)
+    (pkg / "guard_path_test.odin").write_text(
+        f'#+test\npackage typeset\n\nGUARD_TRACE_LIST :: "{listing}"\nGUARD_STATES :: {states}\n')
+    staged_tests = [pkg / "guard_path_test.odin", pkg / "guard_replay_test.odin"]
+    sources = [path.read_text() for path in staged_tests]
+    try:
+        for path, source in zip(staged_tests, sources):
+            path.write_text(source.removeprefix("#+test\n"))
+        run("odin", "check", pkg, "-no-entry-point", "-vet", label="type check staged guard replay")
+    finally:
+        for path, source in zip(staged_tests, sources):
+            path.write_text(source)
+    for mode, flags in MODES:
+        proc = odin_test(pkg, f"guard-replay-{mode}", flags, names=["typeset_guard_replay"], real=False)
+        finished(proc.stdout, f"guard replay -o:{mode}", 1)
+    NOTES["guard_replay"] = {"directed": 5, "random": 40, "states": states}
+
+
+def stage_orphan():
+    target = PKG / "tests/orphan"
+    exe = OUT / "orphan-parent"
+    run("odin", "check", target, "-vet", label="check orphan parent")
+    run("odin", "build", target, "-vet", "-o:none", f"-out:{exe}", label="build orphan parent")
+    scratch = RUN_DIR / "orphan"
+    scratch.mkdir()
+    argv = [exe, CONFIG["stall"], scratch]
+
+    def processes():
+        result = subprocess.run(["ps", "-wwaxo", "pid=,ppid=,pgid=,comm="], capture_output=True,
+                                text=True, check=True, timeout=1800, env=BASE_ENV)
+        for row in result.stdout.splitlines():
+            pid, ppid, pgid, comm = row.strip().split(None, 3)
+            yield int(pid), int(ppid), int(pgid), comm
+
+    group = None
+    parent = None
+    trace = OUT / "orphan-parent.log"
+    try:
+        with trace.open("w") as output:
+            log(f"$ {shlex.join(map(str, argv))}\noutput {trace}")
+            # Own and join the parent in this foreground check. Only the compiler
+            # gets a separate group, through the public production render path.
+            parent = subprocess.Popen(argv, stdout=output, stderr=subprocess.STDOUT, env=BASE_ENV)
+            started = time.monotonic()
+            while group is None and parent.poll() is None and time.monotonic() - started < 8:
+                group = next((pid for pid, ppid, pgid, comm in processes()
+                              if ppid == parent.pid and pid == pgid and comm == str(CONFIG["stall"])), None)
+                if group is None:
+                    time.sleep(0.01)
+            if group is None:
+                fail("stand-in did not enter its compiler process group")
+            parent.kill()
+            status = parent.wait(timeout=1800)
+            log(f"exit {status} (intentional parent SIGKILL)")
+            if status != -signal.SIGKILL:
+                fail(f"unexpected orphan parent status {status}")
+            until = time.monotonic() + 3
+            while any(pgid == group for _, _, pgid, _ in processes()):
+                if time.monotonic() >= until:
+                    fail("the compiler group survived its parent")
+                time.sleep(0.02)
+            log(f"orphan compiler process group {group} ended")
+    finally:
+        try:
+            if parent is not None:
+                try:
+                    if group is not None and any(pgid == group for _, _, pgid, _ in processes()):
+                        try:
+                            os.killpg(group, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                finally:
+                    if parent.poll() is None:
+                        parent.kill()
+                    log(f"orphan parent final exit {parent.wait(timeout=1800)}; log {trace}")
+        finally:
+            shutil.rmtree(scratch)
+
 def control_tree(name):
     tree = OUT / "controls" / name
     shutil.rmtree(tree, ignore_errors=True)
@@ -860,10 +1006,11 @@ def control_tree(name):
 
 
 def stage_controls():
-    names = test_names()
+    detectors = sorted({expected for _, _, _, _, expected in NATIVE_MUTANTS})
     original = control_tree("original")
-    first = odin_test(original / PKG, "control-original-1", ("-o:none", "-debug"))
-    finished(first.stdout, "unmodified copy", len(names))
+    first = odin_test(original / PKG, "control-original-1", ("-o:none", "-debug"), names=detectors)
+    finished(first.stdout, "unmodified control detectors", len(detectors))
+    real_detectors = {"silent-kill", "no-cpu-limit", "forgotten-stop", "remembered-cancel", "any-compiler"}
     for mid, rel, old, new, expected in NATIVE_MUTANTS:
         tree = control_tree(mid)
         path = tree / rel
@@ -872,7 +1019,7 @@ def stage_controls():
             fail(f"control {mid}: target expression occurs {text.count(old)} times in {rel}, expected exactly once")
         path.write_text(text.replace(old, new))
         # The declared detector runs in isolation so one mutant cannot abort the whole runner.
-        proc = odin_test(tree / PKG, f"control-{mid}", ("-o:none", "-debug"), names=[expected], expect=None, real=False)
+        proc = odin_test(tree / PKG, f"control-{mid}", ("-o:none", "-debug"), names=[expected], expect=None, real=mid in real_detectors)
         if "Finished" not in proc.stdout:
             fail(f"control {mid}: the mutant did not build or the runner did not finish ({rel})")
         if not clean_detection(proc.stdout, proc.returncode, expected):
@@ -892,8 +1039,9 @@ def stage_controls():
     if "consumer: leaked" not in proc.stdout or "consumer: leaks=0" in proc.stdout:
         fail("the consumer leak was not reported by the tracking allocator")
     # Restoration: the unmodified copy passes again.
-    again = odin_test(original / PKG, "control-original-2", ("-o:none", "-debug"))
-    finished(again.stdout, "restored copy", len(names))
+    selection = "-tests:" + ",".join(f"typeset.{name}" for name in detectors)
+    again = run(OUT / "control-original-1", selection, label="restored baseline test binary")
+    finished(again.stdout, "restored control detectors", len(detectors))
 
 
 STAGES = [
@@ -906,6 +1054,8 @@ STAGES = [
     ("oracle", stage_oracle),
     ("quint_replay", stage_quint_replay),
     ("grammar_replay", stage_grammar_replay),
+    ("guard_replay", stage_guard_replay),
+    ("orphan", stage_orphan),
     ("controls", stage_controls),
 ]
 
@@ -952,23 +1102,42 @@ def main():
             write_manifest("FAILED")
             raise SystemExit(1)
         log(f"run dir {RUN_DIR}")
-        for name, fn in stages:
+        def execute(name, fn):
             log(f"=== stage {name} ===")
-            LAST["command"] = None
+            LAST.command = None
             try:
                 fn()
                 RESULTS[name] = "PASSED"
             except Gate as e:
                 RESULTS[name] = f"FAILED: {e}"
-                FAILURES[name] = {"command": e.command or f"gate assertion (last command: {LAST['command']})", "cause": str(e)}
+                FAILURES[name] = {"command": e.command or f"gate assertion (last command: {LAST.command})", "cause": str(e)}
             except Unexecuted as e:
                 RESULTS[name] = f"UNEXECUTED: {e}"
-                FAILURES[name] = {"command": f"not run (last command: {LAST['command']})", "cause": str(e)}
+                FAILURES[name] = {"command": f"not run (last command: {LAST.command})", "cause": str(e)}
             except Exception as e:  # a harness defect is a failure, never a pass
                 RESULTS[name] = f"FAILED: harness error {type(e).__name__}: {e}"
-                FAILURES[name] = {"command": f"harness (last command: {LAST['command']})", "cause": f"{type(e).__name__}: {e}"}
+                FAILURES[name] = {"command": f"harness (last command: {LAST.command})", "cause": f"{type(e).__name__}: {e}"}
             log(f"=== stage {name}: {RESULTS[name]} ===")
-            write_manifest("RUNNING")
+        by_name = dict(stages)
+        for name in ("preflight", "structure"):
+            execute(name, by_name[name])
+        # The native stages share the fixture scratch root. Keep that group
+        # sequential while proofs and model replays work in separate trees.
+        groups = (
+            ("deps", "tests", "consumer", "orphan", "controls"),
+            ("lean", "oracle"),
+            ("quint_replay", "grammar_replay", "guard_replay"),
+        )
+
+        def execute_group(names):
+            for name in names:
+                if name in by_name:
+                    execute(name, by_name[name])
+
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            for result in workers.map(execute_group, groups):
+                pass
+        write_manifest("RUNNING")
         bad = {k: v for k, v in RESULTS.items() if v not in ("PASSED", "LEFT OUT")}
         if not bad:
             exit_code = 0

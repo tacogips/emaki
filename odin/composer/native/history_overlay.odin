@@ -5,8 +5,8 @@ package composer_native
 // hop labels and the history caret.
 
 import "core:math"
-import "core:strings"
 import "core:unicode/utf8"
+import "core:strings"
 import composer ".."
 import document "../../document"
 import mv "../../metalview"
@@ -472,6 +472,16 @@ history_paint_over :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
  }
  if !history_paint_replies(a, sink, pane) || !history_paint_vim(a, sink, pane) {return false}
  if !history_hop_active(a) {return true}
+ can_undo := sink.mark != nil && sink.undo != nil
+ if can_undo {sink.mark(sink.user)}
+ if history_paint_labels(a, sink, pane, clip) {return true}
+ if !can_undo || !sink.undo(sink.user) {return false}
+ history_hop_end(a)
+ return true
+}
+
+@(private = "file")
+history_paint_labels :: proc(a: ^Adapter, sink: Paint_Sink, pane: Pane, clip: gm.Rect) -> bool {
  h := &a.history_hop
  // The last rank first, so that the nearest label paints last.
  for i := int(hp.session_count(&h.session)) - 1; i >= 0; i -= 1 {
@@ -483,19 +493,22 @@ history_paint_over :: proc(a: ^Adapter, sink: Paint_Sink) -> bool {
   if !at_ok {return false}
   if rect.y + rect.height <= pane.y || rect.y >= pane.y + pane.h {continue}
   label: [64]u8
-  n := 0
-  for scalar in hp.session_suffix(&h.session, uint(i)) {
-   bytes, w := utf8.encode_rune(scalar)
-   if n + w > len(label) {return false}
-   copy(label[n:], bytes[:w])
-   n += w
-  }
+  n := hp.label_write(label[:], hp.session_suffix(&h.session, uint(i)))
   value := string(label[:n])
   metrics, merr := text.font_measure(&a.history_layout.font, value)
   if merr != .None {return false}
   badge := gm.Rect{rect.x, rect.y, metrics.advance + 2 * HISTORY_BADGE_PAD, rect.height}
   if !sink.fill(sink.user, badge, clip, HISTORY_BADGE) {return false}
-  if !sink.text(sink.user, value, rect.x + HISTORY_BADGE_PAD, rect.y, rect.height, a.history_layout.font_size, clip, HISTORY_BADGE_TEXT) {return false}
+  x := rect.x + HISTORY_BADGE_PAD
+  for len(value) > 0 {
+   width := hp.label_run(value)
+   run := value[:width]
+   if !sink.text(sink.user, run, x, rect.y, rect.height, a.history_layout.font_size, clip, HISTORY_BADGE_TEXT) {return false}
+   m, err := text.font_measure(&a.history_layout.font, run)
+   if err != .None {return false}
+   x += m.advance
+   value = value[width:]
+  }
  }
  return true
 }

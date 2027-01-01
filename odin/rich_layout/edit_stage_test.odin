@@ -11,19 +11,6 @@ import dec "../decor"
 import h "../highlight"
 import r "../rich"
 
-edit_glyphs_equal :: proc(left, right: []Glyph, lhs, rhs: View) -> bool {
-	if len(left) != len(right) {return false}
-	for a, i in left {
-		b := right[i]
-		if a.face >= uint(len(lhs.faces)) || b.face >= uint(len(rhs.faces)) ||
-		   lhs.faces[a.face] != rhs.faces[b.face] || lhs.details[a.face] != rhs.details[b.face] ||
-		   lhs.face_ascents[a.face] != rhs.face_ascents[b.face] {return false}
-		b.face = a.face
-		if a != b {return false}
-	}
-	return true
-}
-
 @(test)
 edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 	state := rand.create(182831)
@@ -42,6 +29,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 		"alpha\n\tleft\tmiddle\nend",
 		"big words here\nsmall words there",
 		"color behind\nplain below",
+		"😀 bold\nplain 😀",
 	}
 	workspace: Workspace
 	if !testing.expect_value(tt, workspace_init(&workspace, context.allocator), Error.None) {return}
@@ -77,6 +65,10 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 		}
 		if fixture == 6 || fixture == 9 {
 			_, err := r.add_span(&commands.store, {from = 11, to = 15, font_size = {true, 24}}, uint(len(body)))
+			if !testing.expect_value(tt, err, r.Error.None) {return}
+		}
+		if fixture == 11 {
+			_, err := r.add_span(&commands.store, {from = 11, to = 11 + len("😀"), bold = {true, true}}, uint(len(body)))
 			if !testing.expect_value(tt, err, r.Error.None) {return}
 		}
 		if fixture == 5 {
@@ -119,7 +111,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 			}
 			if !testing.expect_value(tt, stage_err, Error.None) {return}
 			label := fmt.tprintf("sequence %d step %d", seq, step)
-			if !views_equal(tt, pending_view(&pending), view(&oracle), label, faces_by_value = true) {return}
+			if !views_equal(tt, pending_view(&pending), view(&oracle), label) {return}
 			m, n := &pending.data.measures, &oracle.data.measures
 			if !testing.expectf(tt, same(m.edit.starts[:], n.edit.starts[:]) && same(m.rows[:], n.rows[:]) &&
 				same(m.stops[:], n.stops[:]) && same(m.lines[:], n.lines[:]) && same(m.bounds[:], n.bounds[:]), "%s: measurements differ", label) {return}
@@ -135,7 +127,7 @@ edited_chains_match_whole_layout :: proc(tt: ^testing.T) {
 				invalidate(&oracle)
 				if !testing.expect_value(tt, stage_refreshed_commands(&a, &edited, edited.revision, &workspace, &commands, options), Error.None) ||
 				   !testing.expect_value(tt, stage_refreshed_commands(&b, &oracle, oracle.revision, &oracle_work, &commands, options), Error.None) {return}
-				if !views_equal(tt, pending_view(&a), pending_view(&b), label, faces_by_value = true) {return}
+				if !views_equal(tt, pending_view(&a), pending_view(&b), label) {return}
 			}
 		}
 	}
@@ -156,6 +148,11 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
 	defer workspace_destroy(&work)
 	options := test_options(540)
+	formats := [2]dec.Resolved_Line_Format{
+		{line = 1, style = {background = Color{1, 0.5, 0, 1}}},
+		{line = 1024, style = {background = Color{0, 0.5, 0, 1}}},
+	}
+	options.formats = formats[:]
 	if !testing.expect_value(tt, build_commands(&plan, &work, &commands, options), Error.None) {return}
 	if !testing.expect_value(tt, work.audit_lines, 2048) {return}
 	c.set_selection(&commands, {2, 25})
@@ -163,12 +160,9 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	defer pending_discard(&refresh)
 	invalidate(&plan)
 	if !testing.expect_value(tt, stage_refreshed_commands(&refresh, &plan, plan.revision, &work, &commands, options), Error.None) {return}
-	edit_geometry_rows = 0
 	records := raw_data(plan.data.measures.edit.starts[:])
 	if !testing.expect_value(tt, pending_commit(&refresh, &plan), Error.None) {return}
-	fmt.printf("Committed refresh geometry rows visited: %d\n", edit_geometry_rows)
-	if !testing.expect_value(tt, edit_geometry_rows, 0) ||
-	   !testing.expect(tt, raw_data(plan.data.measures.edit.starts[:]) == records) {return}
+	if !testing.expect(tt, raw_data(plan.data.measures.edit.starts[:]) == records) {return}
 
 	start := uint(len(body) / 2 + 4)
 	c.set_selection(&commands, {start, start})
@@ -184,25 +178,46 @@ edited_stage_bounds_native_work_and_copy_growth :: proc(tt: ^testing.T) {
 	fmt.printf("edited stage walked lines=%d slab growths=%d\n", work.audit_lines, slab_growths)
 	testing.expect(tt, work.audit_lines > 0 && work.audit_lines <= 2)
 	testing.expect_value(tt, slab_growths, 0)
-	testing.expect_value(tt, edit_geometry_rows, 2047)
+	oracle: Plan
+	defer plan_destroy(&oracle)
+	if !testing.expect_value(tt, build_commands(&oracle, &work, &commands, options), Error.None) {return}
+	if !testing.expect_value(tt, len(pending.data.offsets), len(oracle.data.offsets)) {return}
+	for offset, row in pending.data.offsets {
+		if !testing.expectf(tt, offset.fixed == oracle.data.offsets[row].fixed,
+			"row %d background index: %d vs %d", row, offset.fixed, oracle.data.offsets[row].fixed) {return}
+	}
 }
 
 @(test)
 edited_stage_faults_keep_previous_publication :: proc(tt: ^testing.T) {
+	edited_stage_faults(tt, false)
+	edited_stage_faults(tt, true)
+	edited_stage_faults(tt, false, previews = true)
+}
+
+edit_fault_fixture :: proc(tt: ^testing.T, commands: ^c.Rich_Commands, media: bool) -> bool {
+	if media {return init_media_edit_fixture(tt, commands)}
+	return testing.expect_value(tt, c.init(commands, "hello\nseveral words\nשלום abc 😀\nlast line"), c.Error.None)
+}
+
+edited_stage_faults :: proc(tt: ^testing.T, media: bool, previews := false) {
 	state := Fail_State{backing = context.allocator}
 	work: Workspace
 	if !testing.expect_value(tt, workspace_init(&work, fail_allocator(&state)), Error.None) {return}
 	defer workspace_destroy(&work)
 	options := test_options(150)
 	commands: c.Rich_Commands
-	if !testing.expect_value(tt, c.init(&commands, "hello\nseveral words\nשלום abc 😀\nlast line"), c.Error.None) {return}
+	if !edit_fault_fixture(tt, &commands, media) {return}
 	defer c.destroy(&commands)
+	slots := [2]Line_Preview{{0, 24}, {uint(strings.index(c.text(&commands), "last line")), 40.5}}
+	if previews {options.previews = slots[:]}
 	plan: Plan
 	defer plan_destroy(&plan)
 	if !testing.expect_value(tt, build_with(&plan, &work, content(&commands), options, nil, capture = true), Error.None) {return}
 	c.set_selection(&commands, {9, 9})
 	applied, insert_err := c.insert(&commands, "界😀")
 	if !testing.expect(tt, applied && insert_err == .None) {return}
+	if previews {slots[1].at += len("界😀")}
 	pending: Pending_Build
 	defer pending_discard(&pending)
 	stamp, old := plan.revision, view(&plan)
@@ -224,12 +239,13 @@ edited_stage_faults_keep_previous_publication :: proc(tt: ^testing.T) {
 	}
 	// The retained owner remains usable with its original commands.
 	previous: c.Rich_Commands
-	if !testing.expect_value(tt, c.init(&previous, old.text), c.Error.None) {return}
+	if !edit_fault_fixture(tt, &previous, media) {return}
 	defer c.destroy(&previous)
+	if previews {slots[1].at -= len("界😀")}
 	options.inputs.scroll_y = 7.5
 	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &plan, stamp, &work, &previous, options), Error.None) {return}
 	testing.expect_value(tt, pending_commit(&pending, &plan), Error.None)
-	fmt.printf("edited stage allocation fault ordinals: %d\n", reached)
+	fmt.printf("edited stage allocation fault ordinals (media=%v, previews=%v): %d\n", media, previews, reached)
 }
 
 @(test)
@@ -305,7 +321,7 @@ edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
 				o: Plan
 				defer plan_destroy(&o)
 				if !testing.expect_value(tt, build_commands(&o, &ow, &commands, options), Error.None) {return}
-				if !views_equal(tt, view(&edited), view(&o), label, faces_by_value = true) {return}
+				if !views_equal(tt, view(&edited), view(&o), label) {return}
 				if !testing.expectf(tt, same(edited.data.measures.edit.starts[:], o.data.measures.edit.starts[:]), "%s: starts differ after refresh", label) {return}
 			}
 			text := c.text(&commands)
@@ -341,7 +357,7 @@ edited_chains_after_committed_refresh_match_whole :: proc(tt: ^testing.T) {
 				continue
 			}
 			if !testing.expectf(tt, stage_err == .None, "%s: stage %v", label, stage_err) {return}
-			if !views_equal(tt, pending_view(&pending), view(&oracle), label, faces_by_value = true) {return}
+			if !views_equal(tt, pending_view(&pending), view(&oracle), label) {return}
 			m, n := &pending.data.measures, &oracle.data.measures
 			if !testing.expectf(tt, same(m.edit.starts[:], n.edit.starts[:]) && same(m.rows[:], n.rows[:]) &&
 				same(m.stops[:], n.stops[:]) && same(m.lines[:], n.lines[:]) && same(m.bounds[:], n.bounds[:]), "%s: measurements differ", label) {return}

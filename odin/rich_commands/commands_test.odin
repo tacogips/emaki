@@ -1478,3 +1478,20 @@ test_destroy_is_repeatable_and_zeroes :: proc(t: ^testing.T) {
 	z: Rich_Commands
 	destroy(&z)
 }
+
+@(test)
+test_style_on_follows_toggle :: proc(t: ^testing.T) {
+	c: Rich_Commands
+	if !setup(t, &c, "abcdef") {return}
+	defer destroy(&c)
+	cursor(&c, 2)
+	testing.expect(t, !style_on(&c, .Bold))
+	set_selection(&c, document.Selection{1, 5})
+	testing.expect(t, done(toggle_style(&c, .Bold)))
+	testing.expect(t, style_on(&c, .Bold))
+	set_selection(&c, document.Selection{0, 6})
+	testing.expect(t, !style_on(&c, .Bold))
+	set_selection(&c, document.Selection{5, 1})
+	testing.expect(t, done(toggle_style(&c, .Bold)))
+	testing.expect(t, !style_on(&c, .Bold))
+}

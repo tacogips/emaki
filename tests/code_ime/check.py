@@ -26,25 +26,57 @@ SCENARIOS = {
         "handled_newline", "vim_modes", "hop", "lasso_projection", "six_queries",
         "invalid_geometry",
         "multiline_first_fragment", "scrolled_and_clipped", "resize_revision", "code_rich_code",
-        "rich_code_rich", "draw_has_no_client", "blur_during_interpretation",
+        "rich_code_rich", "rich_stale_controls", "draw_has_no_client", "blur_during_interpretation",
         "focus_during_interpretation", "focus_during_rich_conversion",
         "blur_during_code_conversion", "focus_during_code_conversion",
         "late_text_after_pane_change", "conversion_failure", "close_during_interpretation",
     ],
     "never": ["never_attached"],
+    "quit": ["quit_without_menu"],
 }
 TRACES = [
-    "abaTest", "budgetCancelTest", "budgetEqualTest", "budgetEvictTest", "budgetRetryTest",
-    "busyCloseTest", "cancelTest", "closeAfterHandoffTest", "emptyMarkTest",
-    "handoffTest", "invalidTest", "japaneseTest", "lockOnlyTest", "lockedTest", "replaceTest",
-    "rowContactTest", "rowPartialTest", "rowReplaceTest", "rowScrollTest", "rowSettleTest",
+    "abaTest",
+    "budgetCancelTest",
+    "budgetEqualTest",
+    "budgetEvictTest",
+    "budgetRetryTest",
+    "busyCloseTest",
+    "cancelTest",
+    "closeAfterHandoffTest",
+    "digitFocusTest",
+    "emptyMarkTest",
+    "handoffTest",
+    "invalidTest",
+    "japaneseTest",
+    "keyRoundTripTest",
+    "lockOnlyTest",
+    "lockedTest",
+    "pressTest",
+    "previewBudgetTest",
+    "refusedDigitTest",
+    "refusedHandoffTest",
+    "refusedPressTest",
+    "refusedReturnTest",
+    "replaceTest",
+    "rowContactTest",
+    "rowPartialTest",
+    "rowReplaceTest",
+    "rowScrollTest",
+    "rowSettleTest",
     "scopeCaptureTest",
+    "staleControlTest",
+    "staleReturnTest",
+    "undoMarkedTest",
 ]
 # Offscreen pixel tests of the painted underline, run from the shipped consumer.
 PIXEL_TESTS = ["main.marked_code_pixels_at_1x", "main.marked_code_pixels_at_2x"]
 CORE = "odin/workspace_host/code_ime/code_ime.odin"
+SPLICE = "odin/document/splice.odin"
 # name, file, original, replacement, trace, first diverging field
 MUTATIONS = [
+    ("press-rolls-back", CORE,
+     "return commit_preview(b)\n}\n\nundo_mark",
+     "return refusal_of(b, rollback(b))\n}\n\nundo_mark", "pressTest", "shown"),
     ("owner-recheck", CORE,
      "return b.attached && !b.revoked && s.publication == b.publication",
      "return b.attached && !b.revoked", "handoffTest", "refused"),
@@ -53,7 +85,10 @@ MUTATIONS = [
     ("drop-rollback", CORE,
      "case .Restore:\n\t\tdiscard(&b.preview)", "case .Restore:", "cancelTest", "shown"),
     ("preview-history", CORE,
-     "proposed, !preview)", "proposed, true)", "japaneseTest", "history"),
+     "settled, !preview)", "settled, true)", "japaneseTest", "history"),
+    ("equal-keeps-selection", CORE,
+     "if kind == .Unmark && proposed.text == base {",
+     "if false && kind == .Unmark && proposed.text == base {", "budgetEqualTest", "selection"),
     ("deliver-twice", CORE,
      "err := ime.insert_text(&b.session, text, repl)",
      "_ = ime.insert_text(&b.session, text, repl)\n\terr := ime.insert_text(&b.session, text, repl)",
@@ -70,8 +105,8 @@ MUTATIONS = [
     ("refusal-publishes", CORE, "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\treturn false\n",
      "\t\tb.fault = err\n\t\tdiscard(&b.candidate)\n\t\tb.projection += 1\n\t\treturn false\n",
      "budgetRetryTest", "effects"),
-    ("unrecorded-accept", CORE, "if settle && !recorded(c, base, proposed.text) {return false, .None}",
-     "if false && !recorded(c, base, proposed.text) {return false, .None}", "budgetRetryTest", "refused"),
+    ("unrecorded-accept", CORE, "if settle && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}",
+     "if false && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}", "budgetRetryTest", "refused"),
     ("budget-floor", "odin/workspace_host/code_ime_replay/main.odin",
      "budget = uint(budget)\n", "budget = uint(max(budget, 1))\n", "budgetRetryTest", "budget"),
 ]
@@ -178,7 +213,7 @@ def run_mutations(out, traces, enabled=True):
         raise AssertionError(f"vectors failed: {done.stderr}")
     if not enabled:
         return
-    path = tree / CORE
+    path = tree / SPLICE
     original = path.read_text()
     if original.count(UNADJUSTED) != 1:
         raise AssertionError("unadjusted-suffix: expected one match")
@@ -211,7 +246,7 @@ def run_mutations(out, traces, enabled=True):
 
 
 def main():
-    enabled = fault_controls.wanted("verify:code-ime", [row[:3] for row in MUTATIONS] + [("unadjusted-suffix", CORE, UNADJUSTED)])
+    enabled = fault_controls.wanted("verify:code-ime", [row[:3] for row in MUTATIONS] + [("unadjusted-suffix", SPLICE, UNADJUSTED)])
     out, traces = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_mutations(out, traces, enabled)

@@ -418,3 +418,33 @@ test_r2_observers_report_identity_phase_and_owed_release :: proc(t: ^testing.T) 
 	_, ok := ctl.pane_location(&dead, 0)
 	testing.expect(t, !ok)
 }
+
+@(test)
+width_round_trip :: proc(t: ^testing.T) {
+	cfg := ctl.default_config()
+	cfg.gap = 0
+	for columns in ([2]int{3, 8}) {
+		h: Host
+		defer host_close(&h)
+		if !testing.expect(t, standard_setup(&h, columns, cfg)) {return}
+		for _ in 1 ..< columns {
+			testing.expect(t, absorb(&h, ctl.action(&h.c, .Focus_Right)).consumed)
+		}
+		for viewport in ([2]u64{1728, 1200}) {
+			result := absorb(&h, ctl.measure(&h.c, {10, 20}, viewport, 524, nil))
+			testing.expect_value(t, result.status, ctl.Status.Ok)
+			snap, _ := ctl.snapshot(&h.c)
+			testing.expect_value(t, snap.focus_column, u64(columns - 1))
+			testing.expect_value(t, snap.camera_x, u64(columns - 2) * (viewport / 2))
+		}
+		for _ in 1 ..< columns {
+			testing.expect(t, absorb(&h, ctl.action(&h.c, .Focus_Left)).consumed)
+		}
+		for viewport in ([2]u64{1728, 1200}) {
+			testing.expect_value(t, absorb(&h, ctl.measure(&h.c, {10, 20}, viewport, 524, nil)).status, ctl.Status.Ok)
+			snap, _ := ctl.snapshot(&h.c)
+			testing.expect_value(t, snap.focus_column, 0)
+			testing.expect_value(t, snap.camera_x, 0)
+		}
+	}
+}

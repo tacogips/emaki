@@ -107,7 +107,7 @@ composition_plan_matches :: proc(tt: ^testing.T, got: ^Plan_Data, commands: ^c.R
 	oracle: Plan
 	defer plan_destroy(&oracle)
 	if !testing.expect_value(tt, build_commands(&oracle, &oracle_work, commands, options), Error.None) {return false}
-	return views_equal(tt, got.view, view(&oracle), label, faces_by_value = true) &&
+	return views_equal(tt, got.view, view(&oracle), label) &&
 		testing.expectf(tt, same(got.measures.edit.starts[:], oracle.data.measures.edit.starts[:]), "%s: line records", label)
 }
 

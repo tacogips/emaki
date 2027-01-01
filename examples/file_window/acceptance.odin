@@ -370,22 +370,22 @@ journey :: proc(root: string) {
 	expect(prompts(s) == wanted, "named open asks again")
 	shows(w, "fresh", "new.txt — emaki")
 
-	// Provisional composition stays local and blocks file actions and close.
+	// Quit commits the composition before asking. Save commits the next one to disk.
 	fw.window_mark(w, "にほん")
 	expect(fw.window_has_marked(w), "composition is marked")
 	expect(live_bytes(w) == "fresh", "marked text is not committed")
-	vetoes := w.vetoes
-	invoke(w, .New)
-	invoke(w, .Save)
-	invoke(w, .Close)
-	expect(w.vetoes == vetoes + 3 && w.phase == .Live && prompts(s) == "", "composition vetoes actions")
+	s.discard = .Decline
+	invoke(w, .Quit)
+	expect(prompts(s) == "discard" && w.phase == .Live, "marked Quit asks after committing")
+	expect(!fw.window_has_marked(w), "Quit committed the composition")
+	shows(w, "にほんfresh", "new.txt • — emaki")
+	fw.window_select(w, 0, 3)
 	fw.window_insert(w, "日本")
-	expect(!fw.window_has_marked(w), "composition committed")
 	shows(w, "日本fresh", "new.txt • — emaki")
 	fw.window_mark(w, "テ")
-	fw.window_unmark(w)
 	invoke(w, .Save)
-	expect(disk(created) == "日本テfresh", "unmarked text is synchronized before Save")
+	expect(!fw.window_has_marked(w), "Save committed the composition")
+	expect(disk(created) == "日本テfresh", "committed text is synchronized before Save")
 	shows(w, "日本テfresh", "new.txt — emaki")
 
 	// Reentry from inside a dialog callback.

@@ -16,16 +16,16 @@ Whole_Counts :: struct {
 	media: int,
 	raw_media: int,
 	backgrounds: int,
+	fixed_backgrounds: int,
 	pieces: int,
 	piece_glyphs: int,
 	glyphs: int,
 	positions: int,
-	rects: int,
+	marked_rects, selection_rects, selection_rows: int,
 	runs: int,
 	vis_runs: int,
 	ime_stops: int,
 	ime_glyphs: int,
-	ime_rows: int,
 	offsets: int,
 	vis_offsets: int,
 	scalar_bytes: int,
@@ -34,8 +34,7 @@ Whole_Counts :: struct {
 	measure_boxes: int,
 	measure_stops: int,
 	measure_bounds: int,
-	measure_piece_y: int,
-	measure_glyph_y: int,
+	measure_pen_bounds: int,
 	measure_row_glyphs: int,
 	measure_row_runs: int,
 	measure_order: int,
@@ -65,16 +64,18 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		media = len(stage.media),
 		raw_media = len(stage.raw_media),
 		backgrounds = len(stage.backgrounds),
+		fixed_backgrounds = len(stage.fixed_backgrounds),
 		pieces = len(stage.pieces),
 		piece_glyphs = len(stage.piece_glyphs),
 		glyphs = len(stage.glyphs),
 		positions = len(stage.positions),
-		rects = len(stage.rects),
+		marked_rects = len(stage.marked_rects),
+		selection_rects = len(stage.selection_part.rects),
+		selection_rows = len(stage.selection_part.rows),
 		runs = len(stage.runs),
 		vis_runs = len(stage.vis_runs),
 		ime_stops = len(stage.ime_stops),
 		ime_glyphs = len(stage.ime_glyphs),
-		ime_rows = len(stage.ime_rows),
 		offsets = len(stage.offsets),
 		vis_offsets = len(stage.vis_offsets),
 		scalar_bytes = len(stage.scalar_bytes),
@@ -83,8 +84,7 @@ whole_counts :: proc(stage: ^Plan_Data) -> Whole_Counts {
 		measure_boxes = len(stage.measures.boxes),
 		measure_stops = len(stage.measures.stops),
 		measure_bounds = len(stage.measures.bounds),
-		measure_piece_y = len(stage.measures.piece_y),
-		measure_glyph_y = len(stage.measures.glyph_y),
+		measure_pen_bounds = len(stage.measures.pen_bounds),
 		measure_row_glyphs = len(stage.measures.row_glyphs),
 		measure_row_runs = len(stage.measures.row_runs),
 		measure_order = len(stage.measures.order),
@@ -120,16 +120,18 @@ reserve_whole :: proc(stage: ^Plan_Data, counts: Whole_Counts, text_len: int, ca
 	       reserve_slab(&stage.media, counts.media) &&
 	       reserve_slab(&stage.raw_media, counts.raw_media) &&
 	       reserve_slab(&stage.backgrounds, counts.backgrounds) &&
+	       reserve_slab(&stage.fixed_backgrounds, counts.fixed_backgrounds) &&
 	       reserve_slab(&stage.pieces, counts.pieces) &&
 	       reserve_slab(&stage.piece_glyphs, counts.piece_glyphs) &&
 	       reserve_slab(&stage.glyphs, counts.glyphs) &&
 	       reserve_slab(&stage.positions, counts.positions) &&
-	       reserve_slab(&stage.rects, counts.rects) &&
+	       reserve_slab(&stage.marked_rects, counts.marked_rects) &&
+	       reserve_slab(&stage.selection_part.rects, counts.selection_rects) &&
+	       reserve_slab(&stage.selection_part.rows, counts.selection_rows) &&
 	       reserve_slab(&stage.runs, counts.runs) &&
 	       reserve_slab(&stage.vis_runs, counts.vis_runs) &&
 	       reserve_slab(&stage.ime_stops, counts.ime_stops) &&
 	       reserve_slab(&stage.ime_glyphs, counts.ime_glyphs) &&
-	       reserve_slab(&stage.ime_rows, counts.ime_rows) &&
 	       reserve_slab(&stage.offsets, counts.offsets) &&
 	       reserve_slab(&stage.vis_offsets, counts.vis_offsets) &&
 	       reserve_slab(&stage.scalar_bytes, counts.scalar_bytes, scalar_limit) &&
@@ -144,8 +146,7 @@ reserve_measures :: proc(measures: ^Measures, counts: Whole_Counts) -> bool {
 	       reserve_slab(&measures.boxes, counts.measure_boxes) &&
 	       reserve_slab(&measures.stops, counts.measure_stops) &&
 	       reserve_slab(&measures.bounds, counts.measure_bounds) &&
-	       reserve_slab(&measures.piece_y, counts.measure_piece_y) &&
-	       reserve_slab(&measures.glyph_y, counts.measure_glyph_y) &&
+	       reserve_slab(&measures.pen_bounds, counts.measure_pen_bounds) &&
 	       reserve_slab(&measures.row_glyphs, counts.measure_row_glyphs) &&
 	       reserve_slab(&measures.row_runs, counts.measure_row_runs) &&
 	       reserve_slab(&measures.order, counts.measure_order) &&

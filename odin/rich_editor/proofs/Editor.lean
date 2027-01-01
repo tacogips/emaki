@@ -553,7 +553,8 @@ theorem u2b_append (pre ws : Scalars) (hp : Pos pre) :
 end Emaki.Editor
 
 namespace Emaki.Source
--- Only a focused, settled source buffer can request persistence.
+-- Only a focused, settled source buffer can request persistence. `marked` is what is still
+-- marked after the save key tried to commit the preview.
 def request (focused marked command extra saveKey : Bool) : Bool :=
   focused && !marked && command && !extra && saveKey
 
@@ -571,9 +572,21 @@ def saveEnabled (plain optIn : Bool) := plain || optIn
 theorem rich_save_opt_in (optIn : Bool) :
     saveEnabled false optIn = optIn := rfl
 
-theorem opted_preview_blocked (plain focused command extra key : Bool) :
-    (saveEnabled plain true && request focused true command extra key) = false := by
-  simp [preview_never_saved]
+-- What is still marked after the save key tried to commit the preview.
+def unsettled (marked commits : Bool) : Bool := marked && !commits
+
+def saveKeyRequest (plain optIn focused marked commits command extra key : Bool) : Bool :=
+  saveEnabled plain optIn && request focused (unsettled marked commits) command extra key
+
+-- A preview that cannot be committed is never saved.
+theorem failed_commit_blocks (plain optIn focused command extra key : Bool) :
+    saveKeyRequest plain optIn focused true false command extra key = false := by
+  simp [saveKeyRequest, unsettled, preview_never_saved]
+
+-- A preview that is committed first saves exactly as unmarked text does.
+theorem committed_preview_saves (plain optIn focused command extra key : Bool) :
+    saveKeyRequest plain optIn focused true true command extra key =
+      saveKeyRequest plain optIn focused false true command extra key := rfl
 end Emaki.Source
 
 namespace Emaki.Completion

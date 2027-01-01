@@ -440,7 +440,7 @@ scenario_draw :: proc(s: ^State, now: u64) -> bool {
 		return false
 	}
 	if !win.host_encoded(h, idx) {
-		win.host_encode_failed(h, idx)
+		win.host_encode_failed(h, idx, now)
 		win.host_end_attempt(h, now)
 		return false
 	}

@@ -107,7 +107,7 @@ Engine :: struct {
 	vims:              [2]vim.Controller, // present iff vims[vim_idx].ready
 	vim_idx:           u8,
 	selection:         document.Selection,
-	history:           document.History,
+	history:           document.Edit_History,
 	hm:                heightmap.Heightmap,
 	read_only:         bool,
 	line_numbers:      bool,
@@ -190,10 +190,10 @@ engine_init :: proc(
 	}
 	e.language = config.language
 	e.clean_baseline = baseline
-	document.history_init(&e.history, document.DEFAULT_HISTORY_BYTES, allocator)
+	document.edit_history_init(&e.history, document.DEFAULT_HISTORY_BYTES, allocator)
 	lines := document.document_line_count(&e.doc)
 	if !heightmap.try_init_uniform(&e.hm, config.line_height, lines, pick_map_allocator(allocator, map_allocator)) {
-		document.history_destroy(&e.history)
+		document.edit_history_destroy(&e.history)
 		init_unwind(e, baseline, allocator)
 		return .Out_Of_Memory
 	}
@@ -220,7 +220,7 @@ engine_destroy :: proc(e: ^Engine) {
 			vim.controller_destroy(&e.vims[i])
 		}
 	}
-	document.history_destroy(&e.history)
+	document.edit_history_destroy(&e.history)
 	heightmap.destroy(&e.hm)
 	hl.highlighter_destroy(&e.lexer)
 	decor.palette_destroy(&e.palette)
@@ -276,7 +276,7 @@ engine_clone_internal :: proc(dst, src: ^Engine, allocator, map_allocator: runti
 		dst^ = {}
 		return berr
 	}
-	herr := document.history_clone_projection(&dst.history, &src.history, allocator) if projection else document.history_clone(&dst.history, &src.history, allocator)
+	herr := document.edit_history_clone_projection(&dst.history, &src.history, allocator) if projection else document.edit_history_clone(&dst.history, &src.history, allocator)
 	if herr != .None {
 		document.document_destroy(&dst.doc)
 		free_text(baseline, allocator)
@@ -285,7 +285,7 @@ engine_clone_internal :: proc(dst, src: ^Engine, allocator, map_allocator: runti
 	}
 	if sv := cur_vim(src); sv.ready {
 		if verr := vim.controller_clone(&dst.vims[0], sv, allocator); verr != .None {
-			document.history_destroy(&dst.history)
+			document.edit_history_destroy(&dst.history)
 			document.document_destroy(&dst.doc)
 			free_text(baseline, allocator)
 			dst^ = {}
@@ -296,7 +296,7 @@ engine_clone_internal :: proc(dst, src: ^Engine, allocator, map_allocator: runti
 		if dst.vims[0].ready {
 			vim.controller_destroy(&dst.vims[0])
 		}
-		document.history_destroy(&dst.history)
+		document.edit_history_destroy(&dst.history)
 		document.document_destroy(&dst.doc)
 		free_text(baseline, allocator)
 		dst^ = {}
@@ -350,7 +350,7 @@ engine_heightmap_mut :: proc(e: ^Engine) -> ^heightmap.Heightmap {
 	return &e.hm
 }
 
-engine_history :: proc(e: ^Engine) -> ^document.History {
+engine_history :: proc(e: ^Engine) -> ^document.Edit_History {
 	check(e)
 	return &e.history
 }
@@ -431,44 +431,6 @@ engine_mark_clean :: proc(e: ^Engine) -> Error {
 	}
 	free_text(e.clean_baseline, e.allocator)
 	e.clean_baseline = fresh
-	return .None
-}
-
-// ---------------------------------------------------------------------------
-// Whole-document load
-
-// engine_set_doc replaces the whole document without recording history. It
-// resets cursor, composition, preferred column and scroll, synchronizes the
-// existing map and bumps the revision (even for equal text). Both stacks, the
-// viewport and the config survive. Allowed in read-only mode.
-engine_set_doc :: proc(e: ^Engine, text: string) -> Error {
-	check(e)
-	if e.revision == max(u64) {
-		return .Overflow
-	}
-	staged: document.Document
-	if derr := document.document_init(&staged, text, e.allocator); derr != .None {
-		return from_doc(derr)
-	}
-	defer document.document_destroy(&staged)
-	baseline, berr := clone_text(text, e.allocator)
-	if berr != .None {
-		return berr
-	}
-	// Commit: nothing below can fail recoverably.
-	document.document_swap_contents(&e.doc, &staged)
-	free_text(e.clean_baseline, e.allocator)
-	e.clean_baseline = baseline
-	e.selection = document.selection_cursor(0)
-	e.composition = {}
-	e.has_preferred_col = false
-	e.preferred_col = 0
-	heightmap.set_line_count(&e.hm, document.document_line_count(&e.doc))
-	e.scroll_top = 0
-	if v := cur_vim(e); v.ready {
-		vim.on_document_boundary(v)
-	}
-	publish_reset(e)
 	return .None
 }
 
@@ -642,151 +604,6 @@ engine_visible_rows :: proc(e: ^Engine, out: ^[dynamic]Visible_Row) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Transactional replacement
-
-// engine_apply_edit applies `edit` with read-only filtering and optional
-// history recording. `applied` is true iff the document was replaced (an
-// accepted empty edit counts). A rejection (denied event, unordered or
-// interior-byte bounds) returns (false, .None); resource and encoding failures
-// return a non-None error. Both leave every observable field untouched. The
-// edit's insertion may borrow from this engine's document or selection.
-// No automatic scroll happens here.
-engine_apply_edit :: proc(
-	e: ^Engine,
-	edit: document.Edit,
-	next_sel: document.Selection,
-	event: document.User_Event,
-	record_history: bool,
-) -> (
-	applied: bool,
-	err: Error,
-) {
-	check(e)
-	changed := edit.from != edit.to || len(edit.insert) != 0
-	if !document.allow_transaction(e.read_only, changed, event) {
-		return false, .None
-	}
-	if e.revision == max(u64) {
-		return false, .Overflow
-	}
-	staged: document.Document
-	ok, aerr := document.document_build_edit(&staged, &e.doc, edit, e.allocator)
-	defer document.document_destroy(&staged)
-	if aerr != .None {
-		return false, from_doc(aerr)
-	}
-	if !ok {
-		return false, .None
-	}
-
-	// Transition numbers come only from the two documents, checked before any
-	// history mutation so a failure here leaves everything untouched.
-	ins := uint(len(edit.insert))
-	if ins > max(uint) - edit.from {
-		return false, .Overflow
-	}
-	first_line := document.document_line_at_offset(&e.doc, edit.from)
-	last_line := document.document_line_at_offset(&staged, edit.from + ins)
-	old_lines := document.document_line_count(&e.doc)
-	new_lines := document.document_line_count(&staged)
-	if old_lines > uint(max(int)) || new_lines > uint(max(int)) {
-		return false, .Overflow
-	}
-	line_delta := int(new_lines) - int(old_lines)
-
-	next := document.Selection {
-		document.document_clamp_char_boundary(&staged, next_sel.anchor),
-		document.document_clamp_char_boundary(&staged, next_sel.head),
-	}
-	comp := e.composition
-	if comp.present {
-		mapped, mok := document.range_map_through(comp.range, edit)
-		if !mok {
-			return false, .Overflow
-		}
-		comp.range = mapped
-	}
-
-	// Stage the decoration mapping in a temporary copy so a failure leaves the
-	// live store (and every borrow into it) untouched. Two empty tables map to a
-	// no-op, so they are never staged. Mapping reads only edit.from, edit.to and
-	// len(edit.insert), in old coordinates.
-	staged_decor: decor.Decor_Store
-	defer decor.store_destroy(&staged_decor)
-	map_decor := len(e.decor_store.marks) != 0 || len(e.decor_store.formats) != 0
-	if map_decor {
-		if cerr := decor.store_clone(&staged_decor, &e.decor_store, e.allocator); cerr != .None {
-			return false, from_decor(cerr)
-		}
-		if merr := decor.store_map_through_edit(&staged_decor, edit); merr != .None {
-			return false, from_decor(merr)
-		}
-	}
-
-	evicted_charge: uint
-	evicted := false
-	if record_history && changed {
-		charge, fits := document.entry_charge(uint(len(document.document_text(&e.doc))), uint(len(document.document_text(&staged))))
-		if !fits {
-			return false, .Overflow
-		}
-		// An entry that would be evicted at once is accounted for without copying its documents.
-		if document.history_push_would_evict(&e.history, charge) {
-			evicted_charge, evicted = charge, true
-		}
-	}
-	if record_history && changed && !evicted {
-		entry: document.History_Entry
-		if eerr := document.entry_init(
-			&entry,
-			document.document_text(&e.doc),
-			document.document_text(&staged),
-			e.selection,
-			next,
-			e.allocator,
-		); eerr != .None {
-			return false, from_doc(eerr)
-		}
-		// history_push is the last recoverably fallible step.
-		if perr := document.history_push(&e.history, &entry); perr != .None {
-			document.entry_destroy(&entry)
-			return false, from_doc(perr)
-		}
-	}
-
-	if evicted {
-		document.history_push_evicted(&e.history, evicted_charge)
-	}
-	document.document_swap_contents(&e.doc, &staged)
-	if map_decor {
-		// Exchange only the owned tables and revision. The live store keeps its
-		// address, uid, allocator and ready flag; the deferred destroy frees the
-		// retired tables through the temporary (same allocator).
-		e.decor_store.marks, staged_decor.marks = staged_decor.marks, e.decor_store.marks
-		e.decor_store.formats, staged_decor.formats = staged_decor.formats, e.decor_store.formats
-		e.decor_store.revision, staged_decor.revision = staged_decor.revision, e.decor_store.revision
-	}
-	e.selection = next
-	e.composition = comp
-	e.has_preferred_col = false
-	e.preferred_col = 0
-	heightmap.set_line_count(&e.hm, document.document_line_count(&e.doc))
-	e.transition = Transition {
-		kind         = .Edit,
-		old_revision = e.revision,
-		new_revision = e.revision + 1,
-		first_line   = first_line,
-		last_line    = last_line,
-		line_delta   = line_delta,
-	}
-	if e.lexer.ready {
-		hl.invalidate_from(&e.lexer, first_line, last_line, line_delta) // allocation free
-	}
-	e.revision += 1
-	return true, .None
-}
-
 // Replaces the ordered selection with `text` (Input_Type, recorded) and
 // collapses at start plus the inserted byte length.
 engine_insert_text :: proc(e: ^Engine, text: string) -> (applied: bool, err: Error) {
@@ -871,62 +688,6 @@ engine_redo :: proc(e: ^Engine) -> (applied: bool, err: Error) {
 // Stages a fresh document from the entry text, then moves the entry between
 // stacks, then installs. The saved selection is length-clamped only: it was
 // valid in that snapshot (see proofs/Editor.lean).
-@(private)
-restore :: proc(e: ^Engine, undo: bool) -> (applied: bool, err: Error) {
-	check(e)
-	depth := document.history_undo_depth(&e.history) if undo else document.history_redo_depth(&e.history)
-	if depth == 0 {
-		return false, .None
-	}
-	if e.revision == max(u64) {
-		return false, .Overflow
-	}
-	view: document.History_Entry_View
-	ok: bool
-	if undo {
-		view, ok = document.history_undo_at(&e.history, depth - 1)
-	} else {
-		view, ok = document.history_redo_at(&e.history, depth - 1)
-	}
-	if !ok {
-		return false, .None
-	}
-	text := view.before_doc if undo else view.after_doc
-	saved := view.before_sel if undo else view.after_sel
-
-	staged: document.Document
-	if derr := document.document_init(&staged, text, e.allocator); derr != .None {
-		return false, from_doc(derr)
-	}
-	defer document.document_destroy(&staged)
-	// The stack transfer is the last recoverable step; `text` and `view` are no
-	// longer read after it.
-	popped: document.History_Entry
-	found: bool
-	herr: document.Error
-	if undo {
-		found, herr = document.history_undo(&e.history, &popped)
-	} else {
-		found, herr = document.history_redo(&e.history, &popped)
-	}
-	if herr != .None {
-		return false, from_doc(herr)
-	}
-	if popped.ready {
-		document.entry_destroy(&popped)
-	}
-	if !found {
-		return false, .None
-	}
-
-	document.document_swap_contents(&e.doc, &staged)
-	e.selection = document.selection_clamp(saved, document.document_len(&e.doc))
-	heightmap.set_line_count(&e.hm, document.document_line_count(&e.doc))
-	engine_scroll_to_caret(e)
-	publish_reset(e)
-	return true, .None
-}
-
 // ---------------------------------------------------------------------------
 // Vim binding (optional; default off)
 //

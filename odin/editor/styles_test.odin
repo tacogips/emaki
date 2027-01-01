@@ -894,6 +894,14 @@ style_run_scenario :: proc(t: ^testing.T, sc: Style_Scenario) {
 
 		if op_ok && oerr == .None {
 			succeeded = true
+			if sc == .Undo {
+				testing.expect_value(t, limit, 0)
+				testing.expect_value(t, fa.count, 0)
+				testing.expect_value(t, engine_text(&e), text)
+				testing.expect_value(t, style_dump(&e), dump)
+				testing.expect_value(t, document.history_redo_depth(&e.history), uint(1))
+				testing.expect_value(t, engine_transition(&e).kind, Transition_Kind.Reset)
+			}
 			if sc == .Clone_Full {
 				testing.expect_value(t, style_dump(&clone, false), style_dump(&e, false))
 				engine_destroy(&clone)
@@ -972,7 +980,9 @@ style_run_scenario :: proc(t: ^testing.T, sc: Style_Scenario) {
 		engine_destroy(&e)
 	}
 	testing.expect(t, succeeded, "the operation never succeeded within the sweep")
-	testing.expect(t, failures > 0, "no allocation failure was exercised")
+	if sc != .Undo {
+		testing.expect(t, failures > 0, "no allocation failure was exercised")
+	}
 }
 
 @(test)

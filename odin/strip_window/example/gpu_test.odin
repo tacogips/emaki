@@ -212,7 +212,7 @@ render :: proc(t: ^testing.T, g: ^Gpu_Rig) -> (img: Shot, ok: bool) {
 	defer {
 		#partial switch slot {
 		case .Reserved:
-			sw.host_encode_failed(h, idx)
+			sw.host_encode_failed(h, idx, now)
 		case .Accepted:
 			sw.host_reconcile(h, seq - 1) // refused commit: abandon, never a fictitious completion
 		}

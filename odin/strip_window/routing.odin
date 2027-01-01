@@ -461,7 +461,7 @@ host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
 	}
 	if text_permitted(k.text, k.mods) {
 		if rj := find_rec(h, h.fchild); rj >= 0 {
-			tr := child_event(h, &h.recs[rj], Text_Event{text = k.text})
+			tr := child_event(h, &h.recs[rj], Text_Event{text = k.text, native_event = k.native_event})
 			return tr.handled
 		}
 	}

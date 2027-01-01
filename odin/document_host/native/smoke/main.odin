@@ -401,11 +401,11 @@ send_input :: proc(a: ^App) -> bool {
 		return false
 	}
 	cv := (^NS.Object)(a.client.view)
-	if !bool(intrinsics.objc_send(bool, (^NS.Object)(window.native_window(w)), "makeFirstResponder:", cv)) {
+	if !window.focus_content(window.Native{window.native_window(w), window.native_view(w)}) {
 		fail("the hidden view refused first responder")
 		return false
 	}
-	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
+	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 8)
 	if !bool(intrinsics.objc_send(bool, cv, "performKeyEquivalent:", cmd_c)) {
 		fail("performKeyEquivalent: did not consume Cmd+C")
 		return false

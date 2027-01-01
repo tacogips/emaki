@@ -147,7 +147,7 @@ def code_ime(scratch, tamper=None):
     module = load("code_ime")
     if tamper:
         module.build_runner = tamper(module.build_runner)
-    sources = sorted({m[1] for m in module.MUTATIONS} | {module.CORE})
+    sources = sorted({m[1] for m in module.MUTATIONS} | {module.CORE, module.SPLICE})
     out, traces = scratch / "ime", scratch / "ime-traces"
     out.mkdir()
     write_traces(traces, module.TRACES, [{"st": {"budget": {"#bigint": "0"}}}] * 4)
@@ -174,12 +174,12 @@ def code_ime(scratch, tamper=None):
     baselines = {m[4] for m in module.MUTATIONS}
     replayed = {trace for _, mutated, trace in stub.replays if not mutated}
     assert len(clean) == 1, f"clean IME builds: {len(clean)}"
-    assert len(changed) == 13 == len(module.MUTATIONS) + 1, f"changed IME builds: {len(changed)}"
-    assert len(baselines) == 9 and {f"{t}.itf.json" for t in baselines} <= replayed, replayed
+    assert len(changed) == 15 == len(module.MUTATIONS) + 1, f"changed IME builds: {len(changed)}"
+    assert len(baselines) == 11 and {f"{t}.itf.json" for t in baselines} <= replayed, replayed
     assert runner == {Path(clean[0]).name}, f"clean inputs ran on {runner}"
     assert {"tampered-budget.itf.json", "vectors.txt"} <= replayed, replayed
     assert not stub.deadlines(), f"IME deadlines below {check_jobs.TIMEOUT}: {stub.deadlines()}"
-    print("CODE_IME_DRIVER_OK 1 clean build, 13 changed builds", len(stub.calls), "calls")
+    print("CODE_IME_DRIVER_OK 1 clean build, 15 changed builds", len(stub.calls), "calls")
 
 
 def code_editor(scratch):

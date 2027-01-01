@@ -71,7 +71,7 @@ row_extent :: proc(row: rl.Row) -> (lo, hi: f32, ok: bool) {
 	lo, hi = max(f32), -max(f32)
 	for piece in row.pieces {
 		for g in piece.glyphs {
-			a, b := g.origin.x, g.origin.x + g.advance.x
+			a, b := g.pen.x, g.pen.x + g.advance.x
 			lo, hi = min(lo, min(a, b)), max(hi, max(a, b))
 			ok = true
 		}
@@ -93,8 +93,9 @@ region_equal :: proc(a, b: Image, box: gm.Pixel_Box) -> bool {
 	return true
 }
 
-row_band :: proc(row: rl.Row, scale: f64, width: int) -> gm.Pixel_Box {
-	return gm.Pixel_Box{0, int(f64(row.y) * scale), width, int(math.ceil(f64(row.y + row.height) * scale))}
+row_band :: proc(view: rl.View, index: int, scale: f64, width: int) -> gm.Pixel_Box {
+	top := rl.row_top(view, index)
+	return gm.Pixel_Box{0, int(f64(top) * scale), width, int(math.ceil(f64(top + view.rows[index].height) * scale))}
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +166,7 @@ justified_rows_stretch_to_the_wrap_width_inside_their_row_bands :: proc(tt: ^tes
 		for row, i in view.rows {
 			lo, hi, has := row_extent(row)
 			if !has {continue}
-			x0, _, x1, _, inked := ink_bbox(img, row_band(row, scale, img.w))
+			x0, _, x1, _, inked := ink_bbox(img, row_band(view, i, scale, img.w))
 			if !testing.expectf(tt, inked, "row %d must leave ink at %vx", i, scale) {continue}
 			lo_px := int(f64(lo) * scale)
 			hi_px := int(math.ceil(f64(hi) * scale))
@@ -204,15 +205,16 @@ sized_span_paints_a_larger_face_on_the_shared_baseline :: proc(tt: ^testing.T) {
 	if !testing.expect(tt, has32 && has_distinct_size, "the span must resolve a second, 32 pt face") {return}
 	big_lo, big_hi, small_lo, small_hi := max(f32), -max(f32), max(f32), -max(f32)
 	big_base, small_base: f32
-	for row in view.rows {
-		for piece in row.pieces {
-			for g in piece.glyphs {
+	for &row, ri in view.rows {
+		for &piece, pi in row.pieces {
+			for g, gi in piece.glyphs {
+				pen := rl.glyph_origin(view, ri, pi, gi)
 				if g.bytes.from >= 6 && g.bytes.to <= 9 {
-					big_lo, big_hi = min(big_lo, g.origin.x), max(big_hi, g.origin.x + g.advance.x)
-					big_base = g.origin.y
+					big_lo, big_hi = min(big_lo, pen.x), max(big_hi, pen.x + g.advance.x)
+					big_base = pen.y
 				} else if g.bytes.to <= 5 {
-					small_lo, small_hi = min(small_lo, g.origin.x), max(small_hi, g.origin.x + g.advance.x)
-					small_base = g.origin.y
+					small_lo, small_hi = min(small_lo, pen.x), max(small_hi, pen.x + g.advance.x)
+					small_base = pen.y
 				}
 			}
 		}
@@ -266,7 +268,7 @@ overlapping_rows_follow_the_ordinary_then_sized_draw_order :: proc(tt: ^testing.
 	view, built := build_content(tt, &lay, content, rl.IRect{0, 0, 200, 60}, .Bar, 32, 12)
 	if !built {return}
 	if !testing.expect_value(tt, len(view.rows), 2) {return}
-	testing.expect(tt, view.rows[1].baseline - view.rows[0].baseline < 20, "the fixture rows must overlap")
+	testing.expect(tt, rl.row_baseline(view, 1) - rl.row_baseline(view, 0) < 20, "the fixture rows must overlap")
 	logical := [2]f64{200, 60}
 	for scale in SCALES {
 		natural := default_params(view, logical)
@@ -345,8 +347,8 @@ leading_block_row_is_unlabelled_and_numbers_follow_logical_lines :: proc(tt: ^te
 
 		img, rok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 		if !rok {continue}
-		for row, i in view.rows {
-			band := row_band(row, scale, int(math.ceil(GUTTER_WIDTH * scale)))
+		for _, i in view.rows {
+			band := row_band(view, i, scale, int(math.ceil(GUTTER_WIDTH * scale)))
 			blue := count_where(img, band, is_label_blue)
 			if i == block_row {
 				testing.expect_value(tt, blue, 0) // the block row consumes a line but has no number
@@ -392,12 +394,12 @@ four_digit_width_line_numbers_clamp_to_the_gutter_edge :: proc(tt: ^testing.T) {
 		if !ok {continue}
 		gutter_px := int(math.ceil(GUTTER_WIDTH * scale))
 		for idx in ([2]int{98, 99}) { // "99" keeps a positive x, "100" clamps to 0
-			label_band := row_band(view.rows[idx], scale, gutter_px)
+			label_band := row_band(view, idx, scale, gutter_px)
 			label := count_where(img, label_band, is_label_blue)
 			testing.expectf(tt, label > 10 * s, "label %d must paint inside the gutter (blue pixels: %d)", idx + 1, label)
 		}
 		// The clamped label never starts left of the gutter: its first column keeps the fill.
-		band := row_band(view.rows[99], scale, gutter_px)
+		band := row_band(view, 99, scale, gutter_px)
 		edge := gm.Pixel_Box{0, band.top, s, band.bottom}
 		changed := 0
 		for y in edge.top ..< edge.bottom {
@@ -437,9 +439,9 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 		view, built := build_content(tt, &lay, rl.Content{text = "WWW"}, rl.IRect{0, 0, 100, 40}, shape)
 		if !built {return}
 		if !testing.expect_value(tt, len(view.rows), 1) {return}
-		row := view.rows[0]
-		if !testing.expect(tt, row.caret.present) {return}
-		c := row.caret.value
+		caret := rl.row_caret(view, 0)
+		if !testing.expect(tt, caret.present) {return}
+		c := caret.value
 		for scale in SCALES {
 			s := int(scale)
 			with_caret := default_params(view, logical)
@@ -465,7 +467,7 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 				testing.expect(tt, ink_outside(img, box) > 0, "ink beside the caret stays visible")
 			case .Underline:
 				testing.expect_value(tt, box.bottom - box.top, 2 * s)
-				bottom := int(math.round(f64(row.y + row.height) * scale))
+				bottom := int(math.round(f64(rl.row_top(view, 0) + view.rows[0].height) * scale))
 				testing.expect(tt, abs(box.bottom - bottom) <= 1, "the underline caret hugs the row bottom")
 			}
 		}
@@ -491,8 +493,8 @@ marker_edge_carets_fill_the_block_row_height_at_both_edges :: proc(tt: ^testing.
 		view, built := build_content(tt, &lay, content, rl.IRect{0, 0, 200, 40})
 		if !built {return}
 		carets, at := 0, -1
-		for row, i in view.rows {
-			if row.caret.present {
+		for _, i in view.rows {
+			if rl.row_caret(view, i).present {
 				carets += 1
 				at = i
 			}
@@ -500,7 +502,7 @@ marker_edge_carets_fill_the_block_row_height_at_both_edges :: proc(tt: ^testing.
 		if !testing.expect_value(tt, carets, 1) {return}
 		row := view.rows[at]
 		testing.expect(tt, row.block.present, "the marker caret belongs to the block row")
-		c := row.caret.value
+		c := rl.row_caret(view, at).value
 		testing.expectf(tt, c.h >= row.height - 0.5, "a marker caret fills the row height (%v of %v)", c.h, row.height)
 		for scale in SCALES {
 			params := default_params(view, logical)

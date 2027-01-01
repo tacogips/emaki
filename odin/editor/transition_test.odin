@@ -10,6 +10,7 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "../document"
+import "../document/edit_texts"
 
 lf_before :: proc(s: string, n: int) -> uint {
 	c: uint
@@ -219,7 +220,7 @@ Edit_Alloc_Probe :: struct {
 }
 edit_alloc_probe :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
  p := (^Edit_Alloc_Probe)(data)
- if p.enabled && (mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed) && size >= 64 && p.n < len(p.sizes) {
+ if p.enabled && (mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed) && p.n < len(p.sizes) {
   p.sizes[p.n] = size
   p.n += 1
  }
@@ -255,12 +256,12 @@ transition_edit_avoids_source_copy :: proc(t: ^testing.T) {
    context.allocator = probe.backing
    testing.expect(t, ok && err == .None)
 
-   M := n + 1
    rows := n / 16 + 1
-   testing.expect_value(t, count_size(&probe, n), 1 if record else 0) // the history's own snapshot
-   testing.expect_value(t, count_size(&probe, M), 2 if record else 1)
-   testing.expect_value(t, count_size(&probe, rows * size_of(uint)), 1 if rows * size_of(uint) >= 64 else 0)
-   testing.expect_value(t, document.history_snapshot_bytes - copied, n + M if record else 0)
+   capacity := n + 1 + (n + 1) / 8 + 64
+   testing.expect_value(t, count_size(&probe, n), 0)
+   testing.expect_value(t, count_size(&probe, capacity), 1)
+   testing.expect_value(t, count_size(&probe, rows * size_of(uint)), 0)
+   testing.expect_value(t, document.history_snapshot_bytes - copied, 1 if record else 0)
 
    testing.expect_value(t, engine_text(&e), want)
    testing.expect_value(t, engine_selection(&e), document.Selection{uint(at + 1), uint(at + 1)})
@@ -321,68 +322,51 @@ expect_document :: proc(t: ^testing.T, d: ^document.Document, text: string, star
  testing.expect_value(t, wrong, 0, loc = loc)
 }
 
-// Each of the two allocations of document_build_edit is refused; the destination is zero before
-// anything destroys it, the source is intact and the same call then succeeds.
+// Both staged allocations are refused independently and the source stays readable.
 @(test)
 transition_builder_refusals_leave_destination_empty :: proc(t: ^testing.T) {
- for n in ([2]int{64, 1048576}) {
-  source, serr := strings.repeat("0123456789abcde\n", n / 16, context.temp_allocator)
-  if !testing.expect(t, serr == nil && len(source) == n) {return}
-  at := n / 2 + 3
-  want, cerr := strings.concatenate({source[:at], "y", source[at:]}, context.temp_allocator)
-  if !testing.expect(t, cerr == nil && len(want) == n + 1) {return}
-  rows := n / 16 + 1
-  source_starts, ok1 := line_starts_of(t, source, rows)
-  want_starts, ok2 := line_starts_of(t, want, rows)
-  if !ok1 || !ok2 {return}
-  tr: mem.Tracking_Allocator
-  mem.tracking_allocator_init(&tr, context.allocator)
-  defer mem.tracking_allocator_destroy(&tr)
-  a := mem.tracking_allocator(&tr)
-  edit := document.Edit{uint(at), uint(at), "y"}
-  src: document.Document
-  if !testing.expect_value(t, document.document_init(&src, source, a), document.Error.None) {return}
-  for size, i in ([2]int{len(want), rows * size_of(uint)}) {
-   // lifetime: deny backs the allocator of dst until document_destroy(&dst) below.
-   deny := Deny_One{backing = a, enabled = true, deny = i + 1}
-   alloc := runtime.Allocator{deny_one_proc, &deny}
-   dst: document.Document
-   ok, err := document.document_build_edit(&dst, &src, edit, alloc)
-   testing.expect(t, !ok)
-   testing.expect_value(t, err, document.Error.Out_Of_Memory)
-   testing.expect_value(t, deny.refused, size)
-   testing.expect(t, !dst.ready && raw_data(dst.text) == nil && len(dst.text) == 0 && cap(dst.text) == 0, "no text storage")
-   testing.expect(t, raw_data(dst.line_starts) == nil && len(dst.line_starts) == 0 && cap(dst.line_starts) == 0, "no index storage")
-   expect_document(t, &src, source, source_starts)
-   deny.enabled = false
-   ok, err = document.document_build_edit(&dst, &src, edit, alloc)
-   if testing.expect(t, ok && err == .None) {
-    expect_document(t, &dst, want, want_starts)
-    document.document_destroy(&dst)
-   }
-  }
-  document.document_destroy(&src)
-  testing.expect_value(t, len(tr.allocation_map), 0)
-  testing.expect_value(t, len(tr.bad_free_array), 0)
- }
+	for ordinal in 1 ..= 2 {
+		tr: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&tr, context.allocator)
+		defer mem.tracking_allocator_destroy(&tr)
+		// lifetime: deny outlives the source and its staged room.
+		deny := Deny_One{backing = mem.tracking_allocator(&tr), deny = ordinal}
+		a := runtime.Allocator{deny_one_proc, &deny}
+		src: document.Document
+		if !testing.expect_value(t, document.document_init(&src, "one\ntwo", a), document.Error.None) do return
+		starts := []uint{0, 4}
+		ptr, line_ptr := raw_data(src.text), raw_data(src.line_starts)
+		deny.enabled = true
+		room, err := document.document_room_stage(&src, 20, 7)
+		deny.enabled = false
+		testing.expect_value(t, err, document.Error.Out_Of_Memory)
+		testing.expect(t, cap(room.text) == 0 && cap(room.line_starts) == 0)
+		testing.expect(t, raw_data(src.text) == ptr && raw_data(src.line_starts) == line_ptr)
+		expect_document(t, &src, "one\ntwo", starts)
+		document.document_room_destroy(&room)
+		room, err = document.document_room_stage(&src, 20, 7)
+		testing.expect_value(t, err, document.Error.None)
+		document.document_room_commit(&src, &room)
+		expect_document(t, &src, "one\ntwo", starts)
+		document.document_destroy(&src)
+		testing.expect_value(t, len(tr.allocation_map), 0)
+		testing.expect_value(t, len(tr.bad_free_array), 0)
+	}
 }
 
 // The retained entries of e are exactly these, oldest first, and their charges are its total.
 expect_history :: proc(t: ^testing.T, e: ^Engine, done, undone: []document.History_Entry_View, loc := #caller_location) {
  h := engine_history(e)
- total: uint
- if testing.expect_value(t, document.history_undo_depth(h), uint(len(done)), loc = loc) {
-  for want, i in done {
-   got, found := document.history_undo_at(h, uint(i))
-   testing.expect(t, found && got == want, "undo entry", loc = loc)
-   total += want.bytes
-  }
- }
- if testing.expect_value(t, document.history_redo_depth(h), uint(len(undone)), loc = loc) {
-  for want, i in undone {
-   got, found := document.history_redo_at(h, uint(i))
-   testing.expect(t, found && got == want, "redo entry", loc = loc)
-   total += want.bytes
+ total := h.pending_bytes
+ for undo in ([2]bool{true, false}) {
+  want := done if undo else undone
+  entries, ok := edit_texts.stack(h, engine_text(e), undo)
+  defer edit_texts.destroy(entries)
+  if testing.expect(t, ok && len(entries) == len(want), loc = loc) {
+   for entry, i in want {
+    testing.expect_value(t, entries[i], entry, loc = loc)
+    total += entry.bytes
+   }
   }
  }
  testing.expect_value(t, document.history_total_bytes(h), total, loc = loc)
@@ -416,7 +400,7 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
   want_starts, ok2 := line_starts_of(t, want, rows)
   if !ok1 || !ok2 {return}
 
-  charge := uint(128 + 2 * n)
+  charge := uint(130)
   done: [9]document.History_Entry_View
   for i in 0 ..< 8 {
    before_sel := document.Selection{} if i == 0 else document.Selection{1, 1}
@@ -428,10 +412,12 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
   edit := document.Edit{uint(at), uint(at), "y"}
 
   for record in ([2]bool{false, true}) {
-   // The requests of the edit in order: result text, line index and, with history, the two
-   // snapshot strings, their payload and the doubled undo stack.
-   sizes := [6]int{n + 1, rows * size_of(uint), n, n + 1, size_of(document.Snapshot_Payload), 16 * size_of(document.History_Entry)}
-   requests := 6 if record else 2
+   capacity := n + 1 + (n + 1) / 8 + 64
+   // Room comes first, then either the payload and undo reserve or the pending reserves.
+   recorded_sizes := []int{capacity, size_of(document.Edit_Payload), size_of(document.Edit_Step), 1, 16 * size_of(document.History_Entry)}
+   pending_sizes := []int{capacity, 8 * size_of(document.Edit_Step), 8}
+   sizes := recorded_sizes if record else pending_sizes
+   requests := len(sizes)
    for ordinal := 1; ordinal <= requests + 1; ordinal += 1 {
     tr: mem.Tracking_Allocator
     mem.tracking_allocator_init(&tr, context.allocator)
@@ -464,8 +450,8 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
     revision := e.revision
     done_data, undone_data := raw_data(h.done), raw_data(h.undone)
     undone_cap := cap(h.undone)
-    first_before, _ := document.history_undo_at(h, 0)
-    before_text := raw_data(first_before.before_doc)
+    first_before, _ := document.edit_history_undo_at(h, 0)
+    before_text := raw_data(first_before.removed)
     copied := document.history_snapshot_bytes
 
     deny.enabled = true
@@ -476,8 +462,8 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
      testing.expect_value(t, err, Error.Out_Of_Memory)
      testing.expect_value(t, deny.calls, ordinal)
      testing.expect_value(t, deny.refused, sizes[ordinal - 1])
-     // The refused reserve comes after both snapshots were staged.
-     if ordinal == 6 {testing.expect_value(t, document.history_snapshot_bytes - copied, 2 * n + 1)}
+     // The refused reserve comes after the edit payload was staged.
+     if record && ordinal == requests {testing.expect_value(t, document.history_snapshot_bytes - copied, 1)}
      expect_document(t, &e.doc, current, current_starts)
      testing.expect_value(t, engine_selection(&e), selected)
      testing.expect_value(t, e.revision, revision)
@@ -485,8 +471,8 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
      testing.expect(t, raw_data(h.done) == done_data && len(h.done) == 8 && cap(h.done) == 8 && h.done_head == 0, "undo stack storage")
      testing.expect(t, raw_data(h.undone) == undone_data && len(h.undone) == 1 && cap(h.undone) == undone_cap && h.undone_head == 0, "redo stack storage")
      expect_history(t, &e, done[:8], redo[:])
-     kept, _ := document.history_undo_at(h, 0)
-     testing.expect(t, raw_data(kept.before_doc) == before_text, "snapshot storage")
+     kept, _ := document.edit_history_undo_at(h, 0)
+     testing.expect(t, raw_data(kept.removed) == before_text, "snapshot storage")
      ok, err = engine_apply_edit(&e, edit, next, .Input_Type, record)
     } else {
      testing.expect_value(t, deny.calls, requests)
@@ -499,7 +485,7 @@ transition_refused_edit_keeps_full_history_and_retries :: proc(t: ^testing.T) {
     row := lf_before(current, at)
     testing.expect_value(t, engine_transition(&e), Transition{kind = .Edit, old_revision = revision, new_revision = revision + 1, first_line = row, last_line = row})
     if record {
-     done[8] = {current, want, selected, next, uint(128 + 2 * n + 1)}
+     done[8] = {current, want, selected, next, uint(129)}
      expect_history(t, &e, done[:], nil)
     } else {
      expect_history(t, &e, done[:8], redo[:])

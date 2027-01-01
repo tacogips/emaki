@@ -17,6 +17,8 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "../editor"
+import "../recovery"
+import rh "../recovery_host"
 import window "../../vendor/gekko/window"
 
 WINDOW_TITLE :: "Emaki"
@@ -133,7 +135,13 @@ run_app :: proc(args: []string) -> int {
 	h.smoke_hop = cli.smoke_hop
 	h.fs.dirfd = -1
 
+	if cli.mode == .Edit {
+		path_buf: [4096]u8
+		cfg, _ := rh.user_config(path_buf[:])
+		rh.guard_open(&h.recovery.guard, cfg, h.allocator)
+	}
 	status := run_host(h, cli)
+	if !rh.guard_close(&h.recovery.guard) { h.leaked = true }
 
 	// Outside every tick now. A timer still held would borrow the Host, so it pins it.
 	// An empty owner is not asked: Gekko refuses that too off the main thread.
@@ -189,7 +197,7 @@ host_load :: proc(h: ^Host, cli: Cli) -> bool {
 		}
 	}
 	eerr := editor.engine_init(&h.eng, text, cfg, h.allocator)
-	delete(loaded, h.allocator)
+	defer delete(loaded, h.allocator)
 	if fixture != "" {
 		delete(fixture, h.allocator)
 	}
@@ -208,7 +216,13 @@ host_load :: proc(h: ^Host, cli: Cli) -> bool {
 		}
 		h.path = cloned
 	}
+	code_recovery_bind(h, text)
 	return true
+}
+
+host_close_request :: proc(w: ^window.Window, user: rawptr, request: window.Close_Request) -> window.Close_Answer {
+	if !finish_mark((^Host)(user)) {return .Refuse}
+	return code_recovery_close_request(w, user, request)
 }
 
 // Runs the blocking window loop over a loaded host and releases what host_load built.
@@ -228,10 +242,16 @@ run_window :: proc(h: ^Host, cli: Cli) -> int {
 		scroll  = host_scroll,
 		focus   = host_focus,
 		draw    = host_draw,
+		disposition = host_disposition,
 		close   = host_close,
+		close_request = host_close_request,
 	}
 
 	result := window.run(config, hooks, h)
+	// A failed startup may have returned before entering the close hook.
+	recovery.record_destroy(&h.recovery.pending)
+	rh.end(&h.recovery.guard)
+	if !rh.guard_close(&h.recovery.guard) { h.leaked = true }
 
 	status := 0
 	if !window.result_ok(result) {

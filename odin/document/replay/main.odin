@@ -21,7 +21,7 @@ import q "../../../vendor/raven/quint-odin"
 
 // ---------------------------------------------------------------------------
 // Catalog (must mirror the table at the top of history.qnt; charges are NOT
-// copied here: entry_init computes 128 + len(before) + len(after) itself).
+// copied here: edit_entry_init computes 128 + len(removed) + len(inserted) itself).
 
 CATALOG_SIZE :: 6
 LONG_LEN :: 138
@@ -59,17 +59,19 @@ catalog_after :: proc(key: int) -> string {
 }
 
 // Full-content match: strings, both selections and the computed charge.
-catalog_matches :: proc(e: document.History_Entry_View, key: int) -> bool {
+catalog_matches :: proc(e: document.Edit_View, key: int) -> bool {
 	c := CATALOG[key]
 	after := catalog_after(key)
-	same_docs := e.before_doc == c.before && e.after_doc == after
+	from := uint(key) if key == 1 || key == 2 else 0
+	removed, inserted := c.before[int(from):], after[int(from):]
+	same_docs := e.from == from && e.removed == removed && e.inserted == inserted && len(e.bridge) == 0
 	same_sels := e.before_sel == c.bsel && e.after_sel == c.asel
-	charge := document.ENTRY_OVERHEAD + uint(len(c.before)) + uint(len(after))
+	charge := document.ENTRY_OVERHEAD + uint(len(removed)) + uint(len(inserted))
 	return same_docs && same_sels && e.bytes == charge
 }
 
 // Catalog key of an entry, or -1 if it matches none.
-catalog_key :: proc(e: document.History_Entry_View) -> int {
+catalog_key :: proc(e: document.Edit_View) -> int {
 	for key in 0 ..< CATALOG_SIZE {
 		if catalog_matches(e, key) {
 			return key
@@ -209,12 +211,12 @@ stack_keys :: proc(h: ^document.History, done: bool, allocator: mem.Allocator) -
 	out := make([dynamic]int, 0, 4, allocator)
 	depth := document.history_undo_depth(h) if done else document.history_redo_depth(h)
 	for i in 0 ..< depth {
-		view: document.History_Entry_View
+		view: document.Edit_View
 		ok: bool
 		if done {
-			view, ok = document.history_undo_at(h, i)
+			view, ok = document.edit_history_undo_at(h, i)
 		} else {
-			view, ok = document.history_redo_at(h, i)
+			view, ok = document.edit_history_redo_at(h, i)
 		}
 		append(&out, catalog_key(view) if ok else -2)
 	}
@@ -263,7 +265,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		capture_pre(s)
 		c := CATALOG[a.key]
 		e: document.History_Entry
-		if document.entry_init(&e, c.before, catalog_after(a.key), c.bsel, c.asel, context.allocator) != .None {
+		from := uint(a.key) if a.key == 1 || a.key == 2 else 0
+		if document.edit_entry_init(&e, from, c.before[int(from):], catalog_after(a.key)[int(from):], c.bsel, c.asel, context.allocator) != .None {
 			return false
 		}
 		if document.history_push(&s.h, &e) != .None {
@@ -331,7 +334,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 
 	ret_key := 0
 	if s.has_ret {
-		ret_key = catalog_key(document.entry_view(&s.ret))
+		ret_key = catalog_key(document.edit_entry_view(&s.ret))
 	}
 	ok = q.check_field(diffs, "has_ret", e.has_ret, s.has_ret) && ok
 	ok = q.check_field(diffs, "ret", e.ret, ret_key) && ok

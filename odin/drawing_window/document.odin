@@ -490,3 +490,20 @@ verify_proposed :: proc(proposed: []u8, intended: c.Doc_View, allocator: runtime
 	}
 	return true
 }
+
+// Loads the restored content while retaining the original disk and clean baselines.
+doc_adopt :: proc(doc: ^Doc, body: string) -> Load_Error {
+	raw, err := make([]u8, len(body), doc.allocator)
+	if err != nil {return .Allocation}
+	copy(raw, body)
+	next: Doc
+	if load := doc_open_bytes(&next, raw, doc.writable, doc.allocator); load != .None {return load}
+	doc.env, next.env = next.env, doc.env
+	doc.has_env, next.has_env = next.has_env, doc.has_env
+	doc.live, next.live = next.live, doc.live
+	doc.live_count, next.live_count = next.live_count, doc.live_count
+	doc.ctrl, next.ctrl = next.ctrl, doc.ctrl
+	doc.ctrl_ready, next.ctrl_ready = next.ctrl_ready, doc.ctrl_ready
+	doc_destroy(&next)
+	return .None
+}

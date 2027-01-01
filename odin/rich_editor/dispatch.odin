@@ -39,6 +39,25 @@ observe :: proc(p: ^Panel) -> Observed {
 	}
 }
 
+// Equal stamps mean equal committed content and marked text since the last look.
+Content_Stamp :: struct {
+	revision, preview, serial, document, edits: u64,
+	active: bool,
+}
+
+content_stamp :: proc(p: ^Panel) -> Content_Stamp {
+	s := Content_Stamp{
+		revision = rc.revision(&p.cmds),
+		preview = rc.revision(&p.preview) if p.comp.active else 0,
+		serial = p.serial,
+		active = p.comp.active,
+	}
+	if p.blocks != nil {
+		s.document, s.edits = p.blocks.document, p.blocks.edits
+	}
+	return s
+}
+
 // input_open: text input is accepted by a focused panel or inside the scoped grant of an
 // unattended driver callback. The grant is never focus and is cleared on every exit.
 @(private)
@@ -326,7 +345,12 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 	if (p.source_mode || p.save_shortcut) && cmd && (key == "s" || key == "enter") {
 		if ctrl || alt || shift {return}
 		r.handled = true
-		r.submitted = !p.comp.active
+		if p.comp.active {
+			end := p.comp.ins.to
+			if !resolve_composition(p, r) {return}
+			rc.set_selection(&p.cmds, document.selection_cursor(end))
+		}
+		r.submitted = true
 		return
 	}
 	if cmd && key == "enter" {
@@ -338,11 +362,17 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 		switch key {
 		case "a":
 			r.handled = true
-			if !resolve_composition(p, r) {return}
+			if p.comp.active {return}
 			rc.set_selection(&p.cmds, document.Selection{0, document.document_len(&p.cmds.doc)})
 			p.has_pref = false
 		case "z":
 			r.handled = true
+			if !shift && p.comp.active {
+				at := p.comp.orig.from
+				cancel_preview(p, r)
+				rc.set_selection(&p.cmds, document.selection_cursor(at))
+				return
+			}
 			if !resolve_composition(p, r) {return}
 			applied: bool
 			err: rc.Error

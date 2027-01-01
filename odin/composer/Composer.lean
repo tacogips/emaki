@@ -201,4 +201,54 @@ theorem followOffset_growth (offset limit grown : Int)
     followOffset offset grown false = offset := by
   simp [followOffset]; omega
 
+variable {α : Type}
+
+def preview (D E : List α) (f t : Nat) : List α := D.take f ++ E ++ D.drop t
+
+theorem take_split (P : List α) {a b : Nat} (h : a ≤ b) :
+    P.take a ++ (P.drop a).take (b - a) = P.take b := by
+  have := List.take_add (l := P) (i := a) (j := b - a)
+  rw [show a + (b - a) = b by omega] at this
+  exact this.symm
+
+theorem drop_split (P : List α) {a b : Nat} (h : a ≤ b) :
+    (P.drop a).take (b - a) ++ P.drop b = P.drop a := by
+  have := List.take_append_drop (b - a) (P.drop a)
+  rw [List.drop_drop, show a + (b - a) = b by omega] at this
+  exact this
+
+theorem preview_take (D E : List α) (f t n : Nat) (hf : f ≤ D.length) (hn : n ≤ f) :
+    (preview D E f t).take n = D.take n := by
+  simp only [preview, List.append_assoc]
+  rw [List.take_append_of_le_length (by simp; omega), List.take_take, Nat.min_eq_left hn]
+
+theorem preview_drop (D E : List α) (f t k : Nat) (hf : f ≤ D.length) :
+    (preview D E f t).drop (f + E.length + k) = D.drop (t + k) := by
+  have hl : (D.take f ++ E).length = f + E.length := by simp; omega
+  rw [preview, ← hl, List.drop_append, List.drop_of_length_le (Nat.le_add_right _ _)]
+  simp only [List.nil_append, List.drop_drop]
+  congr 1
+  omega
+
+/-- Replacing `[lo, hi)` of the preview is one replacement in the committed draft. -/
+theorem splice_preview (D E X : List α) (f t lo hi : Nat) (hf : f ≤ D.length) :
+    let P := preview D E f t
+    let tail := max hi (f + E.length)
+    let from' := min lo f
+    let to' := t + (tail - (f + E.length))
+    let body := (P.drop from').take (lo - from') ++ X ++ (P.drop hi).take (tail - hi)
+    D.take from' ++ body ++ D.drop to' = P.take lo ++ X ++ P.drop hi := by
+  intro P tail from' to' body
+  have h1 : D.take from' = P.take from' := (preview_take D E f t from' hf (Nat.min_le_right _ _)).symm
+  have h2 : D.drop to' = P.drop tail := by
+    have := preview_drop D E f t (tail - (f + E.length)) hf
+    rw [show f + E.length + (tail - (f + E.length)) = tail by omega] at this
+    exact this.symm
+  have a := take_split P (Nat.min_le_left lo f)
+  have b := drop_split P (Nat.le_max_left hi (f + E.length))
+  rw [h1, h2]
+  calc _ = (P.take from' ++ (P.drop from').take (lo - from')) ++ X ++ ((P.drop hi).take (tail - hi) ++ P.drop tail) := by
+        simp [body, List.append_assoc]
+    _ = _ := by rw [a, b]
+
 end Composer

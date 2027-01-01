@@ -194,3 +194,32 @@ canvas_custom :: proc(c: ^Canvas, op: Custom_Op) -> bool {
 	}
 	return true
 }
+
+// A place in the canvas that an overlay can return to.
+Canvas_Mark :: struct {
+	list: List_Mark,
+	clip: Rect,
+}
+
+canvas_mark :: proc(c: ^Canvas) -> Canvas_Mark {
+	return {list_mark(c.list), c.clip}
+}
+
+// Takes back everything drawn since the mark and makes the canvas usable again. Only for a canvas
+// that was usable at the mark. Custom operations belong to the host, so they refuse the return.
+canvas_rollback :: proc(c: ^Canvas, mark: Canvas_Mark) -> bool {
+	l := c.list
+	if len(l.customs) != mark.list.customs {return false}
+	for e in l.pins[mark.list.pins:] {tc_unpin(c.cache, e, c.slot)}
+	resize(&l.quads, mark.list.quads)
+	resize(&l.draws, mark.list.draws)
+	resize(&l.pins, mark.list.pins)
+	resize(&l.items, mark.list.items)
+	c.clip, c.failed, c.text_status = mark.clip, false, .Ok
+	return true
+}
+
+// Whether the last text refusal can pass by itself: frames in flight hold part of the cache.
+canvas_contended :: proc(c: ^Canvas) -> bool {
+	return c.text_status == .Busy && int(tc_pin_count(c.cache)) > len(c.list.pins)
+}

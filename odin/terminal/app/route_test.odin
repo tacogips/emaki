@@ -6,6 +6,9 @@ package main
 // a window that is never ordered. AppKit windows need the main thread, so these run
 // only inline. No process runs and the clipboard is memory.
 
+import events "../../../vendor/gekko/tests/command_keys/events"
+import kana "../../key_rules/test_event"
+import hp "../../hop/session"
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
@@ -16,6 +19,8 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import tp "../process"
+import gt "../../../vendor/gekko/gputest"
+_ :: gt.Fixture
 import tv "../view"
 import term ".."
 
@@ -24,6 +29,9 @@ _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: strings.Builder
 _ :: testing.T
+_ :: events.Answers
+_ :: kana.Answers
+_ :: hp.Session
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -39,8 +47,7 @@ when #config(ODIN_TEST_INLINE, false) {
 Fake_Context :: struct {
 	armed: bool, // inputContext answers with the fake
 	view:  rawptr,
-	calls: int,
-	unbound: bool, // the view had no session when the discard ran
+	calls, invalidations: int,
 }
 
 @(private = "file")
@@ -51,6 +58,19 @@ fake_object: rawptr
 real_input_context: rawptr
 @(private = "file")
 undo_calls: int
+@(private = "file")
+interprets: int
+@(private = "file")
+observe_interpretation: bool
+
+@(private = "file")
+imp_interpret :: proc "c" (self: rawptr, sel: NS.SEL, events: rawptr) {
+	interprets += 1
+	if observe_interpretation {return}
+	next := cast(proc "c" (rawptr, NS.SEL, rawptr))ObjC.class_getMethodImplementation(
+		intrinsics.objc_find_class("NSView"), sel)
+	next(self, sel, events)
+}
 
 @(private = "file")
 imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
@@ -65,12 +85,11 @@ imp_input_context :: proc "c" (self: rawptr, sel: NS.SEL) -> rawptr {
 imp_discard :: proc "c" (_: rawptr, _: NS.SEL) {
 	context = runtime.default_context()
 	fake.calls += 1
-	fake.unbound = ime.bound_session(fake.view) == nil
 	send_insert(fake.view, "遅")
 }
 
 @(private = "file")
-imp_nothing :: proc "c" (_: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {fake.invalidations += 1}
 
 @(private = "file")
 imp_undo :: proc "c" (_: rawptr, _: NS.SEL, _: rawptr) {
@@ -108,11 +127,12 @@ classes :: proc(t: ^testing.T) -> (view_cls: NS.Class) {
 	testing.expect(t, install_class(cls))
 	real_input_context = rawptr(ObjC.class_getMethodImplementation(intrinsics.objc_find_class("NSView"), ObjC.sel_registerName("inputContext")))
 	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("inputContext"), auto_cast imp_input_context, "@@:")))
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("interpretKeyEvents:"), auto_cast imp_interpret, "v@:@")))
 	ObjC.objc_registerClassPair(cls)
 
 	fc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiTerminalFakeInputContext", 0)
 	ObjC.class_addMethod(fc, ObjC.sel_registerName("discardMarkedText"), auto_cast imp_discard, "v@:")
-	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_nothing, "v@:")
+	ObjC.class_addMethod(fc, ObjC.sel_registerName("invalidateCharacterCoordinates"), auto_cast imp_invalidate, "v@:")
 	ObjC.objc_registerClassPair(fc)
 	fake_object = intrinsics.objc_send(rawptr, (^NS.Object)(intrinsics.objc_send(rawptr, (^NS.Object)(fc), "alloc")), "init")
 
@@ -138,6 +158,8 @@ hold :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_R
 open :: proc(t: ^testing.T, f: ^Fixture) {
 	cls := classes(t)
 	fake = {}
+	interprets = 0
+	observe_interpretation = false
 	if !host_init(&f.h, .Smoke, "/work/proj", "/work", 1) {
 		testing.fail_now(t, "host_init failed")
 	}
@@ -211,7 +233,12 @@ routed_discard_reentry :: proc(t: ^testing.T) {
 	defer close(t, &f)
 	send_mark(f.view, "かな")
 	fake.armed = true
-	host_focus(&f.h, false)
+	w: window.Window
+	f.h.smoke.focus_from_window = true
+	h_focus(&w, &f.h, false)
+	testing.expect(t, fake.calls == 0 && f.h.view.proj.composing, "key loss keeps the prompt mark")
+	w.native_state.focus.key = true
+	h_focus(&w, &f.h, false)
 	fake.armed = false
 	testing.expect(t, fake.calls == 1, "called once")
 	testing.expect_value(t, input(&f), "echo hi")
@@ -296,14 +323,16 @@ routed_discard_on_close :: proc(t: ^testing.T) {
 		fake.armed = true
 		if deferred {
 			f.h.in_native = 1
+			f.h.view.proj.in_hook = 1
 		}
 		host_close(&f.h)
 		if deferred {
 			testing.expect_value(t, fake.calls, 0)
+			f.h.view.proj.in_hook = 0
 			text_done(&f.h)
 		}
 		testing.expect(t, fake.calls == 1, "called once")
-		testing.expect(t, fake.unbound, "the view was still bound")
+		testing.expect(t, ime.bound_session(f.view) == nil, "the view was still bound after close")
 		testing.expect(t, !strings.contains(term.session_text(&f.h.sess), "遅"), "遅 reached the document")
 		close(t, &f)
 	}
@@ -373,6 +402,239 @@ routed_conversion_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, input(&f), "echo hi")
 	send_insert(f.view, "a")
 	testing.expect_value(t, input(&f), "echo hia")
+}
+
+@(test)
+follow_scroll_and_edge :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for scale in ([2]f64{1, 2}) {
+		gpu: gt.Fixture
+		if !testing.expect_value(t, gt.init(&gpu), gt.Status.Ok) {return}
+		defer testing.expect_value(t, gt.destroy(&gpu), gt.Status.Ok)
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		h := &f.h
+		if !testing.expect(t, tv.view_attach_renderer(&h.view, gt.renderer(&gpu))) {return}
+		testing.expect(t, tv.view_resize(&h.view, {width=100, height=100, scale=scale, pixel_w=int(100*scale), pixel_h=int(100*scale), revision=1}))
+		h.view.to_screen, h.view.from_screen, h.view.screen_user = screen_to, screen_from, h
+		req, submitted, _ := term.session_submit(&h.sess, 1)
+		defer term.request_destroy(&req)
+		if !testing.expect_value(t, submitted, term.Submit_Status.Dispatched) {return}
+		output, alloc_err := strings.repeat("output\n", 40, context.temp_allocator)
+		if !testing.expect(t, alloc_err == nil) {return}
+		done, _ := term.session_complete(&h.sess, {generation=req.generation, serial=req.serial, kind=req.kind, stdout=output})
+		testing.expect_value(t, done, term.Complete_Status.Applied)
+		host_after(h)
+		h.mode = .Interactive
+		h_scroll(nil, h, {x=20, y=20, dy=-5000, precise=true})
+		send_mark(f.view, "かな")
+		fake.armed = true
+		defer fake.armed = false
+		host_disposition(h, 1, false)
+		testing.expect_value(t, fake.invalidations, 0)
+		host_disposition(h, 1, true)
+		testing.expect(t, fake.invalidations == 1, "terminal disposition invalidates the marked caret")
+		before := h.follow.seen[0]
+		host_disposition(h, 2, true)
+		testing.expect_value(t, fake.invalidations, 1)
+		h_scroll(nil, h, {x=20, y=20, dy=5, precise=true})
+		host_disposition(h, 3, true)
+		after := h.follow.seen[0]
+		testing.expectf(t, after.x == before.x && abs(after.y + after.h - (before.y + before.h - 5)) < 0.001,
+			"scroll moved the top of the caret by five points: %v -> %v, scroll %v", before, after, h.view.scroll_y)
+		testing.expect_value(t, fake.invalidations, 2)
+		h_scroll(nil, h, {x=20, y=20, dy=500, precise=true})
+		host_disposition(h, 4, true)
+		c := (^AK.TextInputClient)(f.view)
+		loc := c->markedRange().location
+		actual: NS._NSRange
+		edge := c->firstRectForCharacterRange({loc, 0}, &actual)
+		testing.expect(t, uint(loc) != ime.NOT_FOUND && actual.location == loc && edge.size.height == 1 && f64(edge.origin.x) == before.x)
+		testing.expect_value(t, fake.invalidations, 3)
+		c->unmarkText()
+		host_disposition(h, 5, true)
+		testing.expect(t, !h.follow.valid && fake.invalidations == 3)
+	}
+}
+
+@(test)
+routed_paste_while_composing :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	f.h.mode = .Interactive
+	testing.expect(t, tv.view_resize(&f.h.view, {width = 100, height = 100, scale = 1, pixel_w = 100, pixel_h = 100, revision = 1}))
+	send_mark(f.view, "かな")
+	fake.armed = true
+	c := (^AK.TextInputClient)(f.view)
+	for action in ([?]string{"paste", "undo", "click"}) {
+		switch action {
+		case "paste": testing.expect(t, !host_command(&f.h, .Paste))
+		case "undo":
+			before := undo_calls
+			_ = equivalent(f.view, key_down(f.view, "z", 6, COMMAND, false, 1))
+			testing.expect_value(t, undo_calls, before)
+		case "click": h_pointer(nil, &f.h, {kind = .Down, x = 10, y = 75})
+		}
+		testing.expectf(t, fake.calls == 0 && bool(c->hasMarkedText()), "%s leaves the mark alive without discarding", action)
+		testing.expect_value(t, input(&f), "echo hi")
+	}
+	c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
+	testing.expect(t, !bool(c->hasMarkedText()) && fake.calls == 0, "input method ends without discard")
+	testing.expect_value(t, input(&f), "echo hi")
+}
+
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	host_command(&f.h, .Select_All)
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 8, plain = ns("そ"), command = NS.AT("c")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, equivalent(f.view, (^AK.Event)(event)))
+	testing.expect_value(t, f.h.mem.writes, 1)
+}
+
+@(test)
+stale_return_terminal :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for value in ([5]string{"\r", "\n", "\x03", "", "\x01"}) {
+		f: Fixture
+		open(t, &f)
+		defer close(t, &f)
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(ns("かな")), {0, 1}, {NS.UInteger(ime.NOT_FOUND), 0})
+		if value == "" {
+			c->doCommandBySelector(intrinsics.objc_find_selector("insertNewline:"))
+		} else {
+			send_insert(f.view, value)
+		}
+		testing.expect(t, !f.h.view.proj.composing)
+		testing.expect_value(t, input(&f), "echo hiかな")
+	}
+}
+
+@(test)
+quit_without_menu :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	// lifetime: the fixture host borrows the test window and close counter through Quit.
+	closes := 0
+	backend := window.Backend{
+		data = &closes,
+		modal_busy = proc(_: ^window.Backend, _: ^window.Window) -> bool {return false},
+		close_now = proc(b: ^window.Backend, _: ^window.Window) {(^int)(b.data)^ += 1},
+		display = proc(_: ^window.Backend, _: ^window.Window) {},
+	}
+	w := window.Window{b = &backend, ctx = context, user = &f.h, phase = .Live, callbacks = true,
+		hooks = {close_request = h_close_request}}
+	f.h.win = &w
+	defer f.h.win = nil
+	send_mark(f.view, "かな")
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	event := key_down(f.view, "q", 12, COMMAND, false, 1)
+	testing.expect(t, !equivalent(f.view, event))
+	testing.expect(t, closes == 0 && f.h.view.proj.composing)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect_value(t, closes, 1)
+	testing.expect(t, !f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hiかな")
+	testing.expect_value(t, interprets, 0)
+}
+
+@(test)
+marked_known_chords :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	send_mark(f.view, "かな")
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	for row in ([?]struct {letter: string, code: u16}{{"a", 0}, {"c", 8}, {"x", 7}, {"v", 9}, {"z", 6}}) {
+		event := key_down(f.view, row.letter, row.code, COMMAND, false, 1)
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+		testing.expectf(t, interprets == 0, "Command-%q bypasses interpretation", row.letter)
+		testing.expect(t, f.h.view.proj.composing)
+	}
+}
+
+@(test)
+kana_vim_commands :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	observe_interpretation = true
+	term.session_enter_normal(&f.h.sess)
+	term.session_select(&f.h.sess, 0, 0)
+	host_after(&f.h)
+	for row in ([?]struct {code: u16, typed: string}{{38, "ま"}, {44, "め"}, {38, "ま"}}) {
+		answers: kana.Answers
+		event := kana.event(&answers, row.code, ns(row.typed))
+		defer kana.dispose(event)
+		intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+		testing.expect(t, term.session_selection(&f.h.sess).head > 0)
+	}
+	testing.expect_value(t, term.session_vim_snapshot(&f.h.sess).prompt_text, "ま")
+	term.session_key(&f.h.sess, "escape", false)
+	term.session_select(&f.h.sess, 0, 0)
+	host_after(&f.h)
+
+	// Stage the same Hop session as the view with an unfiltered row, so the
+	// key route can be exercised without a renderer or a shown window.
+	v, sess := &f.h.view, &f.h.sess
+	if !testing.expect(t, term.session_begin_owner(sess, .Hop)) {return}
+	v.hop_rev = term.session_revision(sess)
+	v.hop_head = term.session_selection(sess).head
+	v.hop_scroll = {v.scroll_x, v.scroll_y}
+	v.hop_size = {v.m.width, v.m.height}
+	result, err := hp.session_start(&v.hop, term.session_document(sess), .Word, {row_to = 1}, v.hop_rev)
+	v.hop_active = result.kind == .Pending && err == .None
+	if !testing.expect(t, v.hop_active) {return}
+	target, found := hp.session_target(&v.hop, 0)
+	if !testing.expect(t, found && len(hp.session_suffix(&v.hop, 0)) == 1 && hp.session_suffix(&v.hop, 0)[0] == 'a') {return}
+	label: kana.Answers
+	event := kana.event(&label, 0, ns("ち"))
+	defer kana.dispose(event)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "keyDown:", event)
+	testing.expect_value(t, term.session_selection(sess).head, target.byte)
+	testing.expect_value(t, f.h.stats.jumps, 1)
+	testing.expect_value(t, interprets, 0)
+}
+
+@(test)
+selector_keeps_mark :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	c := (^AK.TextInputClient)(f.view)
+	c->setMarkedText(NS.id(ns("かな")), {0, 1}, {NS.UInteger(ime.NOT_FOUND), 0})
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	before := c->selectedRange()
+	selection := term.session_selection(&f.h.sess)
+	selector := intrinsics.objc_find_selector("selectAll:")
+	c->doCommandBySelector(selector)
+	testing.expect(t, f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hi")
+	testing.expect_value(t, term.session_selection(&f.h.sess), selection)
+	testing.expect_value(t, c->selectedRange(), before)
+
+	c->unmarkText()
+	c->doCommandBySelector(selector)
+	testing.expect(t, !f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hiかな")
+	testing.expect(t, c->selectedRange().length != 0)
 }
 
 }

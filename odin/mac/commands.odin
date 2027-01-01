@@ -6,8 +6,8 @@ package main
 // from performKeyEquivalent:, and the responder actions.
 //
 // Rules:
-//   * A mark is finished (kept as typed) before any command other than Save runs; Save is
-//     refused while a mark is active.
+//   * Commands settle marked text before acting. Select All and a save that cannot run
+//     leave the mark in place.
 //   * Engine-side transitions go through metalview, then one resync of the text client
 //     (after_restore for undo and redo, which also clears composition metadata).
 //   * Smoke mode never touches the disk or the pasteboard.
@@ -160,10 +160,20 @@ finish_mark :: proc(h: ^Host) -> bool {
 	}
 	_, ok := msync.native_unmark(&h.sync)
 	if !ok || msync.composing(&h.sync) || h.sync.dead {
-		fail(h, "could not finish the composition")
+		if h.sync.dead {fail(h, "could not finish the composition")} else {diag(h, "could not finish the composition")}
 		return false
 	}
 	return true
+}
+
+// Keep the marked text and move the caret past the input method's clause selection.
+@(private)
+finish_mark_at_end :: proc(h: ^Host) -> bool {
+	mark, active := editor.engine_composition(&h.eng)
+	if !finish_mark(h) {return false}
+	if !active {return true}
+	editor.engine_set_selection(&h.eng, document.selection_cursor(mark.to))
+	return after_engine_change(h, false)
 }
 
 // One resync of the text client and the common redraw bookkeeping after an engine-side
@@ -177,7 +187,6 @@ after_engine_change :: proc(h: ^Host, reveal: bool) -> bool {
 		reveal_after_edit(h)
 	}
 	refresh_dirty(h)
-	invalidate_input_context(h)
 	vim_refresh_status(h)
 	request_damage(h)
 	return true
@@ -200,7 +209,6 @@ settle :: proc(h: ^Host, res: metalview.Input_Result, err: metalview.Error, rest
 		}
 		reveal_after_edit(h)
 		refresh_dirty(h)
-		invalidate_input_context(h)
 		vim_refresh_status(h)
 		request_damage(h)
 		return true
@@ -225,8 +233,17 @@ run_command :: proc(h: ^Host, req: Cmd_Req, from_selector := false) -> bool {
 		return true
 	}
 
+	if req.cmd == .Select_All && msync.composing(&h.sync) {return true}
 	if req.cmd == .Save {
 		return do_save(h)
+	}
+	if req.cmd == .Undo && msync.composing(&h.sync) {
+		mark, _ := editor.engine_composition(&h.eng)
+		if _, ok := msync.native_cancel(&h.sync); ok {
+			editor.engine_set_selection(&h.eng, document.selection_cursor(mark.from))
+			_ = after_engine_change(h, true)
+		}
+		return true
 	}
 	if !finish_mark(h) {
 		return true
@@ -342,17 +359,23 @@ do_copy :: proc(h: ^Host) -> bool {
 }
 
 do_paste :: proc(h: ^Host) {
-	if h.mode == .Smoke {
+	read := pasteboard_read
+	when ODIN_TEST {
+		if h.test_paste != nil {
+			read = proc(h: ^Host) -> ([]u8, bool) {return h.test_paste(h.allocator)}
+		}
+	}
+	if h.mode == .Smoke && read == pasteboard_read {
 		set_status(h, "clipboard disabled in smoke")
 		return
 	}
-	data, ok := pasteboard_read(h)
+	data, ok := read(h)
 	if !ok {
 		set_status(h, "nothing to paste")
 		return
 	}
 	defer delete(data, h.allocator)
-	h.io_calls += 1
+	if read == pasteboard_read {h.io_calls += 1}
 	// Preserve clipboard bytes, including CRLF. The pasteboard buffer is
 	// the only owner and replace_selection borrows it for this call.
 	if len(data) == 0 {
@@ -370,24 +393,21 @@ do_paste :: proc(h: ^Host) {
 	}
 	reveal_after_edit(h)
 	refresh_dirty(h)
-	invalidate_input_context(h)
 	vim_refresh_status(h)
 	request_damage(h)
 }
 
 do_save :: proc(h: ^Host) -> bool {
+	code_recovery_retry(h)
 	if h.mode == .Smoke {
 		set_status(h, "save disabled in smoke")
-		return true
-	}
-	if msync.composing(&h.sync) {
-		set_status(h, "finish composition before saving")
 		return true
 	}
 	if h.path == "" {
 		set_status(h, "scratch buffer: pass a file to save")
 		return true
 	}
+	if !finish_mark_at_end(h) {return true}
 	refresh_dirty(h)
 	if !h.dirty {
 		set_status(h, "no changes")
@@ -408,6 +428,7 @@ do_save :: proc(h: ^Host) -> bool {
 		set_status(h, "saved, but the baseline could not be updated; reopen the file")
 		return true
 	}
+	code_recovery_saved(h, cur)
 	h.dirty_valid = false
 	refresh_dirty(h)
 	set_status(h, "saved")

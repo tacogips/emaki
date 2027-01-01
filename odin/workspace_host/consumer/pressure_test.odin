@@ -76,7 +76,7 @@ physical_capacity_and_ledger_pressure :: proc(t: ^testing.T) {
 	demand,ack,wakes := h.lc.demand,h.lc.ack,h.lc.wakes
 	attempt,idx := sw.host_begin_attempt(h,12,3,sw.metrics_in(m))
 	testing.expect(t,attempt == .Defer && idx == -1 && sw.host_defer_frame(h))
-	sw.host_tick(h)
+	sw.host_tick(h, 13)
 	testing.expect(t,h.cnt.child_draws == previous.child_draws && h.cnt.frames == previous.frames &&
 	               h.lc.slots[a] == first && h.lc.slots[b] == second && h.lc.deferred &&
 	               h.lc.demand == demand && h.lc.ack == ack && h.lc.wakes == wakes)
@@ -84,8 +84,8 @@ physical_capacity_and_ledger_pressure :: proc(t: ^testing.T) {
 		testing.expect(t,ws.boxes[i].lease_debt==2 && ws.st.panes[i].issued==2 && len(h.slots[i].list.customs)==2)
 	}
 	testing.expect(t,sw.host_complete(h,a,first.inc,true) == .Done)
-	sw.host_tick(h)
-	sw.host_tick(h)
+	sw.host_tick(h, 13)
+	sw.host_tick(h, 13)
 	testing.expect(t,h.lc.wakes==wakes+1 && !h.lc.deferred)
 	retry := -1
 	_,ok := capture(&ws,&f,m,3,13,&retry)
@@ -96,15 +96,18 @@ physical_capacity_and_ledger_pressure :: proc(t: ^testing.T) {
 	testing.expect(t,sw.host_complete(h,a,h.lc.slots[a].inc,true) == .Done)
 	h.recs[1].ops.draw = pressure_draw
 	sw.host_damage(h)
-	prior_ack := h.lc.ack
 	_,ok = capture(&ws,&f,m,4,14,&retry)
 	diag := ws.render_fault
-	testing.expect(t,!ok && ws.failed && ws.closed && ws.first_err==.Render && h.failed && !h.hits_ok)
+	testing.expect(t,ok && !ws.failed && !ws.closed && ws.first_err==.None && !h.failed && h.hits_ok)
 	testing.expect(t,diag.key==ws.dec_keys[1] && diag.id==ws.boxes[1].host_id && diag.slot==a &&
 	               diag.sequence==4 && diag.incarnation>second.inc && diag.occupancy==2)
-	testing.expect(t,h.lc.ack==prior_ack && h.lc.slots[b]==second && h.lc.slots[a].state==.Free &&
-	               !h.slots[a].live && len(h.slots[a].list.customs)==0 && h.slots[a].block==nil)
-	testing.expect(t,ws.st.panes[0].issued==4 && ws.st.panes[0].retired==3 && ws.boxes[0].lease_debt==1)
+	refusal := sw.host_last_refusal(h)
+	testing.expect(t,refusal.pane==diag.id && refusal.stage==.Draw && sw.refusal_text(&refusal)=="no ticket")
+	testing.expect(t,h.lc.slots[b]==second && h.lc.slots[a].state==.Submitted &&
+	               h.slots[a].live && len(h.slots[a].list.customs)==1 && h.slots[a].block==nil)
+	testing.expect(t,ws.st.panes[0].issued==4 && ws.st.panes[0].retired==2 && ws.boxes[0].lease_debt==2)
+	testing.expect(t,sw.host_complete(h,a,h.lc.slots[a].inc,true)==.Done)
+	testing.expect(t,ws.st.panes[0].retired==3 && ws.boxes[0].lease_debt==1)
 	testing.expect(t,sw.host_complete(h,b,second.inc,true)==.Done)
 	for i in 0..<2 {
 		testing.expect(t,ws.boxes[i].lease_debt==0 && ws.st.panes[i].issued==ws.st.panes[i].retired)

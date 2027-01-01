@@ -124,13 +124,13 @@ mixed_point_sizes_resolve_one_font_per_face_and_scale_the_raster :: proc(tt: ^te
 	g_small := rl.Glyph {
 		id      = gid,
 		face    = 0,
-		origin  = rl.Point{10, 30},
+		pen     = rl.Point{10, 0},
 		advance = rl.Point{10, 0},
 	}
 	g_large := rl.Glyph {
 		id      = gid,
 		face    = 1,
-		origin  = rl.Point{40, 30},
+		pen     = rl.Point{40, 0},
 		advance = rl.Point{20, 0},
 	}
 	piece := rl.Piece {
@@ -138,9 +138,8 @@ mixed_point_sizes_resolve_one_font_per_face_and_scale_the_raster :: proc(tt: ^te
 	}
 	piece.style.color = rl.Color{0, 0, 0, 1}
 	row := rl.Row {
-		y        = 0,
 		height   = 40,
-		baseline = 30,
+		baseline_offset = {0, 30},
 		pieces   = []rl.Piece{piece},
 	}
 	view := synthetic_view(rl.IRect{0, 0, 100, 40}, []rl.Row{row}, nil)
@@ -215,7 +214,7 @@ caret_composition_and_decorations_land_on_their_exact_pixels :: proc(tt: ^testin
 	glyph := rl.Glyph {
 		id      = 0,
 		face    = 0,
-		origin  = rl.Point{10, 30},
+		pen     = rl.Point{10, 0},
 		advance = rl.Point{30, 0},
 	}
 	piece := rl.Piece {
@@ -233,15 +232,13 @@ caret_composition_and_decorations_land_on_their_exact_pixels :: proc(tt: ^testin
 	}
 	marked := []rl.Rect{{60, 0, 20, 20}}
 	row := rl.Row {
-		y        = 0,
 		height   = 40,
-		baseline = 30,
+		baseline_offset = {0, 30},
 		pieces   = []rl.Piece{piece},
-		marked   = marked,
+		marked_local = marked,
 	}
-	row.caret.present = true
-	row.caret.value = rl.Rect{50, 4, 2, 24}
 	view := synthetic_view(rl.IRect{0, 0, 100, 40}, []rl.Row{row}, nil)
+	view.caret = rl.Row_Caret{0, rl.Rect{50, 4, 2, 24}}
 	view.faces = []rl.Face{{name, 16}}
 	logical := [2]f64{100, 40}
 	params := default_params(view, logical)

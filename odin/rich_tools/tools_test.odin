@@ -6,6 +6,7 @@ package rich_tools
 // from the Rust view (view.rs 487-518) and from arithmetic, never from printed output.
 
 import "core:testing"
+import ax "../../vendor/gekko/accessibility"
 import re "../rich_editor"
 import typography "../typography"
 import widgets "../widgets"
@@ -280,4 +281,61 @@ choice_once :: proc(t: ^testing.T) {
 	close(&r.t)
 	testing.expect_value(t, r.fake.cancels, 1)
 	testing.expect_value(t, re.destroy(&r.p), re.Error.None)
+}
+
+@(test)
+nodes_follow_rows :: proc(t: ^testing.T) {
+	r: Rig
+	if !start(t, &r, "one") {return}
+	defer stop(t, &r)
+	out: [ACTIONS]ax.Canvas_Node
+	if !testing.expect_value(t, nodes(&r.t, &out), 10) {return}
+	want := [10]string{"Bold", "Italic", "Underline", "Strikethrough", "Align left", "Align center", "Align right", "Insert image", "Insert video", "Insert drawing"}
+	for node, i in out {
+		testing.expect_value(t, node.name, want[i])
+		testing.expect(t, node.id == u64(i + 1) && node.order == i64(i) && node.role == .Button)
+		testing.expect_value(t, node.selected, Action(i) == .Left)
+	}
+	testing.expect_value(t, out[0].frame, ax.Canvas_Rect{4, 4, 56, 28})
+	testing.expect_value(t, out[6].frame, ax.Canvas_Rect{4, 36, 56, 28})
+	testing.expect(t, press_node(&r.t, out[5].id).handled)
+	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 400, 100}, {0, 0, 400, 32}))
+	testing.expect_value(t, nodes(&r.t, &out), 6)
+	for node, i in out[:6] {
+		testing.expect_value(t, node.selected, Action(i) == .Center)
+	}
+	testing.expect(t, !press_node(&r.t, 7).handled)
+}
+
+@(test)
+node_press_is_a_click :: proc(t: ^testing.T) {
+	r: Rig
+	if !start(t, &r, "one") {return}
+	defer stop(t, &r)
+	_ = re.dispatch(&r.p, {kind = .Key, key = "a", mods = {.Command}})
+	testing.expect(t, chord(&r))
+	out: [ACTIONS]ax.Canvas_Node
+	if !testing.expect_value(t, nodes(&r.t, &out), ACTIONS) {return}
+	id := out[0].id
+	before := history(&r)
+	result := press_node(&r.t, id)
+	testing.expect(t, result.handled && result.redraw && result.changed)
+	_, keyboard := focused(&r.t)
+	testing.expect(t, !keyboard)
+	testing.expect_value(t, history(&r), before + 1)
+	_ = nodes(&r.t, &out)
+	testing.expect(t, out[0].selected)
+	testing.expect(t, press_node(&r.t, id).changed)
+	testing.expect_value(t, history(&r), before + 2)
+	_ = nodes(&r.t, &out)
+	testing.expect(t, !out[0].selected)
+	testing.expect(t, !press_node(&r.t, 999).handled)
+
+	_ = re.dispatch(&r.p, {kind = .Mark, text = "かな"})
+	testing.expect(t, layout(&r.t, {400, 300}, 1, {0, 0, 400, 100}, {0, 0, 400, 100}))
+	testing.expect_value(t, nodes(&r.t, &out), ACTIONS)
+	for node in out {testing.expect(t, node.disabled)}
+	testing.expect(t, !press_node(&r.t, id).handled, "a disabled accessibility button handled a press")
+	testing.expect_value(t, history(&r), before + 2)
+	testing.expect(t, re.composing(&r.p))
 }

@@ -1,4 +1,23 @@
 {
+  "odin/recovery/recovery.qnt": {"min_runs": 13, "replay": "odin/recovery/replay", "runs": ["raceTest", "lockTest", "killedTest", "liveHiddenTest", "silentEndTest", "shownFailureTest", "saveDropsTest", "restoreWritesNothingTest", "waitTest", "waitFailedTest", "waitKilledTest", "waitEndedTest", "waitRaceTest"]},
+  "odin/caret_follow/follow.qnt": {
+    "replay": "odin/caret_follow/replay",
+    "runs": ["scrollTest", "callbackTest", "unansweredTest", "unmarkedTest", "againTest", "backTest"],
+    "min_runs": 6
+  },
+  "odin/document/history.qnt": {"replay": "odin/document/replay"},
+  "odin/editor/undo_cases.qnt": {
+    "min_runs": 4,
+    "replay": "odin/editor/replay",
+    "simulate": [{"init": "start", "step": "mix", "invariant": "safeCases", "samples": 1000, "traces": 100, "steps": 60}],
+    "replayed": {"init": "start", "step": "mix", "invariant": "safeCases", "samples": 1000, "traces": 100, "steps": 60},
+    "runs": ["branchAfterUndoTest", "bridgeBothWaysTest", "loadBetweenTest", "unrecordedBetweenTest"]
+  },
+  "odin/draw_gate/gate.qnt": {
+    "replay": "odin/draw_gate/replay",
+    "runs": ["backoffTest", "extraDemandTest", "goodClearsTest", "asksOnceTest", "waitAsksAgainTest"],
+    "min_runs": 5
+  },
   "odin/bento_grid/grid.qnt": {
     "min_runs": 8,
     "replay": "odin/bento_grid/replay",
@@ -548,6 +567,8 @@
       "ime_copy_run",
       "ime_cancel_run",
       "ime_commit_undo_run",
+      "ime_undo_preview_run",
+      "equal_reconversion_run",
       "shift_drag_blur_run",
       "clipboard_failure_run",
       "scroll_reveal_run",
@@ -725,6 +746,15 @@
       }
     ]
   },
+  "odin/typeset/guard.qnt": {
+    "simulate": [
+      {
+        "samples": 3000,
+        "seed": 194,
+        "steps": 40
+      }
+    ]
+  },
   "odin/typeset/typeset.qnt": {
     "simulate": [
       {
@@ -865,9 +895,19 @@
     ]
   },
   "odin/workspace_host/code_ime.qnt": {
-    "min_runs": 21,
+    "min_runs": 32,
     "replay": "odin/workspace_host/code_ime_replay",
     "runs": [
+      "staleReturnTest",
+      "staleControlTest",
+      "refusedReturnTest",
+      "digitFocusTest",
+      "refusedDigitTest",
+      "pressTest",
+      "refusedPressTest",
+      "keyRoundTripTest",
+      "undoMarkedTest",
+      "refusedHandoffTest",
       "japaneseTest",
       "cancelTest",
       "replaceTest",
@@ -883,6 +923,7 @@
       "budgetRetryTest",
       "budgetCancelTest",
       "budgetEvictTest",
+      "previewBudgetTest",
       "budgetEqualTest",
       "rowContactTest",
       "rowPartialTest",

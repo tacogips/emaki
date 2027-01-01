@@ -327,11 +327,12 @@ check_view :: proc(tt: ^testing.T, view: rl.View, glyphs: [INKED]Expected, mixed
 	for value in covered {testing.expect(tt, value)}
 	// Pens of every inked glyph, in View coordinates plus the panel origin.
 	found := 0
-	for row in view.rows {
-		for piece in row.pieces {
-			for g in piece.glyphs {
+	for &row, ri in view.rows {
+		for &piece, pi in row.pieces {
+			for g, gi in piece.glyphs {
+				origin := rl.glyph_origin(view, ri, pi, gi)
 				for want in glyphs {
-					pen := [2]f64{f64(g.origin.x) + ORIGIN.x, f64(g.origin.y) + ORIGIN.y}
+					pen := [2]f64{f64(origin.x) + ORIGIN.x, f64(origin.y) + ORIGIN.y}
 					if g.id == u16(want.ref.id) && abs(pen.x - want.pen.x) <= 1.0 / 64 && abs(pen.y - want.pen.y) <= 1.0 / 64 {
 						found += 1
 						break

@@ -15,7 +15,9 @@ package rich_editor
 // The route in window.odin and the offscreen tests call the bridge_* procedures, which perform
 // the bracket around the ime.Session functions.
 
+import "../key_rules"
 import "base:runtime"
+import cf "../caret_follow"
 import "core:strings"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
@@ -50,7 +52,7 @@ Bridge :: struct {
 	invalidate:  proc(user: rawptr),
 	user:        rawptr,
 	proj:        Projection,
-	base_units:  uint,
+	target:      rc.Optional_Range, // the captured replacement in document units
 	in_delivery: bool,
 	quiet:       bool, // hooks are ignored while repairing
 	op:          Op,
@@ -122,6 +124,78 @@ projection_of :: proc(b: ^Bridge) -> (text: string, lo, hi: int) {
 	}
 	h := int(sel.head - b.proj.base)
 	return full[b.proj.from:b.proj.to], h, h
+}
+
+// The document bytes that queries and explicit native ranges address: the session's line, or
+// every line of an idle selection that crosses a line end.
+@(private)
+answer_projection :: proc(b: ^Bridge) -> Projection {
+	if b.dead || b.in_delivery || b.quiet || b.panel.comp.active || ime.has_marked_text(&b.session) || selection_inside(b) {
+		return b.proj
+	}
+	o := owner(b.panel)
+	full, sel := rc.text(o), rc.selection(o)
+	first := project(full, document.selection_from(sel))
+	last := project(full, document.selection_to(sel))
+	if last.to - first.from > 2 * PROJECTION_WINDOW {
+		return b.proj
+	}
+	return Projection{base = first.base, from = first.from, to = last.to}
+}
+
+// The document of native queries. lifetime: borrowed until the next edit of the panel or session.
+bridge_view :: proc(b: ^Bridge) -> ime.View {
+	p := answer_projection(b)
+	if p == b.proj {
+		return ime.session_read(&b.session)
+	}
+	o := owner(b.panel)
+	sel := rc.selection(o)
+	return ime.View {
+		text = rc.text(o)[p.from:p.to],
+		sel_lo = int(document.selection_from(sel) - p.base),
+		sel_hi = int(document.selection_to(sel) - p.base),
+	}
+}
+
+// ime.Route.snapshot of a session whose user is a Bridge.
+bridge_snapshot :: proc(user: rawptr) -> (ime.View, bool) {
+	b := (^Bridge)(user)
+	if b == nil || !b.inited {return {}, false}
+	return bridge_view(b), true
+}
+
+@(private)
+Native_Target :: struct {
+	line:   ime.Range, // what the session is given
+	target: rc.Optional_Range, // what the panel is given, in document units
+	cross:  bool, // the replaced text is not inside the session's line
+}
+
+// Resolves a native replacement range once, before the delivery changes anything.
+@(private)
+native_target :: proc(b: ^Bridge, repl: ime.Range) -> (t: Native_Target, ok: bool) {
+	if ime.is_missing(repl) {
+		return {line = repl, cross = !b.panel.comp.active && !selection_inside(b)}, true
+	}
+	p := answer_projection(b)
+	r, err := checked_native_range(bridge_view(b).text, repl.location, repl.length)
+	if err != .None {return {}, false}
+	full := rc.text(owner(b.panel))
+	base := rc.byte_to_utf16(full, p.base)
+	if base > max(uint) - r.to {return {}, false}
+	t.target = {true, {base + r.from, base + r.to}}
+	if p == b.proj {
+		t.line = repl
+		return t, true
+	}
+	bytes := rc.utf16_range_to_bytes(full, t.target.value)
+	if bytes.from >= b.proj.from && bytes.to <= b.proj.to {
+		t.line = {t.target.value.from - rc.byte_to_utf16(full, b.proj.base), repl.length}
+		return t, true
+	}
+	t.line, t.cross = ime.MISSING, true
+	return t, true
 }
 
 @(private)
@@ -198,8 +272,9 @@ begin_native :: proc(b: ^Bridge, op: Op, repl, rel: ime.Range, payload: string) 
 	if e := delivery_gate(b); e != .None {
 		return e
 	}
-	if !ime.is_missing(repl) && !native_range_ok(b, repl) {
-		return .Invalid_Range // wrap, overflow, outside the projection or a scalar cut
+	at, valid := native_target(b, repl)
+	if !valid {
+		return .Invalid_Range // wrap, overflow, outside the answered text or a scalar cut
 	}
 	// Copy the transient payload first: a failed copy must never become an empty payload that
 	// the panel would apply as a deletion.
@@ -210,23 +285,15 @@ begin_native :: proc(b: ^Bridge, op: Op, repl, rel: ime.Range, payload: string) 
 	}
 	b.in_delivery = true
 	b.op = op
-	b.repl = repl
+	b.repl = at.line
+	b.target = at.target
 	b.rel = rel
 	b.diverged = false
 	b.payload = owned
 	// A cross-line implicit replacement is routed to the whole document selection by the panel
 	// while the session only sees the collapsed head: the projection is rebuilt afterwards.
-	b.cross = (op == .Mark || op == .Commit) && ime.is_missing(repl) && !b.panel.comp.active && !selection_inside(b)
-	b.base_units = rc.byte_to_utf16(rc.text(owner(b.panel)), b.proj.base)
+	b.cross = (op == .Mark || op == .Commit) && at.cross
 	return .None
-}
-
-// native_range_ok validates an explicit NSRange against the session's current line text
-// before any arithmetic with the projection base.
-@(private)
-native_range_ok :: proc(b: ^Bridge, repl: ime.Range) -> bool {
-	_, err := checked_native_range(ime.session_read(&b.session).text, repl.location, repl.length)
-	return err == .None
 }
 
 @(private)
@@ -384,22 +451,6 @@ reseed :: proc(b: ^Bridge) -> bool {
 	return consistent(b)
 }
 
-@(private)
-target_of :: proc(b: ^Bridge) -> (target: rc.Optional_Range, ok: bool) {
-	if ime.is_missing(b.repl) {
-		return {}, true
-	}
-	loc, n := b.repl.location, b.repl.length
-	if loc > max(uint) - b.base_units {
-		return {}, false
-	}
-	start := b.base_units + loc
-	if n > max(uint) - start {
-		return {}, false
-	}
-	return rc.Optional_Range{true, rc.UTF16_Range{start, start + n}}, true
-}
-
 // change_matches verifies that the session changed exactly the requested interval: the
 // prefix before it and the suffix after it are unchanged.
 @(private)
@@ -451,12 +502,7 @@ bridge_changed :: proc(user: rawptr, kind: ime.Change_Kind, old, new: ime.View) 
 	ev: Event
 	switch kind {
 	case .Mark:
-		target, ok := target_of(b)
-		if !ok {
-			b.diverged = true
-			return
-		}
-		ev = Event{kind = .Mark, text = b.payload, target = target}
+		ev = Event{kind = .Mark, text = b.payload, target = b.target}
 		if b.rel.location != ime.NOT_FOUND {
 			if b.rel.length > max(uint) - b.rel.location {
 				b.diverged = true
@@ -465,12 +511,7 @@ bridge_changed :: proc(user: rawptr, kind: ime.Change_Kind, old, new: ime.View) 
 			ev.relative = rc.Optional_Range{true, rc.UTF16_Range{b.rel.location, b.rel.location + b.rel.length}}
 		}
 	case .Commit:
-		target, ok := target_of(b)
-		if !ok {
-			b.diverged = true
-			return
-		}
-		ev = Event{kind = .Commit, text = b.payload, target = target}
+		ev = Event{kind = .Commit, text = b.payload, target = b.target}
 	case .Unmark:
 		ev = Event{kind = .Unmark}
 	case .Cancel:
@@ -569,13 +610,18 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 		}
 	}
 	text := rc.text(owner(p))
-	dlo, ok1 := local_to_document(b.proj, uint(lo))
-	dhi, ok2 := local_to_document(b.proj, uint(hi))
+	at := answer_projection(b)
+	dlo, ok1 := local_to_document(at, uint(lo))
+	dhi, ok2 := local_to_document(at, uint(hi))
 	if !ok1 || !ok2 || dhi > uint(len(text)) {
 		return {}, 0, false
 	}
 	units := rc.UTF16_Range{rc.byte_to_utf16(text, dlo), rc.byte_to_utf16(text, dhi)}
 	r, covered, found := bounds_for_range_ex(p, units)
+	if !found && cf.inside_mark(v, lo, hi) {
+		r, found = edge_caret(p, dlo)
+		covered = units.to
+	}
 	if !found {
 		return {}, 0, false
 	}
@@ -587,7 +633,7 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 	actual := hi
 	if covered < units.to {
 		cb := rc.utf16_to_byte(text, covered)
-		if local, lok := document_to_local(b.proj, cb); lok && int(local) >= lo {
+		if local, lok := document_to_local(at, cb); lok && int(local) >= lo {
 			actual = int(local)
 		}
 	}
@@ -614,7 +660,7 @@ bridge_hit :: proc(user: rawptr, v: ime.View, pt: ime.Point) -> (offset: int, ok
 		return 0, false
 	}
 	byte := rc.utf16_to_byte(rc.text(owner(p)), units)
-	local, lok := document_to_local(b.proj, byte)
+	local, lok := document_to_local(answer_projection(b), byte)
 	if !lok {
 		return 0, false
 	}
@@ -629,13 +675,16 @@ bridge_mark :: proc(b: ^Bridge, payload: string, selected, repl: ime.Range) -> (
 	if e := begin_native(b, .Mark, repl, selected, payload); e != .None {
 		return e, {}
 	}
-	err := ime.mark_text(&b.session, payload, selected, repl)
+	err := ime.mark_text(&b.session, payload, selected, b.repl)
 	return err, end_native(b)
 }
 
 // bridge_insert is insertText:replacementRange:. A multiline payload cannot enter the
 // single-line session: it goes straight through the panel and the session is reprojected.
 bridge_insert :: proc(b: ^Bridge, payload: string, repl: ime.Range) -> (ime.Error, Result) {
+	if b != nil && b.inited && b.panel.comp.active {
+		if c := key_rules.control_text(payload); c != .Text {return bridge_control(b, c)}
+	}
 	if strings.contains_rune(payload, '\n') {
 		if b == nil || !b.inited || b.dead || !input_open(b.panel) || b.panel.input_dead {
 			return .Not_Ready, {}
@@ -648,19 +697,13 @@ bridge_insert :: proc(b: ^Bridge, payload: string, repl: ime.Range) -> (ime.Erro
 		}
 		// The explicit range is validated against the session line exactly like the
 		// single-line path, before any arithmetic with the projection base.
-		if !ime.is_missing(repl) && !native_range_ok(b, repl) {
-			return .Invalid_Range, {}
-		}
-		base := rc.byte_to_utf16(rc.text(owner(b.panel)), b.proj.base)
-		b.repl = repl
-		b.base_units = base
-		target, tok := target_of(b)
-		if !tok {
+		at, valid := native_target(b, repl)
+		if !valid {
 			return .Invalid_Range, {}
 		}
 		b.in_delivery = true
 		b.op = .Commit
-		ev := Event{kind = .Commit, text = payload, target = target}
+		ev := Event{kind = .Commit, text = payload, target = at.target}
 		r := dispatch(b.panel, ev, b.clipboard)
 		merge_result(&b.acc, r)
 		b.reproject = true
@@ -678,7 +721,7 @@ bridge_insert :: proc(b: ^Bridge, payload: string, repl: ime.Range) -> (ime.Erro
 	if e := begin_native(b, .Commit, repl, ime.MISSING, payload); e != .None {
 		return e, {}
 	}
-	err := ime.insert_text(&b.session, payload, repl)
+	err := ime.insert_text(&b.session, payload, b.repl)
 	return err, end_native(b)
 }
 
@@ -686,8 +729,45 @@ bridge_unmark :: proc(b: ^Bridge) -> (ime.Error, Result) {
 	if e := begin_native(b, .Unmark, ime.MISSING, ime.MISSING, ""); e != .None {
 		return e, {}
 	}
+	// Settle the owner before the session publishes its end. A refusal keeps both marks.
+	if ime.has_marked_text(&b.session) {
+		if b.session.busy != 0 {return .Busy, end_native(b)}
+		r := dispatch(b.panel, Event{kind = .Unmark}, b.clipboard)
+		merge_result(&b.acc, r)
+		if r.err != .None {
+			err: ime.Error = .Rejected
+			if r.err == .Allocation {err = .Allocation}
+			return err, end_native(b)
+		}
+		// Equal-text settlement can collapse the selection that unmark keeps.
+		b.reproject = r.selection_changed
+	}
+	b.quiet = true
 	err := ime.unmark(&b.session)
+	b.quiet = false
 	return err, end_native(b)
+}
+
+// Settle the mark and move behind it before executing the separate edit.
+bridge_control :: proc(b: ^Bridge, c: key_rules.Control) -> (ime.Error, Result) {
+	if b == nil || !b.inited {return .Not_Ready, {}}
+	r: Result
+	if b.panel.comp.active {
+		end := rc.byte_to_utf16(rc.text(owner(b.panel)), b.panel.comp.ins.to)
+		err, unmarked := bridge_unmark(b)
+		if err != .None {return err, unmarked}
+		r = unmarked
+		merge_result(&r, dispatch(b.panel, {kind = .Select, target = {true, {end, end}}}, b.clipboard))
+	}
+	name := "enter" if c == .Newline else "tab" if c == .Tab else ""
+	if name != "" {
+		merge_result(&r, dispatch(b.panel, {kind = .Key, key = name}, b.clipboard))
+	}
+	err := bridge_sync(b)
+	if err != .None {return .Rejected, r}
+	if r.err == .Allocation {return .Allocation, r}
+	if r.err != .None {return .Rejected, r}
+	return .None, r
 }
 
 bridge_cancel :: proc(b: ^Bridge) -> (ime.Error, Result) {
@@ -700,6 +780,24 @@ bridge_cancel :: proc(b: ^Bridge) -> (ime.Error, Result) {
 
 // bridge_do_command is doCommandBySelector: (and cancelOperation: when is_cancel).
 bridge_do_command :: proc(b: ^Bridge, sel: rawptr, is_cancel: bool) -> (handled: bool, r: Result) {
+	if !is_cancel && b != nil && b.inited && b.panel.comp.active {
+		name := ime.selector_name(sel)
+		if name == "noop:" {return true, {}}
+		c := key_rules.Control.Other
+		if command, ok := ime.edit_command(name); ok {
+			#partial switch command.op {
+			case .Newline: c = .Newline
+			case .Tab: c = .Tab
+			case .Select_All: return true, {}
+			}
+		}
+		err, settled := bridge_control(b, c)
+		b.session.last = err
+		if err != .None || c != .Other {return true, settled}
+		taken, result := bridge_do_command(b, sel, false)
+		merge_result(&settled, result)
+		return taken, settled
+	}
 	op := Op.Cancel if is_cancel else Op.Command
 	if begin_native(b, op, ime.MISSING, ime.MISSING, "") != .None {
 		return false, {}

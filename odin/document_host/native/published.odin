@@ -386,16 +386,18 @@ Sel_Span :: struct {
 @(private)
 line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel_hi: uint, elements: []rich.Rich_Element) -> ([dynamic]rl.Background, bool) {
 	plan_view := rl.view(&s.layout.plans[li])
-	out, alloc_err := make([dynamic]rl.Background, 0, len(plan_view.backgrounds) + len(plan_view.rows), context.allocator)
+	out, alloc_err := make([dynamic]rl.Background, 0, rl.background_count(plan_view) + len(plan_view.rows), context.allocator)
 	if alloc_err != nil {return nil, false}
 	complete := false
 	defer {if !complete {delete(out)}}
-	if _, err := append(&out, ..plan_view.backgrounds); err != nil {return nil, false}
+	for index in 0 ..< rl.background_count(plan_view) {
+		if _, err := append(&out, rl.background(plan_view, index)); err != nil {return nil, false}
+	}
 	if sel_lo >= sel_hi {
 		complete = true
 		return out, true
 	}
-	for row in plan_view.rows {
+	for row, index in plan_view.rows {
 		rf := base + row.visual.bytes.from
 		rt := base + row.visual.bytes.to
 		seg_lo := max(sel_lo, rf)
@@ -447,9 +449,9 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 		}
 		slice.sort_by(spans[:], proc(a, b: Sel_Span) -> bool { return a.x0 < b.x0 })
 		mx0, mx1 := spans[0].x0, spans[0].x1
-		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64, color: rl.Color) -> bool {
+		flush :: proc(out: ^[dynamic]rl.Background, top, height: f32, x0, x1: f64, color: rl.Color) -> bool {
 			if x1 > x0 {
-				_, err := append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = color})
+				_, err := append(out, rl.Background{rect = {f32(x0), top, f32(x1 - x0), height}, color = color})
 				return err == nil
 			}
 			return true
@@ -458,11 +460,11 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 			if sp.x0 <= mx1 {
 				if sp.x1 > mx1 { mx1 = sp.x1 }
 			} else {
-				if !flush(&out, row, mx0, mx1, surface_ink(s).selection) {return nil, false}
+				if !flush(&out, rl.row_top(plan_view, index), row.height, mx0, mx1, surface_ink(s).selection) {return nil, false}
 				mx0, mx1 = sp.x0, sp.x1
 			}
 		}
-		if !flush(&out, row, mx0, mx1, surface_ink(s).selection) {return nil, false}
+		if !flush(&out, rl.row_top(plan_view, index), row.height, mx0, mx1, surface_ink(s).selection) {return nil, false}
 	}
 	complete = true
 	return out, true
@@ -523,7 +525,7 @@ surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, han
 		dy := s.layout.tops[li] - f64(scroll)
 		for vr, wrap in view.visible {
 			full_row := view.rows[wrap]
-			top := dy + f64(full_row.y)
+			top := dy + f64(rl.row_top(view, wrap))
 			ct := max(top, 0)
 			cb := min(top + f64(full_row.height), f64(s.height))
 			if cb <= ct {
@@ -1258,25 +1260,26 @@ surface_character_index16 :: proc(s: ^Surface, x, y: f64) -> (u64, bool) {
 // edge or the preceding stop.
 @(private)
 text_bounds_in_rows :: proc(
-	s: ^Surface, rows: []rl.Row, base: uint, top_off: f64, from_b, to_b: uint,
+	s: ^Surface, view: rl.View, base: uint, top_off: f64, from_b, to_b: uint,
 ) -> (x0, y0, x1, y1: f64, rep_from, rep_to: uint, ok: bool) {
-	if len(rows) == 0 {
+	if len(view.rows) == 0 {
 		return 0, 0, 0, 0, 0, 0, false
 	}
-	row := rows[len(rows) - 1]
-	for r in rows {
+	index := len(view.rows) - 1
+	for r, i in view.rows {
 		af := base + r.visual.bytes.from
 		at := base + r.visual.bytes.to
 		if from_b >= af && from_b < at {
-			row = r
+			index = i
 			break
 		}
 		if from_b == af && from_b == at {
-			row = r
+			index = i
 			break
 		}
 	}
-	ry0 := top_off + f64(row.y)
+	row := view.rows[index]
+	ry0 := top_off + f64(rl.row_top(view, index))
 	ry1 := ry0 + f64(row.height)
 	if from_b == to_b {
 		caret_x := f64(row.origin_x)
@@ -1402,7 +1405,7 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 	}
 	from_b, _ := units16_to_byte(s.host, r.location)
 	to_b, _ := units16_to_byte(s.host, end_u)
-	rows: []rl.Row
+	view: rl.View
 	base: uint
 	top_off: f64
 	if len(s.layout.plans) > 0 {
@@ -1439,11 +1442,11 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 		if !lok || int(line) >= len(s.layout.plans) {
 			return 0, 0, 0, 0, {}, false
 		}
-		rows = rl.view(&s.layout.plans[line]).rows
+		view = rl.view(&s.layout.plans[line])
 		base = ln.range.from
 		top_off = s.layout.tops[line] - f64(scroll)
 	} else if s.layout.valid {
-		rows = rl.view(&s.layout.plan).rows
+		view = rl.view(&s.layout.plan)
 		base = 0
 		top_off = -f64(scroll)
 	} else {
@@ -1452,7 +1455,7 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 	// Clamp the requested end to the owning row's represented extent by
 	// letting text_bounds_in_rows union only glyphs in that row; the
 	// actual range below reflects the represented subrange.
-	bx0, by0, bx1, by1, rep_from, rep_to, tok := text_bounds_in_rows(s, rows, base, top_off, from_b, to_b)
+	bx0, by0, bx1, by1, rep_from, rep_to, tok := text_bounds_in_rows(s, view, base, top_off, from_b, to_b)
 	if !tok {
 		return 0, 0, 0, 0, {}, false
 	}

@@ -111,6 +111,7 @@ Pane_Box :: struct {
 	tier:           sw.Tier,
 	has_tier:       bool,
 	focused:        bool,
+	ime_held:       bool,
 	placement:      sw.Placement,
 	has_placement:  bool,
 	chrome:         dec.Rect,
@@ -162,6 +163,7 @@ Pane_Box :: struct {
 	doc_drag:   bool,
 	doc_lasso_done: bool, // the Surface pick holds an emitted stroke
 	doc_pages: [dynamic]pb.Media_Page,
+	doc_hop_refused: bool,
 	doc_press: Page_Press,
 
 	// Rich
@@ -366,6 +368,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	book_visibility(b, tier != .Offscreen)
 	b.tier = tier
 	b.has_tier = true
+	b.ws.access_dirty = true
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
 		for slot,i in b.slots {if !slot.active {embed_drop(b,i)}}
@@ -373,10 +376,14 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		if b.ws.st.authorization.key != key {
 			pane_cancel_local(b)
 		}
+		if holding_mark(b) || !settle_pane_mark(b) {
+			b.ime_held = true
+			return
+		}
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
 			hp.session_cancel(&b.hop)
-			// Revoke first. Cancel and detach wait for pins to drain.
+			// Revoke before releasing the binding.
 			code_ime.revoke(&b.ime)
 			request_text_detach(b)
 		}
@@ -385,8 +392,6 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		}
 		if b.kind == .Document && b.doc_ready {document_hop_end(b)}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
-			// The draft stays. Only an unfinished mark is discarded.
-			_ = cn.embedded_cancel(&b.stream.adapter)
 			request_text_detach(b)
 		}
 	}
@@ -410,8 +415,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		b.lasso.pressed = false
 		if b.lasso.up {_ = el.blur(&b.lasso.att)}
 		if b.panel_ready && !b.dead && !text_pinned(b) {
-			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
-			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+			rich_editor.cancel_gestures(&b.panel)
 		}
 	case .Code:
 		b.lasso.pressed = false
@@ -443,6 +447,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 		_ = doc_host.dispatch(&b.doc_host, doc_host.Focus(active))
 	}
 	if active {
+		if b.ws.save_note != key do clear_save_note(b.ws)
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
 			_ = cn.embedded_set_focus(&b.stream.adapter, true)
@@ -454,6 +459,10 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			b.ws.cfg.observer.focus(b.ws.cfg.observer.user, b.spec_index, key)
 		}
 	} else {
+		if holding_mark(b) && !b.ws.st.active {
+			pane_cancel_local(b)
+			return
+		}
 		b.lasso.pressed = false
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
@@ -466,13 +475,12 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			rich_tools_blur(b)
 			if b.lasso.up {_ = el.blur(&b.lasso.att)}
 			if b.session_attached {request_text_detach(b)} else {
-				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+				rich_editor.cancel_gestures(&b.panel)
 			}
 		}
 		if b.kind == .Stream && b.stream != nil && b.stream.open {
 			b.stream.drag, b.stream.history_drag = false, false
-			_ = cn.embedded_set_focus(&b.stream.adapter, false)
-			request_text_detach(b)
+			if b.session_attached {request_text_detach(b)} else {_ = cn.embedded_set_focus(&b.stream.adapter, false)}
 		}
 	}
 }
@@ -615,8 +623,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 // Record the reservation before prepare. Its incarnation survives local
 // settlement so the same pane cannot pin twice during a single attempt.
 // The strip defers capacity pressure before composing. Once a visible pane
-// has a reservation, missing a ticket must roll back the entire attempt.
-// Let host_begin_attempt retire earlier custom operations before closing.
+// has a reservation, the strip can contain a missing ticket in this pane.
 pin_for_draw :: proc(b: ^Pane_Box, phys: int) -> ^Ticket_Slot {
 	if slot := ticket_pin(b,phys,true); slot != nil {return slot}
 	ws := b.ws
@@ -626,8 +633,7 @@ pin_for_draw :: proc(b: ^Pane_Box, phys: int) -> ^Ticket_Slot {
 	if ws.app != nil && phys >= 0 && phys < len(ws.app.host.lc.slots) {
 		ws.render_fault.incarnation = ws.app.host.lc.slots[phys].inc
 	}
-	if !ws.failed {ws.first_err = .Render}
-	ws.failed = true
+	pane_note(b, "no ticket")
 	return nil
 }
 
@@ -704,10 +710,11 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 	service_retirement(b)
 }
 
-paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
+paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> (bool, f64) {
 	// Temporarily narrow the canvas clip per band, restoring on every exit.
 	saved_clip := c.clip
 	ok := true
+	hint_at: f64
 	// Chrome band.
 	ch := dec.rect_intersect(b.chrome, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
 	if !dec.rect_empty(ch) {
@@ -730,7 +737,7 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		hint := gesture_hint(b.kind)
 		color := CHROME_BG if pl.focused else HINT_TEXT
 		// The hint and any feedback start after the Lasso button.
-		hint_at := title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
+		hint_at = title_x + measure_text(title, CHROME_SIZE) + CHROME_GAP
 		if button := lasso_button(b); !dec.rect_empty(button) {
 			ok = paint_lasso_button(b, c, button) && ok
 			hint_at = max(hint_at, button.x + button.w + CHROME_GAP)
@@ -751,12 +758,18 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		ok = book_toolbar(b,c) && ok
 		if b.chrome.w >= 270 {hint = ""}
 		}
-		if len(hint) > 0 && ch.w > 200 {
+		key := b.ws.dec_keys[b.spec_index]
+		save_note := b.ws.save_note == key && pl.focused
+		hop_note := b.ws.hop_note == key && pl.focused && !save_note
+		if save_note {
+			hint, color = NOT_SAVED, [4]f32{0.26,0.08,0.05,1}
+		}
+		if !hop_note && len(hint) > 0 && (ch.w > 200 || save_note) {
 			_, _ = sw.canvas_text(c, hint, hint_at, b.chrome.y, b.chrome.h, 11, color)
 		}
 		c.clip = saved_clip
 	}
-	return ok && !c.failed
+	return ok && !c.failed, hint_at
 }
 
 shortcut_label :: proc(b: ^Pane_Box) -> string {

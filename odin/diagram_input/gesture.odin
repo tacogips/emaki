@@ -624,6 +624,7 @@ draft_text_input :: proc(c: ^Controller, text: string) -> Status {
 	if len(text) == 0 {return .Ok}
 	if err := reserve(&c.draft.text, n); err != nil {return .Allocation}
 	append(&c.draft.text, ..transmute([]u8)text)
+	c.draft.edits += 1
 	c.dirty = true
 	return .Ok
 }
@@ -635,5 +636,6 @@ draft_backspace :: proc(c: ^Controller) {
 	for _ in 0 ..< max(size, 1) {
 		_ = pop(&c.draft.text)
 	}
+	c.draft.edits += 1
 	c.dirty = true
 }

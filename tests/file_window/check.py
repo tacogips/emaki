@@ -219,12 +219,21 @@ def private_api():
 
 def deps():
     base = (sys.executable, "-B", DEPS)
-    common = ("--collection", "emaki=odin", "--forbid-tests-under", "odin", "--forbid", "vendor/gekko",
+    common = ("--collection", "emaki=odin", "--forbid-tests-under", "odin",
               "--forbid", "vendor/raven", "--forbid", "odin/mac", "--forbid", "tests")
     run(*base, PKG, *common, "--require", "odin/file_editor", "--require", "odin/editor",
-        "--forbid", "examples", label="deps package")
-    run(*base, EXAMPLE, *common, "--require", PKG, "--require", "odin/file_editor", "--require",
-        "odin/editor", label="deps example")
+        "--forbid", "vendor/gekko", "--forbid", "odin/recovery_host", "--forbid", "examples",
+        label="deps package")
+    example = run(*base, EXAMPLE, *common, "--require", PKG, "--require", "odin/file_editor",
+                  "--require", "odin/editor", "--require", "odin/recovery_host",
+                  "--require", "vendor/gekko/dialogs", label="deps example")
+    # The executable owns the dialog adapter. Bound its Gekko closure to the
+    # pinned dialog and window dependencies while keeping the package Gekko-free.
+    allowed = {"vendor/gekko/dialogs", "vendor/gekko/dialogs/state", "vendor/gekko/metal",
+               "vendor/gekko/window", "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement"}
+    actual = {line for line in example.stdout.splitlines() if line.startswith("vendor/gekko/")}
+    if actual - allowed:
+        fail(f"deps example: unexpected Gekko directories {sorted(actual - allowed)}")
     run(*base, TESTS / "replay", "--require", PKG, "--require", "odin/file_editor", label="deps replay")
     run(sys.executable, "-B", IMPORTS, PKG, label="darwin imports")
     PASSED.append("deps")

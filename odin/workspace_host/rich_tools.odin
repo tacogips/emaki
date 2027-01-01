@@ -5,10 +5,7 @@ package emaki_workspace_host
 // pictures and drawings of the panel, the file choice and the quote taken from the
 // Reader. Everything here runs on the main thread.
 //
-// The buttons have names (rich_tools.name) but no native accessibility elements: Gekko's
-// accessibility bridge subclasses the view, after which Gekko's ime no longer finds the
-// text client and no pane can compose. See "Gekko gaps" in
-// docs/migration/emaki-rich-blocks.md.
+// The window exposes the painted buttons through the Rich accessibility region.
 
 import "core:strings"
 import "core:unicode/utf8"
@@ -73,6 +70,7 @@ kit_close :: proc(b: ^Pane_Box) -> bool {
 	rm.close(&kit.loader)
 	free(kit, b.allocator)
 	b.kit = nil
+	b.ws.access_dirty = true
 	return true
 }
 

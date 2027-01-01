@@ -7,6 +7,7 @@
 // base and an owned clone holds the visible projection.
 package emaki_code_ime
 
+import "../../key_rules"
 import "base:runtime"
 import "../../document"
 import ed "../../editor"
@@ -39,7 +40,7 @@ Binding :: struct {
 	publication: u64,
 	base_revision: u64,
 	projection: u64, // counts published changes, including equal revisions
-	attached, revoked: bool,
+	attached, revoked, settling: bool,
 	inited: bool,
 	fault: ed.Error, // why the last staging was refused
 	owner: rawptr,
@@ -91,7 +92,7 @@ publish :: proc(b: ^Binding) {
 	b.attached, b.revoked = true, false
 }
 
-// Admission ends at once. Cancellation and detach wait for pins to drain.
+// Admission ends at once. Settlement and detach wait for pins to drain.
 revoke :: proc(b: ^Binding) {
 	if b.attached {b.revoked = true}
 }
@@ -146,12 +147,27 @@ insert :: proc(b: ^Binding, s: Scope, text: string, repl: ime.Range) -> Refusal 
 	return refusal_of(b, err)
 }
 
+// Commit the whole mark, then apply the control at its end as a separate edit.
+control :: proc(b: ^Binding, s: Scope, c: key_rules.Control) -> Refusal {
+	if r := admit(b, s); r != .None {return r}
+	if composing(b) {
+		end := ime.session_read(&b.session).mark_hi
+		if r := commit_preview(b); r != .None {return r}
+		ed.engine_set_selection(b.engine, document.selection_cursor(uint(end)))
+		if _, err := sync(b); err != .None {return refusal_of(b, err)}
+	}
+	if text := key_rules.control_value(c); text != "" {
+		return insert(b, s, text, ime.MISSING)
+	}
+	return .None
+}
+
 // An idle unmark is quiet, even on a read-only document.
 unmark :: proc(b: ^Binding, s: Scope) -> Refusal {
 	if !current(b, s) {return .Stale}
 	if !composing(b) {return .None}
 	if r := admit(b, s); r != .None {return r}
-	return refusal_of(b, ime.unmark(&b.session))
+	return commit_preview(b)
 }
 
 cancel :: proc(b: ^Binding, s: Scope) -> Refusal {
@@ -159,7 +175,36 @@ cancel :: proc(b: ^Binding, s: Scope) -> Refusal {
 	return refusal_of(b, rollback(b))
 }
 
-// Owner loss and permission loss need no scope. Restoring allocates nothing.
+// Settle even after admission was revoked, once the owner has drained its pins.
+settle :: proc(b: ^Binding) -> Refusal {
+	if !composing(b) {return .None}
+	if !ed.engine_allows_text_input(b.engine) {return .Read_Only}
+	if pinned(b) || b.settling {return .Busy}
+	b.fault = .None
+	b.settling = true
+	defer b.settling = false
+	return commit_preview(b)
+}
+
+undo_mark :: proc(b: ^Binding) -> Refusal {
+	_, from, _, marked := unsettled(b)
+	if !marked {return .None}
+	if err := rollback(b); err != .None {return refusal_of(b, err)}
+	ed.engine_set_selection(b.engine, document.selection_cursor(uint(from)))
+	_, err := sync(b)
+	return refusal_of(b, err)
+}
+
+// Gekko's unmark keeps the preview selection. Align the idle session with
+// the engine if an equal-text commit collapsed that selection.
+@(private)
+commit_preview :: proc(b: ^Binding) -> Refusal {
+	if err := ime.unmark(&b.session); err != .None {return refusal_of(b, err)}
+	_, err := sync(b)
+	return refusal_of(b, err)
+}
+
+// Permission loss and explicit host cancellation need no scope.
 rollback :: proc(b: ^Binding) -> ime.Error {
 	if !composing(b) {return .None}
 	return ime.cancel(&b.session)
@@ -205,14 +250,19 @@ accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> 
 		b.stage = .Restore
 		return true
 	}
-	if b.revoked || !ed.engine_allows_text_input(b.engine) {return false}
+	if (b.revoked && !(b.settling && kind == .Unmark)) || !ed.engine_allows_text_input(b.engine) {return false}
 	if b.preview.ready && ed.engine_revision(b.engine) != b.base_revision {return false}
 	preview := kind == .Mark && proposed.has_mark
 	if err := ed.engine_clone_projection(&b.candidate, b.engine, b.allocator, b.map_allocator); err != .None {
 		b.fault = err
 		return false
 	}
-	ok, err := project(&b.candidate, ed.engine_text(b.engine), proposed, !preview)
+	base := ed.engine_text(b.engine)
+	settled := proposed
+	if kind == .Unmark && proposed.text == base {
+		settled.sel_lo, settled.sel_hi = old.mark_hi, old.mark_hi
+	}
+	ok, err := project(&b.candidate, base, settled, !preview)
 	if !ok {
 		b.fault = err
 		discard(&b.candidate)
@@ -257,7 +307,7 @@ project :: proc(c: ^ed.Engine, base: string, proposed: ime.View, settle: bool) -
 	if from != to || len(text) != 0 {
 		applied, err := ed.engine_apply_edit(c, {from, to, text}, sel, .Input_Type, settle)
 		if !applied || err != .None {return false, err}
-		if settle && !recorded(c, base, proposed.text) {return false, .None}
+		if settle && !recorded(c, from, base[int(from):int(to)], text) {return false, .None}
 	} else {
 		lo, hi := ordered_selection(c)
 		if lo != proposed.sel_lo || hi != proposed.sel_hi {ed.engine_set_selection(c, sel)}
@@ -270,12 +320,12 @@ project :: proc(c: ^ed.Engine, base: string, proposed: ime.View, settle: bool) -
 
 // History may evict an oversized entry. Such an edit cannot be undone exactly.
 @(private)
-recorded :: proc(c: ^ed.Engine, before, after: string) -> bool {
+recorded :: proc(c: ^ed.Engine, from: uint, removed, inserted: string) -> bool {
 	history := ed.engine_history(c)
 	depth := document.history_undo_depth(history)
 	if depth == 0 {return false}
-	entry, ok := document.history_undo_at(history, depth - 1)
-	return ok && entry.before_doc == before && entry.after_doc == after
+	entry, ok := document.edit_history_undo_at(history, depth - 1)
+	return ok && entry.from == from && entry.removed == removed && entry.inserted == inserted
 }
 
 // The part of the marked bytes on one row, relative to the row start. Both
@@ -288,27 +338,25 @@ mark_span :: proc "contextless" (present: bool, mark_from, mark_to, row_from, ro
 	return lo - row_from, hi - row_from, true
 }
 
-// One replacement turning a into z, with both bounds on shared scalar starts.
-replacement :: proc(a, z: string) -> (from, to: uint, text: string) {
-	n := min(len(a), len(z))
-	head := 0
-	for head < n && a[head] == z[head] {head += 1}
-	for head > 0 && !(scalar_start(a, head) && scalar_start(z, head)) {head -= 1}
-	tail := 0
-	for tail < n - head && a[len(a)-1-tail] == z[len(z)-1-tail] {tail += 1}
-	for tail > 0 && !(scalar_start(a, len(a)-tail) && scalar_start(z, len(z)-tail)) {tail -= 1}
-	// Subtract as int before converting. A uint hint would also retype len.
-	end_a, end_z := len(a)-tail, len(z)-tail
-	return uint(head), uint(end_a), z[head:end_z]
-}
-
-@(private)
-scalar_start :: proc(s: string, i: int) -> bool {
-	// UTF-8 continuation bytes have the form 10xxxxxx.
-	return i == 0 || i == len(s) || s[i] & 0xC0 != 0x80
-}
+replacement :: document.text_replacement
 
 @(private)
 discard :: proc(e: ^ed.Engine) {
 	if e.ready {ed.engine_destroy(e)}
+}
+
+// Borrowed unfinished preview replacement in the committed engine's byte coordinates.
+unsettled :: proc(b: ^Binding) -> (mark: string, from, to: int, ok: bool) {
+ if !composing(b) || b.engine == nil {return "", 0, 0, false}
+ view := ime.session_read(&b.session)
+ base, live := ed.engine_text(b.engine), view.text
+ lo, hi := view.mark_lo, view.mark_hi
+ if lo >= 0 && hi >= lo && hi <= len(live) {
+  end := len(base) - (len(live) - hi)
+  if lo <= end && end <= len(base) && base[:lo] == live[:lo] && base[end:] == live[hi:] {
+   return live[lo:hi], lo, end, true
+  }
+ }
+ a, z, text := replacement(base, live)
+ return text, int(a), int(z), true
 }

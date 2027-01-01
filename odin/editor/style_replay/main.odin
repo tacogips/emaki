@@ -15,6 +15,7 @@ package main
 // context.allocator, which run_cli wraps in a tracking allocator. Each batch is
 // released right after its tokens are copied; cleanup releases everything.
 
+import "../../document/edit_texts"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -114,21 +115,15 @@ entry_key :: proc(before, after: []int, bsa, bsh, asa, ash: int, allocator: mem.
 	return fmt.aprintf("%v|%v|%d|%d|%d|%d", before, after, bsa, bsh, asa, ash, allocator = allocator)
 }
 
-stack_keys :: proc(h: ^document.History, done: bool, allocator: mem.Allocator) -> [dynamic]string {
-	out := make([dynamic]string, 0, 4, allocator)
-	depth := document.history_undo_depth(h) if done else document.history_redo_depth(h)
-	for i in 0 ..< depth {
-		view: document.History_Entry_View
-		ok: bool
-		if done {
-			view, ok = document.history_undo_at(h, i)
-		} else {
-			view, ok = document.history_redo_at(h, i)
-		}
-		if !ok {
-			append(&out, fmt.aprintf("<missing>", allocator = allocator))
-			continue
-		}
+stack_keys :: proc(h: ^document.Edit_History, text: string, done: bool, allocator: mem.Allocator) -> [dynamic]string {
+	entries, ok := edit_texts.stack(h, text, done, allocator)
+	defer edit_texts.destroy(entries, allocator)
+	out := make([dynamic]string, 0, len(entries), allocator)
+	if !ok {
+		append(&out, fmt.aprintf("<invalid history>", allocator = allocator))
+		return out
+	}
+	for view in entries {
 		b := ids_from_text(view.before_doc, context.temp_allocator)
 		a := ids_from_text(view.after_doc, context.temp_allocator)
 		append(
@@ -222,8 +217,8 @@ snapshot :: proc(e: ^editor.Engine, req: ^Request, allocator: mem.Allocator) -> 
 	s.sh = int(sel.head)
 	s.dirty = editor.engine_is_dirty(e)
 	s.ro = editor.engine_is_read_only(e)
-	s.done = stack_keys(editor.engine_history(e), true, allocator)
-	s.undone = stack_keys(editor.engine_history(e), false, allocator)
+	s.done = stack_keys(editor.engine_history(e), editor.engine_text(e), true, allocator)
+	s.undone = stack_keys(editor.engine_history(e), editor.engine_text(e), false, allocator)
 	s.rev = int(editor.engine_revision(e))
 	#partial switch editor.engine_language(e) {
 	case .PlainText: s.lang = 0

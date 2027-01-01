@@ -531,10 +531,8 @@ Rows 163, 178, 95 and 156 of `ODIN-PARITY.md` therefore get updated text but **n
 2. **Interruptible file read.** Needed: `read_file(path, limit, cancel) -> (bytes, reason)` with a deadline for `open` and `read`. Emaki now has this pattern in `examples/rich_editor/main.odin` (`load`) and in the new loader. The loader uses plain POSIX calls and binds no framework.
 3. **A sheet driver for tests.** `file_sheet` has a private presenter hook. A public recording presenter would let clients test `rich_tools/sheet` without showing a sheet.
 4. **Duplication with Bukko was not examined.** That repository is outside this checkout. The toolbar band, the wrapping rows and the picture loader are candidates to compare.
-5. **Accessibility elements and the text client on one view.** `accessibility.attach` gives the view a new runtime subclass. `ime` finds the session slot only when `class_conformsToProtocol(object_getClass(view), NSTextInputClient)` holds, and that call does not look at superclasses, so `ime.attach` then returns `Not_Installed`. Needed: `ime.slot_ptr` accepts a subclass of an installed class, or the bridge adds the protocol to its subclass. Seen on 2026-12-28: with the bridge attached the fixture stopped at `text_client.odin` with `Component` before its first frame. The bridge is left out of the workspace and the example, as step 17 provides.
-6. **No wake for an accessibility press.** `next_press` must be polled. A client needs a wake callback before the bridge can be attached without a steady service timer.
-
-Gap 5 means that the buttons have no native accessible names. Nothing else is blocked by these gaps.
+5. **Accessibility elements and the text client on one view.** Closed by Gekko's bridge preserving the text input protocol and [the Rich toolbar accessibility slice](emaki-toolbar-ax.md) attaching it in the workspace and example.
+6. **Wake for an accessibility press.** Closed by Gekko's `wake_on_press`, used by [the Rich toolbar accessibility slice](emaki-toolbar-ax.md) to schedule service.
 
 ## 15. Implementation instructions
 
@@ -607,7 +605,7 @@ The three notes that did not block are adopted: the toolbar band with an empty b
 
 ## 17. Deviations of the implementation
 
-- **No accessibility bridge** (sections 6, 7 and step 17): see Gekko gap 5. The native fixture therefore checks composition, the toolbar keys, the injected chooser and both unbind orders, not the published buttons or a press through the bridge.
+- **Accessibility bridge** (sections 6, 7 and step 17): the original omission was closed by [the Rich toolbar accessibility slice](emaki-toolbar-ax.md). The hidden-window fixture now also reads and presses the published buttons with the text client attached.
 - **`Block_Config.video_hint`** was added: the second line of the video label, borrowed until `close_blocks`.
 - **Composition checks in `rich_tools`** are only for Image and Video. Every edit is refused by `edit` itself, so the control `composition-guard` has one check to remove.
 - **`tests/rich_blocks/rust_document.py`** writes `rust-document.json` with `tests/codec_oracle/reference.rs` at 6937479572a8e8fa83aecd514469fa73a44d409d.

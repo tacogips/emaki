@@ -5,6 +5,8 @@ package emaki_workspace_host
 // ./code_ime. This file supplies the view binding, admission observations,
 // NSString conversion and geometry. See code-ime.md.
 
+import "../key_rules"
+import cf "../caret_follow"
 import ime "../../vendor/gekko/ime"
 import "../document"
 import ed "../editor"
@@ -41,7 +43,6 @@ code_refresh_view :: proc(b: ^Pane_Box) {
 	ws := b.ws
 	if ws.app == nil || ws.closed {return}
 	sw.host_damage(&ws.app.host)
-	if view := rawptr(ws.app.native.view); view != nil {text_invalidate(view)}
 }
 
 // Restore the committed document. False means a delivery still owns the session.
@@ -49,6 +50,14 @@ code_rollback :: proc(b: ^Pane_Box) -> bool {
 	if !code_composing(b) {return true}
 	before := b.ime.projection
 	if code_ime.rollback(&b.ime) != .None {return false}
+	if code_projected(b,before) {code_refresh_view(b)}
+	return true
+}
+
+code_settle :: proc(b: ^Pane_Box) -> bool {
+	if !code_composing(b) {return true}
+	before := b.ime.projection
+	if code_ime.settle(&b.ime) != .None {return false}
 	if code_projected(b,before) {code_refresh_view(b)}
 	return true
 }
@@ -94,7 +103,6 @@ code_attach :: proc(b: ^Pane_Box) {
 	}
 	code_ime.publish(&b.ime)
 	ws.text_client.owner, b.session_attached, ws.ime_registered = b,true,true
-	text_invalidate(view)
 }
 
 // Ordinary edits, pointer selection, undo and redo reach the idle session here.
@@ -104,7 +112,6 @@ code_resync :: proc(b: ^Pane_Box) {
 	if err == .Allocation {fail(b.ws,.Component);return}
 	if updated && err == .None {
 		rl.invalidate(&b.code_plan)
-		text_invalidate(rawptr(b.ws.app.native.view))
 	}
 }
 
@@ -112,7 +119,7 @@ code_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
 	ws := b.ws
 	code_ime.revoke(&b.ime)
-	if !code_rollback(b) {return false}
+	if !code_settle(b) && !(b.dead && code_rollback(b)) {return false}
 	view: rawptr
 	if ws.app != nil {view = rawptr(ws.app.native.view)}
 	session := &b.ime.session
@@ -125,6 +132,7 @@ code_detach_session :: proc(b: ^Pane_Box) -> bool {
 		return rich_cleanup_failure(b)
 	}
 	if ws.text_client.owner == b {
+		ws.follow = {}
 		ws.text_client.owner = nil
 		ws.ime_registered = false
 	}
@@ -154,13 +162,17 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 	session := &b.ime.session
 	before := b.ime.projection
 	refusal: code_ime.Refusal
+	marked := ime.has_marked_text(session)
 	switch m.kind {
 	case .Mark, .Insert:
-		if !code_admitted(b,self,scope) {return}
+		if !code_admitted(b,self,scope) {
+			if session.last == .None {session.last = .Rejected}
+			return
+		}
 		if m.kind == .Mark {
 			refusal = code_ime.mark(&b.ime,scope,m.text,m.selected,m.replacement)
 		} else {
-			refusal = code_ime.insert(&b.ime,scope,m.text,m.replacement)
+			refusal = code_insert_message(b, scope, m)
 		}
 	case .Unmark:
 		refusal = code_ime.unmark(&b.ime,scope)
@@ -170,15 +182,33 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 			refusal = code_ime.cancel(&b.ime,scope)
 			break
 		}
+		if !code_admitted(b, self, scope) {return}
+		if marked {
+			name := ime.selector_name(m.selector)
+			if name == "noop:" {return}
+			c := key_rules.Control.Other
+			if op, ok := ime.edit_command(name); ok {
+				#partial switch op.op {
+				case .Newline: c = .Newline
+				case .Tab: c = .Tab
+				case .Select_All: return
+				}
+			}
+			refusal = code_ime.control(&b.ime, scope, c)
+			if refusal != .None || c != .Other {break}
+		}
 		revision := ed.engine_revision(&b.eng)
 		handled := ime.command(session,m.selector,cancel)
 		if ed.engine_revision(&b.eng) != revision {
 			sw.host_damage(&ws.app.host)
-			text_invalidate(self)
 		}
 		if !handled && session.last != .Busy {forward_command(self,m.selector)}
 	case .Query:
 		return
+	}
+	if refusal != .None && session.last == .None &&
+	   (m.kind == .Mark || m.kind == .Insert || (m.kind == .Unmark || m.kind == .Command) && marked) {
+		session.last = .Allocation if refusal == .Allocation || refusal == .Overflow else .Rejected
 	}
 	if refusal == .Allocation || refusal == .Native || refusal == .Overflow {
 		fail(ws,.Component)
@@ -188,8 +218,15 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 	// A permission refusal can roll back, so follow the projection, not success.
 	if code_projected(b,before) {
 		sw.host_damage(&ws.app.host)
-		text_invalidate(self)
 	}
+}
+
+@(private)
+code_insert_message :: proc(b: ^Pane_Box, scope: code_ime.Scope, m: ime.Message) -> code_ime.Refusal {
+	if c := key_rules.control_text(m.text); code_composing(b) && c != .Text {
+		return code_ime.control(&b.ime, scope, c)
+	}
+	return code_ime.insert(&b.ime, scope, m.text, m.replacement)
 }
 
 // A newline or tab that an input method passes through after committing.
@@ -247,7 +284,11 @@ code_caret_rect :: proc(b: ^Pane_Box, v: ime.View, lo, hi: int) -> (rl.Rect, int
 	top := content.y + f64(heightmap.line_top(hm,line) - ed.engine_scroll_top(e)) + f64(visual) * lh
 	y0 := max(top,clip.y)
 	y1 := min(top + lh,clip.y + clip.h)
-	if !(y1 > y0) {return {},0,false}
+	if !(y1 > y0) || content.x+x < clip.x || content.x+x > clip.x+clip.w {
+		if !cf.inside_mark(v, lo, hi) {return {},0,false}
+		r, ok := cf.clamp_visible({content.x + x, top, 0, lh}, {clip.x, clip.y, clip.w, clip.h})
+		return {f32(r.x), f32(r.y), f32(r.w), f32(r.h)}, hi, ok
+	}
 	left, right, end, ok := code_fragment(l,visual,start,limit,content.x,clip.x,clip.x+clip.w,x)
 	if !ok || (hi > lo && end == start) {return {},0,false}
 	rect := rl.Rect{f32(left),f32(y0),f32(right-left),f32(y1-y0)}

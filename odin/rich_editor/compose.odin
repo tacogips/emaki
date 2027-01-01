@@ -52,8 +52,7 @@ finish_at :: proc(p: ^Panel, r: ^Result, at: uint) -> Error {
 }
 
 // commit_payload replaces `orig` of the committed owner by `payload` in one history edit.
-// The preview is gone on every path. An allocation failure keeps the original document and
-// reports Allocation instead of committing a truncated payload.
+// A refused unmark keeps the original and its preview available for retry.
 @(private)
 commit_payload :: proc(
 	p: ^Panel,
@@ -69,24 +68,24 @@ commit_payload :: proc(
 	if !take {
 		cloned, aerr := strings.clone(payload, p.allocator)
 		if aerr != nil {
-			cancel_preview(p, r)
 			return .Allocation
 		}
 		owned = cloned
 	}
 	defer delete(owned, p.allocator)
-	cancel_preview(p, r)
-	if orig.from == orig.to && len(owned) == 0 {
+	base := rc.text(&p.cmds)
+	if base[orig.from:orig.to] == owned {
+		cancel_preview(p, r)
+		if keep_selection {rc.set_selection(&p.cmds, document.selection_cursor(orig.to))}
 		return .None
 	}
-	target := rc.Optional_Range{true, rc.bytes_range_to_utf16(rc.text(&p.cmds), orig)}
+	target := rc.Optional_Range{true, rc.bytes_range_to_utf16(base, orig)}
 	applied, err := rc.replace_ime(&p.cmds, target, owned, .Commit)
-	if err != .None {
-		return command_error(err)
+	if err != .None || !applied {
+		if take {cancel_preview(p, r)}
+		return command_error(err) if err != .None else .Command
 	}
-	if !applied {
-		return .Command
-	}
+	cancel_preview(p, r)
 	if keep_selection {
 		rc.set_selection(&p.cmds, psel)
 	}
@@ -95,7 +94,7 @@ commit_payload :: proc(
 }
 
 // accept_composition replaces the original interval of the committed owner by the preview
-// payload in one history edit. A failure keeps the original and leaves no preview.
+// payload in one history edit. The preview survives a refusal.
 @(private)
 accept_composition :: proc(p: ^Panel, r: ^Result, keep_selection: bool) -> Error {
 	if !p.comp.active {

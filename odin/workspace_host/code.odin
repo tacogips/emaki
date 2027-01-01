@@ -17,6 +17,7 @@ import vim_status "../vim_status"
 import vim_pkg "../vim"
 import dec "./decision"
 import rl "../rich_layout"
+import hp "../hop"
 
 CODE_BG :: [4]f32{0.10, 0.11, 0.14, 1}
 CODE_TEXT :: [4]f32{0.88, 0.90, 0.94, 1}
@@ -223,6 +224,7 @@ code_layout_adapter :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 // body clip, plus the Vim status band when a snapshot is present.
 code_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	if !b.code_ready {
+		pane_note(b, "Code editor not ready")
 		return .Failed
 	}
 	saved := c.clip
@@ -231,24 +233,38 @@ code_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 		c.clip = sw.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h}
 		if !sw.canvas_fill(c, to_sw_rect(b.body), CODE_BG) {
 			c.clip = saved
+			pane_note(b, "Code background rejected")
 			return .Failed
 		}
 		code_lines_begin(b)
 		if !code_wrap_sync(b) {
 			c.clip = saved
+			pane_note(b, "Code wrap sync rejected")
 			return .Failed
 		}
 		eng := code_engine(b) // the marked projection while composing
 		if !code_visible_rows(b, eng) {
 			c.clip = saved
+			pane_note(b, "Code visible rows rejected")
 			return .Failed
 		}
 		lasso_yield(b)
 		proj: Lasso_Projection
 		collect := lasso_wants_projection(b)
 		if collect {lasso_projection_begin(&proj, b, clip_r.x, clip_r.y, clip_r.w, clip_r.h)}
-		if !code_draw_rows(b, pl, c, eng, clip_r) {c.failed = true}
-		if !code_draw_badges(b, pl, c, eng, clip_r) {c.failed = true}
+		if !code_draw_rows(b, pl, c, eng, clip_r) {pane_note(b, "Code rows rejected", c.text_status); c.failed = true}
+		if sw.canvas_ok(c) {
+			mark := sw.canvas_mark(c)
+			if !code_draw_badges(b, pl, c, eng, clip_r) {
+				if overlay_withdrawn(c, mark) {
+					hp.session_cancel(&b.hop)
+					hop_refused(b)
+				} else {
+					pane_note(b, "Code badges rejected", c.text_status)
+					c.failed = true
+				}
+			}
+		}
 		// A stale plan never answers, whichever route changed the engine.
 		if !rl.is_current(&b.code_plan, code_layout_inputs(b)) {rl.invalidate(&b.code_plan)}
 		if collect {lasso_project_code(&proj, b)}
@@ -257,16 +273,21 @@ code_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 		code_lines_sweep(b)
 		if b.wrap.on {
 			more, ok := code_wrap_settle(b)
-			if !ok {c.failed = true}
+			if !ok {pane_note(b, "Code wrap settlement rejected"); c.failed = true}
 			if more {code_damage(b)}
 		}
 		c.clip = saved
 	}
 	// Vim status band (only when present; band reserved in compute_bands).
 	if snap, present := editor.engine_vim_snapshot(&b.eng); present && !dec.rect_empty(b.status_rect) {
-		paint_vim_status(b, pl, c, snap)
+		if sw.canvas_ok(c) {
+			mark := sw.canvas_mark(c)
+			paint_vim_status(b, pl, c, snap)
+			if c.failed {_ = overlay_withdrawn(c, mark)}
+		}
 	}
-	return .Ok if !c.failed else .Failed
+	if c.failed {pane_note(b, "Code canvas rejected", c.text_status); return .Failed}
+	return .Ok
 }
 
 // Lays out the visible lines. With wrap on a measured count changes heights,

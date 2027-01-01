@@ -74,7 +74,7 @@ Native_Row :: struct {
 @(private)
 Geometry_Out :: struct {
 	piece_xs: ^[dynamic]Stop,
-	runs:     ^[dynamic]Geom_Run,
+	runs:     ^[dynamic]Row_Run_Geometry,
 	stops:    ^[dynamic]Ime_Stop,
 	glyphs:   ^[dynamic]Ime_Glyph,
 	starts:   ^[dynamic]uint,
@@ -249,7 +249,7 @@ emit_bidi_runs :: proc(input: Row_Input, out: Geometry_Out, bytes: R, origin: i3
 			part.to = add_sat(input.line_start, source(input.expanded, part_to))
 		}
 		box := IRect{add_i32(origin, sat_i32(floor32(left))), rect.y, max(sat_i32(floor32(right - left)), 1), rect.h}
-		if !push(out.runs, Geom_Run{part, box, is_composing(input, part)}) {
+		if !push(out.runs, Row_Run_Geometry{part, row_box(box), is_composing(input, part)}) {
 			return false
 		}
 	}
@@ -337,7 +337,7 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 			max(sat_i32(floor32(right - left)), 1),
 			rect.h,
 		}
-		good = good && push(out.runs, Geom_Run{bytes, run_rect, is_composing(input, bytes)})
+		good = good && push(out.runs, Row_Run_Geometry{bytes, row_box(run_rect), is_composing(input, bytes)})
 	}
 
 	bounds := input.expanded.boundaries
@@ -432,7 +432,7 @@ build_row_geometry :: proc(input: Row_Input, m: Row_X_Map, a: A) -> (Row_Geometr
 	prepared.boundaries = cuts
 
 	piece_xs := make([dynamic]Stop, 0, 0, a)
-	runs := make([dynamic]Geom_Run, 0, 0, a)
+	runs := make([dynamic]Row_Run_Geometry, 0, 0, a)
 	ime_stops := make([dynamic]Ime_Stop, 0, 0, a)
 	ime_glyphs := make([dynamic]Ime_Glyph, 0, 0, a)
 	starts := make([dynamic]uint, 0, 0, a)
@@ -457,7 +457,12 @@ build_row_geometry :: proc(input: Row_Input, m: Row_X_Map, a: A) -> (Row_Geometr
 		result.piece_xs, copied = exact_copy(piece_xs[:], a)
 	}
 	if copied {
-		result.runs, copied = exact_copy(runs[:], a)
+		result.runs, copied = alloc_slice(Geom_Run, len(runs), a)
+		if copied {
+			for run, i in runs {
+				result.runs[i] = {run.bytes, place_box(run.box, scalars.rect.y), run.composing}
+			}
+		}
 	}
 	if copied {
 		result.ime.stops, copied = exact_copy(ime_stops[:], a)

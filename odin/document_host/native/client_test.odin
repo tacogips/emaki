@@ -6,6 +6,8 @@ package document_host_native
 // NSView subclass in a window that is never ordered: no application
 // activation, no system clipboard. The class is registered once per process.
 
+import events "../../../vendor/gekko/tests/command_keys/events"
+import kana "../../key_rules/test_event"
 import "base:intrinsics"
 import "base:runtime"
 import "core:testing"
@@ -15,6 +17,8 @@ import ObjC "core:sys/darwin/ObjectiveC"
 
 import host ".."
 import ime "../../../vendor/gekko/ime"
+import field "../../../vendor/gekko/text_field"
+_ :: field.Field
 import dv "../../document_view"
 
 client_str :: proc(s: string) -> ^NS.String {
@@ -32,6 +36,8 @@ client_range :: proc(loc, length: u64) -> NS._NSRange {
 _ :: intrinsics.type_is_integer
 _ :: runtime.Context
 _ :: testing.T
+_ :: events.Answers
+_ :: kana.Answers
 _ :: AK.View
 _ :: NS.Object
 _ :: ObjC.id
@@ -295,7 +301,7 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	// performKeyEquivalent: consumes focused Cmd+C once (recording sink is
 	// nil here, copy still reports consumed without touching a pasteboard)
 	// and refuses plain keys and unfocused Escape.
-	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
+	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 8)
 	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", cmd_c)))
 	plain_x := AK.Event.keyEventWithType(.KeyDown, {0, 0}, {}, 0, 0, nil, NS.AT("x"), NS.AT("x"), false, 7)
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", plain_x)))
@@ -539,6 +545,132 @@ client_source_switch :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "xyz")
 	testing.expect(t, u64(actual.location) == 0 && u64(actual.length) == 3)
 	f.c.surface = &f.s
+}
+
+@(private)
+lent_input: ^NS.Object
+@(private)
+lent_invalidations: int
+
+@(private)
+lent_context :: proc "c" (_: rawptr, _: NS.SEL) -> ^NS.Object {return lent_input}
+
+@(private)
+lent_invalidate :: proc "c" (_: rawptr, _: NS.SEL) {lent_invalidations += 1}
+
+@(private)
+lent_discard :: proc "c" (_: rawptr, _: NS.SEL) {}
+
+@(test)
+follow_lent_field :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "EmakiLentFieldFollowView", 0)
+	cc := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "EmakiLentFieldFollowContext", 0)
+	if !testing.expect(t, cls != nil && cc != nil) {return}
+	if !testing.expect(t, client_installer(cls) &&
+		bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("inputContext"), auto_cast lent_context, "@@:")) &&
+		bool(ObjC.class_addMethod(cc, intrinsics.objc_find_selector("invalidateCharacterCoordinates"), auto_cast lent_invalidate, "v@:")) &&
+		bool(ObjC.class_addMethod(cc, intrinsics.objc_find_selector("discardMarkedText"), auto_cast lent_discard, "v@:"))) {return}
+	ObjC.objc_registerClassPair(cls)
+	ObjC.objc_registerClassPair(cc)
+	lent_input = intrinsics.objc_send(^NS.Object, intrinsics.objc_send(^NS.Object, (^NS.Object)(cc), "alloc"), "init")
+	if !testing.expect(t, lent_input != nil) {return}
+	defer {lent_input->release(); lent_input = nil}
+	view := client_new_view(cls)
+	if !testing.expect(t, view != nil) {return}
+	defer (^NS.Object)(view)->release()
+	win := client_window(view)
+	if !testing.expect(t, win != nil) {return}
+	defer {
+		intrinsics.objc_send(nil, (^NS.Object)(win), "close")
+		(^NS.Object)(win)->release()
+	}
+	f: field.Field
+	config := field.Config{limit = 4096, resolve = .Commit}
+	value := "0123456789" + "0123456789" + "0123456789" + "0123456789"
+	if !testing.expect_value(t, field.init(&f, config, {}, value), field.Error.None) {return}
+	defer testing.expect_value(t, field.destroy(&f), field.Error.None)
+	s: field.Slot
+	if !testing.expect_value(t, field.slot_init(&s, view), field.Error.None) {return}
+	defer testing.expect_value(t, field.slot_destroy(&s), field.Error.None)
+	bound, err := field.slot_show(&s, &f)
+	if !testing.expect(t, bound && err == .None) {return}
+	defer {
+		unbound, detach_err := field.slot_show(&s, nil)
+		testing.expect(t, unbound && detach_err == .None)
+	}
+	testing.expect_value(t, field.select(&f, 5, 5), field.Error.None)
+	testing.expect_value(t, field.layout(&f, {box={5, 2, 80, 16}, size=14, line_height=16}), field.Error.None)
+	c := (^AK.TextInputClient)(view)
+	c->setMarkedText(NS.id(client_str("かな")), {2, 0}, client_range(u64(ime.NOT_FOUND), 0))
+	a := Viewer{view = view, lent = true}
+	prior := lent_invalidations
+	viewer_disposition(&a, 1, false)
+	testing.expect_value(t, lent_invalidations, prior)
+	viewer_disposition(&a, 1, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	viewer_disposition(&a, 2, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	before := a.follow.seen[0]
+	testing.expect(t, field.scroll(&f, 5, 0))
+	prior = lent_invalidations // Gekko's field also invalidates on its own layout and scroll.
+	viewer_disposition(&a, 3, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	testing.expect_value(t, a.follow.seen[0], ime.Rect{before.x - 5, before.y, before.w, before.h})
+	testing.expect(t, field.scroll(&f, 1000, 0))
+	prior = lent_invalidations
+	viewer_disposition(&a, 4, true)
+	testing.expect_value(t, lent_invalidations, prior + 1)
+	left, ok := ime.view_to_screen(view, {5, 2, 1, 16})
+	testing.expect(t, ok && a.follow.seen[0] == left, "the hidden mark reports the field edge")
+	c->unmarkText()
+	prior = lent_invalidations
+	viewer_disposition(&a, 5, true)
+	testing.expect(t, !a.follow.valid && lent_invalidations == prior)
+}
+
+
+@(test)
+kana_shortcuts :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "abcdef") {return}
+	defer client_fixture_close(t, &f)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.window), "makeFirstResponder:", f.view))
+	ev := events.Answers{type = events.DOWN, flags = events.COMMAND, code = 8, plain = client_str("そ"), command = NS.AT("c")}
+	event := events.event(&ev)
+	defer events.dispose(event)
+	testing.expect(t, intrinsics.objc_send(bool, (^NS.Object)(f.view), "performKeyEquivalent:", event))
+	testing.expect_value(t, f.copies, 1)
+}
+
+@(test)
+kana_vim_commands :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Client_Fixture
+	if !client_fixture_open(t, &f, "ab cd ef") {return}
+	defer client_fixture_close(t, &f)
+	_ = host.set_selection16(&f.h, {0, 0}, false)
+	answers: kana.Answers
+	event := kana.event(&answers, 13, client_str("て"))
+	defer kana.dispose(event)
+	testing.expect(t, adapter_handle_key(&f.s, event, false))
+	snap, _ := host.snapshot(&f.h)
+	testing.expect_value(t, snap.selection.head, uint(3))
+
+	_ = host.set_selection16(&f.h, {0, 0}, false)
+	testing.expect_value(t, surface_resize(&f.s, 300, 100, 1), Error.None)
+	_, err := surface_prepare_published(&f.s)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, surface_key(&f.s, {rune = 'j', cmd = true}).consumed)
+	targets, _ := host.hop_targets(&f.h)
+	testing.expect(t, len(targets) > 0)
+	label: kana.Answers
+	label_event := kana.event(&label, 0, client_str("ち"))
+	defer kana.dispose(label_event)
+	testing.expect(t, adapter_handle_key(&f.s, label_event, false))
+	snap, _ = host.snapshot(&f.h)
+	testing.expect_value(t, snap.selection.head, uint(3))
 }
 
 }

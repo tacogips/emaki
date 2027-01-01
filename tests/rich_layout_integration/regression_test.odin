@@ -36,14 +36,17 @@ bidi_boxes_and_selection_are_positive_and_disjoint :: proc(test: ^testing.T) {
 	frozen := l.view(&p)
 	testing.expect(test, len(frozen.rows) >= 1)
 	selected := 0
-	for row in frozen.rows {
-		for run, index in row.visual.runs {
-			testing.expect(test, run.rect.w >= 1)
-			for other in row.visual.runs[index + 1:] {
-				testing.expect(test, run.rect.x + run.rect.w <= other.rect.x || other.rect.x + other.rect.w <= run.rect.x)
+	for row, i in frozen.rows {
+		for index in 0 ..< len(row.visual.runs) {
+			run := l.row_run_rect(frozen, i, index)
+			testing.expect(test, run.w >= 1)
+			for j in index + 1 ..< len(row.visual.runs) {
+				other := l.row_run_rect(frozen, i, j)
+				testing.expect(test, run.x + run.w <= other.x || other.x + other.w <= run.x)
 			}
 		}
-		for rect in row.selection {
+		for j in 0 ..< l.row_selection_count(frozen, i) {
+			rect := l.row_selection_rect(frozen, i, j)
 			testing.expect(test, rect.w > 0)
 			selected += 1
 		}
@@ -52,7 +55,7 @@ bidi_boxes_and_selection_are_positive_and_disjoint :: proc(test: ^testing.T) {
 		}
 	}
 	// With nothing else painted, the backgrounds are exactly the selection.
-	testing.expect_value(test, len(frozen.backgrounds), selected)
+	testing.expect_value(test, l.background_count(frozen), selected)
 	for row in frozen.rows {
 		for position in row.positions {
 			testing.expect(test, position.offset <= uint(len(text)))

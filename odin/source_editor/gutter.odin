@@ -2,6 +2,7 @@
 package emaki_source_editor
 
 import ed "../rich_editor"
+import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/text"
 
@@ -91,8 +92,9 @@ paint_gutter :: proc(s: ^Source, cmd: ^gpu.Command, target: ^gpu.Target, logical
 	// lifetime: draws borrow digit sprites owned by s through command retirement.
 	draws: [64]gt.Draw
 	count := 0
-	for row in v.rows[first_visible_row(v.rows):] {
-		top := s.last.bounds.y + f64(row.y)
+	for i in first_visible_row(v) ..< len(v.rows) {
+		row := v.rows[i]
+		top := s.last.bounds.y + f64(rl.row_top(v, i))
 		if top >= gutter.y + gutter.height {break}
 		if row.block.present || row.visual.wrap_index != 0 {continue}
 		n := row.visual.line + 1

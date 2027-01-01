@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strings"
 import dec "../decor"
 import h "../highlight"
+import r "../rich"
 
 @(private)
 Edit_Window :: struct {
@@ -42,7 +43,7 @@ edit_window :: proc(owner: ^Plan_Data, data: Content, options: Options) -> (Edit
 	e := &m.edit
 	old, new := owner.text, data.text
 	before, after := owner.view.inputs, options.inputs
-	if !m.complete || !e.enabled || e.ambiguous_origin || !edit_scope(data, options) || len(m.lines) == 0 ||
+	if !m.complete || !e.enabled || !edit_scope(data) || len(m.lines) == 0 ||
 	   before.viewport != after.viewport || before.wrap != after.wrap ||
 	   before.wrap_width != after.wrap_width || before.font_key != after.font_key ||
 	   before.fold_version != after.fold_version || e.font != options.font || e.cursor != options.cursor ||
@@ -104,7 +105,38 @@ edit_window :: proc(owner: ^Plan_Data, data: Content, options: Options) -> (Edit
 	   w.new_end - w.first > max(16, (len(m.lines) + w.lines) / 4) {
 		return {}, false
 	}
-	return w, true
+	return w, edit_elements_aligned(&w, e.elements[:], data.elements) &&
+		edit_previews_aligned(&w, e.previews[:], options.previews)
+}
+
+// An edit can keep existing boxes only on the unchanged lines. Changes to
+// the anchors, geometry or element inventory use the whole build.
+@(private)
+edit_elements_aligned :: proc(w: ^Edit_Window, old: []Edit_Element, elements: []r.Rich_Element) -> bool {
+	if len(old) != len(elements) {return false}
+	from := w.refs[w.first].start
+	to := w.refs[w.old_end].start if w.old_end < len(w.refs) else uint(len(w.old_text)) + 1
+	for previous, i in old {
+		current := edit_element(elements[i])
+		if (from <= previous.pos && previous.pos < to) || !aligned_byte(w, previous.pos, current.pos) {return false}
+		current.pos = previous.pos
+		if current != previous {return false}
+	}
+	return true
+}
+
+// A preview keeps its layout and ordinal only when its anchor stays on a retained line.
+@(private)
+edit_previews_aligned :: proc(w: ^Edit_Window, old, previews: []Line_Preview) -> bool {
+	if len(old) != len(previews) {return false}
+	from := w.refs[w.first].start
+	to := w.refs[w.old_end].start if w.old_end < len(w.refs) else uint(len(w.old_text)) + 1
+	for previous, i in old {
+		current := previews[i]
+		if (from <= previous.at && previous.at < to) || previous.height != current.height ||
+		   !aligned_byte(w, previous.at, current.at) {return false}
+	}
+	return true
 }
 
 // lifetime: the retained Plan_Data owns the old text and line references.

@@ -6,7 +6,13 @@ package main
 // mint a delivery serial. A selector, key equivalent, forwarded event or retry never
 // does.
 
+import "../../key_rules"
+import hp "../../hop"
+import policy "../../vim_policy"
+import term ".."
 import "base:intrinsics"
+import "core:unicode/utf8"
+import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
@@ -26,13 +32,23 @@ ns_to_string :: proc(s: ^NS.String) -> string {
 read_key :: proc(event: rawptr) -> Key_Input {
 	ev := (^NS.Object)(event)
 	flags := intrinsics.objc_send(u64, ev, "modifierFlags")
+	mods := window.modifiers_from_flags(flags)
+	// plain key: composition and Control chords retain their established routing.
+	chars := ns_to_string(intrinsics.objc_send(^NS.String, ev, "charactersIgnoringModifiers"))
+	if .Control in mods {
+		chars = ""
+		if r, ok := key_rules.command_character(event); ok {
+			bytes, width := utf8.encode_rune(r)
+			chars = strings.clone(string(bytes[:width]), context.temp_allocator) or_else ""
+		}
+	}
 	return Key_Input {
 		identity = event,
 		key_code = intrinsics.objc_send(u16, ev, "keyCode"),
-		modifiers = window.modifiers_from_flags(flags),
+		modifiers = mods,
 		is_repeat = intrinsics.objc_send(bool, ev, "isARepeat"),
 		timestamp = intrinsics.objc_send(f64, ev, "timestamp"),
-		chars = ns_to_string(intrinsics.objc_send(^NS.String, ev, "charactersIgnoringModifiers")),
+		chars = chars,
 		typed = ns_to_string(intrinsics.objc_send(^NS.String, ev, "characters")),
 	}
 }
@@ -129,7 +145,11 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 	delivery := ime.Delivery.Handled
 	switch m.kind {
 	case .Insert:
-		ime.insert_text(sess, m.text, m.replacement)
+		if ime.has_marked_text(sess) && key_rules.control_text(m.text) != .Text {
+			sess.last = ime.unmark(sess)
+		} else {
+			ime.insert_text(sess, m.text, m.replacement)
+		}
 	case .Mark:
 		ime.mark_text(sess, m.text, m.selected, m.replacement)
 	case .Unmark:
@@ -138,6 +158,15 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		ime.cancel(sess)
 	case .Command:
 		delivery = .Session // the projection's command hook consumes newline and tab
+		if ime.has_marked_text(sess) {
+			name := ime.selector_name(m.selector)
+			if name == "noop:" || name == "selectAll:" {
+				delivery = .Handled
+			} else {
+				sess.last = ime.unmark(sess)
+				if sess.last != .None {delivery = .Handled}
+			}
+		}
 	case .Query:
 	}
 	text_done(h)
@@ -152,8 +181,29 @@ route_key :: proc(user: rawptr, event: rawptr, _: ime.Key_State) -> ime.Key_Rout
 		return .Consumed // a recursive delivery is inert
 	}
 	h.in_key, h.key_open = true, true
+	if key_rules.quit_key(event) {
+		if h.win != nil {window.perform_close(h.win)}
+		return .Consumed
+	}
+	if cmd, ok, repeat := command_of_event(event); ok {
+		if !repeat {host_command(h, cmd)}
+		return .Consumed
+	}
 	free_all(context.temp_allocator)
-	return .Interpret if host_key_input(h, read_key(event)) == .Forward else .Consumed
+	key := read_key(event)
+	buf: [4]u8
+	owner := term.session_owner(&h.sess)
+	if owner == .Hop {
+		if hp.session_phase(&h.view.hop) == .Choosing {
+			key.typed = key_rules.command_text(event, key.typed, &buf)
+		}
+	} else if owner != .Composing && !h.view.proj.composing {
+		snap := term.session_vim_snapshot(&h.sess)
+		if (snap.has_prompt || snap.mode != .Insert && snap.mode != .Replace) && !policy.wants_typed_text(snap) {
+			key.typed = key_rules.command_text(event, key.typed, &buf)
+		}
+	}
+	return .Interpret if host_key_input(h, key) == .Forward else .Consumed
 }
 
 @(private)
@@ -217,8 +267,10 @@ command_of_event :: proc(event: rawptr) -> (cmd: Command, ok: bool, repeat: bool
 	if .Command not_in mods || .Shift in mods {
 		return
 	}
-	chars := ns_to_string(intrinsics.objc_send(^NS.String, ev, "charactersIgnoringModifiers"))
-	shortcut := ime.edit_shortcut(chars, false, .Option in mods, .Control in mods) or_return
+	r, found := key_rules.command_character(event)
+	if !found {return}
+	bytes, width := utf8.encode_rune(r)
+	shortcut := ime.edit_shortcut(string(bytes[:width]), false, .Option in mods, .Control in mods) or_return
 	cmd = command_of_op(shortcut.op) or_return
 	return cmd, true, intrinsics.objc_send(bool, ev, "isARepeat")
 }

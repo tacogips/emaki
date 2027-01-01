@@ -345,6 +345,13 @@ apply_batch :: proc(s: ^Session, ops: []Reducer_Op, out: ^Batch_Result, result_a
 	}
 	out.touched = c.touched
 
+	commit_revision(s, rev)
+	result_fill_state(out, s)
+	out.ok = true
+}
+
+@(private)
+commit_revision :: proc(s: ^Session, rev: ^Revision) {
 	// Commit: infallible pointer transfers and the checked generation update.
 	s.current.link = s.undo_top
 	s.undo_top = s.current
@@ -355,8 +362,16 @@ apply_batch :: proc(s: ^Session, ops: []Reducer_Op, out: ^Batch_Result, result_a
 	s.current = rev
 	s.generation += 1
 	free_chain(s.allocator, dead)
-	result_fill_state(out, s)
-	out.ok = true
+}
+
+// Publishes a validated complete document as one history entry.
+replace_document :: proc(s: ^Session, full: ^Doc) -> Status {
+	if s.current == nil || full == nil {return .Invalid_Input}
+	if s.generation == max(u64) {return .Generation_Exhausted}
+	rev, ok := rev_new(s.allocator, full, s.chunk_size)
+	if !ok {return .Out_Of_Memory}
+	commit_revision(s, rev)
+	return .Ok
 }
 
 // Gesture clients capture `generation(s)` at press, keep previews outside the session and

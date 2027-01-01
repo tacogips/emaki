@@ -575,7 +575,7 @@ many_idle_ticks_with_resize_and_blur_request_no_extra_paint :: proc(t: ^testing.
 	extra := r.fake.displays - displays
 	testing.expect(t, extra <= 1, "blur followed by focus coalesce into at most one request")
 	for i in 0 ..< 5000 {
-		host_tick(h)
+		host_tick(h, u64(1000 + i))
 		host_timer(h, u64(1000 + i))
 	}
 	testing.expect_value(t, r.fake.displays - displays, extra)

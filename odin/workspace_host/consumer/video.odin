@@ -113,7 +113,7 @@ video_turn :: proc(d: ^Drive, out: ^[]u8 = nil) -> bool {
 	d.ws.frame.slot = idx
 	sample := out != nil && !h.anim
 	if !sw.host_encode_slot(h, idx, app.renderer, &app.tp, cmd, pass, target) || !sw.host_encoded(h, idx) {
-		sw.host_encode_failed(h, idx)
+		sw.host_encode_failed(h, idx, d.now)
 		sw.host_end_attempt(h, d.now)
 		host.frame_end(d.ws)
 		return false

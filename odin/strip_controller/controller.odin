@@ -1231,6 +1231,13 @@ measure_impl :: proc(c: ^Controller, origin: gest.Pos, width: u64, height: f64, 
 		c.wheel_pending = false
 		snap, _ := strip.snapshot(&c.s)
 		if snap.columns > 0 {
+			cap := sat_sub(sat_sub(strip.strip_width(&c.s, c.vp), c.s.gap), c.vp)
+			if !first && snap.camera_x > cap {
+				if st := commit_cmd(c, &res, strip.cmd_set_camera_x(cap)); st != .Ok {
+					res.status = st
+					return
+				}
+			}
 			if st := commit_cmd(c, &res, strip.cmd_focus_column(snap.focus_column)); st != .Ok {
 				res.status = st
 				return

@@ -21,6 +21,7 @@ import dec "./decision"
 pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	b := (^Pane_Box)(user)
 	if b == nil || b.host_id != id {
+		if b != nil && b.ws.app != nil {sw.host_note(&b.ws.app.host, id, "pane registration mismatch")}
 		return .Failed
 	}
 	if b.tier == .Offscreen || !pl.visible {
@@ -30,9 +31,15 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	compute_bands(b, pl)
 	// Composition started since the last frame disarms the button before it paints.
 	lasso_yield(b)
-	if !paint_chrome(b, c, pl) || !canvas_tools_paint(b, c) {
+	chrome_ok, hint_at := paint_chrome(b, c, pl)
+	if !chrome_ok || !canvas_tools_paint(b, c) {
+		pane_note(b, "pane toolbar canvas rejected", c.text_status)
 		return .Failed
 	}
+	// The note takes cache space only after the body has finished drawing.
+	key := b.ws.dec_keys[b.spec_index]
+	note := pl.focused && b.ws.hop_note == key && b.ws.save_note != key
+	defer if note {paint_hop_note(b, c, pl, hint_at)}
 	switch b.kind {
 	case .Code:
 		return code_draw(b, pl, c)
@@ -56,6 +63,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 custom_submit :: proc(b: ^Pane_Box, c: ^sw.Canvas, op: sw.Custom_Op) -> sw.Draw_Status {
 	slot := (^Ticket_Slot)(op.user)
 	if !sw.canvas_custom(c, op) {
+		pane_note(b, "custom operation prepare or append rejected")
 		if slot.active {
 			// Prepare refused before recording: no host retire will come.
 			kind_finish_prepare_fail(b, slot)
@@ -87,17 +95,24 @@ fill_body_clip :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas, rgba: [4]f
 // ---- Rich ----
 
 rich_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if !b.panel_ready || !b.ws.frame.valid || rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp) != .None {
+	if !b.panel_ready || !b.ws.frame.valid {
+		pane_note(b, "Rich panel or frame not ready")
+		return .Failed
+	}
+	if err := rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp); err != .None {
+		pane_note(b, "attach painters", err)
 		return .Failed
 	}
 	if !fill_body_clip(b, pl, c, RICH_BG) {
+		pane_note(b, "body background rejected")
 		return .Failed
 	}
 	// The toolbar stays when the pan has moved the text out of the clip.
 	if b.kit != nil && !kit_paint(b, c) {
+		pane_note(b, "Rich toolbar canvas rejected", c.text_status)
 		return .Failed
 	}
-	if dec.rect_empty(b.body_clip) {
+	if dec.rect_empty(rich_clip(b, pl)) {
 		return .Ok
 	}
 	slot := pin_for_draw(b, c.slot)
@@ -149,15 +164,18 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 	b := s.box
 	ws := b.ws
 	if !ws.frame.valid || ws.frame.cmd == nil || ws.frame.pass == nil {
+		pane_note(b, "frame command or pass missing")
 		return false
 	}
 	painter := &b.rich_painters[s.phys]
 	if !b.rp_ready[s.phys] {
+		pane_note(b, "Rich painter not ready")
 		return false
 	}
 	clear := gm.Clear_Color{f64(sw.BG_COLOR[0]), f64(sw.BG_COLOR[1]), f64(sw.BG_COLOR[2]), f64(sw.BG_COLOR[3])}
 	handle, berr := rich_paint.begin_frame(painter, ws.frame.cmd, ws.frame.pass, attachment, target.logical, true, clear)
 	if berr != .None {
+		pane_note(b, "begin_frame", berr)
 		return false
 	}
 	s.rp_frame = handle
@@ -181,6 +199,7 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 			media, ok = embed_media(b,s.phys,rich_editor.state(p).content.elements,view,p.vp.bounds,p.vp.clip)
 		}
 		if !ok {
+			pane_note(b, "embedded media acquisition rejected")
 			_ = rich_paint.abort(painter,handle)
 			rich_frame_retired(b, handle)
 			s.rp_open = false
@@ -192,6 +211,7 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 		// Blocks and the movie observer share one provider inside the editor.
 		gen, err := rich_editor.encode_embedded(&b.panel, painter, handle, enc, media)
 		if err != .None {
+			pane_note(b, "encode_embedded", err)
 			_ = rich_paint.abort(painter, handle)
 			rich_frame_retired(b, handle)
 			s.rp_open = false
@@ -206,12 +226,14 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 	}
 	ph, perr := rich_editor.prepare(&b.panel, painter, handle, media)
 	if perr != .None {
+		pane_note(b, "prepare", perr)
 		_ = rich_paint.abort(painter, handle)
 		s.rp_open = false
 		return false
 	}
 	s.rp_gen = b.panel.generation
 	if eerr := rich_paint.encode_panel(painter, ph, enc); eerr != .None {
+		pane_note(b, "encode_panel", eerr)
 		_ = rich_paint.abort(painter, handle)
 		s.rp_open = false
 		return false
@@ -258,9 +280,11 @@ rich_frame_retired :: proc(b: ^Pane_Box, frame: rich_paint.Frame_Handle) {
 
 draw_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	if !b.draw_ready || !draw_attach(b) {
+		pane_note(b, "drawing attach rejected")
 		return .Failed
 	}
 	if !fill_body_clip(b, pl, c, DRAW_BG) {
+		pane_note(b, "body background rejected")
 		return .Failed
 	}
 	if dec.rect_empty(b.body_clip) {
@@ -292,13 +316,16 @@ draw_prepare_proc :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.T
 		target   = target,
 	}
 	painters := drawing_view.Painters{renderer = b.renderer, paths_painter = &b.paths_painter, text_painter = b.tp}
-	return drawing_view.frame_prepare(&s.dv_frame, painters, in_, b.allocator) == .None
+	err := drawing_view.frame_prepare(&s.dv_frame, painters, in_, b.allocator)
+	if err != .None {pane_note(b, "drawing frame_prepare", err)}
+	return err == .None
 }
 
 draw_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool {
 	s := (^Ticket_Slot)(user)
 	sub, err := drawing_view.frame_encode(&s.dv_frame, enc, attachment, target)
 	s.dv_sub = sub
+	if err != .None {pane_note(s.box, "drawing frame_encode", err)}
 	return err == .None
 }
 
@@ -316,9 +343,11 @@ draw_retire_proc :: proc(user: rawptr) {
 
 diagram_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
 	if !b.ws.frame.valid || !graph.attach(&b.graph, b.ws.frame.renderer, b.ws.frame.tp) {
+		pane_note(b, "diagram attach rejected")
 		return .Failed
 	}
 	if !fill_body_clip(b, pl, c, DIAGRAM_BG) {
+		pane_note(b, "body background rejected")
 		return .Failed
 	}
 	if dec.rect_empty(b.body_clip) {
@@ -338,7 +367,9 @@ diagram_prepare_proc :: proc(user: rawptr, viewport, clip: gm.Rect, target: path
 	compute_bands(b, b.placement)
 	body := gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h}
 	visible := gm.Rect{b.body_clip.x, b.body_clip.y, b.body_clip.w, b.body_clip.h}
-	return graph.prepare(&b.graph, body, visible, target)
+	ok := graph.prepare(&b.graph, body, visible, target)
+	if !ok {pane_note(b, "diagram prepare rejected")}
+	return ok
 }
 
 diagram_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool {
@@ -346,6 +377,7 @@ diagram_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Text
 	b := s.box
 	sub, err := diagram_view.view_encode(&b.graph.view, enc, target)
 	s.dg_sub = sub
+	if err != .None {pane_note(b, "diagram view_encode", err)}
 	return err == .None
 }
 
@@ -357,4 +389,21 @@ diagram_retire_proc :: proc(user: rawptr) {
 		s.dg_sub = {}
 	}
 	ticket_finish(b, s)
+}
+
+// True when the overlay is gone and the document stands.
+@(private)
+overlay_withdrawn :: proc(c: ^sw.Canvas, mark: sw.Canvas_Mark) -> bool {
+	return !sw.canvas_contended(c) && sw.canvas_rollback(c, mark)
+}
+
+@(private = "file")
+paint_hop_note :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement, x: f64) {
+	if !sw.canvas_ok(c) {return}
+	mark := sw.canvas_mark(c)
+	c.clip = sw.rect_intersect(to_sw_rect(b.chrome), pl.clip)
+	if _, drawn := sw.canvas_text(c, HOP_REFUSED, x, b.chrome.y, b.chrome.h, 11, {0.26, 0.08, 0.05, 1}); !drawn {
+		_ = sw.canvas_rollback(c, mark)
+	}
+	c.clip = mark.clip
 }

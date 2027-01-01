@@ -432,3 +432,15 @@ idle_tick_does_not_retire_before_it_ends :: proc(t: ^testing.T) {
 	service_ensure(&ws)
 	testing.expect(t, s.service == {})
 }
+
+@(test)
+follow_keeps_service :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	ws.app = &app // lifetime: app lives through the service queries below.
+	testing.expect(t, !service_needed(&ws))
+	ws.follow.valid = true
+	testing.expect(t, service_needed(&ws))
+	ws.follow = {}
+	testing.expect(t, !service_needed(&ws))
+}

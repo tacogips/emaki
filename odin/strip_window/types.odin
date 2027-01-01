@@ -75,10 +75,11 @@ Key_Event :: struct {
 	shortcut: rune, // layout shortcut (letter, comma, period or Ctrl-[), 0 if unavailable, -1 if unmapped
 }
 
-// Committed character input. `text` is borrowed from the native callback: copy it inside
-// the call.
+// Character input. A pane can resolve a native event as a modal command.
+// lifetime: text and native_event borrow from the delivery caller until the handler returns.
 Text_Event :: struct {
-	text: string,
+	text:         string,
+	native_event: rawptr,
 }
 
 // The gesture owning a child was cancelled (blur, removal, resize, mode change, lost button).
@@ -187,11 +188,12 @@ Wheel_In :: struct {
 }
 
 Key_In :: struct {
-	code:      u16, // hardware key code
-	mods:      Mods,
-	is_repeat: bool,
-	text:      string, // borrowed UTF-8 characters of the event (may be empty)
-	shortcut: rune, // layout shortcut (letter, comma, period or Ctrl-[), 0 if unavailable, -1 if unmapped
+	code:         u16, // hardware key code
+	mods:         Mods,
+	is_repeat:    bool,
+	text:         string, // borrowed UTF-8 characters of the event (may be empty)
+	native_event: rawptr, // lifetime: caller owns the optional event for host_key
+	shortcut:     rune, // layout shortcut (letter, comma, period or Ctrl-[), 0 if unavailable, -1 if unmapped
 }
 
 // ---- Gekko sink ---------------------------------------------------------------------------------

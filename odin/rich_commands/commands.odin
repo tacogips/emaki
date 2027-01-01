@@ -622,26 +622,7 @@ toggle_style :: proc(c: ^Rich_Commands, style: Inline_Style) -> (applied: bool, 
 	if from == to {
 		return false, .None
 	}
-	current := false
-	#reverse for row in rich.spans(&c.store) {
-		if row.from <= from && row.to >= to {
-			flag: rich.Opt(bool)
-			switch style {
-			case .Bold:
-				flag = row.bold
-			case .Italic:
-				flag = row.italic
-			case .Underline:
-				flag = row.underline
-			case .Strike:
-				flag = row.strike
-			}
-			if flag.present {
-				current = flag.value
-				break
-			}
-		}
-	}
+	current := style_on(c, style)
 	span := rich.Rich_Span {
 		from = from,
 		to   = to,
@@ -774,4 +755,28 @@ transition :: proc(c: ^Rich_Commands, is_undo: bool) -> (applied: bool, err: Err
 	append(dst, entry)
 	reconcile(c)
 	return true, .None
+}
+
+style_on :: proc(c: ^Rich_Commands, style: Inline_Style) -> bool {
+	check(c)
+	from := document.selection_from(c.selection)
+	to := document.selection_to(c.selection)
+	if from == to {return false}
+	#reverse for row in rich.spans(&c.store) {
+		if row.from > from || row.to < to {continue}
+		flag: rich.Opt(bool)
+		switch style {
+		case .Bold: flag = row.bold
+		case .Italic: flag = row.italic
+		case .Underline: flag = row.underline
+		case .Strike: flag = row.strike
+		}
+		if flag.present {return flag.value}
+	}
+	return false
+}
+
+head_align :: proc(c: ^Rich_Commands) -> rich.Block_Align {
+	check(c)
+	return rich.block(&c.store, document.document_line_at_offset(&c.doc, c.selection.head)).align
 }

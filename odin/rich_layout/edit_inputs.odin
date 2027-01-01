@@ -16,15 +16,37 @@ import t "../typography"
 @(private)
 Line_Start :: struct {
 	rows, pieces, glyphs, positions, runs, ime_stops, ime_glyphs: int,
-	media, raw_media: int,
 	stops, bounds, row_glyphs, row_runs, boxes, scalars: int,
+}
+
+// Keep only the element inputs that affect layout. Media payloads and runtime
+// playback state belong to the command store and are never borrowed here.
+@(private)
+Edit_Element :: struct {
+	id: u64,
+	pos: uint,
+	display: r.Element_Display,
+	kind: typeid,
+	metrics: r.Element_Metrics,
+}
+
+@(private)
+edit_element :: proc(element: r.Rich_Element) -> Edit_Element {
+	kind: typeid
+	switch value in element.media {
+	case r.Image:  kind = typeid_of(type_of(value))
+	case r.Video:  kind = typeid_of(type_of(value))
+	case r.Canvas: kind = typeid_of(type_of(value))
+	case r.Custom: kind = typeid_of(type_of(value))
+	case:          kind = nil
+	}
+	return {element.id, element.pos, element.display, kind, element.metrics}
 }
 
 // lifetime: Measures owns the arrays and name bytes. Token tags are static.
 @(private)
 Edit_Inputs :: struct {
 	enabled: bool,
-	ambiguous_origin: bool,
 	starts: [dynamic]Line_Start,
 	spans: [dynamic]r.Rich_Span,
 	marks: [dynamic]dec.Mark,
@@ -32,6 +54,8 @@ Edit_Inputs :: struct {
 	token_lines: [dynamic][2]int,
 	formats: [dynamic]dec.Resolved_Line_Format,
 	blocks: [dynamic]r.Block_Entry,
+	elements: [dynamic]Edit_Element,
+	previews: [dynamic]Line_Preview,
 	names: [dynamic]u8,
 	palette: Maybe(dec.Palette),
 	font: t.Text_Style_Spec,
@@ -49,6 +73,8 @@ edit_inputs_init :: proc(e: ^Edit_Inputs, a: A) {
 	e.token_lines.allocator = a
 	e.formats.allocator = a
 	e.blocks.allocator = a
+	e.elements.allocator = a
+	e.previews.allocator = a
 	e.names.allocator = a
 }
 
@@ -56,6 +82,8 @@ edit_inputs_init :: proc(e: ^Edit_Inputs, a: A) {
 edit_inputs_destroy :: proc(e: ^Edit_Inputs) {
 	if p, has := e.palette.?; has {delete(p.tokens)}
 	delete(e.names)
+	delete(e.previews)
+	delete(e.elements)
 	delete(e.blocks)
 	delete(e.formats)
 	delete(e.token_lines)
@@ -67,9 +95,8 @@ edit_inputs_destroy :: proc(e: ^Edit_Inputs) {
 }
 
 @(private)
-edit_scope :: proc(data: Content, options: Options) -> bool {
-	return len(data.elements) == 0 && len(data.shifts) == 0 &&
-	       len(data.pads) == 0 && len(options.previews) == 0
+edit_scope :: proc(data: Content) -> bool {
+	return len(data.shifts) == 0 && len(data.pads) == 0
 }
 
 @(private)
@@ -77,7 +104,7 @@ line_start :: proc(s: ^Plan_Data, scalar: int) -> Line_Start {
 	m := &s.measures
 	return {len(s.rows), len(s.pieces), len(s.glyphs), len(s.positions),
 		len(s.runs), len(s.ime_stops), len(s.ime_glyphs),
-		len(s.media), len(s.raw_media), len(m.stops),
+		len(m.stops),
 		len(m.bounds), len(m.row_glyphs), len(m.row_runs), len(m.boxes), scalar}
 }
 
@@ -85,7 +112,7 @@ line_start :: proc(s: ^Plan_Data, scalar: int) -> Line_Start {
 // change. Reserve all name bytes first so their slices survive every append.
 @(private)
 capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) -> bool {
-	e.enabled = edit_scope(data, options)
+	e.enabled = edit_scope(data)
 	if !e.enabled {return true}
 	e.font, e.cursor, e.foreground, e.lead = options.font, options.cursor, options.foreground, data.lead
 
@@ -104,8 +131,13 @@ capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) ->
 	}
 	if !reserve_slab(&e.names, name_bytes, name_bytes) ||
 	   !append_all(&e.spans, data.spans) || !append_all(&e.marks, options.marks) ||
-	   !append_all(&e.blocks, data.blocks) || !append_all(&e.formats, options.formats) {
+	   !append_all(&e.blocks, data.blocks) || !append_all(&e.formats, options.formats) ||
+	   !append_all(&e.previews, options.previews) {
 		return false
+	}
+	if !reserve_slab(&e.elements, len(data.elements), len(data.elements)) {return false}
+	for element in data.elements {
+		if !push(&e.elements, edit_element(element)) {return false}
 	}
 	for &format in e.formats {
 		if marker, has := format.style.gutter_marker.?; has {
@@ -137,10 +169,4 @@ capture_edit_inputs :: proc(e: ^Edit_Inputs, data: Content, options: Options) ->
 		}
 	}
 	return true
-}
-
-when ODIN_TEST {
-	@(private)
-	@(thread_local)
-	edit_geometry_rows: int
 }

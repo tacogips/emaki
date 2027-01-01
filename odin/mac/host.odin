@@ -11,6 +11,7 @@ package main
 // session, destroy the Metal view, close the scene. The engine, path and file state are
 // destroyed by main after `run` returns.
 
+import cf "../caret_follow"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -21,6 +22,8 @@ import "../editor"
 import "../editor_scene"
 import hop "../hop"
 import "../metalview"
+import "../recovery"
+import rh "../recovery_host"
 import "../vim"
 import vs "../vim_status"
 import gm "../../vendor/gekko/gpu"
@@ -100,6 +103,7 @@ Completed :: struct {
 COMPLETED_RING :: 32
 
 Host :: struct {
+	follow: cf.Follow,
 	ctx:             runtime.Context,
 	mode:            Mode,
 	allocator:       runtime.Allocator,
@@ -108,6 +112,8 @@ Host :: struct {
 	diag_len:        int,
 	up:              Ups,
 	io_calls:        int, // file and pasteboard operations performed (zero in smoke)
+	test_paste: proc(allocator: runtime.Allocator) -> ([]u8, bool),
+	recovery: Code_Recovery,
 	// document source
 	path:            string, // owned, "" for scratch and smoke
 	fs:              File_State,
@@ -144,9 +150,11 @@ Host :: struct {
 	// Vim (opt-in). `in_key` guards one whole keyDown: delivery, separately from
 	// in_command, sync.in_native, sync.in_hook and the Gekko busy counter.
 	in_key:          bool,
+	quit_pending:    bool, // retry a close after the key delivery settles
 	key_open:        bool, // this in_key is the text route's and ends when the delivery settles
 	blur_deferred:   bool,
 	focus_deferred:  bool, // window deactivation reported inside a delivery: cleanup runs after it
+	mark_held: bool,
 	vim_seg:         [VIM_SEG_MAX]u8,
 	vim_seg_len:     int,
 	vim_blocked:     int, // text callbacks and text selectors refused by the permission gate
@@ -240,11 +248,7 @@ update_title :: proc(h: ^Host) {
 	}
 	copy(h.title[:len(title)], title)
 	h.title_len = len(title)
-	s := ns_string(title)
-	if s != nil {
-		intrinsics.objc_send(nil, (^NS.Object)(h.native.window), "setTitle:", s)
-		ns_release(s)
-	}
+	window.set_title(h.native, title)
 }
 
 // The window title for the current host state, in the temp allocator.
@@ -347,26 +351,14 @@ request_damage :: proc(h: ^Host) {
 	window.request_display(h.win)
 }
 
-// Tells the input method that caret coordinates moved (scroll, resize, edit).
-invalidate_input_context :: proc(h: ^Host) {
-	if h.mode == .Smoke {
-		return
-	}
-	ime.invalidate_coordinates(rawptr(h.native.view))
-}
-
 // Called by the synchronizer after a native text transaction.
 host_sync_notify :: proc(owner: rawptr, ev: msync.Event) {
 	h := (^Host)(owner)
 	hop_cancel(h) // an edit or a composition change invalidates every label
-	switch ev {
-	case .Edited:
+	if ev == .Edited {
 		metalview.cancel_capture(&h.view)
 		reveal_after_edit(h) // reveal after raw edits
 		refresh_dirty(h)
-		invalidate_input_context(h)
-	case .Composition:
-		invalidate_input_context(h)
 	}
 	request_damage(h)
 }
@@ -405,7 +397,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	if !hop_init(h) {
 		return false
 	}
-	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator)
+	msync.init(&h.sync, &h.eng, &h.sess, h, host_sync_notify, h.allocator, true)
 	h.up += {.Sync}
 	if serr := host_start_text(h); serr != .None {
 		fail(h, "text session init failed: %v", serr)
@@ -418,7 +410,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	h.up += {.Attached}
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !window.focus_content(native) {
 		fail(h, "the view refused first responder status")
 		return false
 	}
@@ -433,13 +425,22 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		}
 	}
 	refresh_dirty(h)
+	if !rh.guard_start(&h.recovery.guard, code_recovery_tick, h) {
+		message, _ := rh.note(&h.recovery.guard)
+		set_status(h, message)
+	}
 	return true
 }
 
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
+	if !finish_mark(h) && !h.sync.dead {_, _ = msync.native_cancel(&h.sync)}
+	recovery.record_destroy(&h.recovery.pending)
+	rh.end(&h.recovery.guard)
 	window.timer_invalidate(&h.timer)
+	rh.guard_stop(&h.recovery.guard)
+	h.follow = {}
 	if hop_ready(h) {
 		hr.cancel(&h.hop) // quiet: no title or damage work while closing
 	}
@@ -506,7 +507,6 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 		p, _, err := host_params(h, m)
 		if err == .Suspended { h.geometry_valid = false; _ = metalview.prepare(&h.view, p) }
 	}
-	invalidate_input_context(h)
 	request_damage(h) // composition is preserved across a resize
 }
 
@@ -516,6 +516,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
+	h.mark_held = !active && w != nil && !w.native_state.focus.key && msync.composing(&h.sync)
 	if !active {
 		hop_cancel(h)
 		h.hop_own.valid = false
@@ -538,16 +539,14 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 }
 
 // Window deactivation cleanup. The blur finishes a live composition exactly once (through
-// vim_end_mark, which also discards the input method's own marked text for Vim hosts) before
+// vim_end_mark, with Gekko reporting the end to the input method) before
 // the view is deactivated and the controller's transient state is cleared.
 focus_lost :: proc(h: ^Host) {
 	if h.failed || .View not_in h.up {
 		return
 	}
 	hop_cancel(h)
-	if msync.composing(&h.sync) {
-		vim_end_mark(h)
-	}
+	if !h.mark_held && !vim_end_mark(h) {h.mark_held = true}
 	metalview.deactivate(&h.view)
 	vim_blur(h)
 }
@@ -586,6 +585,7 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		h.smoke.pointer_events += 1
 	}
 	p := ui.Point{fx, fy}
+	if e.kind == .Down && !vim_end_mark(h) {return}
 	hop_cancel(h) // an accepted press, drag or release cancels before the original action, once
 	// Picks must see geometry for the current metrics (a resize publishes no prepare).
 	if !ensure_ready(h) {
@@ -601,9 +601,6 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	err: metalview.Error
 	switch e.kind {
 	case .Down:
-		if msync.composing(&h.sync) && !vim_end_mark(h) { // a press finishes the mark first
-			return
-		}
 		res, err = metalview.pointer_down(&h.view, p, .Shift in e.modifiers)
 	case .Drag:
 		res, err = metalview.pointer_move(&h.view, p)
@@ -655,7 +652,6 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	before := editor.engine_scroll_top(&h.eng)
 	hit := metalview.wheel(&h.view, ui.Point{fx, fy}, fdy, .Points if e.precise else .Lines)
 	if hit && editor.engine_scroll_top(&h.eng) != before {
-		invalidate_input_context(h) // composition is preserved
 		request_damage(h)
 	}
 }
@@ -675,12 +671,14 @@ host_tick :: proc(h: ^Host) {
 	drain_slots(h)
 	if h.mode == .Smoke {
 		smoke_tick(h)
+	} else if !h.failed && .Attached in h.up {
+		_ = cf.moved(&h.follow, rawptr(h.native.view))
 	}
 	if h.deferred_damage && h.pending_frames < pending_limit(h) {
 		h.deferred_damage = false
 		request_damage(h)
 	}
-	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage {
+	if h.mode != .Smoke && h.pending_frames == 0 && !h.deferred_damage && !h.follow.valid {
 		window.timer_invalidate(&h.timer) // safe inside the tick; released later outside it
 	}
 }

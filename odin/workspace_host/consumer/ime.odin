@@ -50,7 +50,12 @@ exercise_text_client :: proc(ws: ^host.Workspace,b: ^host.Pane_Box,now: u64) -> 
 	step = "replace"
 	mark(c,view,"日本",2,range)
 	if !strings.contains(re.state(&b.panel).content.text,"日本") || !b.panel.comp.active {return false}
-	if host.focus_command(ws,{kind=.Down,key_code=18,modifiers={.Command}},now) {return false}
+	// Re-select this pane's number so the rest of the scenario keeps the same owner.
+	codes := [9]u16{18, 19, 20, 21, 23, 22, 26, 28, 25}
+	if b.spec_index < 0 || b.spec_index >= len(codes) {return false}
+	if !host.focus_command(ws,{kind=.Down,key_code=codes[b.spec_index],modifiers={.Command}},now) || host.composing(ws) {return false}
+	if !send_equivalent(ws,6,"z") {return false}
+	mark(c,view,"日本",2,missing)
 	step = "cancel"
 	c.test_view,c.test_payload,c.test_sel = view,nil,intrinsics.objc_find_selector("cancelOperation:")
 	intrinsics.objc_send(nil,view,"cancelOperation:",(^NS.Object)(nil))

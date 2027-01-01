@@ -15,7 +15,7 @@ import "base:runtime"
 import sc "../sprite_cache"
 import gtext "../../vendor/gekko/text"
 
-TEXT_CACHE_MAX_ENTRIES :: 256
+TEXT_CACHE_MAX_ENTRIES :: 4096
 TEXT_CACHE_MAX_BYTES :: 32 << 20
 
 Text_Made :: sc.Made

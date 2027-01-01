@@ -199,6 +199,7 @@ code_damage :: proc(b: ^Pane_Box) {
 set_code_wrap :: proc(ws: ^Workspace, key: u64, on: bool) -> Error {
 	b := code_pane_of(ws, key) or_return
 	if b.wrap.on == on {return .None}
+	if !code_settle(b) {return .Busy}
 	e := code_engine(b)
 	if on {
 		if code_rows.init(&b.wrap.index, ed.engine_doc(e), b.allocator) != .None {return .Allocation}
@@ -224,7 +225,7 @@ set_code_wrap :: proc(ws: ^Workspace, key: u64, on: bool) -> Error {
 set_code_vim :: proc(ws: ^Workspace, key: u64, on: bool) -> Error {
 	b := code_pane_of(ws, key) or_return
 	if ed.engine_vim_enabled(&b.eng) == on {return .None}
-	if !code_rollback(b) {return .Busy}
+	if !code_settle(b) {return .Busy}
 	hp.session_cancel(&b.hop)
 	if err := ed.engine_set_vim_enabled(&b.eng, on); err != .None {return code_error(err)}
 	if b.has_placement {

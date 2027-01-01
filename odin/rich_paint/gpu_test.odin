@@ -33,17 +33,18 @@ backgrounds_keep_literal_order_and_multiplicity :: proc(tt: ^testing.T) {
 	red := Color{1, 0, 0, 0.5}
 	blue := Color{0, 0, 1, 0.5}
 	backgrounds := []rl.Background{{rl.Rect{0, 0, 20, 20}, red}, {rl.Rect{5, 5, 20, 20}, blue}, {rl.Rect{0, 0, 20, 20}, red}}
-	marked := []rl.Rect{{0, 30, 12, 20}}
+	marked := []rl.Rect{{0, 0, 12, 20}}
+	top, top_err := rl.content_top(30)
+	assert(top_err == .None)
 	row := rl.Row {
-		y        = 30,
+		content_top = top,
 		height   = 20,
-		baseline = 45,
-		marked   = marked,
+		baseline_offset = {0, 15},
+		marked_local = marked,
 	}
-	row.caret.present = true
-	row.caret.value = rl.Rect{50, 30, 2, 20}
 	rows := []rl.Row{row}
 	view := synthetic_view(rl.IRect{0, 0, 100, 50}, rows, backgrounds)
+	view.caret = rl.Row_Caret{0, rl.Rect{50, 0, 2, 20}}
 	params := default_params(view, {200, 100})
 	params.origin = {10, 5}
 	_, err := prepare_panel(&rig.painter, of.frame, view, &params)
@@ -131,10 +132,10 @@ decorations_use_advance_intervals_and_never_bridge_gaps :: proc(tt: ^testing.T) 
 	faces := []rl.Face{{"Helvetica", 16}}
 	deco := rl.Decoration{Color{1, 0, 0, 1}, 1.5}
 	glyphs := []rl.Glyph {
-		{face = 0, origin = {0, 15}, advance = {6, 0}},
-		{face = 0, origin = {6, 15}, advance = {6, 0}}, // touches the first: merged
-		{face = 0, origin = {20, 15}, advance = {6, 0}}, // gap before: separate strip
-		{face = 0, origin = {40, 15}, advance = {-6, 0}}, // reversed endpoints are normalized
+		{face = 0, pen = {0, 0}, advance = {6, 0}},
+		{face = 0, pen = {6, 0}, advance = {6, 0}}, // touches the first: merged
+		{face = 0, pen = {20, 0}, advance = {6, 0}}, // gap before: separate strip
+		{face = 0, pen = {40, 0}, advance = {-6, 0}}, // reversed endpoints are normalized
 	}
 	piece := rl.Piece {
 		glyphs = glyphs,
@@ -144,9 +145,8 @@ decorations_use_advance_intervals_and_never_bridge_gaps :: proc(tt: ^testing.T) 
 	piece.style.underline.value = deco
 	pieces := []rl.Piece{piece}
 	row := rl.Row {
-		y        = 0,
 		height   = 20,
-		baseline = 15,
+		baseline_offset = {0, 15},
 		pieces   = pieces,
 	}
 	view := synthetic_view(rl.IRect{0, 0, 100, 20}, []rl.Row{row}, nil)
@@ -164,7 +164,7 @@ decorations_use_advance_intervals_and_never_bridge_gaps :: proc(tt: ^testing.T) 
 	// Zero thickness emits nothing.
 	piece.style.underline.value.thickness = 0
 	zero := rl.Row {
-		baseline = 15,
+		baseline_offset = {0, 15},
 		height   = 20,
 		pieces   = []rl.Piece{piece},
 	}
@@ -206,7 +206,7 @@ invalid_inputs_publish_nothing :: proc(tt: ^testing.T) {
 	// A face CoreText cannot reproduce exactly is an error, never a silent fallback.
 	glyph := rl.Glyph {
 		face   = 0,
-		origin = {5, 15},
+		pen = {5, 0},
 	}
 	piece := rl.Piece {
 		glyphs = []rl.Glyph{glyph},
@@ -214,7 +214,7 @@ invalid_inputs_publish_nothing :: proc(tt: ^testing.T) {
 	piece.style.color = Color{0, 0, 0, 1}
 	row := rl.Row {
 		height   = 20,
-		baseline = 15,
+		baseline_offset = {0, 15},
 		pieces   = []rl.Piece{piece},
 	}
 	missing := synthetic_view(rl.IRect{0, 0, 100, 50}, []rl.Row{row}, nil)
@@ -314,13 +314,14 @@ reference_image :: proc(view: rl.View, origin: [2]f64, logical: [2]f64, px: [2]i
 	defer for f in fonts {
 		if f != nil {CF.Release(CF.TypeRef(f))}
 	}
-	for row in view.rows {
-		for piece in row.pieces {
+	for &row, i in view.rows {
+		for &piece, j in row.pieces {
 			c := piece.style.color
 			CG.ContextSetRGBFillColor(ctx, CG.Float(c[0]), CG.Float(c[1]), CG.Float(c[2]), CG.Float(c[3]))
-			for g in piece.glyphs {
+			for g, k in piece.glyphs {
 				id := CG.Glyph(g.id)
-				pos := CG.Point{f64(g.origin.x) + origin.x, logical.y - (f64(g.origin.y) + origin.y)}
+				pen := rl.glyph_origin(view, i, j, k)
+				pos := CG.Point{f64(pen.x) + origin.x, logical.y - (f64(pen.y) + origin.y)}
 				CT.FontDrawGlyphs(fonts[g.face], &id, &pos, 1, ctx)
 			}
 		}
@@ -559,11 +560,10 @@ media_slots_are_clipped_ordered_above_the_caret_and_failures_poison :: proc(tt: 
 		pub := []rl.Media{{7, rl.IRect{10, 0, 30, 30}}, {9, rl.IRect{60, 5, 20, 20}}}
 		row := rl.Row {
 			height   = 20,
-			baseline = 15,
+			baseline_offset = {0, 15},
 		}
-		row.caret.present = true
-		row.caret.value = rl.Rect{12, 2, 2, 20}
 		view := synthetic_view(rl.IRect{0, 0, 100, 30}, []rl.Row{row}, nil)
+		view.caret = rl.Row_Caret{0, rl.Rect{12, 2, 2, 20}}
 		view.media = pub
 		view.raw_media = raw
 		log := Media_Log {

@@ -505,7 +505,8 @@ def deps():
     # rich_layout imports rich_commands, whose persistence layer uses
     # rich_codec and drawing. Drawing uses history_cursor for undo and redo.
     # Keep all three outside the headless host.
-    native_extra = {"odin/font_catalog", "odin/markup", "odin/markup_view", "odin/media_layout", "odin/page", "odin/page_images",
+    # The native viewer uses the shared caret geometry and Gekko IME notification.
+    native_extra = {"odin/caret_follow", "odin/font_catalog", "odin/key_rules", "odin/markup", "odin/markup_view", "odin/media_layout", "odin/page", "odin/page_images",
                     "odin/rich_images", "odin/viewer_blocks", "odin/viewer_source", "vendor/gekko/image_codec",
                     "vendor/gekko/image_codec/container", "vendor/gekko/images", "vendor/gekko/ime",
                     "odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",

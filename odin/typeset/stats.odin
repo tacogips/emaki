@@ -8,6 +8,8 @@ Stats :: struct {
 	launches:        u64, // children started
 	launch_fails:    u64, // launches refused or injected to fail
 	reaped:          u64, // children waited for, exactly once each
+	lost:            u64, // waits the owning flight could not confirm
+	remembered:      u64, // requests refused by the stop history
 	killed:          u64, // children killed on timeout, abort or cancellation
 	fds_opened:      u64,
 	fds_closed:      u64,
@@ -28,6 +30,8 @@ stats_snapshot :: proc() -> Stats {
 		launch_fails = sync.atomic_load(&g_stats.launch_fails),
 		reaped = sync.atomic_load(&g_stats.reaped),
 		killed = sync.atomic_load(&g_stats.killed),
+		lost = sync.atomic_load(&g_stats.lost),
+		remembered = sync.atomic_load(&g_stats.remembered),
 		fds_opened = sync.atomic_load(&g_stats.fds_opened),
 		fds_closed = sync.atomic_load(&g_stats.fds_closed),
 		dirs_made = sync.atomic_load(&g_stats.dirs_made),

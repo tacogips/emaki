@@ -108,6 +108,7 @@ Blocks :: struct {
 	error:     Error, // last failed synchronization
 	canvases:  [dynamic]^Canvas_Block,
 	changes:   u64,
+	edits:     u64,
 	gesture:   Canvas_Gesture,
 	images:    ri.Set,
 	sources:   [dynamic]Image_Entry,
@@ -472,27 +473,27 @@ block_request :: proc(view: rl.View, vp: Viewport, raw, published: rl.Media) -> 
 // Current public command views with changed drawings replacing the first matching pool row.
 // Missing changed drawings follow in first-change order. The command pool is never mutated.
 @(private)
-blocks_to_json :: proc(p: ^Panel, dst: ^codec.Encoded, allocator: runtime.Allocator) -> codec.Persist_Error {
+blocks_canvas_rows :: proc(p: ^Panel, allocator: runtime.Allocator) -> ([dynamic]d.Canvas_Doc, bool) {
 	b := p.blocks
-	oom := codec.Persist_Error{code = .Out_Of_Memory, message = codec.MSG_OOM}
 	pool := rc.canvases(&p.cmds)
 	rows, merr := make([dynamic]d.Canvas_Doc, 0, len(pool) + len(b.canvases), allocator)
-	if merr != nil {return oom}
-	defer delete(rows) // borrowed headers only
+	if merr != nil {return nil, false}
+	handed_off := false
+	defer if !handed_off { delete(rows) }
 	// The first row of each id: the only one a changed drawing replaces.
 	first := make(map[u64]int, allocator)
 	defer delete(first)
 	for item, i in pool {
 		rc.note_save_work()
-		if _, aerr := append(&rows, item); aerr != nil {return oom}
+		if _, aerr := append(&rows, item); aerr != nil {return nil, false}
 		rc.note_save_work()
 		_, at, added, err := runtime.map_entry(&first, item.id)
-		if err != nil {return oom}
+		if err != nil {return nil, false}
 		if added {at^ = i}
 	}
 	// Each changed drawing has its own order in 1 ..= changes, so one pass sorts them.
 	ordered, oerr := make([]^Canvas_Block, int(b.changes), allocator)
-	if oerr != nil {return oom}
+	if oerr != nil {return nil, false}
 	defer delete(ordered, allocator)
 	for c in b.canvases {
 		rc.note_save_work()
@@ -505,36 +506,43 @@ blocks_to_json :: proc(p: ^Panel, dst: ^codec.Encoded, allocator: runtime.Alloca
 		header.camera = c.saved
 		rc.note_save_work()
 		_, at, added, err := runtime.map_entry(&first, c.id)
-		if err != nil {return oom}
+		if err != nil {return nil, false}
 		if added {
 			at^ = len(rows)
-			if _, aerr := append(&rows, header); aerr != nil {return oom}
+			if _, aerr := append(&rows, header); aerr != nil {return nil, false}
 		} else {
 			rows[at^] = header
 		}
 	}
-	elements := rc.elements(&p.cmds)
-	referenced, indexed := rc.referenced_canvases(elements, allocator)
-	if !indexed {return oom}
-	defer delete(referenced)
-	kept := 0
-	for row in rows {
-		rc.note_save_work()
-		rc.note_save_work()
-		if row.id in referenced {
-			rows[kept] = row
-			kept += 1
-		}
+	handed_off = true
+	return rows, true
+}
+
+@(private)
+blocks_to_json :: proc(p: ^Panel, dst: ^codec.Encoded, allocator: runtime.Allocator) -> codec.Persist_Error {
+	rows, ok := blocks_canvas_rows(p, allocator)
+	if !ok {return {code = .Out_Of_Memory, message = codec.MSG_OOM}}
+	defer delete(rows)
+	return rc.to_json_canvases(&p.cmds, rows[:], dst, allocator)
+}
+
+// The mark borrows the preview until the next mutation. The persistence snapshot
+// owns its text, rich store and every referenced drawing.
+recovery_snapshot :: proc(p: ^Panel, out: ^rc.Persistence_Snapshot, allocator: runtime.Allocator) -> (string, int, int, Error) {
+	if p == nil || !p.ready {return "", 0, 0, .Closed}
+	if p.busy != 0 {return "", 0, 0, .Busy}
+	pool := rc.canvases(&p.cmds)
+	merged: [dynamic]d.Canvas_Doc
+	defer delete(merged)
+	if p.blocks != nil && p.blocks.changes != 0 {
+		ok: bool
+		merged, ok = blocks_canvas_rows(p, allocator)
+		if !ok {return "", 0, 0, .Allocation}
+		pool = merged[:]
 	}
-	view := codec.Doc_View {
-		doc_format = "rich",
-		text       = rc.text(&p.cmds),
-		spans      = rc.spans(&p.cmds),
-		blocks     = rc.blocks(&p.cmds),
-		elements   = elements,
-		canvases   = rows[:kept],
-	}
-	return codec.encode(dst, view, allocator)
+	if rc.snapshot_make(&p.cmds, pool, out, allocator) != .None {return "", 0, 0, .Allocation}
+	if !p.comp.active {return "", 0, 0, .None}
+	return rc.text(&p.preview)[p.comp.ins.from:p.comp.ins.to], int(p.comp.orig.from), int(p.comp.orig.to), .None
 }
 
 // ---------------------------------------------------------------------------

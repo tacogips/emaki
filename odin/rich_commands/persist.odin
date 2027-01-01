@@ -5,6 +5,7 @@ package rich_commands
 // element references, in pool order, and load installs every decoded drawing.
 
 import "base:runtime"
+import "core:strings"
 import document "../document"
 import rich "../rich"
 import codec "../rich_codec"
@@ -157,37 +158,92 @@ load_json :: proc(c: ^Rich_Commands, input: string) -> codec.Persist_Error {
 	return persist_error(.None)
 }
 
-// to_json encodes the current text and store with doc_format "rich" and no
-// language. Each pool row appears once, in pool order, iff some current Canvas
-// element references its ID. dst (zero or live) is replaced only on success;
-// release it with codec.encoded_destroy. No per-edit serialization exists:
-// this is the only encoder call.
-to_json :: proc(c: ^Rich_Commands, dst: ^codec.Encoded, allocator := context.allocator) -> codec.Persist_Error {
-	check(c)
-	picked, merr := make([dynamic]drawing.Canvas_Doc, 0, len(c.pool), allocator)
-	if merr != nil {
-		return persist_error(.Out_Of_Memory)
-	}
-	defer delete(picked) // frees only the borrowed header array
-	referenced, ok := referenced_canvases(rich.elements(&c.store), allocator)
+
+// canvas_rows selects referenced drawings in input order. Only the row array is owned.
+canvas_rows :: proc(store: ^rich.Rich_Store, pool: []drawing.Canvas_Doc, allocator: runtime.Allocator) -> ([dynamic]drawing.Canvas_Doc, bool) {
+	picked, merr := make([dynamic]drawing.Canvas_Doc, 0, len(pool), allocator)
+	if merr != nil { return nil, false }
+	referenced, ok := referenced_canvases(rich.elements(store), allocator)
 	if !ok {
-		return persist_error(.Out_Of_Memory)
+		delete(picked)
+		return nil, false
 	}
 	defer delete(referenced)
-	for &item in c.pool {
+	for &item in pool {
 		note_save_work()
 		note_save_work()
 		if item.id in referenced {
-			append(&picked, item) // within the capacity reserved above
+			append(&picked, item) // within reserved capacity
 		}
 	}
+	return picked, true
+}
+
+@(private)
+encode_view :: proc(text: string, store: ^rich.Rich_Store, rows: []drawing.Canvas_Doc, dst: ^codec.Encoded, allocator: runtime.Allocator) -> codec.Persist_Error {
 	view := codec.Doc_View {
 		doc_format = "rich",
-		text       = document.document_text(&c.doc),
-		spans      = rich.spans(&c.store),
-		blocks     = rich.blocks(&c.store),
-		elements   = rich.elements(&c.store),
-		canvases   = picked[:],
+		text = text,
+		spans = rich.spans(store),
+		blocks = rich.blocks(store),
+		elements = rich.elements(store),
+		canvases = rows,
 	}
 	return codec.encode(dst, view, allocator)
+}
+
+to_json :: proc(c: ^Rich_Commands, dst: ^codec.Encoded, allocator := context.allocator) -> codec.Persist_Error {
+	return to_json_canvases(c, c.pool[:], dst, allocator)
+}
+
+to_json_canvases :: proc(c: ^Rich_Commands, canvases: []drawing.Canvas_Doc, dst: ^codec.Encoded, allocator: runtime.Allocator) -> codec.Persist_Error {
+	check(c)
+	rows, ok := canvas_rows(&c.store, canvases, allocator)
+	if !ok {return persist_error(.Out_Of_Memory)}
+	defer delete(rows)
+	return encode_view(document.document_text(&c.doc), &c.store, rows[:], dst, allocator)
+}
+
+// Owns only the immutable input to the encoder. There are no engine or panel borrows.
+Persistence_Snapshot :: struct {
+	text: string,
+	store: rich.Rich_Store,
+	canvases: [dynamic]drawing.Canvas_Doc,
+	allocator: runtime.Allocator,
+}
+
+snapshot_make :: proc(c: ^Rich_Commands, canvases: []drawing.Canvas_Doc, out: ^Persistence_Snapshot, allocator: runtime.Allocator) -> Error {
+	check(c)
+	snapshot := Persistence_Snapshot{allocator = allocator}
+	published := false
+	defer if !published { snapshot_destroy(&snapshot) }
+	text, err := strings.clone(document.document_text(&c.doc), allocator)
+	if err != nil {return .Out_Of_Memory}
+	snapshot.text = text
+	if e := rich.store_clone(&snapshot.store, &c.store, allocator); e != .None {return from_rich(e)}
+	rows, ok := canvas_rows(&c.store, canvases, allocator)
+	if !ok {return .Out_Of_Memory}
+	defer delete(rows)
+	items, item_err := make([dynamic]drawing.Canvas_Doc, 0, len(rows), allocator)
+	if item_err != nil {return .Out_Of_Memory}
+	snapshot.canvases = items
+	for &row in rows {
+		doc: drawing.Canvas_Doc
+		if e := restore_canvas(&doc, &row, allocator); e != .None {return e}
+		append(&snapshot.canvases, doc) // within reserved capacity
+	}
+	out^ = snapshot
+	published = true
+	return .None
+}
+
+snapshot_encode :: proc(snapshot: ^Persistence_Snapshot, dst: ^codec.Encoded, allocator: runtime.Allocator) -> codec.Persist_Error {
+	return encode_view(snapshot.text, &snapshot.store, snapshot.canvases[:], dst, allocator)
+}
+
+snapshot_destroy :: proc(snapshot: ^Persistence_Snapshot) {
+	delete(snapshot.text, snapshot.allocator)
+	rich.store_destroy(&snapshot.store)
+	destroy_pool(&snapshot.canvases)
+	snapshot^ = {}
 }

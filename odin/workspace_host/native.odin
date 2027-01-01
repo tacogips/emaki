@@ -1,7 +1,9 @@
 #+build darwin
 package emaki_workspace_host
 
+import "../key_rules"
 import "core:time"
+import NS "core:sys/darwin/Foundation"
 import strip "../strip"
 import "core:os"
 import gm "../../vendor/gekko/gpu"
@@ -11,6 +13,8 @@ import sw "../strip_window"
 import sc "../sprite_cache"
 import win "../../vendor/gekko/window"
 import dec "./decision"
+import va "../view_access"
+import rh "../recovery_host"
 
 attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 	if !ws.modal_ok || ws.closed || ws.attached {return .Invalid}
@@ -45,12 +49,17 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 	when STARTUP_FIXTURE {ws.startup.inits += 1}
 	// Observe the real process and window before setup can succeed or fail.
 	inert := observe_inert(ws,w,native,.Init)
-	return sw.native_init(w,user,native,renderer) && stock_idle(app) && inert
+	if !sw.native_init(w,user,native,renderer) || !stock_idle(app) || !inert {return false}
+	if !ws.silent && !ws.unattended || ws.cfg.recovery.below != rh.USER_BELOW {
+		_ = rh.guard_start(&ws.recovery.guard, workspace_recovery_tick, ws)
+	}
+	return true
 }
 
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 	ws := (^Workspace)(user)
 	when STARTUP_FIXTURE {ws.startup.setups += 1}
+	access_open(ws, app)
 	err := attach(ws,app,sw.now_ms(app))
 	if err != .None {
 		// native_init performs the actual stop on setup refusal.
@@ -167,26 +176,42 @@ workspace_strip_frame :: proc(w: ^win.Window, ws: ^Workspace, app: ^sw.App, fram
 		if sw.host_defer_frame(h) {return true,-1}
 	case .Failed:
 	case .Go:
-		if sw.native_encode_attempt(app,w,frame,slot,now) {return true,slot}
+		switch sw.native_encode_attempt(app,w,frame,slot,now) {
+		case .Encoded: return true,slot
+		case .Refused:
+			if sw.host_defer_frame(h) {return true,-1}
+		case .Failed:
+		}
 	}
 	fail(ws,.Render)
 	return false,-1
+}
+
+workspace_close_request :: proc(w: ^win.Window, user: rawptr, request: win.Close_Request) -> win.Close_Answer {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	if owner := ws.text_client.owner; owner != nil && !text_pinned(owner) && !settle_mark(ws) {return .Refuse}
+	return workspace_recovery_close_request(w, user, request)
 }
 
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
+	owner := ws.text_client.owner
+	if !active && owner != nil && pane_composing(owner) {
+		if w != nil && !w.native_state.focus.key {owner.ime_held = true} else if !settle_mark(ws) {owner.ime_held = true}
+	}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	if !active {middle_stop(ws); ws.pinch_owner = .None}
 	if ws.st.stopped || ws.closed || ws.failed {return}
 	defer service_ensure(ws)
 	sw.host_focus(&app.host,active,sw.now_ms(app))
+	if active && holding_mark(owner) && (owner.focused || settle_mark(ws)) {owner.ime_held = false}
 	service_text_client(ws)
 }
 
 // Only the top-row number keys are workspace commands. No strip
-// controller chord uses these key codes. Resolve them outside host_key,
+// controller chord uses these key codes. On French layouts, digits need Shift. Resolve them outside host_key,
 // which holds the host borrow while dispatching a focused pane event.
 focus_digit :: proc(key: win.Key) -> int {
 	if key.kind != .Down || key.is_repeat || (key.modifiers - {.Caps_Lock} != {.Command}) {return 0}
@@ -213,9 +238,10 @@ composing :: proc(ws: ^Workspace) -> bool {
 
 focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	digit := focus_digit(key)
-	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil {return false}
 	h := &ws.app.host
 	if !h.active || h.busy || !sw.host_accepting(h) {return false}
+	if !settle_mark(ws) {return false}
 	if ws.cfg.title_for_digit == nil {
 		return digit <= ws.nboxes && focus(ws, ws.dec_keys[digit-1], now) == .None
 	}
@@ -234,6 +260,7 @@ workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	p := sw.Pointer_In{button=.Left,pos={e.x,e.y},mods=sw.mods_of_window(e.modifiers),click_count=u32(max(e.click_count,0))}
 	switch e.kind {
 	case .Down:
+		if !settle_mark(ws) {return}
 		if app.host.next_token == 0 || app.host.next_token == max(u64) {fail(ws,.Limit);return}
 		p.phase,p.token = .Down,app.host.next_token
 		app.host.next_token += 1
@@ -258,25 +285,70 @@ workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 	                            ended=sw.scroll_terminal(e.phase,e.momentum_phase)},sw.now_ms(app))
 }
 
+NOT_SAVED :: "Not saved: this window does not write files"
+HOP_REFUSED :: "Hop labels could not be drawn"
+
+@(private)
+hop_refused :: proc(b: ^Pane_Box) {
+	b.ws.hop_note = b.ws.dec_keys[b.spec_index]
+	sw.host_damage(&b.ws.app.host)
+}
+
+@(private)
+save_refused :: proc(ws: ^Workspace) -> bool {
+	key := dec.focus(&ws.st)
+	if key == 0 do return false
+	ws.save_note = key
+	if ws.app != nil do sw.host_damage(&ws.app.host)
+	return true
+}
+
+@(private)
+clear_save_note :: proc(ws: ^Workspace) {
+	if ws.save_note == 0 && ws.hop_note == 0 do return
+	ws.save_note, ws.hop_note = 0, 0
+	if ws.app != nil do sw.host_damage(&ws.app.host)
+}
+
+@(private)
+save_chord :: proc(key: win.Key, ev: sw.Key_In) -> bool {
+	mods := key.modifiers - {.Caps_Lock}
+	if key.kind != .Down || (mods != {.Command} && mods != {.Command, .Shift}) do return false
+	letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+	return letter == 's' || letter == 'S'
+}
+
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) || ws.closed || ws.failed {return false}
+	if key.kind == .Down && key_rules.quit_key(key.event) {
+		win.perform_close(w)
+		return true
+	}
+	if focus_digit(key) != 0 {
+		focus_command(ws, key, sw.now_ms(app))
+		return true
+	}
 	defer service_ensure(ws)
 	if key.kind == .Up && key.key_code == 49 {return space_up(ws)}
 	if dec.blocked(&ws.st) {return false}
 	service_space(ws)
 	defer service_space(ws)
 	defer drain_pointer(ws,sw.now_ms(app))
+	if key.kind == .Down do clear_save_note(ws)
+	ev := sw.event_key(key)
 	if .Command in key.modifiers {
-		if composing(ws) {return false}
-		if focus_digit(key) != 0 {
-			handled := focus_command(ws, key, sw.now_ms(app))
-			return handled
+		if composing(ws) {
+			if key.kind != .Down {return false}
+			if key.event != nil {return client_shortcut(app, (^NS.Object)(key.event))}
+			if save_chord(key, ev) {return save_refused(ws)}
+			return marked_chord(ev)
 		}
 	}
 	if key.kind != .Down {return false}
-	return sw.host_key(&app.host,sw.event_key(key),sw.now_ms(app))
+	handled := sw.host_key(&app.host, ev, sw.now_ms(app))
+	return handled || (save_chord(key, ev) && save_refused(ws))
 }
 
 // Returning from this hook authorizes immediate release of the view and
@@ -289,6 +361,7 @@ close_fatal :: proc(reason: string) -> ! {
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	rh.end(&ws.recovery.guard)
 	// Sample before any release, accounting or fault injection can run.
 	_ = observe_inert(ws,w,native,.Close)
 	if w == nil || w.phase != .Draining || !w.stopped || w.callbacks || w.loop_active ||
@@ -315,6 +388,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
 	}
 	ws.closed = true
+	ws.follow = {}
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	when TEARDOWN_FIXTURE {
@@ -323,6 +397,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             a.kind == 7 && a.key == p.key && a.token == p.token && a.interval == p.interval)
 	}
 	schedule_stop(&ws.schedule)
+	rh.guard_stop(&ws.recovery.guard)
 	sw.host_close(&app.host)
 	when TEARDOWN_FIXTURE {
 		observe_step(p,7,!app.host.busy && !app.host.child_cap.active && !ws.boxes[0].doc_drag &&
@@ -336,6 +411,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	when STARTUP_FIXTURE {
 		probe := ws.startup
 		probe.closes += 1
+		probe.access_seen = va.is_open(&ws.access)
 		probe.entry = sw.extra_input_registered(app) && app.up_tp && app.win == w && app.renderer != nil && app.native.view == native.view &&
 		              native.view != nil && ime.bound_session(rawptr(native.view)) == nil
 	}
@@ -355,6 +431,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		sw.drain_for_close(app)
 		if !video_shutdown(ws) {close_fatal("video still live")}
 	}
+	if !va.close(&ws.access) {close_fatal("accessibility still attached")}
 	sw.native_close(w,user,native,reason)
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
 	if app.leaked {close_fatal("strip destruction refused")}
@@ -382,7 +459,7 @@ strip_config :: proc() -> sw.Host_Config {
 // After init, only the native close hook may unwind strip storage. Before
 // init there can be no native resources or registered child callbacks.
 session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
-	if !stock_idle(app) || ws.schedule != (Schedule{}) {return false}
+	if !stock_idle(app) || ws.schedule != (Schedule{}) || rh.guard_held(&ws.recovery.guard) || va.is_open(&ws.access) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
 	   app.timer != {} || app.wake != nil || app.wake_block != nil ||
@@ -396,6 +473,16 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 	return true
 }
 
+// The window request of one run. Scripted runs are unattended: nothing orders, activates or
+// fronts a window. Every other run lets Gekko ask for activation once.
+@(private)
+run_config :: proc(opts: Window_Options) -> win.Config {
+	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
+	                  key_mode=.Text_Client,installer=install_text_client}
+	cfg.unattended = opts.smoke
+	return cfg
+}
+
 run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok: bool) {
 	if !ws.modal_ok || ws.closed || ws.attached {return}
 	app := new(sw.App)
@@ -406,12 +493,9 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.schedule.consumer = opts.tick != nil
 	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
 	env := sw.Env{user=app,display=sw.env_display,close=schedule_close,defer_frame=sw.env_defer,
-	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,text=sc.native_backend(&app.sprites)}
+	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,refused=workspace_refused,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
-	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
-	                  key_mode=.Text_Client,installer=install_text_client}
-	// Scripted runs are unattended: nothing orders, activates or fronts a window.
-	cfg.unattended = opts.smoke
+	cfg := run_config(opts)
 	when WORKSPACE_VISUAL {
 		// Only the explicit manual build looks at a real window. Its helper
 		// activates the process, so the session runs the interactive scheduler.
@@ -430,7 +514,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	ws.silent,ws.unattended = opts.smoke,cfg.unattended
 	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
-	                   draw=workspace_draw,close=workspace_close}
+	                   draw=workspace_draw,disposition=workspace_disposition,close=workspace_close,close_request=workspace_close_request}
 	if cfg.unattended {hooks.unattended_service = workspace_service}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	when TEARDOWN_FIXTURE {
@@ -454,6 +538,8 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	// Outside every tick now: a close issued by a tick left its timer owned.
 	// An empty owner is not asked: Gekko refuses that too off the main thread.
 	collect_timer(&ws.schedule)
+	if !ws.init_entered {rh.end(&ws.recovery.guard)}
+	if !workspace_recovery_destroy(ws) {app.leaked = true}
 	if app.timer != {} && win.timer_release(&app.timer) != .None {app.leaked = true}
 	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
 	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
@@ -463,7 +549,15 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 		              result.gpu.submitted,result.gpu.finished,result.gpu.completed,result.gpu.failed,result.gpu.settled,clear,ws.close_returned)
 	}
 	ok = clear && win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
-	if !ok {fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])}
+	refusal := sw.host_last_refusal(&app.host)
+	if opts.smoke && refusal.count != 0 {ok = false}
+	if refusal.count != 0 {
+		fmt.eprintfln("workspace %v %v %s %s refused %d: %s: %v: %s",
+		              report, result.failure, win.result_diag(&result), app.diag[:app.diag_len],
+		              refusal.count, ws.refused_pane, refusal.stage, sw.refusal_text(&refusal))
+	} else if !ok {
+		fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])
+	}
 	if !app.leaked && opts.verdict != nil {ok = opts.verdict(ws,app,result) && ok}
 	if clear {
 		ws.app,ws.attached = nil,false
@@ -495,7 +589,7 @@ when STARTUP_FIXTURE {
 		fake: win.Fake,
 		inits, setups, accepted, closes, fallbacks, sessions_freed, released_live: int,
 		permissions, local: [MAX_PANES]int,
-		entry, exit, returned: bool,
+		entry, exit, returned, access_seen: bool,
 	}
 
 	Startup_State :: ^Startup_Probe

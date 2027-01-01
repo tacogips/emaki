@@ -468,17 +468,36 @@ vim_switch_during_composition :: proc(t: ^testing.T) {
 	b, ok := layout_pane(t, &ws, &app, "abc")
 	if !ok {return}
 	key := ws.dec_keys[b.spec_index]
+	depth := document.history_undo_depth(ed.engine_history(&b.eng))
 	if !compose_fixture(t, b) || !compose(t, b, "かな") {return}
 	testing.expect(t, code_composing(b))
 	testing.expect_value(t, set_code_vim(&ws, key, true), Error.None)
 	testing.expect(t, !code_composing(b))
-	testing.expect_value(t, ed.engine_text(&b.eng), "abc")
+	testing.expect_value(t, ed.engine_text(&b.eng), "かなabc")
+	testing.expect_value(t, document.history_undo_depth(ed.engine_history(&b.eng)), depth + 1)
 	testing.expect(t, ed.engine_vim_enabled(&b.eng))
 	ws.st.held = key
 	testing.expect_value(t, set_code_vim(&ws, key, false), Error.Busy)
 	testing.expect_value(t, set_code_wrap(&ws, key, true), Error.Busy)
 	testing.expect(t, ed.engine_vim_enabled(&b.eng) && !b.wrap.on)
 	ws.st.held = 0
+}
+
+@(test)
+refused_mark_never_blocks_a_failed_close :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	b, ok := layout_pane(t, &ws, &app, "abc")
+	if !ok {return}
+	if !compose_fixture(t, b) || !compose(t, b, "かな") {return}
+	ws.text_client.owner = b
+	ed.engine_set_read_only(&b.eng, true)
+	close(&ws)
+	testing.expect(t, !ws.closed && code_composing(b), "a refused commit keeps the window and the mark")
+	sw.host_fail(&app.host)
+	close(&ws)
+	testing.expect(t, ws.closed, "a failed host still closes")
 }
 
 @(test)

@@ -7,6 +7,7 @@ package composer_native
 // Metal calls live here. A frame is aborted unless Gekko committed it and its painter
 // pins are retired only after the GPU completion handler reported a terminal status.
 
+import cf "../../caret_follow"
 import "base:intrinsics"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
@@ -141,7 +142,7 @@ capture_result :: proc(a: ^Adapter) -> (win.Capture_Info, win.Capture_Status) {
 }
 
 @(private)
-scene_pane :: proc(a: ^Adapter, id: ui.ID) -> (Pane, bool) {
+scene_pane :: proc(a: ^Adapter, id: ui.ID, clipped := false) -> (Pane, bool) {
  if a.scene == nil || a.scene_scale <= 0 {return {}, false}
  c: ui.Command
  found := false
@@ -152,6 +153,12 @@ scene_pane :: proc(a: ^Adapter, id: ui.ID) -> (Pane, bool) {
  }
  if !found || !(c.rect.width > 0) || !(c.rect.height > 0) {return {}, false}
  s := a.scene_scale
+ if clipped {
+  bounds := ui.clip_intersect(c.clip, c.rect)
+  if bounds.empty {return {}, false}
+  b := bounds.b
+  return {f64(b.x0) / s, f64(b.y0) / s, (f64(b.x1) - f64(b.x0)) / s, (f64(b.y1) - f64(b.y0)) / s}, true
+ }
  return {f64(c.rect.left) / s, f64(c.rect.top) / s, f64(c.rect.width) / s, f64(c.rect.height) / s}, true
 }
 
@@ -280,6 +287,9 @@ route_disposition :: proc(user: rawptr, sequence: u32, committed: bool) {
   r.redraw = false
   win.request_display(a.window)
  }
+ if committed && !r.closed && !a.detach_pending {
+  _ = cf.presented(&a.caret_follow, rawptr(a.native.view))
+ }
 }
 
 @(private)
@@ -294,6 +304,7 @@ route_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: wi
  a := (^Adapter)(user)
  if a == nil || a.controller == nil {return}
  NS.scoped_autoreleasepool()
+ if !commit_mark(a) {_ = cancel_mark(a)}
  render_close(a)
 }
 
@@ -533,12 +544,11 @@ prepare_rich_panel :: proc(
 rich_preedit_preview :: proc(a: ^Adapter, out: ^rich_commands.Rich_Commands) -> bool {
  c := a.controller
  draft := composer.controller_draft(c)
- from, to, ok := composer.controller_mark_range(c)
- if !ok {return false}
- preedit := composer.controller_preview(c)[from:to]
+ if !composer.controller_marked(c) {return false}
+ preedit := string(c.preedit)
  if rich_commands.init(out, draft, nil, a.allocator) != .None {return false}
  sel := composer.controller_preedit_selection(c)
- rel := rich_commands.bytes_range_to_utf16(preedit, {sel.anchor - from, sel.head - from})
+ rel := rich_commands.bytes_range_to_utf16(preedit, {sel.anchor - c.mark_from, sel.head - c.mark_from})
  target := rich_commands.bytes_range_to_utf16(draft, {c.mark_from, c.mark_to})
  applied, err := rich_commands.replace_ime(out, {true, target}, preedit, .Mark, {true, rel})
  return applied && err == .None

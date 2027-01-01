@@ -7,6 +7,18 @@ package typeset
 // limits are in docs/migration/emaki-typeset-full.md, section 5.
 
 SANDBOX_EXEC :: "/usr/bin/sandbox-exec"
+LAUNCHER :: "/bin/dash"
+LAUNCH_TEXT :: `ulimit -t "$1" && ulimit -f "$2" || exit 71
+shift 2
+( exec 0<&3 3<&-; read -r line; kill -9 -$$ ) >/dev/null 2>&1 &
+exec 3<&-
+exec "$@"`
+SIGXCPU :: 24
+SIGXFSZ :: 25
+
+confinement_exit :: proc "contextless" (code: int) -> bool {
+	return code == EXIT_BAD_PROFILE || code == EXIT_CANNOT_START || code == 2 || code == 126 || code == 127
+}
 
 PROFILE :: `(version 1)
 (deny default)
@@ -30,8 +42,8 @@ STDERR_LIMIT :: 64 << 10
 OUTPUT_POLL_MS :: 20
 FOOTPRINT_FAILURES :: 20
 
-// One page beyond the limit, which only proves that there are too many.
-PAGE_RANGE :: "1-33"
+// The declared total exposes a document longer than the selected range.
+PAGE_RANGE :: "1-32"
 
 // A proxy that answers nothing, so that a download would fail even without the
 // profile. It is a second layer, not the proof.

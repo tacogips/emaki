@@ -122,23 +122,48 @@ document_prepare :: proc(b: ^Pane_Box) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = b.allocator
 	document_layout(b, b.placement)
-	if b.doc_reload.pending {return native_doc.apply_anchor(&b.doc_surface, b.doc_reload.anchor)}
+	if b.doc_reload.pending {
+		ok := native_doc.apply_anchor(&b.doc_surface, b.doc_reload.anchor)
+		if !ok {pane_note(b, "document anchor layout rejected")}
+		return ok
+	}
 	_, err := native_doc.surface_prepare_published(&b.doc_surface)
+	if err != .None {pane_note(b, "surface_prepare_published", err)}
 	return err == .None
 }
 
 document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if !b.doc_ready || !fill_body_clip(b, pl, c, DOC_BG) {return .Failed}
+	if b.doc_hop_refused {
+		b.doc_hop_refused = false
+		document_hop_end(b)
+	}
+	if !b.doc_ready || !fill_body_clip(b, pl, c, DOC_BG) {pane_note(b, "document background rejected"); return .Failed}
 	document_layout(b, pl)
 	if dec.rect_empty(b.body_clip) || b.doc_surface.width < 1 || b.doc_surface.height < 1 {return .Ok}
-	if !b.ws.frame.valid || rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp) != .None {return .Failed}
+	if !b.ws.frame.valid {pane_note(b, "document frame unavailable"); return .Failed}
+	if err := rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp); err != .None {
+		pane_note(b, "document attach painters", err)
+		return .Failed
+	}
 	slot := pin_for_draw(b, c.slot)
 	if slot == nil {return .Failed}
 	result := custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
 	if result != .Ok {return result}
 	document_lasso_settle(b)
-	if !draw_ranges(b,c) {return .Failed}
-	if !document_hop_paint(b,c) {return .Failed}
+	mark := sw.canvas_mark(c)
+	if !draw_ranges(b, c) && !overlay_withdrawn(c, mark) {
+		pane_note(b, "document ranges rejected", c.text_status)
+		return .Failed
+	}
+	mark = sw.canvas_mark(c)
+	if !document_hop_paint(b, c) {
+		if !overlay_withdrawn(c, mark) {
+			pane_note(b, "document Hop overlay rejected", c.text_status)
+			return .Failed
+		}
+		b.doc_hop_refused = true
+		hop_refused(b)
+	}
 	document_lasso_paint(b, c)
 	return result
 }
@@ -153,9 +178,10 @@ document_encode :: proc(b: ^Pane_Box, phys: int, painter: ^rp.Painter, frame: rp
 	clip := dec.rect_intersect(inner, b.body_clip)
 	if dec.rect_empty(clip) {return true}
 	panels, err := native_doc.surface_published_panels(s)
-	if err != .None {return false}
+	if err != .None {pane_note(b, "surface_published_panels", err); return false}
 	defer pb.end_media(b.embeds[phys])
-	handles := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
+	handles, alloc_err := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
+	if alloc_err != nil {pane_note(b, "document panel handles", alloc_err); return false}
 	for pv, i in panels {
 		params := rp.Panel_Params {
 			origin = {inner.x, inner.y + pv.origin.y},
@@ -166,16 +192,16 @@ document_encode :: proc(b: ^Pane_Box, phys: int, painter: ^rp.Painter, frame: rp
 		}
 		if len(pv.view.raw_media) > 0 {
 			els, ok := doc_host.rich_elements(&b.doc_host)
-			if !ok {return false}
+			if !ok {pane_note(b, "document rich elements unavailable"); return false}
 			params.media, ok = embed_media(b,phys,els,pv.view,params.bounds,params.clip)
-			if !ok {return false}
+			if !ok {pane_note(b, "document embedded media acquisition rejected"); return false}
 		}
 		ph, perr := rp.prepare_panel(painter, frame, pv.view, &params)
-		if perr != .None {return false}
+		if perr != .None {pane_note(b, "document prepare_panel", perr); return false}
 		handles[i] = ph
 	}
 	for ph in handles {
-		if rp.encode_panel(painter, ph, enc) != .None {return false}
+		if err := rp.encode_panel(painter, ph, enc); err != .None {pane_note(b, "document encode_panel", err); return false}
 	}
 	return true
 }

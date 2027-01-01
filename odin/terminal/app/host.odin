@@ -12,13 +12,14 @@ package main
 // window.run returns, or from the window close hook while native objects are valid).
 // Repeated teardown and partial initialization follow the same acquisition flags.
 
+import cf "../../caret_follow"
+import "../../key_rules"
 import "base:runtime"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "../../document"
 import gm "../../../vendor/gekko/gpu"
-import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import tp "../process"
 import tv "../view"
@@ -34,7 +35,7 @@ Key_Input :: struct {
 	key_code:   u16,
 	modifiers:  window.Modifiers,
 	is_repeat:  bool,
-	chars:      string, // charactersIgnoringModifiers
+	chars:      string, // plain Vim keys or decoded Control chords
 	typed:      string, // characters (shift applied)
 	timestamp:  f64,
 	identity:   rawptr, // the native event, for duplicate detection
@@ -84,6 +85,7 @@ Host_Stats :: struct {
 }
 
 Host :: struct {
+	follow: cf.Follow,
 	ctx:          runtime.Context,
 	allocator:    runtime.Allocator,
 	mode:         Mode,
@@ -125,7 +127,6 @@ Host :: struct {
 	closed:         bool,
 	close_calls:    int,
 	detach_pending: bool,
-	discard_pending: bool, // a composition ended by close; the input method still holds it
 	started:        time.Time,
 	last_scroll:    window.Scroll,
 	// Frames (smoke observations).
@@ -473,9 +474,8 @@ host_focus :: proc(h: ^Host, active: bool) {
 		case .Hop:
 			tv.view_hop_cancel(&h.view)
 		case .Composing:
+			// Only Return can submit the prompt. Unaccepted input ends on transfer.
 			tv.view_proj_cancel(&h.view)
-			// Text is already refused, so whatever the input method sends reaches nothing.
-			ime.discard_marked_text(rawptr(h.native.view))
 		}
 	}
 	if !active {
@@ -520,7 +520,7 @@ single_printable :: proc(s: string) -> (value: rune, ok: bool) {
 	if w != len(s) || (r == utf8.RUNE_ERROR && w <= 1) {
 		return 0, false
 	}
-	if r < 0x20 || r == 0x7F || (r >= 0xF700 && r <= 0xF8FF) || (r >= 0x80 && r < 0xA0) {
+	if !key_rules.printable(r) {
 		return 0, false
 	}
 	return r, true
@@ -560,6 +560,9 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		return .Consumed
 	}
 	if owner == .Composing || h.view.proj.composing {
+		if .Command in mods {
+			if _, printable := single_printable(ev.chars); printable {return .Consumed}
+		}
 		return .Forward // the IME owns the key, Return and Escape included
 	}
 	snap := term.session_vim_snapshot(s)

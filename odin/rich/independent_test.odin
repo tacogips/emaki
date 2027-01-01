@@ -565,10 +565,7 @@ test_independent_inject_more_operations :: proc(t: ^testing.T) {
 		_, err := append_element(&f.s, &f.b, .Inline, Image{"src", "alt"}, M1)
 		return err
 	})
-	inject(t, "delete all text", proc(f: ^Fixture, a: runtime.Allocator) -> Error {
-		_, err := apply_edit(&f.s, &f.d, document.Edit{0, 11, ""})
-		return err
-	})
+	expect_shrink_without_allocating(t, {0, 11, ""}, "", 0)
 	inject(t, "grow text", proc(f: ^Fixture, a: runtime.Allocator) -> Error {
 		// Offsets 2 and 3 are inside the first U+FFFC. Insert after it.
 		applied, err := apply_edit(&f.s, &f.d, document.Edit{4, 4, "a line\nand another line\n"})

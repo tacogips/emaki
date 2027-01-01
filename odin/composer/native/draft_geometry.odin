@@ -1,10 +1,12 @@
 #+build darwin
 package composer_native
 
+import cf "../../caret_follow"
 import composer ".."
 import text "../../../vendor/gekko/text"
 import rich_commands "../../rich_commands"
 import rl "../../rich_layout"
+import win "../../../vendor/gekko/window"
 
 // Geometry is in view-local points, with y increasing downward. Both modes read
 // the current preview, so marked text and committed text agree. Rich answers come
@@ -98,25 +100,66 @@ rich_query :: proc(a: ^Adapter, preview: ^rich_commands.Rich_Commands) -> (rl.Vi
 // the continuation owns the shared offset even when it is clipped away.
 @(private="file")
 rich_caret_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, uint, bool) {
+ caret, clip, ok := rich_caret_position(a, offset_utf16)
+ if !ok {return {}, 0, false}
+ top, bottom := max(caret.y, clip.y), min(caret.y + caret.height, clip.y + clip.h)
+ // The insertion point may touch either side edge but needs visible height.
+ if !(caret.x >= clip.x && caret.x <= clip.x + clip.w && bottom > top) {return {}, 0, false}
+ return {caret.x, top, caret.width, bottom - top}, offset_utf16, true
+}
+
+@(private="file")
+rich_caret_position :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, Pane, bool) {
  value := composer.controller_preview(a.controller)
- if offset_utf16 > rich_commands.byte_to_utf16(value, uint(len(value))) {return {}, 0, false}
+ if offset_utf16 > rich_commands.byte_to_utf16(value, uint(len(value))) {return {}, {}, false}
  target := rich_commands.utf16_to_byte(value, offset_utf16)
- if rich_commands.byte_to_utf16(value, target) != offset_utf16 || inside_crlf(value, target) {return {}, 0, false}
+ if rich_commands.byte_to_utf16(value, target) != offset_utf16 || inside_crlf(value, target) {return {}, {}, false}
  preview: rich_commands.Rich_Commands
  defer rich_commands.destroy(&preview)
  view, ok := rich_query(a, &preview)
- if !ok {return {}, 0, false}
- width, height := f32(view.inputs.viewport.w), f32(view.inputs.viewport.h)
- for row in view.rows {
+ if !ok {return {}, {}, false}
+ clip := Pane{a.editor_x, a.editor_y, f64(view.inputs.viewport.w), f64(view.inputs.viewport.h)}
+ for row, i in view.rows {
   for p in row.positions {
    if p.secondary || p.offset != target || p.units != offset_utf16 {continue}
-   top, bottom := max(row.y, 0), min(row.y + row.height, height)
-   // The insertion point may touch either side edge but needs visible height.
-   if !(p.x >= 0 && p.x <= width && bottom > top) {return {}, 0, false}
-   return {a.editor_x + f64(p.x), a.editor_y + f64(top), 1, f64(bottom - top)}, offset_utf16, true
+   return {a.editor_x + f64(p.x), a.editor_y + f64(rl.row_top(view, i)), 1, f64(row.height)}, clip, true
   }
  }
- return {}, 0, false
+ return {}, {}, false
+}
+
+draft_mark_rect :: proc(a: ^Adapter, offset_utf16: uint) -> (Draft_Rect, bool) {
+ if a == nil || a.controller == nil || a.editor_font_size <= 0 {return {}, false}
+ if _, _, ok := sync_panes(a); !ok {return {}, false}
+ caret: Draft_Rect
+ ok: bool
+ if composer.controller_mode(a.controller) == .Rich {
+  caret, _, ok = rich_caret_position(a, offset_utf16)
+ } else {
+  offset: uint
+  caret, offset, ok = draft_caret_rect(a, offset_utf16)
+  ok = ok && offset >= offset_utf16
+ }
+ if !ok {return {}, false}
+ return clip_mark_caret(a, caret)
+}
+
+@(private)
+clip_mark_caret :: proc(a: ^Adapter, caret: Draft_Rect) -> (Draft_Rect, bool) {
+ _, pane, ok := sync_panes(a)
+ if !ok {return {}, false}
+ if a.scene != nil {
+  pane, ok = scene_pane(a, a.editor_target, clipped = true)
+  if !ok {return {}, false}
+ }
+ if a.window != nil {
+  if m, current := win.current_metrics(a.window); current {
+   x, y := max(0, pane.x), max(0, pane.y)
+   pane = {x, y, min(m.width, pane.x + pane.w) - x, min(m.height, pane.y + pane.h) - y}
+  }
+ }
+ r, visible := cf.clamp_visible({caret.x, caret.y, caret.width, caret.height}, {pane.x, pane.y, pane.w, pane.h})
+ return {r.x, r.y, r.w, r.h}, visible
 }
 
 @(private="file")

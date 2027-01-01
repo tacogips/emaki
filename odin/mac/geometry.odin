@@ -8,6 +8,7 @@ package main
 // them to document bytes.
 
 import "../document"
+import cf "../caret_follow"
 import "../editor"
 import "../editor_scene"
 import "../heightmap"
@@ -83,14 +84,20 @@ reveal_after_edit :: proc(h: ^Host) {
 }
 
 // View-local (top-left origin) position of a document byte: x of the caret, row top and
-// row height. False when the row is not resident in the committed table.
-point_of_offset :: proc(h: ^Host, off: uint) -> (x, top, height: f32, ok: bool) {
+// row height. Hidden marked rows can be measured with the committed font.
+point_of_offset :: proc(h: ^Host, off: uint, allow_hidden := false) -> (x, top, height: f32, ok: bool) {
 	doc := editor.engine_doc(&h.eng)
 	row := document.document_line_at_offset(doc, off)
 	r := document.document_line_range(doc, row)
 	src := document.document_line_text(doc, row)
 	local := min(off, r.to) - r.from
-	mx, mok := metalview.shaper_measure(&h.view.ctx, row, src, local)
+	mx: f32
+	mok: bool
+	if allow_hidden {
+		mx, mok = metalview.measure_caret(&h.view, row, src, local)
+	} else {
+		mx, mok = metalview.shaper_measure(&h.view.ctx, row, src, local)
+	}
 	if !mok {
 		return 0, 0, 0, false
 	}
@@ -146,13 +153,14 @@ host_caret_hook :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Re
 	if ahi < lo || (hi > lo && ahi == lo) {
 		return {}, lo, false
 	}
-	x0, top, hh, ok0 := point_of_offset(h, d_lo)
+	marked := cf.inside_mark(v, lo, hi)
+	x0, top, hh, ok0 := point_of_offset(h, d_lo, marked)
 	if !ok0 {
 		return {}, lo, false
 	}
 	x1 := x0
 	if ahi > lo {
-		px, _, _, ok1 := point_of_offset(h, uint(base + ahi))
+		px, _, _, ok1 := point_of_offset(h, uint(base + ahi), marked)
 		if !ok1 {
 			return {}, lo, false
 		}
@@ -161,11 +169,24 @@ host_caret_hook :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Re
 	// Clip Vim IME rectangles to the committed content, including the upper pane.
 	width := max(x1 - x0, CARET_RECT_WIDTH)
 	_, present := editor.engine_vim_snapshot(&h.eng)
+	c := metalview.committed_content(&h.view)
+	clip := ime.Rect{f64(c.left), f64(c.top), f64(c.width), f64(c.height)}
 	if present {
-		c := metalview.committed_content(&h.view)
 		nx, ntop, nw, nhh, cok := caret_clip(x0, top, width, hh, c)
-		if !cok { return {}, lo, false }
-		x0, top, width, hh = nx, ntop, nw, nhh
+		if cok {
+			x0, top, width, hh = nx, ntop, nw, nhh
+		} else {
+			if !marked {return {}, lo, false}
+			edge, clipped := cf.clamp_visible({f64(x0), f64(top), f64(CARET_RECT_WIDTH), f64(hh)}, clip)
+			if !clipped {return {}, lo, false}
+			r, converted := screen_rect(h, edge.x, edge.y, edge.w, edge.h)
+			return r, hi, converted
+		}
+	} else if marked {
+		visible, clipped := cf.clamp_visible({f64(x0), f64(top), f64(width), f64(hh)}, clip)
+		if !clipped {return {}, lo, false}
+		r, converted := screen_rect(h, visible.x, visible.y, visible.w, visible.h)
+		return r, ahi, converted
 	}
 	r, rok := screen_rect(h, f64(x0), f64(top), f64(width), f64(hh))
 	if !rok {

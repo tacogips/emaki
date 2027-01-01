@@ -215,7 +215,7 @@ If nothing was attached, clear the flag without a discard. Keep the order of `ho
 | `key` | `detach_pending` gives `.Consumed`. Otherwise `key_receipts += 1`, then in order: `native_shortcut` handled gives `.Consumed`; unfocused gives `.Consumed`; Escape with a preedit cancels it, `.Consumed`; Return or keypad Enter with no mark and no Command inserts `"\n"` and counts one `input_events` and one `text_receipts`, `.Consumed`; otherwise remember the event and the `input_events` value, `.Interpret` |
 | `equivalent` | `!detach_pending`, then `native_shortcut` |
 | `action` | nil, so AppKit forwards it as today |
-| `snapshot` | `controller_preview`, `controller_preedit_selection`, `controller_mark_range`; valid whenever a controller is attached and no detach is pending, focused or not |
+| `snapshot` | `controller_preview`, `controller_preedit_selection`, `controller_mark_range`; valid while a controller is attached, including until deferred detach settles |
 | `settled` | if an interpreted event is pending and `input_events` did not change, there is no mark and no Control or Command: commit the event's printable `characters` through the existing filter. Clear the pending event first. If `detach_pending`: skip that, drop the event and call `detach` last. |
 
 `caret` hook: `draft_caret_rect` through `ime.view_to_screen`. For a nonempty request the actual range ends after the first character of the request. An empty request returns an empty range. Past `shaped_prefix`, `draft_caret_rect` reports the clipped offset; return that offset, and no rectangle if it lies before the request. `hit` hook: `screen_to_view`, then `draft_hit_test`.
@@ -573,3 +573,13 @@ Earlier failures, fixed before these runs: `verify:composer` (unused imports, th
 - A real input method or a visible window (section 11 lists what to try by hand).
 - The full `mise run test`, and `verify:document-pdf`.
 - No Lean or Quint model changed.
+
+## Candidate coordinates after presentation
+
+The [candidate follow slice](emaki-candidates-follow.md) moves Emaki's coordinate
+invalidations to committed frames and service turns. The workspace Code, Rich,
+and Stream clients, the standalone mac and rich editors, the terminal, the
+composer, and the viewer's lent field share the same coordinator. Composer and
+viewer moves without a frame remain open pending Gekko's window-move hook.
+Diagram and Draw labels still lack a marked-text client. Bukko hosts that own
+their own windows need to wire the coordinator themselves.

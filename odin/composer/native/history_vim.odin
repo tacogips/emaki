@@ -8,6 +8,8 @@ import stream "../../stream"
 import sh "../../stream_history"
 import vim "../../vim"
 import policy "../../vim_policy"
+import "../../key_rules"
+import hp "../../hop/session"
 
 @(private)
 History_Vim :: struct {
@@ -132,6 +134,16 @@ history_vim_pos :: proc(h: ^History_Vim, offset: uint) -> sh.Pos {
 history_vim_status_live :: proc(h: ^History_Vim) -> bool {
 	return h.ctl.ready && (h.ctl.prompt_active || h.ctl.has_message || h.ex_len != 0 ||
 	       len(h.ctl.pending) != 0 || h.ctl.mode == .Visual || h.ctl.mode == .Visual_Line)
+}
+
+// lifetime: caller owns the native event and text buffers for synchronous routing.
+history_command_text :: proc(a: ^Adapter, event: rawptr, plain: string, buf: ^[4]u8) -> string {
+	if history_hop_active(a) {
+		if hp.session_phase(&a.history_hop.session) != .Choosing {return plain}
+	} else if !history_vim_live(a) || a.history_vim.ctl.ready && policy.wants_typed_text(vim.snapshot(&a.history_vim.ctl)) {
+		return plain
+	}
+	return key_rules.command_text(event, plain, buf)
 }
 
 history_vim_key :: proc(a: ^Adapter, code: u16, chars: string, shift, control, option: bool) -> bool {

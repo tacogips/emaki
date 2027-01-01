@@ -12,7 +12,6 @@ package main
 // draw writes nothing, asks Gekko to defer and arranges a timer wake.
 
 import draw_color "../../../vendor/gekko/color"
-import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:time"
@@ -312,7 +311,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	if !app_set_data(a) {
 		return false
 	}
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !window.focus_content(native) {
 		fail(a, "the view refused first responder status")
 		return false
 	}

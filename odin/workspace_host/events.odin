@@ -10,6 +10,9 @@ import ed "../editor"
 import ci "../code_input"
 import ce "../code_editor"
 import vr "../vim_policy"
+import "../key_rules"
+import hp "../hop"
+import cn "../composer/native"
 import dh "../document_host"
 import graph "./diagram_pane"
 import di "../diagram_input"
@@ -149,7 +152,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		switch b.kind {
 		case .Code:
 			// An edit from outside interpretation never lands on a mark.
-			if !code_rollback(b) {return {handled=true}}
+			if !code_settle(b) {return {handled=true}}
 			return code_key(b,ev)
 		case .Document: return document_key(b,ev)
 		case .Rich:
@@ -163,13 +166,30 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Text_Event:
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
-		if b.kind == .Stream {return stream_text(b,ev.text)}
+		buf: [4]u8
+		if b.kind == .Stream {
+			text := ev.text
+			if stream_wants_chars(b) {text = cn.history_command_text(&b.stream.adapter, ev.native_event, text, &buf)}
+			return stream_text(b,text)
+		}
 		if b.kind == .Draw || b.kind == .Diagram {return canvas_text(b,ev.text)}
-		if b.kind == .Document {return document_text(b,ev.text)}
+		if b.kind == .Document {
+			text := ev.text
+			if dh.wants_command_text(&b.doc_host) {text = key_rules.command_text(ev.native_event, text, &buf)}
+			return document_text(b,text)
+		}
 		if b.kind == .Code {
-			if !code_rollback(b) {return {handled=true}}
-			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
-			out := ce.dispatch_text(code_host_refs(b),ev.text)
+			if !code_settle(b) {return {handled=true}}
+			text := ev.text
+			if ev.native_event != nil && code_wants_chars(b) {
+				if code_hop_active(b) {
+					if hp.session_phase(&b.hop) == .Choosing {text = key_rules.command_text(ev.native_event, text, &buf)}
+				} else if snap, _ := ed.engine_vim_snapshot(&b.eng); !vr.wants_typed_text(snap) {
+					text = key_rules.command_text(ev.native_event, text, &buf)
+				}
+			}
+			if reply, owned := code_hop_text(b,text); owned {return reply}
+			out := ce.dispatch_text(code_host_refs(b),text)
 			if out.err != .None {fail(ws,.Component)}
 			return {handled=out.handled,damage=out.damage}
 		}
@@ -222,6 +242,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods,ev.window)
 	case .Rich:
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
+		if ev.phase == .Down && !settle_pane_mark(b) {return {handled=true}}
 		reply = rich_pointer(b,ev.phase,local,ev.mods)
 	case .Draw, .Diagram: reply = canvas_pointer(b,ev)
 	case .Reader, .Catalog, .Scans: reply = book_pointer(b, ev)
@@ -230,7 +251,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 		if routed, ok := lasso_pointer(b,ev); ok {return routed}
 		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
 		// Independent selection cancels the composition before it moves.
-		if ev.phase == .Down && !code_rollback(b) {return {handled=true}}
+		if ev.phase == .Down && !code_settle(b) {return {handled=true}}
 		switch ev.phase {
 		case .Down: scene.adapter_pointer_down(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
 		case .Move: scene.adapter_pointer_move(&b.adapter,code_engine(b),code_shaper(b),&b.ui_win,pt)
@@ -249,9 +270,15 @@ code_modal :: proc(b: ^Pane_Box, name: string, ctrl: bool) -> bool {
 		fail(b.ws,.Component)
 		return true
 	}
-	if d.ex == .Format {
+	#partial switch d.ex {
+	case .Format:
 		_ = code_format(b)
 		return true
+	case .Save:
+		return save_refused(b.ws)
+	case .Read_Only, .Unsupported:
+		b.format_note_len = copy(b.format_note[:], vr.dispatch_message(&d))
+		b.format_rev = ed.engine_revision(&b.eng)
 	}
 	return d.consumed
 }

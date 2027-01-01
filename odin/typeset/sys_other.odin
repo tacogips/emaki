@@ -40,6 +40,7 @@ Entry_Kind :: enum {
 
 Child :: struct {
 	pid:   i32,
+	life:  i32, // parent-owned write end, -1 when absent
 	owned:     bool,
 	reaped:    bool,
 	wait:      Wait_Proc,
@@ -90,8 +91,8 @@ join_into :: proc(buf: ^[PATH_CAP]u8, dir, name: string) -> string {
 	return ""
 }
 
-proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "") -> (child: Child, ok: bool) {
-	return {}, false
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator, err_path := "", lifeline := false) -> (child: Child = Child{life = -1}, ok: bool) {
+	return Child{life = -1}, false
 }
 
 proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
@@ -112,4 +113,14 @@ fs_link :: proc(target, path: string) -> bool {
 
 child_footprint :: proc(pid: i32) -> (bytes: u64, ok: bool) {
 	return 0, false
+}
+
+unresolved_sweep :: proc() -> int { return 0 }
+
+compiler_admit :: proc(cfg: ^Config, buf: ^[PATH_CAP]u8, a: runtime.Allocator) -> (string, Compiler_Identity, Reason) {
+	return "", {}, .Cancelled if cancelled(cfg) else .No_Compiler
+}
+
+stop_key :: proc(cfg: ^Config, file: Compiler_Identity, job: Job) -> (Stop_Key, bool) {
+	return {}, false
 }

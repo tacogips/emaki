@@ -15,6 +15,8 @@ package main
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
+import "../key_rules"
+import policy "../vim_policy"
 import "../metalview"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -31,7 +33,7 @@ Key_Ctx :: struct {
 
 // Reads the facts the router needs from an NSEvent. `ev.chars` borrows `owned`, an explicit
 // length strict UTF-8 copy (never the NUL-terminated UTF8String); the caller deletes `owned`
-// after the delivery. A string that fails conversion leaves `chars` empty (unmapped).
+// after the delivery. If conversion fails, the plain character payload is empty.
 vim_read_event :: proc(event: rawptr) -> (ev: vr.Key_Event, owned: []u8) {
 	if event == nil {
 		return
@@ -44,6 +46,7 @@ vim_read_event :: proc(event: rawptr) -> (ev: vr.Key_Event, owned: []u8) {
 	ev.option = .Option in mods
 	ev.shift = .Shift in mods
 	ev.key_code = intrinsics.objc_send(u16, obj, "keyCode")
+	// plain key: search and control chords use the typed layout.
 	chars := intrinsics.objc_send(^NS.String, obj, "charactersIgnoringModifiers")
 	if chars != nil {
 		bytes, err := ime.ns_to_utf8(chars, context.allocator)
@@ -92,20 +95,13 @@ delivery_unwind :: proc(h: ^Host) {
 	}
 }
 
-// Host-forced end of a live composition (blur, press): finishes it once through the
-// synchronizer and, outside smoke, discards the input method's own marked text.
-// The discard runs with the synchronizer marked busy so no callback re-enters the idle session.
+// The synchronizer finishes the mark and Gekko reports the host-caused end.
 vim_end_mark :: proc(h: ^Host) -> bool {
 	if !msync.composing(&h.sync) {
 		return true
 	}
 	if !finish_mark(h) {
 		return false
-	}
-	if h.mode != .Smoke && !h.sync.in_native && !h.sync.in_hook {
-		h.sync.in_native = true
-		defer h.sync.in_native = false
-		ime.discard_marked_text(rawptr(h.native.view))
 	}
 	return true
 }
@@ -138,6 +134,12 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, event: rawptr) -> (interpre
 			set_status(h, "") // new input clears obsolete host feedback and refreshes the title
 		}
 		metalview.cancel_capture(&h.view) // a stale drag never survives a keyboard action
+	}
+	command_buf: [4]u8
+	if live && !f.allows_text && !ev.control {
+		if snap, present := editor.engine_vim_snapshot(&h.eng); present && !policy.wants_typed_text(snap) {
+			ev.chars = key_rules.command_text(event, ev.chars, &command_buf)
+		}
 	}
 	ctx := Key_Ctx{h = h, event = event}
 	deps := vr.Deps {
@@ -181,7 +183,6 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, event: rawptr) -> (interpre
 	}
 	refresh_dirty(h)
 	if d.rev_after != d.rev_before || d.sel_after != d.sel_before {
-		invalidate_input_context(h)
 	}
 	vim_refresh_status(h)
 	request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision
@@ -223,7 +224,7 @@ vim_blur :: proc(h: ^Host) {
 		h.blur_deferred = true
 		return
 	}
-	vim_end_mark(h) // no-op when the caller already ended the mark
+	if !h.mark_held {vim_end_mark(h)}
 	editor.engine_on_blur(&h.eng)
 	metalview.cancel_capture(&h.view)
 	vim_refresh_status(h)

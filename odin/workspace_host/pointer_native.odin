@@ -60,6 +60,7 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		queue_terminal(ws,{},-1,true)
 		return
 	}
+	if phase == .Down && raw == 0 && !settle_mark(ws) {return}
 	if middle_route(ws, raw, phase, {e.x,e.y}, mask) {return}
 	p := sw.Pointer_In{phase=phase,pos={e.x,e.y},any_button=mask!=0,mods=sw.mods_of_window(e.modifiers)}
 	if raw == 1 {p.button = .Right} else if raw == 2 {p.button = .Middle} else if raw > 2 {p.button = .Other}

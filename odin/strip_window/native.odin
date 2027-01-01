@@ -9,6 +9,7 @@ package emaki_strip_window
 // Teardown order: the close hook (timers, completions, host destroy, painter) while Gekko
 // still owns the renderer; after window.run only memory is freed.
 
+import "../key_rules"
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
@@ -182,7 +183,7 @@ app_tick :: proc(app: ^App) {
 	}
 	native_drain(app)
 	native_reconcile(app)
-	host_tick(h)
+	host_tick(h, now_ms(app))
 	if app.cfg.tick != nil {
 		app.more_ticks = app.cfg.tick(app, app.cfg.user, now_ms(app))
 	}
@@ -346,7 +347,7 @@ native_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, rend
 		return false
 	}
 	app.up_tp = true
-	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+	if !window.focus_content(native) {
 		app_fail(app, "the view refused first responder status")
 		return false
 	}
@@ -468,11 +469,10 @@ native_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 
 // Decode the active keyboard layout without allocating an NSString copy.
 // An unmapped character must not fall back to the physical US key at the same position.
-layout_shortcut :: proc(chars: ^NS.String, control := false) -> rune {
-	if chars == nil || chars->length() != 1 {return -1}
-	r := rune(intrinsics.objc_send(u16,chars,"characterAtIndex:",NS.UInteger(0)))
-	if 'A' <= r && r <= 'Z' {return r + ('a'-'A')}
-	if 'a' <= r && r <= 'z' || control && r == '[' || !control && (r == ',' || r == '.') {return r}
+event_shortcut :: proc(event: rawptr, control := false) -> rune {
+	if event == nil {return 0}
+	r, ok := key_rules.command_character(event)
+	if ok && ('a' <= r && r <= 'z' || control && r == '[' || !control && (r == ',' || r == '.')) {return r}
 	return -1
 }
 
@@ -491,17 +491,17 @@ event_chars :: proc(ev: ^AK.Event) -> string {
 	return string(c)
 }
 
-// Text borrows the native event for the duration of the callback.
+// lifetime: both the text and event borrow from the native delivery for the callback.
 event_key :: proc(k: window.Key) -> Key_In {
 	ki := Key_In {
-		code      = k.key_code,
-		mods      = mods_of_window(k.modifiers),
-		is_repeat = k.is_repeat,
-		text      = event_chars(k.event),
+		code         = k.key_code,
+		mods         = mods_of_window(k.modifiers),
+		is_repeat    = k.is_repeat,
+		text         = event_chars(k.event),
+		native_event = rawptr(k.event),
 	}
 	if .Command in ki.mods && k.event != nil {
-		chars := intrinsics.objc_send(^NS.String,(^NS.Object)(k.event),"charactersIgnoringModifiers")
-		ki.shortcut = layout_shortcut(chars)
+		ki.shortcut = event_shortcut(k.event)
 	}
 	return ki
 }
@@ -550,42 +550,52 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	case .Go:
 	}
-	if !native_encode_attempt(app,w,f,idx,now) {return false}
+	result := native_encode_attempt(app, w, f, idx, now)
 	timer_ensure(app)
-	return true
+	switch result {
+	case .Encoded: return true
+	case .Refused:
+		if host_defer_frame(h) {return true}
+		app_fail(app, "cannot defer the refused frame")
+	case .Failed:
+	}
+	return false
 }
 
-// Finish exactly one successful host_begin_attempt. Both native drivers
-// use Gekko's commit-aware completion registration, with no timer side effects.
-native_encode_attempt :: proc(app: ^App, w: ^window.Window, f: window.Frame, idx: int, now: u64) -> bool {
+Encode_Result :: enum {Failed, Refused, Encoded}
+
+// Finish one successful host_begin_attempt. The slot owns its completion block
+// from registration through native_drain or native_release_abandoned.
+native_encode_attempt :: proc(app: ^App, w: ^window.Window, f: window.Frame, idx: int, now: u64) -> Encode_Result {
 	h := &app.host
+	defer host_end_attempt(h, now)
+	// lifetime: the host owns this slot until the registered block is released.
 	hs := &h.slots[idx]
 	blk := NS.Block_createLocalWithParam(hs, slot_complete)
 	if blk == nil {
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		encode_refuse(h, idx, now, .Block, "completion block allocation failed")
+		return .Failed if h.failed else .Refused
 	}
 	target := target_of(metrics_in(f.metrics))
 	if !host_encode_slot(h, idx, f.renderer, &app.tp, f.command_buffer, f.pass, target) {
 		blk->release()
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		host_encode_failed(h, idx, now)
+		return .Failed if h.failed else .Refused
 	}
-	if !window.on_frame_completion(w,blk) || !host_encoded(h, idx) {
+	if !window.on_frame_completion(w, blk) {
 		blk->release()
-		host_encode_failed(h, idx)
-		host_end_attempt(h, now)
-		app.failed = true
-		return false
+		encode_refuse(h, idx, now, .Register, "completion registration rejected")
+		return .Failed if h.failed else .Refused
 	}
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	host_end_attempt(h, now)
-	return true
+	if !host_encoded(h, idx) {
+		lc_cancel_draw(&h.lc, idx, false)
+		slot_retire(h, idx)
+		host_fail(h)
+		return .Failed
+	}
+	return .Encoded
 }
 
 native_release_abandoned :: proc(app: ^App) {

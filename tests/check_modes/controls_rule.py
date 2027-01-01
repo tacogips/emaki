@@ -7,6 +7,12 @@ import tomllib
 import check_modes
 
 CONTROL_FILES = {
+    "tests/hand4/check.py": "verify:hand4",
+    "tests/hand5/check.py": "verify:hand5",
+    "tests/hand6/check.py": "verify:hand6",
+    "tests/recovery/check.py": "verify:recovery",
+    "tests/recovery_gaps/check.py": "verify:recovery-gaps",
+    "tests/code_undo/check.py": "verify:code-undo",
     "odin/diagram_watch/check.py": "verify:diagram-watch",
     "odin/document_host/check.py": "verify:document-host",
     "odin/document_view/check.py": "verify:document-view",
@@ -69,6 +75,7 @@ CONTROL_FILES = {
     "tests/gekko_geometry/check.py": "verify:gekko-geometry",
     "tests/gekko_image_codec/check.py": "verify:gekko-image-codec",
     "tests/gekko_text_input/check.py": "verify:gekko-text-input",
+    "tests/hand_run/check.py": "test:rich-editor",
     "tests/last_markup/check.py": "verify:last-markup",
     "tests/markup_rest/check.py": "verify:emaki-rest-markup",
     "tests/markup_styles/check.py": "verify:markup-styles",

@@ -68,7 +68,7 @@ bin/raven builds run -- python -B odin/markup_cache/check.py --package-only
 '''
 
 [tasks."verify:typeset"]
-description = "Run every typeset package check (proofs, oracle, model replay, mutation controls, consumer and real compiler tests) with the separately pinned Typst compiler"
+description = "Run typeset proofs, model replays, mutation controls, and tests for complete page sets, stopped compilers and orphan cleanup with the separately pinned Typst compiler"
 depends = ["builds:prepare", "build:port-raven"]
 run = '''
 set -eu
@@ -290,6 +290,30 @@ run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space
 description = "Verify AVFoundation cancellation, seek and playback regressions"
 run = ["python3 -B tests/clean_sources/test_clean_sources.py", "python -B scripts/verify_space.py --reader"]
 
+[tasks."verify:recovery"]
+description = "Verify recovery snapshots, publication races, and editor ownership"
+depends = ["builds:prepare", "build:port-raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python -B "$deps" odin/recovery --forbid vendor/gekko --forbid vendor/raven --forbid odin/recovery_host --forbid-tests-under odin
+mise exec -- python -B "$deps" odin/recovery_host --require odin/recovery --require vendor/gekko --forbid odin/mac --forbid odin/workspace_host --forbid-tests-under odin
+mise exec -- python -B scripts/formal_part.py odin/recovery/recovery.qnt
+mise exec -- python -B tests/recovery/check.py "$RAVEN_RUN_DIR/recovery"
+'''
+
+[tasks."verify:recovery-gaps"]
+description = "Verify waiting Restore, the canvas panes, typed labels, private home folders and save feedback"
+depends = ["builds:prepare", "build:port-raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python -B "$deps" odin/diagram_recovery --require odin/recovery --require odin/diagram_input --forbid odin/recovery_host --forbid odin/diagram_window --forbid odin/workspace_host --forbid-tests-under odin
+mise exec -- python -B tests/recovery_gaps/check.py "$RAVEN_RUN_DIR/recovery-gaps"
+'''
+
 [tasks."verify:gekko-geometry"]
 description = "Keep rectangle, panel and key code in Gekko, with mutation controls"
 depends = ["build:port-raven"]
@@ -305,17 +329,20 @@ python -B tests/gekko_geometry/check.py
 '''
 
 [tasks."verify:gekko-text-input"]
-description = "Keep text client plumbing in Gekko, with reentrancy tests and mutation controls"
+description = "Verify Gekko composition settlement, text-client boundaries and candidate geometry"
 depends = ["build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B "$deps" odin/caret_follow --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/window --forbid vendor/gekko/gpu --forbid vendor/gekko/gputest --forbid odin/workspace_host --forbid odin/rich_editor --forbid-tests-under odin
 for p in composer/native document_host/native mac rich_editor terminal/app; do
-  python -B "$deps" "odin/$p" --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/gputest --forbid-tests-under odin
+  python -B "$deps" "odin/$p" --collection emaki=odin --require vendor/gekko/ime --require odin/caret_follow --forbid vendor/gekko/gputest --forbid-tests-under odin
 done
-python -B "$deps" odin/workspace_host --collection emaki=odin --require vendor/gekko/ime --forbid vendor/gekko/gputest
+python -B "$deps" odin/workspace_host --collection emaki=odin --require vendor/gekko/ime --require odin/caret_follow --forbid vendor/gekko/gputest
+python -B scripts/formal_part.py odin/caret_follow/follow.qnt
+python -B scripts/formal_part.py odin/composer/Composer.lean
 python -B tests/gekko_text_input/check.py
 '''
 
@@ -403,7 +430,7 @@ depends = ["builds:prepare"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free", "verify:space", "verify:reader-guard"]
+depends = ["verify:formal", "verify:raven-output", "verify:check-modes", "verify:build-once", "test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:gekko-image-codec", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight", "verify:reading-session", "verify:reading-media", "verify:silent-editor", "test:composer", "verify:composer", "verify:machine", "verify:markup-cache", "verify:typeset", "verify:typeset-full", "verify:font-catalog", "verify:file-editor", "test:core-oracle", "verify:document-pdf", "verify:pdf-embed", "verify:editable-lasso", "verify:editable-layout", "verify:scan-reader", "verify:code-ime", "verify:viewer-blocks", "verify:file-window", "verify:viewer-source", "verify:workspace-video", "verify:emcore-parity", "verify:code-editor", "verify:stream-pane", "verify:djot-constructs", "verify:markup-styles", "verify:gekko-geometry", "verify:gekko-text-input", "verify:safety", "verify:suite-tasks", "verify:document-host", "verify:media-playback", "verify:ffmpeg-source", "verify:paint-pixels", "parity:router", "parity:diagram-edit", "parity:diagram-jsonl", "parity:diagram-svg", "parity:diagram-command", "parity:drawing-metal", "verify:code-pane", "verify:stream-history", "verify:workspace-panes", "verify:rich-blocks", "verify:document-blocks", "verify:djot-rest", "verify:emaki-viewer", "verify:emaki-reading", "verify:emaki-media", "verify:source-editor", "verify:typeset-latex", "verify:emaki-rest-markup", "verify:last-markup", "verify:emaki-rest-media", "verify:emaki-rest-panes", "verify:pdf-hit-outline", "verify:rust-free", "verify:space", "verify:reader-guard", "verify:recovery", "verify:recovery-gaps", "verify:code-undo", "verify:hand4", "verify:hand5", "verify:hand6"]
 # The catalog timeout test gives a child 0.5 seconds to start and needs a quiet machine.
 run = ["python -B tests/test_catalog_timeout.py"]
 
@@ -1208,6 +1235,7 @@ depends = ["build:port-raven", "parity:rich-editor"]
 env = { MTL_DEBUG_LAYER = "1" }
 shell = "bin/raven builds run -- sh -e -c"
 run = [
+  "odin test bench/rich_paint -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$RAVEN_RUN_DIR/media-edit-count\"",
   "odin test examples/rich_editor -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$RAVEN_OUTPUT_DIR/rich-editor-documents\"",
   "python -B scripts/formal_part.py odin/rich_editor/editor.qnt",
   "odin test odin/rich_editor/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$RAVEN_OUTPUT_DIR/editor-replay-tests\"",
@@ -1231,6 +1259,17 @@ done
 python -B tests/rich_editor/canvas_controls.py
 python -O -B tests/rich_editor/canvas_controls.py
 python -B tests/rich_editor/canvas_mutations.py
+python -B tests/hand_run/check.py "$out/hand-run-rich-controls" "$out" rich
+''',
+  '''
+set -eu
+d="$RAVEN_RUN_DIR"
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B "$deps" odin/draw_gate --forbid vendor/gekko --forbid odin/strip_window --forbid odin/rich_editor --forbid-tests-under odin
+python -B "$deps" odin/strip_window --require odin/draw_gate --forbid odin/workspace_host --forbid vendor/gekko/gputest --forbid-tests-under odin
+python -B scripts/formal_part.py odin/draw_gate/gate.qnt
+python -B tests/hand_run/check.py "$d/hand-run-check" "$d" suites
+python -B tests/hand_run/check.py "$d/hand-run-check" "$d"
 ''',
 ]
 
@@ -2391,6 +2430,24 @@ description = "Verify the Scans directory reader: proofs, model replay, memory-c
 depends = ["build:port-raven"]
 run = "python -B tests/scan_reader/check.py"
 
+[tasks."verify:code-undo"]
+description = "Verify undo by edit, in-place splice, whole-text replay, allocation refusals and work counters"
+depends = ["builds:prepare", "build:port-raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python3 -B "$deps" odin/document --forbid odin/document/edit_texts --forbid vendor/gekko --forbid-tests-under odin
+python3 -B "$deps" odin/editor --require odin/document --forbid odin/document/edit_texts --forbid odin/rich_commands --forbid vendor/gekko --forbid-tests-under odin
+python -B scripts/formal_part.py odin/document/proofs/Emaki/EditHistory.lean
+python -B scripts/formal_part.py odin/document/history.qnt
+python -B scripts/formal_part.py odin/editor/undo_cases.qnt
+mkdir -p "$d/traces"
+quint test odin/editor/undo_cases.qnt --backend rust --seed=12345 --match 'Test$' --out-itf "$d/traces/{test}.itf.json"
+python3 -B tests/code_undo/check.py "$d/check" "$d/traces"
+'''
+
 [tasks."verify:code-ime"]
 description = "Verify the Code pane text session, its selectors and replay mutation controls"
 depends = ["build:port-raven"]
@@ -2694,7 +2751,8 @@ set -eu
 d="$RAVEN_RUN_DIR"
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python3 -B "$deps" odin/rich_media --require odin/page_images --require odin/rich_images --forbid odin/rich_editor --forbid odin/workspace_host --forbid vendor/gekko/window --forbid vendor/gekko/gputest
-python3 -B "$deps" odin/rich_tools --require odin/widgets --require odin/rich_editor --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_media --forbid vendor/gekko/dialogs --forbid vendor/gekko/gputest
+python3 -B "$deps" odin/view_access --require vendor/gekko/accessibility --forbid odin/rich_tools --forbid odin/rich_editor --forbid odin/workspace_host --forbid odin/strip_window --forbid vendor/gekko/gputest --forbid-tests-under odin
+python3 -B "$deps" odin/rich_tools --require odin/widgets --require odin/rich_editor --require vendor/gekko/accessibility --forbid odin/view_access --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_media --forbid vendor/gekko/dialogs --forbid vendor/gekko/gputest
 python3 -B "$deps" odin/rich_tools/sheet --require odin/rich_tools --require vendor/gekko/dialogs/file_sheet --forbid odin/workspace_host --forbid vendor/gekko/gputest
 python3 -B "$deps" odin/rich_editor --forbid odin/rich_media --forbid odin/rich_tools --forbid vendor/gekko/dialogs --forbid vendor/gekko/gputest
 python -B scripts/formal_part.py odin/rich_media/loader.qnt
@@ -2707,19 +2765,23 @@ suite() {
 }
 media=rich_media.reasons,rich_media.picture_is_bounded,rich_media.unwanted_results_do_not_stall,rich_media.close_while_loading
 images=rich_images.adopt_limits
-tools=rich_tools.labels_follow_rust,rich_tools.rows_wrap,rich_tools.release_elsewhere,rich_tools.keyboard,rich_tools.composition_is_kept,rich_tools.choice_once
-editing=rich_editor.edit_without_focus,rich_editor.one_step_each,rich_editor.empty_drawing_saved,rich_editor.drawing_id_skips_anchor,rich_editor.copy_paste_is_text
+access=view_access.equal_input_is_quiet,view_access.press_comes_back_once,view_access.close_is_exact,view_access.failed_sync_hides
+commands=rich_commands.test_style_on_follows_toggle,rich_commands.test_toggle_style_whole_cover_and_negation,rich_commands.test_toggle_style_empty_selection_keeps_redo
+tools=rich_tools.labels_follow_rust,rich_tools.rows_wrap,rich_tools.release_elsewhere,rich_tools.keyboard,rich_tools.composition_is_kept,rich_tools.choice_once,rich_tools.nodes_follow_rows,rich_tools.node_press_is_a_click
+editing=rich_editor.edit_without_focus,rich_editor.one_step_each,rich_editor.empty_drawing_saved,rich_editor.drawing_id_skips_anchor,rich_editor.copy_paste_is_text,rich_editor.format_of_selection
 stage=main.rich_toolbar_at_1x,main.rich_toolbar_at_2x,main.rich_missing_image_label,main.rich_drawing_in_flight_close,main.rich_pdf_pages,main.rich_movie_mounts_on_insert,main.reader_quote_focuses_rich,main.reader_quote_waits_for_composition,main.scans_do_not_quote
-example=main.saved_blocks_reopen,main.rust_document_round_trip
+example=main.saved_blocks_reopen,main.rust_document_round_trip,main.toolbar_press_in_hidden_window
 modes=$(python3 -B scripts/check_modes.py)
 for mode in $modes; do
   set -- -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
   suite 4 "$d/media-$mode.log" "$d/media-$mode" odin/rich_media "$media" "$@"
   suite 1 "$d/images-$mode.log" "$d/images-$mode" odin/rich_images "$images" "$@"
-  suite 6 "$d/tools-$mode.log" "$d/tools-$mode" odin/rich_tools "$tools" "$@"
-  suite 5 "$d/editing-$mode.log" "$d/editing-$mode" odin/rich_editor "$editing" "$@"
+  suite 4 "$d/access-$mode.log" "$d/access-$mode" odin/view_access "$access" "$@"
+  suite 3 "$d/commands-$mode.log" "$d/commands-$mode" odin/rich_commands "$commands" "$@"
+  suite 8 "$d/tools-$mode.log" "$d/tools-$mode" odin/rich_tools "$tools" "$@"
+  suite 6 "$d/editing-$mode.log" "$d/editing-$mode" odin/rich_editor "$editing" "$@"
   suite 9 "$d/stage-$mode.log" "$d/stage-$mode" odin/workspace_host/consumer "$stage" "$@"
-  suite 2 "$d/example-$mode.log" "$d/example-$mode" examples/rich_editor "$example" "$@"
+  suite 3 "$d/example-$mode.log" "$d/example-$mode" examples/rich_editor "$example" "$@"
 done
 odin test odin/rich_media -collection:emaki=odin -debug -o:none -sanitize:thread -define:ODIN_TEST_NAMES=rich_media.unwanted_results_do_not_stall,rich_media.close_while_loading -out:"$d/media-thread"
 python3 -B tests/rich_blocks/check.py "$d/check" "$d"
@@ -2813,4 +2875,44 @@ export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 python -B tests/rust_free/test_check.py
 python -B tests/rust_free/check.py
 python -B tests/rust_free/mutations.py
+'''
+
+[tasks."verify:hand4"]
+description = "Verify Kana shortcuts, marked text controls, the HandCode restore offer and the strip camera"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python -B "$deps" odin/key_rules --require vendor/gekko/ime --forbid vendor/gekko/gpu --forbid vendor/gekko/gputest --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_editor --forbid odin/composer --forbid odin/mac --forbid odin/terminal --forbid-tests-under odin
+for p in odin/strip_window odin/workspace_host odin/rich_editor odin/composer/native odin/mac odin/terminal/app odin/document_host/native; do
+  mise exec -- python -B "$deps" "$p" --collection emaki=odin --require odin/key_rules --forbid vendor/gekko/gputest
+done
+mise exec -- python -B tests/hand4/check.py "$RAVEN_RUN_DIR/hand4"
+'''
+
+[tasks."verify:hand5"]
+description = "Verify Kana Vim and Hop commands, and Quit, Select All and Save while text is marked"
+depends = ["builds:prepare", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python -B "$deps" odin/file_window --collection emaki=odin --require odin/file_editor --require odin/editor --forbid vendor/gekko --forbid odin/recovery_host --forbid odin/mac --forbid examples --forbid-tests-under odin
+mise exec -- python -B tests/hand5/check.py "$RAVEN_RUN_DIR/hand5"
+'''
+
+[tasks."verify:hand6"]
+description = "Verify typing after questions and preserve documents when Hop labels are refused"
+depends = ["builds:prepare", "build:port-raven"]
+env = { RAVEN_KEEP_TEST_SCRATCH = "1", MTL_DEBUG_LAYER = "1" }
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python -B "$deps" odin/modal_focus --forbid vendor/gekko --forbid odin/file_window --forbid-tests-under odin
+mise exec -- python -B "$deps" odin/file_window --collection emaki=odin --require odin/modal_focus --forbid vendor/gekko --forbid odin/recovery_host --forbid-tests-under odin
+mise exec -- python -B tests/hand6/check.py "$RAVEN_RUN_DIR/hand6"
 '''

@@ -6,6 +6,8 @@ package emaki_workspace_host
 // the strip canvas, so it takes no ticket and owes no lease. See
 // docs/migration/emaki-stream-pane.md.
 
+import "../key_rules"
+import cf "../caret_follow"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/gpu"
@@ -49,15 +51,14 @@ stream_on_submitted :: proc(user: rawptr, event: composer.Submitted) {
 }
 
 // Release everything the pane holds. False while a text delivery still pins the
-// session or cleanup failed. An unfinished stream entry belongs to the controller
-// and is freed with it.
+// session or cleanup failed. Teardown tries to commit the unfinished entry.
 stream_retire :: proc(b: ^Pane_Box) -> bool {
 	s := b.stream
 	if s == nil {return true}
 	if text_pinned(b) {return false}
 	s.servicing = false
 	if s.open {
-		_ = cn.embedded_cancel(&s.adapter)
+		if !cn.embedded_commit(&s.adapter) {_ = cn.embedded_cancel(&s.adapter)}
 		if b.session_attached && !stream_detach_session(b) {return false}
 		if !cn.embedded_close(&s.adapter) {return false}
 		s.open = false
@@ -75,7 +76,7 @@ stream_destroy_box :: proc(b: ^Pane_Box) -> bool {
 
 stream_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if text_pinned(b) {return false}
-	_ = cn.embedded_cancel(&b.stream.adapter)
+	if !cn.embedded_commit(&b.stream.adapter) {return false}
 	return detach_session(b, &b.stream.adapter.session)
 }
 
@@ -90,6 +91,8 @@ stream_layout :: proc(b: ^Pane_Box) -> bool {
 @(private = "file")
 Stream_Paint :: struct {
 	canvas: ^sw.Canvas,
+	pane:   ^Pane_Box,
+	mark:   sw.Canvas_Mark,
 	clip:   dec.Rect, // the strip clip intersected with the body
 }
 
@@ -124,18 +127,36 @@ stream_glyphs :: proc(user: rawptr, value: string, x, top, height, size: f64, cl
 	return drawn
 }
 
+@(private = "file")
+stream_mark :: proc(user: rawptr) {
+	p := (^Stream_Paint)(user)
+	p.mark = sw.canvas_mark(p.canvas)
+}
+
+@(private = "file")
+stream_undo :: proc(user: rawptr) -> bool {
+	p := (^Stream_Paint)(user)
+	if !overlay_withdrawn(p.canvas, p.mark) {return false}
+	hop_refused(p.pane)
+	return true
+}
+
 stream_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
-	if b.stream == nil || !b.stream.open {return .Failed}
+	if b.stream == nil || !b.stream.open {pane_note(b, "Stream pane not open"); return .Failed}
 	context.allocator = b.allocator
 	clip := dec.rect_intersect(b.body_clip, {c.clip.x, c.clip.y, c.clip.width, c.clip.height})
 	if !stream_layout(b) || dec.rect_empty(clip) {return .Ok}
 	a := &b.stream.adapter
-	if !cn.embedded_prepare(a) {return .Failed}
+	if !cn.embedded_prepare(a) {pane_note(b, "Stream embedded_prepare rejected"); return .Failed}
 	scale := pl.scale[0]
 	if !(scale > 0) {scale = 1}
-	p := Stream_Paint{c, clip}
-	sink := cn.Paint_Sink{user = &p, scale = f64(scale), fill = stream_fill, text = stream_glyphs}
-	if !cn.embedded_paint(a, sink) || c.failed {return .Failed}
+	// lifetime: embedded_paint borrows the canvas and pane for this draw.
+	p := Stream_Paint{canvas = c, pane = b, clip = clip}
+	sink := cn.Paint_Sink{
+		user = &p, scale = f64(scale), fill = stream_fill, text = stream_glyphs,
+		mark = stream_mark, undo = stream_undo,
+	}
+	if !cn.embedded_paint(a, sink) || c.failed {pane_note(b, "Stream embedded_paint rejected"); return .Failed}
 	return .Ok
 }
 
@@ -146,11 +167,11 @@ stream_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	if s == nil || !s.open {return {}}
 	context.allocator = b.allocator
 	a := &s.adapter
+	if ev.phase == .Down && !settle_pane_mark(b) {return {handled=true}}
 	if reply, routed := stream_history_pointer(b, ev); routed {return reply}
 	switch ev.phase {
 	case .Down:
 		if !stream_layout(b) {return {}}
-		_ = cn.embedded_cancel(a)
 		_ = cn.embedded_place(a, ev.window.x, ev.window.y, .Shift in ev.mods)
 		s.drag = true
 		return {handled = true, damage = true, capture = .Acquire}
@@ -367,30 +388,50 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	ws := b.ws
 	a := &b.stream.adapter
 	outcome := cn.Edit_Outcome.Refused
+	marked := composer.controller_marked(&b.stream.controller)
 	changed := false
 	switch m.kind {
 	case .Mark, .Insert:
-		if !stream_admitted(b, self) {return}
+		if !stream_admitted(b, self) {
+			if a.session.last == .None {a.session.last = .Rejected}
+			return
+		}
 		if m.kind == .Insert && (cn.history_hop_text(a, m.text) || cn.history_vim_key(a, 0, m.text, false, false, false)) {
 			stream_damage(ws)
 			return
+		}
+		if c := key_rules.control_text(m.text); m.kind == .Insert && marked && c != .Text {
+			outcome = cn.embedded_control(a, c)
+			break
 		}
 		outcome = cn.embedded_mark(a, m.text, m.selected, m.replacement) if m.kind == .Mark else cn.embedded_insert(a, m.text, m.replacement)
 	case .Unmark:
 		outcome = cn.embedded_unmark(a)
 	case .Cancel:
-		changed = cn.embedded_cancel(a)
+		changed = cn.embedded_cancel(a, false)
 	case .Command:
-		if cn.history_vim_live(a) {return}
+		if cn.history_vim_live(a) || !stream_admitted(b, self) {return}
 		name := ime.selector_name(m.selector)
-		marked := composer.controller_marked(&b.stream.controller)
-		switch {
-		case !marked && name == "insertNewline:": outcome = cn.embedded_insert(a, "\n", ime.MISSING)
-		case !marked && name == "insertTab:": outcome = cn.embedded_insert(a, "\t", ime.MISSING)
-		case: forward_command(self, m.selector)
+		if name == "noop:" {return}
+		c := key_rules.Control.Other
+		if op, ok := ime.edit_command(name); ok {
+			#partial switch op.op {
+			case .Newline: c = .Newline
+			case .Tab: c = .Tab
+			case .Select_All: if marked {return}
+			}
 		}
+		if marked || c != .Other {
+			outcome = cn.embedded_control(a, c)
+			if outcome != .Applied || c != .Other {break}
+		}
+		forward_command(self, m.selector)
 	case .Query:
 		return
+	}
+	if outcome != .Applied && a.session.last == .None &&
+	   (outcome == .Failed || m.kind == .Mark || m.kind == .Insert || (m.kind == .Unmark || m.kind == .Command) && marked) {
+		a.session.last = .Allocation if outcome == .Failed else .Rejected
 	}
 	if outcome == .Failed {
 		fail(ws, .Component)
@@ -400,7 +441,6 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 	if outcome == .Applied || changed {
 		cn.embedded_reveal(a)
 		stream_damage(ws)
-		text_invalidate(self)
 	}
 }
 
@@ -413,11 +453,19 @@ stream_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (ime.Rect, int, 
 	b := (^Pane_Box)(a.user)
 	want, wok := ime.bytes_to_range(v.text, lo, hi)
 	if !wok {return {}, 0, false}
-	caret, _, ok := cn.draft_caret_rect(a, want.location)
-	if !ok {return {}, 0, false}
 	input := dec.Rect{b.body.x, b.body.y + b.body.h / 2, b.body.w, b.body.h - b.body.h / 2}
-	visible := dec.rect_intersect(dec.rect_intersect({caret.x, caret.y, caret.width, caret.height}, input), b.body_clip)
-	if dec.rect_empty(visible) {return {}, 0, false}
+	caret, _, ok := cn.draft_caret_rect(a, want.location)
+	clip := dec.rect_intersect(input, b.body_clip)
+	visible := dec.rect_intersect({caret.x, caret.y, caret.width, caret.height}, clip)
+	if !ok || dec.rect_empty(visible) {
+		if !cf.inside_mark(v, lo, hi) {return {}, 0, false}
+		mark, found := cn.draft_mark_rect(a, want.location)
+		if !found {return {}, 0, false}
+		r, clamped := cf.clamp_visible({mark.x, mark.y, mark.width, mark.height}, {clip.x, clip.y, clip.w, clip.h})
+		if !clamped {return {}, 0, false}
+		screen, converted := text_screen(b.ws, {f32(r.x), f32(r.y), f32(r.w), f32(r.h)})
+		return screen, hi, converted
+	}
 	screen, converted := text_screen(b.ws, {f32(visible.x), f32(visible.y), f32(visible.w), f32(visible.h)})
 	if !converted {return {}, 0, false}
 	_, width := utf8.decode_rune_in_string(v.text[lo:])

@@ -3,11 +3,12 @@
 // the input record to drive them. The state record is used for comparison.
 package main
 
+import "../../key_rules"
+import "../../document/edit_texts"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "../../document"
 import ed "../../editor"
 import ime "../../../vendor/gekko/ime"
 import code_ime "../code_ime"
@@ -25,7 +26,7 @@ Run :: struct {
 	panes: [2]dec.Pane,
 	state: dec.State,
 	scope: code_ime.Scope,
-	refused: bool,
+	refused, key: bool,
 	row_from, row_to: uint, // the observed row in document bytes
 }
 
@@ -58,7 +59,15 @@ request :: proc(row: q.Row) -> (text: string, rel, repl: ime.Range) {
 pinned :: proc(s: ^Run) -> bool {return s.panes[0].ime_pinned}
 
 drain :: proc(s: ^Run) -> bool {
-	if code_ime.rollback(&s.binding) != .None {return false}
+	if code_ime.settle(&s.binding) != .None {
+		s.refused = true
+		if dec.live(&s.state, CODE_KEY) {
+			_ = dec.apply(&s.state, .select, CODE_KEY, 0, 0, 0)
+			s.binding.revoked = false
+			return true
+		}
+		if code_ime.rollback(&s.binding) != .None {return false}
+	}
 	code_ime.released(&s.binding)
 	return true
 }
@@ -82,6 +91,7 @@ show_row :: proc(s: ^Run, row: q.Row) -> bool {
 
 start :: proc(s: ^Run, row: q.Row) -> bool {
 	observed_row(s, row)
+	s.key = true
 	if ed.engine_init(&s.engine, SEED, ed.config_default()) != .None {return false}
 	ed.engine_set_selection(&s.engine, {8, 5})
 	if code_ime.init(&s.binding, &s.engine, nil, {}, context.allocator) != .None {return false}
@@ -128,6 +138,31 @@ cancel_text :: proc(s: ^Run, row: q.Row) -> bool {
 	return true
 }
 
+press_text :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.settle(&s.binding) != .None
+	return true
+}
+
+control_text :: proc(s: ^Run, row: q.Row) -> bool {
+	value := "\r" if number(row["input"].(q.Row), "payload") == 6 else "\x01"
+	s.refused = code_ime.control(&s.binding, s.scope, key_rules.control_text(value)) != .None
+	return true
+}
+
+digit_focus :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.settle(&s.binding) != .None
+	if s.refused {return true}
+	return handoff(s, row)
+}
+
+undo_marked :: proc(s: ^Run, row: q.Row) -> bool {
+	s.refused = code_ime.undo_mark(&s.binding) != .None
+	return true
+}
+
+window_lost :: proc(s: ^Run, row: q.Row) -> bool {s.key = false; return true}
+window_back :: proc(s: ^Run, row: q.Row) -> bool {s.key = true; return true}
+
 history_edit :: proc(s: ^Run, undo: bool) -> bool {
 	s.refused = false
 	applied: bool
@@ -164,6 +199,10 @@ rebind :: proc(s: ^Run, row: q.Row) -> bool {
 
 close_code :: proc(s: ^Run, row: q.Row) -> bool {
 	s.refused = false
+	if !pinned(s) && code_ime.settle(&s.binding) != .None {
+		s.refused = true
+		return true
+	}
 	_ = dec.apply(&s.state, .close, CODE_KEY, 0, 0, 0)
 	return revoke(s)
 }
@@ -205,23 +244,19 @@ byte_at :: proc(s: []rune, k: int) -> int {
 	return len(encode(s[:k]))
 }
 
-same_history :: proc(e: ^ed.Engine, row: q.Row) -> bool {
-	history := ed.engine_history(e)
+same_history :: proc(e: ^ed.Engine, row: q.Row, preview: bool) -> bool {
 	for undo in ([2]bool{true, false}) {
-		want, ok := row["undoStack" if undo else "redoStack"].(json.Array)
-		depth := document.history_undo_depth(history) if undo else document.history_redo_depth(history)
-		if !ok || depth != uint(len(want)) {return false}
+		key := "undoStack" if undo else "redoStack"
+		if preview {key = "previewUndo" if undo else "previewRedo"}
+		want, ok := row[key].(json.Array)
+		entries, valid := edit_texts.stack(ed.engine_history(e), ed.engine_text(e), undo)
+		defer edit_texts.destroy(entries)
+		if !ok || !valid || len(entries) != len(want) {return false}
 		for item, i in want {
 			entry := item.(q.Row)
-			view: document.History_Entry_View
-			found: bool
-			if undo {
-				view, found = document.history_undo_at(history, uint(i))
-			} else {
-				view, found = document.history_redo_at(history, uint(i))
-			}
+			view := entries[i]
 			before, after := scalars(entry["before"]), scalars(entry["after"])
-			if !found || view.before_doc != encode(before) || view.after_doc != encode(after) ||
+			if view.before_doc != encode(before) || view.after_doc != encode(after) ||
 			   int(view.before_sel.anchor) != byte_at(before, number(entry, "beforeAnchor")) ||
 			   int(view.before_sel.head) != byte_at(before, number(entry, "beforeHead")) ||
 			   int(view.after_sel.anchor) != byte_at(after, number(entry, "afterAnchor")) ||
@@ -248,6 +283,8 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	// The committed engine's undo budget; a missing or negative expectation never matches.
 	budget := number(want, "budget")
 	if budget < 0 || uint(budget) != ed.engine_history(&s.engine).budget {return "budget"}
+	if want["key"].(bool) != s.key {return "key"}
+	if row["lost"].(bool) {return "lost"}
 	if want["refused"].(bool) != s.refused {return "refused"}
 	if u64(number(want, "focusKey")) != dec.focus(&s.state) || want["bound"].(bool) != s.binding.attached ||
 	   u64(number(want, "publication")) != s.binding.publication || want["pinned"].(bool) != pinned(s) ||
@@ -260,7 +297,7 @@ difference :: proc(s: ^Run, row: q.Row) -> string {
 	range, present := ed.engine_composition(visible)
 	if present != (lo >= 0) || code_ime.composing(&s.binding) != (lo >= 0) ||
 	   (present && (int(range.from) != byte_at(shown, lo) || int(range.to) != byte_at(shown, hi))) {return "mark"}
-	if !same_history(visible, want) || !same_history(&s.engine, want) {return "history"}
+	if !same_history(visible, want, present) || !same_history(&s.engine, want, false) {return "history"}
 	if u64(number(want, "effects")) != s.binding.projection {return "effects"}
 	// The production row decision on the displayed mark.
 	span := row["shownSpan"].(q.Row)
@@ -300,6 +337,9 @@ main :: proc() {
 	m.actions["handoff"], m.actions["returnFocus"], m.actions["rebind"] = handoff, return_focus, rebind
 	m.actions["closeCode"], m.actions["toggleLock"] = close_code, toggle_lock
 	m.actions["showRow"] = show_row
+	m.actions["controlText"], m.actions["digitFocus"] = control_text, digit_focus
+	m.actions["pressText"], m.actions["undoMarked"] = press_text, undo_marked
+	m.actions["windowLost"], m.actions["windowBack"] = window_lost, window_back
 	m.actions["setBudget"] = set_budget
 	for file in os.args[1:] {
 		s: Run

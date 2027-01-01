@@ -42,6 +42,18 @@ MUTATIONS = [
      [("picked && b.kind == .Reader {", "picked && (b.kind == .Reader || b.kind == .Scans) {")],
      "odin/workspace_host/consumer", "stage", "main.scans_do_not_quote",
      r"expected d\.s\.ws\.quote to be , got > .*", False),
+    ("access-name", "odin/rich_tools/access.odin",
+     [("name = name(a)", "name = label(a)")],
+     "odin/rich_tools", "tools", "rich_tools.nodes_follow_rows",
+     r"expected node\.name to be Bold, got B", False),
+    ("access-disabled", "odin/rich_tools/access.odin",
+     [("|| !b.visible || b.disabled", "|| !b.visible")],
+     "odin/rich_tools", "tools", "rich_tools.node_press_is_a_click",
+     r"a disabled accessibility button handled a press", False),
+    ("access-wake", "odin/view_access/access.odin",
+     [("\ta.waiting = true\n", "")],
+     "odin/view_access", "access", "view_access.press_comes_back_once",
+     r"accepted press is not pending", False),
 ]
 RUNNER_STARTED = "Starting test runner"
 ERROR = re.compile(r"\[ERROR *\] --- \[[^\]]*\] \[([^:\]]+):\d+:(\w*)\(\)\] (.*)")

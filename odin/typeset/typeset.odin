@@ -2,8 +2,9 @@
 // hands a Typst region to one separately pinned Typst compiler as it is, and
 // translates a LaTeX region with a closed typed grammar first. The compiler
 // runs in a private scratch tree inside a sandbox profile and limits, and a
-// page set is published only after successful exit, reap, validation of every
-// PNG and scratch cleanup.
+// page set is published only after successful exit, reap, validation of the
+// complete declared set, and scratch cleanup. A session can remember resource
+// stops, and sequential renders can share a document time budget.
 //
 // Dependency direction is typeset -> markup_cache -> markup. Neither of those
 // packages learns about the compiler, an external program supplied by
@@ -37,6 +38,11 @@ Config :: struct {
 	// Optional cancellation flag read atomically while a child runs. A nonzero
 	// value kills and reaps the child and cancels the flight.
 	cancel:       ^i32,
+	pin:          Compiler_Pin,
+	// lifetime: session and document owners keep these at fixed addresses through the render.
+	stops:        ^Stops,
+	again:        bool,
+	document:     ^Document_Time,
 }
 
 // render typesets request index of d directly. The returned Result is owned by
@@ -187,6 +193,7 @@ final_detail :: proc(
 		body    = body,
 	}
 	settle_detail(&f.detail, o)
+	f.detail.unresolved = f.info.flight.lost != 0
 	if out != nil {
 		out^ = f.detail
 	}

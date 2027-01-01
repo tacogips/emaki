@@ -117,8 +117,8 @@ media_enters_and_leaves :: proc(tt: ^testing.T, rig: ^Rig, editor: ^c.Rich_Comma
 	if media {
 		element := c.elements(editor)[2]
 		id, height = element.id, i32(math.ceil(element.metrics.height))
-		for row in cold.rows {
-			if row.block.present && row.block.value == id {top = row.y - f32(viewport.y)}
+		for row, i in cold.rows {
+			if row.block.present && row.block.value == id {top = row_top(cold, i) - f32(viewport.y)}
 		}
 	} else {
 		line := strings.count(c.text(editor)[:options.previews[1].at], "\n")
@@ -274,8 +274,8 @@ the_clipping_reference_frees_exactly_and_unwinds_refusals :: proc(tt: ^testing.T
 clip_reference :: proc(v: View, a: runtime.Allocator) -> ([dynamic]Visual_Row, bool) {
 	expected: [dynamic]Visual_Row
 	expected.allocator = a
-	for row in v.rows {
-		if !clip_reference_row(&expected, row.visual, v.inputs.viewport, a) {
+	for i in 0 ..< len(v.rows) {
+		if !clip_reference_row(&expected, v, i, a) {
 			clip_reference_destroy(&expected)
 			return nil, false
 		}
@@ -285,24 +285,25 @@ clip_reference :: proc(v: View, a: runtime.Allocator) -> ([dynamic]Visual_Row, b
 
 // Appends the visible part of one row; a refusal leaves the rows as they were.
 @(private = "file")
-clip_reference_row :: proc(expected: ^[dynamic]Visual_Row, row: Visual_Row, viewport: IRect, a: runtime.Allocator) -> bool {
-	rect := intersect(row.rect, viewport)
+clip_reference_row :: proc(expected: ^[dynamic]Visual_Row, v: View, i: int, a: runtime.Allocator) -> bool {
+	row := v.rows[i].visual
+	viewport := v.inputs.viewport
+	rect := intersect(row_rect(v, i), viewport)
 	if is_empty(rect) {return true}
 	count := 0
-	for run in row.runs {
-		if !is_empty(intersect(run.rect, viewport)) {count += 1}
+	for _, j in row.runs {
+		if !is_empty(intersect(row_run_rect(v, i, j), viewport)) {count += 1}
 	}
 	runs, err := make([]Geom_Run, count, a)
 	if err != nil {return false}
 	at := 0
-	for run in row.runs {
-		visible := intersect(run.rect, viewport)
+	for run, j in row.runs {
+		visible := intersect(row_run_rect(v, i, j), viewport)
 		if is_empty(visible) {continue}
 		runs[at] = Geom_Run{run.bytes, visible, run.composing}
 		at += 1
 	}
-	visual := row
-	visual.rect, visual.runs = rect, runs
+	visual := Visual_Row{row.line, row.wrap_index, row.bytes, rect, runs}
 	if !push(expected, visual) {
 		delete(runs, a)
 		return false
@@ -384,8 +385,8 @@ clipping_uses_placed_rows :: proc(tt: ^testing.T, rig: ^Rig) {
 		clipped_publications(tt, rig, &single, options, fmt.tprintf("y=%d scroll=%v", item.y, item.scroll), item.rows)
 	}
 
-	// At y = 2^30 the f32 row sum does not move, so every row is placed at the
-	// same top and only the two tall ones reach below a viewport 25 lower.
+	// The exact tops are 2^30 + {25, 45, 82.5, 102.5, 140}. At this
+	// magnitude f32 preserves two distinct tops, spaced 128 points apart.
 	body := "a\nB\nc\nD\ne"
 	mixed: c.Rich_Commands
 	if !testing.expect_value(tt, c.init(&mixed, body), c.Error.None) {return}
@@ -396,12 +397,13 @@ clipping_uses_placed_rows :: proc(tt: ^testing.T, rig: ^Rig) {
 	}
 	options := test_options(200)
 	options.inputs.viewport = IRect{0, 1 << 30 + 25, 400, 300}
-	if !clipped_publications(tt, rig, &mixed, options, "repeated tops", 2) {return}
+	if !clipped_publications(tt, rig, &mixed, options, "repeated tops", 4) {return}
 	rows := view(&rig.cached_plan).rows
 	if !testing.expect_value(tt, len(rows), 5) {return}
 	for row, i in rows {
-		testing.expect_value(tt, row.visual.rect.y, rows[0].visual.rect.y)
-		testing.expect(tt, (row.visual.rect.h > 25) == (i == 1 || i == 3))
+		expected := i32(1 << 30) + (128 if i >= 2 else 0)
+		testing.expect_value(tt, row_rect(view(&rig.cached_plan), i).y, expected)
+		testing.expect(tt, (row.visual.box.h > 25) == (i == 1 || i == 3))
 	}
 }
 
@@ -480,11 +482,13 @@ refresh_matches_uncached_build :: proc(tt: ^testing.T, rig: ^Rig) {
 				if !testing.expect_value(tt, pending_commit(&pending, &rig.cached_plan), Error.None) {return}
 				if !testing.expect_value(tt, rig.cached_plan.revision, stamp + 1) {return}
 				if !views_equal(tt, view(&rig.cached_plan), view(&rig.oracle_plan), label) {return}
-				got, want := rig.cached_plan.data.ime_rows[:], rig.oracle_plan.data.ime_rows[:]
-				ime_ok := len(got) == len(want)
+				got, want := view(&rig.cached_plan), view(&rig.oracle_plan)
+				ime_ok := len(got.rows) == len(want.rows)
 				if ime_ok {
-					for row, i in got {
-						ime_ok = ime_ok && row.rect == want[i].rect && same(row.stops, want[i].stops) && same(row.glyphs, want[i].glyphs)
+					for row, i in got.rows {
+						expected := want.rows[i].ime
+						ime_ok = ime_ok && row_ime_rect(got, i) == row_ime_rect(want, i) &&
+							same(row.ime.stops, expected.stops) && same(row.ime.glyphs, expected.glyphs)
 					}
 				}
 				if !testing.expectf(tt, ime_ok, "%s: published ime rows differ", label) {return}
@@ -526,11 +530,63 @@ refresh_matches_uncached_build :: proc(tt: ^testing.T, rig: ^Rig) {
 		// The public uncached build keeps no measurements and cannot be refreshed.
 		m := &rig.oracle_plan.data.measures
 		testing.expect(tt, !m.complete && cap(m.rows) == 0 && cap(m.boxes) == 0 && cap(m.stops) == 0 && cap(m.bounds) == 0 &&
-			cap(m.piece_y) == 0 && cap(m.glyph_y) == 0 && cap(m.row_glyphs) == 0 && cap(m.row_runs) == 0 && cap(m.order) == 0 && cap(m.lines) == 0)
+			cap(m.pen_bounds) == 0 && cap(m.row_glyphs) == 0 && cap(m.row_runs) == 0 && cap(m.order) == 0 && cap(m.lines) == 0)
 		oracle_stamp := rig.oracle_plan.revision
 		invalidate(&rig.oracle_plan)
 		testing.expect_value(tt, stage_refreshed_commands(&pending, &rig.oracle_plan, oracle_stamp, &rig.oracle, &editor, options), Error.Invalid_Data)
 	}
+}
+
+// A discarded frame leaves the current publication readable. Repeating the
+// stage and committing must keep the same slabs and advance the stamp once.
+@(test)
+scroll_borrows_document_until_discard_or_commit :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !refresh_fixture(tt, &editor, true) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {2, 120})
+	work: Workspace
+	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
+	defer workspace_destroy(&work)
+	owner, cold: Plan
+	defer plan_destroy(&owner)
+	defer plan_destroy(&cold)
+	options := test_options(150)
+	palette := dec.Palette{selection = DEFAULT_SELECTION}
+	options.palette = &palette
+	if !testing.expect_value(tt, build_commands(&owner, &work, &editor, options), Error.None) ||
+	   !testing.expect_value(tt, build_commands(&cold, &work, &editor, options), Error.None) {return}
+
+	stamp := owner.revision
+	rows, pieces := raw_data(owner.data.rows), raw_data(owner.data.pieces)
+	invalidate(&owner)
+	options.inputs.scroll_y = 12.5
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	for pass in 0 ..< 2 {
+		if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &work, &editor, options), Error.None) ||
+		   !testing.expect(tt, pending.borrows_document && pending.borrows_selection && raw_data(pending_view(&pending).rows) == rows) {return}
+		if pass == 0 {
+			pending_discard(&pending)
+			if !views_equal(tt, view(&owner), view(&cold), "discarded scroll") {return}
+		}
+	}
+	if !testing.expect_value(tt, pending_commit(&pending, &owner), Error.None) ||
+	   !testing.expect(tt, owner.revision == stamp + 1 && !owner.invalidated &&
+		raw_data(owner.data.rows) == rows && raw_data(owner.data.pieces) == pieces) {return}
+	if !testing.expect_value(tt, build_commands(&cold, &work, &editor, options), Error.None) ||
+	   !views_equal(tt, view(&owner), view(&cold), "committed scroll") {return}
+
+	// Changing the palette while scrolling must repaint the selection from
+	// the new colour, even though the caret, selection and viewport agree.
+	stamp = owner.revision
+	invalidate(&owner)
+	palette.selection = {0.8, 0.2, 0.1, 0.5}
+	options.inputs.scroll_y += 3.5
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &work, &editor, options), Error.None) ||
+	   !testing.expect_value(tt, build_commands(&cold, &work, &editor, options), Error.None) ||
+	   !views_equal(tt, pending_view(&pending), view(&cold), "palette change while scrolling") {return}
+	testing.expect(tt, pending.borrows_document && !pending.borrows_selection)
 }
 
 // refresh_failures_keep_the_owner fails every allocation of a measuring build
@@ -558,7 +614,7 @@ refresh_failures_keep_the_owner :: proc(tt: ^testing.T, w: ^Workspace, state: ^F
 	after_capture := w.whole_counts
 	m := &p.data.measures
 	testing.expect(tt, m.complete && len(m.rows) == len(p.data.rows) && len(m.boxes) == 3 && len(m.stops) > 0 &&
-		len(m.bounds) > 0 && len(m.piece_y) == len(p.data.pieces) && len(m.glyph_y) == len(p.data.glyphs) &&
+		len(m.bounds) > 0 && len(m.pen_bounds) == len(p.data.pieces) &&
 		len(m.row_glyphs) > 0 && len(m.row_runs) > 0 && len(m.order) == len(m.row_runs) &&
 		len(m.lines) == len(p.data.heights))
 	testing.expect(tt, measured > plain)
@@ -601,4 +657,129 @@ refresh_failures_keep_the_owner :: proc(tt: ^testing.T, w: ^Workspace, state: ^F
 	testing.expect_value(tt, pending_commit(&pending, &p), Error.None)
 	testing.expect(tt, p.revision == stamp + 1 && raw_data(p.data.measures.stops[:]) == stops && p.data.measures.complete)
 	fmt.printf("refresh faults: measuring build=%d (plain %d) refresh=%d\n", measured, plain, reached)
+}
+
+@(test)
+scroll_refresh_respects_the_bits_of_selection_colour :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !testing.expect_value(tt, c.init(&editor, "selected text"), c.Error.None) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {0, 8})
+	work: Workspace
+	if !testing.expect_value(tt, workspace_init(&work, context.allocator), Error.None) {return}
+	defer workspace_destroy(&work)
+	owner: Plan
+	defer plan_destroy(&owner)
+	palette := dec.Palette{selection = {0, 0.25, 0.75, 0.5}}
+	options := test_options(150)
+	options.palette = &palette
+	if !testing.expect_value(tt, build_commands(&owner, &work, &editor, options), Error.None) {return}
+
+	stamp := owner.revision
+	invalidate(&owner)
+	options.inputs.scroll_y = 3.25
+	palette.selection[0] = transmute(f32)u32(0x80000000)
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &work, &editor, options), Error.None) {return}
+	v := pending_view(&pending)
+	if !testing.expect_value(tt, len(v.backgrounds), 1) {return}
+	testing.expect_value(tt, transmute([4]u32)v.backgrounds[0].color, transmute([4]u32)palette.selection)
+}
+
+@(test)
+selection_stage_discard_and_commit :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !refresh_fixture(tt, &editor, true) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {1, 1})
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None) {return}
+	defer workspace_destroy(&w)
+	palette := dec.Palette{selection = DEFAULT_SELECTION}
+	options := test_options(150)
+	options.palette = &palette
+	owner, cold: Plan
+	defer plan_destroy(&owner)
+	defer plan_destroy(&cold)
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
+	   !testing.expect(tt, caret_hide(&owner)) {return}
+	before := view(&owner)
+	rows := raw_data(before.rows)
+	c.set_selection(&editor, {2, 120})
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	stamp := owner.revision
+	invalidate(&owner)
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	pending_discard(&pending)
+	if !testing.expect(tt, owner.invalidated && owner.revision == stamp &&
+		raw_data(view(&owner).backgrounds) == raw_data(before.backgrounds)) ||
+	   !views_equal(tt, view(&owner), before, "discarded selection") {return}
+
+	for event in 0 ..< 6 {
+		switch event {
+		case 0: // The same selection, staged again after discard.
+		case 1: options.inputs.scroll_y = 12.5
+		case 2: palette.selection = {0.8, 0.2, 0.1, 0.5}
+		case 3: c.set_selection(&editor, {4, 4})
+		case 4: options.cursor = .Underline
+		case 5:
+			if !testing.expect(tt, caret_hide(&owner)) {return}
+			options.inputs.scroll_y = 1.25
+		}
+		borrow := event == 1 || event == 5
+		stamp = owner.revision
+		invalidate(&owner)
+		if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) ||
+		   !testing.expect(tt, pending.borrows_document && pending.borrows_selection == borrow &&
+			raw_data(pending_view(&pending).rows) == rows) {return}
+		selection_rows := raw_data(pending_view(&pending).selection_rows)
+		if !testing.expect_value(tt, pending_commit(&pending, &owner), Error.None) ||
+		   !testing.expect(tt, owner.revision == stamp + 1 && raw_data(view(&owner).rows) == rows &&
+			raw_data(owner.data.selection_part.rows) == selection_rows) ||
+		   !testing.expect_value(tt, build_commands(&cold, &w, &editor, options), Error.None) ||
+		   !views_equal(tt, view(&owner), view(&cold), "committed selection or frame") {return}
+	}
+}
+
+@(test)
+selection_stage_faults_preserve_hidden_caret :: proc(tt: ^testing.T) {
+	editor: c.Rich_Commands
+	if !refresh_fixture(tt, &editor, true) {return}
+	defer c.destroy(&editor)
+	c.set_selection(&editor, {1, 1})
+	state := Fail_State{backing = context.allocator}
+	w: Workspace
+	if !testing.expect_value(tt, workspace_init(&w, fail_allocator(&state)), Error.None) {return}
+	defer workspace_destroy(&w)
+	owner: Plan
+	defer plan_destroy(&owner)
+	options := test_options(150)
+	if !testing.expect_value(tt, build_commands(&owner, &w, &editor, options), Error.None) ||
+	   !testing.expect(tt, caret_hide(&owner)) {return}
+	prior := view(&owner)
+	stamp := owner.revision
+	c.set_selection(&editor, {2, 120})
+	invalidate(&owner)
+	pending: Pending_Build
+	defer pending_discard(&pending)
+	state.count = 0
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	count := state.count
+	pending_discard(&pending)
+	if !testing.expect(tt, count > 0) {return}
+	for ordinal in 1 ..= count {
+		state.count, state.fail_at = 0, ordinal
+		err := stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options)
+		state.fail_at = 0
+		if !testing.expectf(tt, err == .Out_Of_Memory, "selection allocation %d returned %v", ordinal, err) ||
+		   !testing.expect(tt, owner.invalidated && owner.revision == stamp && pending.source == nil &&
+			raw_data(view(&owner).rows) == raw_data(prior.rows) && raw_data(view(&owner).backgrounds) == raw_data(prior.backgrounds)) ||
+		   !views_equal(tt, view(&owner), prior, "failed selection stage") ||
+		   !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+		pending_discard(&pending)
+	}
+	if !testing.expect_value(tt, stage_refreshed_commands(&pending, &owner, stamp, &w, &editor, options), Error.None) {return}
+	testing.expect_value(tt, pending_commit(&pending, &owner), Error.None)
 }

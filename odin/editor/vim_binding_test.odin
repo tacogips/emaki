@@ -6,6 +6,7 @@ package editor
 // pointer; an initialized Engine is never returned or copied by value.
 // Run: odin test odin/editor -out:"$(raven home --create)/editor-test"
 
+import "../document/edit_texts"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
@@ -42,18 +43,13 @@ Full_Snap :: struct {
 	undone:        string,
 }
 
-stack_text :: proc(h: ^document.History, done: bool) -> string {
+stack_text :: proc(h: ^document.Edit_History, text: string, done: bool) -> string {
 	b: strings.Builder
 	strings.builder_init(&b, context.temp_allocator)
-	depth := document.history_undo_depth(h) if done else document.history_redo_depth(h)
-	for i in 0 ..< depth {
-		view: document.History_Entry_View
-		ok: bool
-		if done {
-			view, ok = document.history_undo_at(h, i)
-		} else {
-			view, ok = document.history_redo_at(h, i)
-		}
+	entries, ok := edit_texts.stack(h, text, done)
+	defer edit_texts.destroy(entries)
+	if !ok do return "<invalid history>"
+	for view in entries {
 		fmt.sbprintf(
 			&b,
 			"%v:%q>%q|%d,%d|%d,%d;",
@@ -77,8 +73,8 @@ full_snap :: proc(e: ^Engine) -> Full_Snap {
 	v := Full_Snap {
 		base   = snap_of(e),
 		trans  = e.transition,
-		done   = stack_text(&e.history, true),
-		undone = stack_text(&e.history, false),
+		done   = stack_text(&e.history, engine_text(e), true),
+		undone = stack_text(&e.history, engine_text(e), false),
 	}
 	c := cur_vim(e)
 	if c.ready {

@@ -80,7 +80,9 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 	builder, begin_err := begin_layout(stage, w, data, options, text,
 		stage.scalar_bytes[:], stage.scalar_units[:], cache, nil, true)
 	if begin_err != .None {return begin_err}
-	if !copy_edit_lines(stage, src, 0, win.first, {}, &builder.y, false) {return .Out_Of_Memory}
+	if err := copy_edit_lines(stage, src, 0, win.first, {}, &builder.line_top, false); err != .None {return err}
+	// The edit window has no previews. The retained box measurements place them below.
+	builder.preview_next = len(options.previews)
 	builder.line = uint(win.first)
 	builder.line_units_hi = starts[win.first].scalars
 	line_from := first_byte
@@ -90,30 +92,27 @@ build_edited_stage :: proc(stage: ^Plan_Data, w: ^Workspace, src: ^Plan_Data, wi
 		line_from = line_to + 1
 	}
 	window_end := line_start(stage, builder.line_units_hi)
-	if !copy_edit_lines(stage, src, win.old_end, len(previous.lines), win, &builder.y, true) {
-		return .Out_Of_Memory
+	if err := copy_edit_lines(stage, src, win.old_end, len(previous.lines), win, &builder.line_top, true); err != .None {
+		return err
 	}
 	if !push(&stage.measures.edit.starts, line_start(stage, len(stage.scalar_bytes)-1)) {return .Out_Of_Memory}
 	if err := merge_edit_faces(stage, src, &w.fonts, starts[win.first], window_end, w.allocator); err != .None {
 		return err
 	}
 
-	// The source rectangles and backgrounds hold the builder's output for the
-	// window and the former frame's output for copied rows. Move them aside
-	// while the shared refresh pass places the complete new frame.
-	rects, backgrounds := stage.rects, stage.backgrounds
-	stage.rects, stage.backgrounds = {}, {}
-	stage.rects.allocator, stage.backgrounds.allocator = w.allocator, w.allocator
-	defer delete(rects)
-	defer delete(backgrounds)
-	if !reserve_slab(&stage.rects, len(rects)) || !reserve_slab(&stage.backgrounds, len(backgrounds)) {
-		return .Out_Of_Memory
-	}
+	if !order_plan_faces(stage, w.allocator) {return .Out_Of_Memory}
+
+	// Rebuild the selection around the fresh rows emitted by the builder.
+	fresh := stage.selection_part
+	selection_part_init(&stage.selection_part, w.allocator)
+	stage.selection_part.caret = fresh.caret
+	stage.selection_part.caret_distance = fresh.caret_distance
+	defer selection_part_destroy(&fresh)
 	inputs := layout_inputs(data, options)
-	if err := place_retained_rows(stage, w, data, options, inputs,
-		&stage.measures, rects[:], backgrounds[:], false, {starts[win.first].rows, window_end.rows}); err != .None {return err}
+	if err := place_edited_rows(stage, w, data, options, &stage.measures,
+		{starts[win.first].rows, window_end.rows}, &fresh); err != .None {return err}
 	stage.measures.complete = true
-	return publish_slices(stage, text, inputs, &w.audit)
+	return publish_slices(stage, text, inputs, stage.measures.pen_bounds[:], stage.measures.boxes[:], &w.audit)
 }
 
 @(private)
@@ -162,22 +161,25 @@ copy_edit_slab :: proc(dst: ^[dynamic]$T, src: []T) -> bool {
 	return (needed <= cap(dst^) || reserve_slab(dst, needed)) && append_all(dst, src)
 }
 
-// Scoped edits contain text rows only. Each chunk takes the cross-line
-// slabs at recorded boundaries and translates only document-wide indexes.
+// Each retained chunk takes the cross-line slabs at recorded boundaries.
+// Media rectangles are viewport projections of the retained box measurements;
+// placement rebuilds those rectangles after the boxes have moved.
 @(private)
-copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win: Edit_Window, y: ^f32, shifted: bool) -> bool {
-	if first == end {return true}
+copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win: Edit_Window, top: ^Content_Top, shifted: bool) -> Error {
+	if first == end {return .None}
 	m, old := &stage.measures, &src.measures
 	a, b := old.edit.starts[first], old.edit.starts[end]
 	scalar_delta := (count_less(stage.scalar_bytes[:], rebase_uint(old.lines[first].start, win.bytes)) - a.scalars) if shifted else 0
 	out := line_start(stage, a.scalars + scalar_delta)
 	row_delta, piece_delta, glyph_delta := out.rows-a.rows, out.pieces-a.pieces, out.glyphs-a.glyphs
 	pos_delta, run_delta := out.positions-a.positions, out.runs-a.runs
-	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows, shifted)
-	rect_delta := len(stage.rects) - rects[0]
+	rects, backgrounds := edit_geometry_ranges(src, a.rows, b.rows)
+	rect_delta := len(stage.marked_rects) - rects[0]
+	bg_delta := len(stage.fixed_backgrounds) - backgrounds[0]
 	ime_s_delta, ime_g_delta := out.ime_stops-a.ime_stops, out.ime_glyphs-a.ime_glyphs
 	stop_delta, bound_delta := out.stops-a.stops, out.bounds-a.bounds
 	row_g_delta, row_r_delta := out.row_glyphs-a.row_glyphs, out.row_runs-a.row_runs
+	box_delta := out.boxes - a.boxes
 	if !copy_edit_slab(&stage.rows, src.rows[a.rows:b.rows]) ||
 	   !copy_edit_slab(&stage.offsets, src.offsets[a.rows:b.rows]) ||
 	   !copy_edit_slab(&stage.pieces, src.pieces[a.pieces:b.pieces]) ||
@@ -187,34 +189,35 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 	   !copy_edit_slab(&stage.runs, src.runs[a.runs:b.runs]) ||
 	   !copy_edit_slab(&stage.ime_stops, src.ime_stops[a.ime_stops:b.ime_stops]) ||
 	   !copy_edit_slab(&stage.ime_glyphs, src.ime_glyphs[a.ime_glyphs:b.ime_glyphs]) ||
-	   !copy_edit_slab(&stage.rects, src.rects[rects[0]:rects[1]]) ||
-	   !copy_edit_slab(&stage.backgrounds, src.backgrounds[backgrounds[0]:backgrounds[1]]) ||
+	   !copy_edit_slab(&stage.marked_rects, src.marked_rects[rects[0]:rects[1]]) ||
+	   !copy_edit_slab(&stage.fixed_backgrounds, src.fixed_backgrounds[backgrounds[0]:backgrounds[1]]) ||
 	   !copy_edit_slab(&stage.heights, src.heights[first:end]) ||
 	   !copy_edit_slab(&m.lines, old.lines[first:end]) ||
 	   !copy_edit_slab(&m.rows, old.rows[a.rows:b.rows]) ||
+	   !copy_edit_slab(&m.boxes, old.boxes[a.boxes:b.boxes]) ||
 	   !copy_edit_slab(&m.stops, old.stops[a.stops:b.stops]) ||
 	   !copy_edit_slab(&m.bounds, old.bounds[a.bounds:b.bounds]) ||
-	   !copy_edit_slab(&m.piece_y, old.piece_y[a.pieces:b.pieces]) ||
-	   !copy_edit_slab(&m.glyph_y, old.glyph_y[a.glyphs:b.glyphs]) ||
+	   !copy_edit_slab(&m.pen_bounds, old.pen_bounds[a.pieces:b.pieces]) ||
 	   !copy_edit_slab(&m.row_glyphs, old.row_glyphs[a.row_glyphs:b.row_glyphs]) ||
 	   !copy_edit_slab(&m.row_runs, old.row_runs[a.row_runs:b.row_runs]) ||
 	   !copy_edit_slab(&m.order, old.order[a.row_runs:b.row_runs]) ||
 	   !copy_edit_slab(&m.edit.starts, old.edit.starts[first:end]) {
-		return false
+		return .Out_Of_Memory
 	}
 	if shifted {
 		// Row and piece slices are rebound by publish_slices. Their display and
-		// wrap indexes are segment/line relative; segment and visual bytes aren't.
+		// wrap indexes are relative for text. A block displays its source bytes.
 		for &row in stage.rows[out.rows:] {
 			row.visual.line = rebase_uint(row.visual.line, win.lines)
 			row.visual.bytes = rebase_bytes(row.visual.bytes, win.bytes)
 			row.segment = rebase_bytes(row.segment, win.bytes)
+			if row.block.present {row.display = row.segment}
 		}
 		for &off in stage.offsets[out.rows:] {
 			off.pieces = rebase_pair(off.pieces, piece_delta)
 			off.positions = rebase_pair(off.positions, pos_delta)
-			off.selection = rebase_pair(off.selection, rect_delta)
 			off.marked = rebase_pair(off.marked, rect_delta)
+			off.fixed = rebase_pair(off.fixed, bg_delta)
 			off.runs = rebase_pair(off.runs, run_delta)
 			off.ime_stops = rebase_pair(off.ime_stops, ime_s_delta)
 			off.ime_glyphs = rebase_pair(off.ime_glyphs, ime_g_delta)
@@ -238,6 +241,7 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 				rm.runs = rebase_pair(rm.runs, row_r_delta)
 			}
 		}
+		for &box in m.boxes[out.boxes:] {box.line = rebase_uint(box.line, win.lines)}
 		line_at := len(m.lines) - (end-first)
 		for &line in m.lines[line_at:] {
 			line.id = u64(rebase_uint(uint(line.id), win.lines))
@@ -255,23 +259,32 @@ copy_edit_lines :: proc(stage: ^Plan_Data, src: ^Plan_Data, first, end: int, win
 			cut.bounds += bound_delta
 			cut.row_glyphs += row_g_delta
 			cut.row_runs += row_r_delta
+			cut.boxes += box_delta
 			cut.scalars += scalar_delta
 		}
 	}
-	for height in src.heights[first:end] {
-		if !push(&stage.line_offsets, stage.total_height) {return false}
+	box_index := out.boxes
+	for height, index in src.heights[first:end] {
+		line := rebase_uint(uint(first + index), win.lines) if shifted else uint(first + index)
+		for box_index < len(m.boxes) && m.boxes[box_index].line == line {
+			box := &m.boxes[box_index]
+			placed, err := offset_top(top^, f64(box.stack_h))
+			if err != .None {return err}
+			box.top = placed
+			box_index += 1
+		}
+		if !push(&stage.line_offsets, stage.total_height) {return .Out_Of_Memory}
 		stage.total_height += height
-		y^ += height
+		next, err := offset_top(top^, f64(height))
+		if err != .None {return err}
+		top^ = next
 	}
-	return true
+	return .None
 }
 
-// Retain the previous face indexes and append new values. The origin is the
-// first request for a resolved face. If two requests resolve to the same
-// identity, a whole build is needed to establish that first request again.
+// Retain the previous face indexes and append new font and request pairs.
 @(private)
 merge_edit_faces :: proc(stage, src: ^Plan_Data, fonts: ^Native_Fonts, first, end: Line_Start, a: A) -> Error {
-	if fonts.ambiguous_origin {return .Whole_Build}
 	if !copy_edit_slab(&stage.details, src.details[:]) || !copy_edit_slab(&stage.face_ascents, src.face_ascents[:]) {
 		return .Out_Of_Memory
 	}
@@ -295,8 +308,8 @@ merge_edit_faces :: proc(stage, src: ^Plan_Data, fonts: ^Native_Fonts, first, en
 	for face, i in window_faces {
 		id := len(stage.faces)
 		for known, j in stage.faces {
-			if known == face && stage.details[j].identity == details[i].identity {
-				if stage.details[j].origin != details[i].origin || stage.face_ascents[j] != ascents[i] {return .Whole_Build}
+			if known == face && stage.details[j] == details[i] {
+				if stage.face_ascents[j] != ascents[i] {return .Whole_Build}
 				id = j
 				break
 			}
@@ -333,22 +346,15 @@ append_edit_face :: proc(out: ^[dynamic]Face, face: Face, a: A) -> bool {
 	return true
 }
 
-// The copied chunk is either a prefix or a suffix. Its rectangle bounds
-// come from the current row offsets, and only the edit counts its backgrounds.
+// Each copied range starts at a row boundary, and its end is either the next
+// row's start or the end of the published geometry slabs.
 // lifetime: the retained plan owns src until the edit finishes.
 @(private)
-edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int, suffix: bool) -> ([2]int, [2]int) {
-	rects := [2]int{0, len(src.rects)}
-	bg_count := 0
-	for row in first ..< end {
-		rm, off := src.measures.rows[row], src.offsets[row]
-		bg_count += rm.fixed_bg + (1 if rm.lead_bg else 0) + off.selection[1] - off.selection[0]
-		when ODIN_TEST {edit_geometry_rows += 1}
+edit_geometry_ranges :: proc(src: ^Plan_Data, first, end: int) -> ([2]int, [2]int) {
+	start := src.offsets[first]
+	rect_end, bg_end := len(src.marked_rects), len(src.fixed_backgrounds)
+	if end < len(src.offsets) {
+		rect_end, bg_end = src.offsets[end].marked[0], src.offsets[end].fixed[0]
 	}
-	if suffix {
-		rects[0] = src.offsets[first].selection[0]
-		return rects, {len(src.backgrounds) - bg_count, len(src.backgrounds)}
-	}
-	if end < len(src.offsets) {rects[1] = src.offsets[end].selection[0]}
-	return rects, {0, bg_count}
+	return {start.marked[0], rect_end}, {start.fixed[0], bg_end}
 }

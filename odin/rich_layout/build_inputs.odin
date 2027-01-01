@@ -68,6 +68,8 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 
 	inputs := layout_inputs(data, options)
 
+	placement := selection_placement(data, options)
+	stage.selection_part.placement = placement
 	builder := Builder {
 		stage           = stage,
 		w               = w,
@@ -85,8 +87,8 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 		head            = data.selection.head,
 		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
 		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
-		selection_color = DEFAULT_SELECTION,
-		y               = f32(inputs.viewport.y) - inputs.scroll_y,
+		stroke          = placement.stroke,
+		translation     = frame_translation(inputs),
 		formats_sorted  = formats_sorted(options.formats),
 		capture         = capture,
 	}
@@ -95,14 +97,6 @@ begin_layout :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: O
 	if inputs.wrap {
 		builder.width = f32(max(inputs.wrap_width, 1))
 	}
-	builder.stroke = 2
-	if options.cursor != .Bar {
-		builder.stroke = options.font.size * 0.6
-	}
-	if options.palette != nil {
-		builder.selection_color = options.palette.selection
-	}
-
 	return builder, .None
 }
 

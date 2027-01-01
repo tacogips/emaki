@@ -39,7 +39,7 @@ published_ime_geometry_outlives_controller :: proc(test: ^testing.T) {
 			testing.expect(test, len(frozen.faces) > 0 && len(frozen.rows) >= 3)
 			marked, glyphs := 0,0
 			for row in frozen.rows {
-				marked += len(row.marked)
+				marked += len(row.marked_local)
 				for piece in row.pieces {
 					for glyph in piece.glyphs {
 						testing.expect(test, int(glyph.face) < len(frozen.faces))

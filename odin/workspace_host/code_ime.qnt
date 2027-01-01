@@ -7,11 +7,13 @@ module code_ime {
     after: List[int], afterAnchor: int, afterHead: int
   }
   type State = {
-    focusKey: int, bound: bool, publication: int, captured: int, pinned: bool,
+    key: bool, focusKey: int, bound: bool, publication: int, captured: int, pinned: bool,
     revoked: bool, closed: bool, locked: bool, rowFrom: int, rowTo: int,
     committed: List[int], baseAnchor: int, baseHead: int,
     shown: List[int], anchor: int, head: int, markLo: int, markHi: int,
-    undoStack: List[Entry], redoStack: List[Entry], effects: int, refused: bool,
+    undoStack: List[Entry], redoStack: List[Entry],
+    previewUndo: List[Entry], previewRedo: List[Entry],
+    effects: int, refused: bool,
     budget: int
   }
   type Input = {
@@ -24,6 +26,7 @@ module code_ime {
   var input: Input
   var st: State
   var shownSpan: Span
+  var lost: bool
 
   // A, emoji, e, combining acute, Z
   pure val seed: List[int] = [65, 128512, 101, 769, 90]
@@ -37,6 +40,7 @@ module code_ime {
     else if (id == 2) [12363, 12435, 12376]
     else if (id == 3) [28450, 23383]
     else if (id == 5) [128512, 101, 769]
+    else if (id == 6) [10]
     else []
 
   pure def utf16Size(c: int): int = if (c >= 65536) 2 else 1
@@ -96,9 +100,19 @@ module code_ime {
     s.with("shown", s.committed).with("anchor", s.baseAnchor).with("head", s.baseHead)
       .with("markLo", -1).with("markHi", -1).with("effects", s.effects + 1)
 
-  // Undo entries are charged 128 bytes plus both documents. The newest ones that fit stay.
-  pure def charge(before: List[int], after: List[int]): int =
-    128 + bytesTo(before, before.length()) + bytesTo(after, after.length())
+  // Undo entries are charged 128 bytes plus the removed and the inserted bytes of their one
+  // replacement. A settlement follows a recorded state directly, so it bridges nothing.
+  pure def changedBytes(before: List[int], after: List[int]): int = {
+    val least = lesser(before.length(), after.length())
+    val shared = 0.to(least).fold(0, (m, k) =>
+      if (k > m and before.slice(0, k) == after.slice(0, k)) k else m)
+    val ending = 0.to(least - shared).fold(0, (m, k) =>
+      if (k > m and before.slice(before.length() - k, before.length())
+          == after.slice(after.length() - k, after.length())) k else m)
+    bytesTo(before, before.length() - ending) - bytesTo(before, shared)
+      + bytesTo(after, after.length() - ending) - bytesTo(after, shared)
+  }
+  pure def charge(before: List[int], after: List[int]): int = 128 + changedBytes(before, after)
   pure def trimmed(stack: List[Entry], budget: int): List[Entry] =
     range(0, stack.length()).foldl({ kept: [], left: budget, open: true }, (acc, i) => {
       val e = stack[stack.length() - 1 - i]
@@ -106,6 +120,17 @@ module code_ime {
       if (acc.open and cost <= acc.left) { kept: [e].concat(acc.kept), left: acc.left - cost, open: true }
       else acc.with("open", false)
     }).kept
+
+  // Pending bytes are charged only on the candidate which displays the mark.
+  // The oldest undo entries are evicted before any redo entry.
+  pure def previewHistory(s: State, bytes: List[int]): State =
+    if (bytes == s.committed) s.with("previewUndo", s.undoStack).with("previewRedo", s.redoStack)
+    else {
+      val left = s.budget - 24 - changedBytes(s.committed, bytes)
+      val redoCost = s.redoStack.foldl(0, (n, e) => n + charge(e.before, e.after))
+      s.with("previewUndo", trimmed(s.undoStack, left - redoCost))
+        .with("previewRedo", trimmed(s.redoStack, left))
+    }
 
   // A change whose own entry does not fit cannot be undone: nothing moves.
   pure def settle(s: State, bytes: List[int], lo: int, hi: int): State =
@@ -147,7 +172,7 @@ module code_ime {
     else {
       val bytes = splice(s.shown, t.lo, t.hi, text)
       if (text.length() == 0) settle(s, bytes, t.lo, t.lo)
-      else s.with("shown", bytes).with("anchor", t.lo + r.lo).with("head", t.lo + r.hi)
+      else previewHistory(s, bytes).with("shown", bytes).with("anchor", t.lo + r.lo).with("head", t.lo + r.hi)
         .with("markLo", t.lo).with("markHi", t.lo + text.length())
         .with("effects", s.effects + 1).with("refused", false)
     }
@@ -162,19 +187,48 @@ module code_ime {
     else settle(s, splice(s.shown, t.lo, t.hi, text), t.lo + text.length(), t.lo + text.length())
   }
 
+  pure def commitPreview(s: State): State =
+    if (s.shown == s.committed) settle(s, s.shown, s.markHi, s.markHi)
+    else settle(s, s.shown, lesser(s.anchor, s.head), greater(s.anchor, s.head))
+
   pure def unmarked(s: State): State =
     if (not(admitted(s))) s.with("refused", true)
     else if (s.markLo < 0) s.with("refused", false)
     else if (s.locked) denied(s)
-    else settle(s, s.shown, lesser(s.anchor, s.head), greater(s.anchor, s.head))
+    else commitPreview(s)
 
   pure def cancelled(s: State): State =
     if (not(admitted(s))) s.with("refused", true)
     else (if (s.markLo >= 0) restored(s) else s).with("refused", false)
 
-  // Cancellation and detach after pins drain.
-  pure def drain(s: State): State =
-    (if (s.markLo >= 0) restored(s) else s).with("bound", false)
+  pure def hostCommit(s: State): State =
+    if (s.markLo < 0) s
+    else if (s.locked) s.with("refused", true)
+    else commitPreview(s)
+
+  // A control character or a newline command never replaces the mark. The marked text is
+  // committed first, the caret goes behind it, and only then the line break follows.
+  // Payload 6 is a line break. Payload 7 is a control character without a text meaning.
+  pure def controlled(s: State, id: int): State =
+    if (not(admitted(s))) s.with("refused", true)
+    else if (s.locked) denied(s)
+    else {
+      val at = s.markHi
+      val kept = hostCommit(s.with("refused", false))
+      if (kept.refused) kept
+      else {
+        val behind = kept.with("anchor", at).with("head", at).with("baseAnchor", at).with("baseHead", at)
+        if (id != 6) behind
+        else settle(behind, splice(behind.shown, at, at, payloadText(6)), at + 1, at + 1)
+      }
+    }
+
+  pure def drain(s: State): State = {
+    val result = hostCommit(s)
+    if (not(result.refused)) result.with("bound", false)
+    else if (s.closed) restored(s).with("bound", false).with("refused", true)
+    else result.with("focusKey", 1).with("revoked", false)
+  }
 
   pure def revoke(s: State): State =
     if (not(s.bound)) s
@@ -182,23 +236,30 @@ module code_ime {
     else drain(s.with("revoked", true))
 
   pure val initial: State = {
-    focusKey: 1, bound: true, publication: 1, captured: 0, pinned: false,
+    key: true, focusKey: 1, bound: true, publication: 1, captured: 0, pinned: false,
     revoked: false, closed: false, locked: false, rowFrom: 0, rowTo: 9,
     committed: seed, baseAnchor: 4, baseHead: 2,
     shown: seed, anchor: 4, head: 2, markLo: -1, markHi: -1,
-    undoStack: [], redoStack: [], effects: 0, refused: false, budget: 33554432
+    undoStack: [], redoStack: [], previewUndo: [], previewRedo: [], effects: 0, refused: false, budget: 33554432
   }
 
   action init = all {
     actionName' = "init",
     input' = seedRow,
     st' = initial,
-    shownSpan' = rowCoverage(initial)
+    shownSpan' = rowCoverage(initial), lost' = false
   }
 
   action transition(name: str, req: Input, nextState: State): bool = all {
     actionName' = name, input' = req, st' = nextState,
-    shownSpan' = rowCoverage(nextState)
+    shownSpan' = rowCoverage(nextState),
+    lost' = ((st.markLo >= 0 and
+      (Set("pressText", "digitFocus", "handoff", "returnFocus", "windowLost", "windowBack").contains(name)
+        or (name == "endScope" and not(st.closed))) and
+      not((nextState.markLo >= 0 and nextState.shown == st.shown) or nextState.committed == st.shown))
+      or (st.markLo >= 0 and name == "controlText" and not(st.locked) and
+        not((nextState.markLo >= 0 and nextState.shown == st.shown) or nextState.committed == st.shown
+          or nextState.committed == splice(st.shown, st.markHi, st.markHi, [10]))))
   }
 
   // The painter asks about one visible row of the displayed text.
@@ -229,6 +290,44 @@ module code_ime {
   }
   action unmarkText = transition("unmarkText", none, unmarked(st))
   action cancelText = transition("cancelText", none, cancelled(st))
+
+  action pressText = all {
+    st.bound, not(st.revoked), not(st.pinned), st.markLo >= 0,
+    transition("pressText", none, hostCommit(st.with("refused", false)))
+  }
+  action controlText(payload: int): bool = all {
+    st.markLo >= 0,
+    transition("controlText", none.with("payload", payload), controlled(st, payload))
+  }
+  // Command with a pane digit: one commit, then the change of pane. A refusal keeps both.
+  action digitFocus = all {
+    st.bound, not(st.revoked), not(st.pinned), st.focusKey == 1, not(st.closed),
+    transition("digitFocus", none, {
+      val s = hostCommit(st.with("refused", false))
+      if (s.refused) s else revoke(s.with("focusKey", 2))
+    })
+  }
+  action windowLost = all {
+    st.key,
+    transition("windowLost", none, st.with("key", false))
+  }
+  action windowBack = all {
+    not(st.key),
+    transition("windowBack", none, st.with("key", true))
+  }
+  action undoMarked = all {
+    st.bound, not(st.revoked), not(st.pinned), st.markLo >= 0,
+    transition("undoMarked", none, {
+      val finish = st.committed.length() - (st.shown.length() - st.markHi)
+      val at = if (st.markLo <= finish and st.shown.slice(0, st.markLo) == st.committed.slice(0, st.markLo)
+        and st.shown.slice(st.markHi, st.shown.length()) == st.committed.slice(finish, st.committed.length()))
+        st.markLo
+      else 0.to(lesser(st.committed.length(), st.shown.length())).fold(0, (n, k) =>
+        if (k > n and st.shown.slice(0, k) == st.committed.slice(0, k)) k else n)
+      restored(st).with("anchor", at).with("head", at)
+        .with("baseAnchor", at).with("baseHead", at).with("refused", false)
+    })
+  }
 
   action undoEdit = all {
     st.bound, not(st.revoked), st.focusKey == 1, not(st.pinned), st.markLo < 0,
@@ -271,9 +370,12 @@ module code_ime {
   }
   action closeCode = all {
     not(st.closed),
-    transition("closeCode", none, revoke(
-      st.with("closed", true).with("focusKey", if (st.focusKey == 1) 0 else st.focusKey)
-        .with("refused", false)))
+    transition("closeCode", none, {
+      val s = st.with("refused", false)
+      val result = if (s.pinned) s else hostCommit(s)
+      if (result.refused) result
+      else revoke(result.with("closed", true).with("focusKey", if (st.focusKey == 1) 0 else st.focusKey))
+    })
   }
   action setBudget(budget: int): bool =
     transition("setBudget", none.with("budget", budget), st.with("budget", budget).with("refused", false))
@@ -286,7 +388,7 @@ module code_ime {
     nondet len = 0.to(3).oneOf()
     nondet relLoc = (-1).to(3).oneOf()
     nondet relLen = 0.to(2).oneOf()
-    nondet budget = Set(0, 150, 300, 33554432).oneOf()
+    nondet budget = Set(0, 132, 270, 33554432).oneOf()
     nondet rowStart = 0.to(16).oneOf()
     nondet rowWidth = 0.to(12).oneOf()
     any {
@@ -296,12 +398,14 @@ module code_ime {
       markText(payload, -1, 0, -1, 0),
       insertText(payload, loc, len),
       insertText(payload, -1, 0),
-      unmarkText, cancelText, undoEdit, redoEdit,
+      controlText(6), controlText(7), digitFocus,
+      unmarkText, cancelText, undoEdit, redoEdit, pressText, undoMarked, windowLost, windowBack,
       handoff, returnFocus, rebind, closeCode, toggleLock, setBudget(budget)
     }
   }
 
   val safe =
+    not(lost) and
     (st.markLo >= 0 or st.shown == st.committed) and
     (st.markLo < 0 or st.bound) and
     (not(st.revoked and st.bound) or st.pinned) and
@@ -343,13 +447,68 @@ module code_ime {
     .then(insertText(3, 7, 0)).then(markText(5, -1, 0, 1, 0)).then(markText(1, -1, 0, -1, 1))
     .expect(st.refused and st.shown == seed and st.effects == 0)
 
+  pure val kana = [65, 128512, 12363, 12394, 90]
+
+  run pressTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(pressText).expect(safe and st.committed == kana and st.undoStack.length() == 1)
+    .then(undoEdit).expect(st.committed == seed)
+
+  run refusedPressTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(setBudget(0)).then(pressText).expect(safe and st.refused and st.shown == kana)
+    .then(setBudget(33554432)).then(toggleLock).then(pressText)
+    .expect(safe and st.refused and st.shown == kana)
+    .then(toggleLock).then(pressText).expect(st.committed == kana)
+
+  // The clause か is selected inside the mark. Neither kana is replaced.
+  run staleReturnTest = init.then(beginScope).then(markText(1, -1, 0, 0, 1)).then(endScope)
+    .then(windowLost).then(windowBack).then(beginScope).then(controlText(6))
+    .expect(safe and st.committed == [65, 128512, 12363, 12394, 10, 90] and st.markLo == -1
+      and st.anchor == 5 and st.head == 5 and st.undoStack.length() == 2)
+    .then(endScope).then(undoEdit).expect(st.committed == kana)
+    .then(undoEdit).expect(st.committed == seed)
+
+  run staleControlTest = init.then(beginScope).then(markText(1, -1, 0, 0, 1)).then(controlText(7))
+    .expect(safe and st.committed == kana and st.markLo == -1 and st.anchor == 4 and st.head == 4
+      and st.undoStack.length() == 1)
+
+  run refusedReturnTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))
+    .then(setBudget(0)).then(controlText(6))
+    .expect(safe and st.refused and st.shown == kana and st.markLo == 2 and st.committed == seed)
+    .then(setBudget(33554432)).then(controlText(6))
+    .expect(st.committed == [65, 128512, 12363, 12394, 10, 90])
+
+  run digitFocusTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(digitFocus).expect(safe and st.focusKey == 2 and not(st.bound) and st.committed == kana
+      and st.undoStack.length() == 1)
+
+  run refusedDigitTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(setBudget(0)).then(digitFocus)
+    .expect(safe and st.refused and st.focusKey == 1 and st.bound and st.shown == kana)
+    .then(setBudget(33554432)).then(digitFocus).expect(st.focusKey == 2 and st.committed == kana)
+
+  run keyRoundTripTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(windowLost).expect(safe and st.markLo == 2 and st.committed == seed)
+    .then(windowBack).expect(safe and st.shown == kana)
+    .then(pressText).expect(st.committed == kana and st.undoStack.length() == 1)
+
+  run undoMarkedTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
+    .then(undoMarked).expect(st.shown == seed and st.anchor == 2 and st.head == 2
+      and st.undoStack.length() == 0 and st.redoStack.length() == 0)
+
+  run refusedHandoffTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))
+    .then(setBudget(0)).then(handoff).then(endScope)
+    .expect(safe and st.refused and st.focusKey == 1 and st.bound and not(st.revoked))
+    .then(handoff).expect(safe and st.focusKey == 1 and st.bound and st.refused)
+    .then(closeCode).expect(st.refused and not(st.closed) and st.bound)
+    .then(setBudget(33554432)).then(handoff).expect(st.committed == kana and not(st.bound))
+
   run handoffTest = init.then(beginScope).then(endScope)
     .then(beginScope).then(markText(1, -1, 0, -1, 0)).then(endScope)
     .then(handoff)
-    .expect(not(st.bound) and st.shown == seed)
+    .expect(not(st.bound) and st.shown == kana)
     .then(insertText(3, -1, 0)).then(returnFocus).then(rebind)
     .then(insertText(3, -1, 0))
-    .expect(st.refused and st.committed == seed)
+    .expect(st.refused and st.committed == kana)
     .then(beginScope).then(insertText(3, -1, 0))
     .expect(not(st.refused) and st.publication == 2)
     .then(endScope).then(handoff).then(returnFocus).then(rebind)
@@ -360,15 +519,15 @@ module code_ime {
     .then(insertText(3, -1, 0))
     .expect(st.refused and st.bound and st.pinned and st.markLo >= 0)
     .then(endScope)
-    .expect(not(st.bound) and st.shown == seed)
+    .expect(not(st.bound) and st.shown == kana)
     .then(rebind).then(beginScope).then(insertText(3, -1, 0))
-    .expect(st.publication == 2 and st.undoStack.length() == 1)
+    .expect(st.publication == 2 and st.undoStack.length() == 2)
 
   run busyCloseTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))
     .then(closeCode).then(insertText(3, -1, 0))
     .expect(st.refused and st.bound)
     .then(endScope)
-    .expect(not(st.bound) and st.shown == seed)
+    .expect(not(st.bound) and st.shown == kana)
     .then(insertText(3, -1, 0))
 
   run lockedTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))
@@ -401,16 +560,22 @@ module code_ime {
     .then(setBudget(33554432)).then(cancelText)
     .expect(st.shown == seed and st.markLo == -1 and st.undoStack.length() == 0 and st.effects == 2)
 
-  // The second entry costs 158 bytes: it stays and the first, older one is evicted.
+  // The second entry costs 134 bytes: it stays and the first, older one is evicted.
   run budgetEvictTest = init.then(beginScope).then(insertText(3, -1, 0))
-    .then(markText(1, -1, 0, -1, 0)).then(setBudget(158)).then(unmarkText)
+    .then(markText(1, -1, 0, -1, 0)).then(setBudget(134)).then(unmarkText)
     .expect(not(st.refused) and st.undoStack.length() == 1
       and st.undoStack[0].before == [65, 128512, 28450, 23383, 90])
 
+  run previewBudgetTest = init.then(beginScope).then(insertText(3, -1, 0))
+    .then(setBudget(137)).then(markText(1, -1, 0, -1, 0))
+    .expect(st.undoStack.length() == 1 and st.previewUndo.length() == 0 and st.markLo >= 0)
+    .then(cancelText).expect(st.undoStack.length() == 1 and st.markLo == -1)
+
   // Marking the text that is already there settles without an entry, at any budget.
-  run budgetEqualTest = init.then(beginScope).then(markText(5, 1, 4, -1, 0))
+  run budgetEqualTest = init.then(beginScope).then(markText(5, 1, 4, 0, 4))
     .then(setBudget(0)).then(unmarkText)
-    .expect(not(st.refused) and st.committed == seed and st.undoStack.length() == 0 and st.effects == 2)
+    .expect(not(st.refused) and st.committed == seed and st.undoStack.length() == 0 and st.effects == 2
+      and st.anchor == 4 and st.head == 4)
 
   // The first mark below replaces e plus the accent, document bytes 5 to 11.
   run rowContactTest = init.then(beginScope).then(markText(1, -1, 0, -1, 0))

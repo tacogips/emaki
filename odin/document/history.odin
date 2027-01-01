@@ -56,6 +56,7 @@ History_Entry :: struct {
 	allocator:  runtime.Allocator,
 	ready:      bool, // false for a zeroed (empty) entry
 	payload:    ^Snapshot_Payload,
+	edits:      ^Edit_Payload, // lifetime: owns one reference, as with payload
 }
 
 // Borrowed, read-only view of a retained entry. It has no allocator or ready
@@ -80,6 +81,7 @@ History :: struct {
 	reduced:   bool, // sticky: an entry was evicted since init/reset
 	allocator: runtime.Allocator,
 	ready:     bool,
+	linked:    bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +153,7 @@ entry_init_with_bytes :: proc(
 		return .Out_Of_Memory
 	}
 	payload^ = {before, after, allocator, 1}
-	e^ = {before, after, before_sel, after_sel, bytes, allocator, true, payload}
+	e^ = {before, after, before_sel, after_sel, bytes, allocator, true, payload, nil}
 	return .None
 }
 
@@ -160,11 +162,17 @@ entry_clone :: proc(dst: ^History_Entry, src: ^History_Entry, allocator := conte
  ensure(dst != src, "cannot clone entry onto itself")
  assert(src.ready, "History_Entry used before entry_init")
  ensure(!dst.ready, "destination entry already initialized; call entry_destroy first")
+ if src.edits != nil {
+  return edit_entry_copy(dst, src, allocator)
+ }
  return entry_init_with_bytes(dst, src.before_doc, src.after_doc, src.before_sel, src.after_sel, src.bytes, allocator)
 }
 
 // Release one reference and destroy the payload through its original allocator.
 entry_destroy :: proc(e: ^History_Entry) {
+ if e.edits != nil {
+  edit_payload_release(e.edits)
+ }
  if e.payload != nil {
   p := e.payload
   p.refs -= 1
@@ -179,6 +187,9 @@ entry_destroy :: proc(e: ^History_Entry) {
 
 // entry_equal compares by contents (strings, selections, charge).
 entry_equal :: proc(a, b: ^History_Entry) -> bool {
+	if a.edits != nil || b.edits != nil {
+		return edit_entries_equal(a, b)
+	}
 	same_docs := a.before_doc == b.before_doc && a.after_doc == b.after_doc
 	same_sels := a.before_sel == b.before_sel && a.after_sel == b.after_sel
 	return same_docs && same_sels && a.bytes == b.bytes
@@ -210,6 +221,12 @@ history_destroy :: proc(h: ^History) {
 
 // history_clone deep-copies src. On failure dst is zeroed and nothing leaks.
 history_clone :: proc(dst: ^History, src: ^History, allocator := context.allocator) -> Error {
+	ensure(!src.linked, "use edit_history_clone for linked history")
+	return clone_history(dst, src, allocator)
+}
+
+@(private)
+clone_history :: proc(dst, src: ^History, allocator: runtime.Allocator) -> Error {
 	ensure(dst != src, "cannot clone history onto itself")
 	check_history(src)
 	ensure(!dst.ready, "destination history already initialized; call history_destroy first")
@@ -231,6 +248,12 @@ history_clone :: proc(dst: ^History, src: ^History, allocator := context.allocat
 // All access to shared payload reference counts must be serialized by the caller.
 // lifetime: the payload allocator stored by each source entry outlives all clones.
 history_clone_projection :: proc(dst: ^History, src: ^History, allocator := context.allocator) -> Error {
+	ensure(!src.linked, "use edit_history_clone_projection for linked history")
+	return clone_projection_history(dst, src, allocator)
+}
+
+@(private)
+clone_projection_history :: proc(dst, src: ^History, allocator: runtime.Allocator) -> Error {
  ensure(dst != src, "cannot clone history onto itself")
  check_history(src)
  ensure(!dst.ready, "destination history already initialized")
@@ -251,9 +274,9 @@ history_clone_projection :: proc(dst: ^History, src: ^History, allocator := cont
 @(private)
 retain_stack :: proc(dst: ^[dynamic]History_Entry, src: []History_Entry) -> Error {
  if reserve(dst, len(src)) != nil {return .Out_Of_Memory}
- for entry in src {
-  if entry.payload.refs == max(uint) {return .Overflow}
-  entry.payload.refs += 1
+ for &entry in src {
+  if entry_refs(&entry)^ == max(uint) {return .Overflow}
+  entry_refs(&entry)^ += 1
   append(dst, entry)
  }
  return .None
@@ -309,11 +332,13 @@ history_redo_at :: proc(h: ^History, index: uint) -> (view: History_Entry_View, 
 
 // entry_view borrows an owned entry as a read-only view (valid while e is unchanged).
 entry_view :: proc(e: ^History_Entry) -> History_Entry_View {
+	ensure(e.edits == nil, "edit entry requires edit_entry_view")
 	return History_Entry_View{e.before_doc, e.after_doc, e.before_sel, e.after_sel, e.bytes}
 }
 
 // entry_matches_view compares an owned entry with a borrowed view by contents.
 entry_matches_view :: proc(e: ^History_Entry, v: History_Entry_View) -> bool {
+	ensure(e.edits == nil, "edit entry requires edit_entry_view")
 	return(
 		e.before_doc == v.before_doc &&
 		e.after_doc == v.after_doc &&
@@ -330,6 +355,7 @@ entry_matches_view :: proc(e: ^History_Entry, v: History_Entry_View) -> bool {
 // On .None the entry is consumed (and zeroed), even if trimming evicted it at
 // once. On error nothing changed and the caller still owns the entry.
 history_push :: proc(h: ^History, entry: ^History_Entry) -> Error {
+	ensure(!h.linked, "linked history requires the edit history API")
 	check_history(h)
 	assert(entry.ready, "history_push needs an initialized entry")
 	when ODIN_TEST {
@@ -341,7 +367,13 @@ history_push :: proc(h: ^History, entry: ^History_Entry) -> Error {
 	when ODIN_TEST {
 		if cap(h.done) != before_cap {history_relocated += len(h.done)}
 	}
-	// Commit: nothing below can fail.
+	push_entry(h, entry)
+	return .None
+}
+
+// Caller has reserved one slot and checked the charge for linked history.
+@(private)
+push_entry :: proc(h: ^History, entry: ^History_Entry) {
 	for i in h.undone_head ..< len(h.undone) {
 		h.total = sat_sub(h.total, h.undone[i].bytes)
 	}
@@ -351,8 +383,7 @@ history_push :: proc(h: ^History, entry: ^History_Entry) -> Error {
 	h.total = sat_add(h.total, entry.bytes)
 	append(&h.done, entry^)
 	entry^ = {}
-	history_trim(h)
-	return .None
+	trim(h)
 }
 
 // Whether history_push of an entry with this charge would evict that entry at once.
@@ -376,6 +407,7 @@ history_push_would_evict :: proc(h: ^History, bytes: uint) -> bool {
 // The effect of history_push for an entry that history_push_would_evict: both stacks empty and
 // `reduced` is set. It needs no entry, allocates nothing and cannot fail.
 history_push_evicted :: proc(h: ^History, bytes: uint) {
+	ensure(!h.linked, "linked history requires the edit history API")
 	ensure(history_push_would_evict(h, bytes), "the entry would be retained")
 	total := sat_add(total_without_redo(h), bytes)
 	for i in h.done_head ..< len(h.done) {
@@ -394,7 +426,13 @@ history_push_evicted :: proc(h: ^History, bytes: uint) {
 // entries, while total > budget. Evicting any entry (even a zero-charge one)
 // sets `reduced`.
 history_trim :: proc(h: ^History) {
+	ensure(!h.linked, "linked history requires the edit history API")
 	check_history(h)
+	trim(h)
+}
+
+@(private)
+trim :: proc(h: ^History) {
 	total := h.total
 	drop_done := 0
 	drop_undone := 0
@@ -420,12 +458,14 @@ history_trim :: proc(h: ^History) {
 // false with no change when done is empty. A non-.None err means nothing
 // changed. Total, budget and reduced are preserved.
 history_undo :: proc(h: ^History, out: ^History_Entry) -> (found: bool, err: Error) {
+	ensure(!h.linked, "linked history requires the edit history API")
 	check_history(h)
 	return move_top(h, &h.done, &h.done_head, &h.undone, out)
 }
 
 // history_redo is the mirror of history_undo.
 history_redo :: proc(h: ^History, out: ^History_Entry) -> (found: bool, err: Error) {
+	ensure(!h.linked, "linked history requires the edit history API")
 	check_history(h)
 	return move_top(h, &h.undone, &h.undone_head, &h.done, out)
 }
@@ -433,14 +473,20 @@ history_redo :: proc(h: ^History, out: ^History_Entry) -> (found: bool, err: Err
 // history_reset releases every retained entry, zeroes the total and clears
 // `reduced`. The budget and backing arrays are kept.
 history_reset :: proc(h: ^History) {
+	ensure(!h.linked, "linked history requires the edit history API")
 	check_history(h)
+	clear_stacks(h)
+	h.reduced = false
+}
+
+@(private)
+clear_stacks :: proc(h: ^History) {
 	destroy_entries(&h.done)
 	destroy_entries(&h.undone)
 	clear(&h.done)
 	clear(&h.undone)
 	h.done_head, h.undone_head = 0, 0
 	h.total = 0
-	h.reduced = false
 }
 
 // ---------------------------------------------------------------------------
@@ -505,7 +551,7 @@ reserve_one :: proc(a: ^[dynamic]History_Entry) -> runtime.Allocator_Error {
 	if len(a^) < cap(a^) {
 		return nil
 	}
-	return reserve(a, max(8, 2 * cap(a^)))
+	return edit_reserve(a, len(a^) + 1)
 }
 
 // Destroys the k oldest live entries and advances the head past them. The dead slots are
@@ -572,7 +618,7 @@ move_top :: proc(
 		return false, cerr
 	}
 	detached: History_Entry
-	shared := src^[n - 1].payload.refs > 1
+	shared := entry_refs(&src^[n - 1])^ > 1
 	if shared {
 		if cerr := entry_clone(&detached, &src^[n - 1], h.allocator); cerr != .None {
 			entry_destroy(&staged)

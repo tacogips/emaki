@@ -9,6 +9,7 @@ package emaki_diagram_window
 // installer, items, target selectors and receiver.
 
 import "base:intrinsics"
+import modal_focus "../modal_focus"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -518,11 +519,15 @@ consumer_prompt_json :: proc(c: ^Consumer, menu_id: u64) -> Action_Result {
 		return .Unknown
 	}
 	text, ok := c.ask(c.ask_data, context.temp_allocator) // modal, outside the guard
+	// The dialog ran a nested loop: admit again.
+	live := !c.dead && !h.stopping && host_accepting(h)
+	if live && h.native.window != nil && h.native.view != nil {
+		_ = modal_focus.restore(h.native.window, h.native.view)
+	}
 	if !ok {
 		return .Done
 	}
-	// The dialog ran a nested loop: admit again.
-	if c.dead || h.stopping || !host_accepting(h) {
+	if !live {
 		return .Not_Live
 	}
 	if menu_id != h.menu.id {

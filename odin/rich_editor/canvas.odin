@@ -203,6 +203,7 @@ gesture_live :: proc(p: ^Panel) -> bool {
 // The first change fixes the export order. Every change snapshots the camera saved with it.
 @(private)
 canvas_publish :: proc(b: ^Blocks, c: ^Canvas_Block) {
+	b.edits += 1
 	if c.changed == 0 {
 		b.changes += 1
 		c.changed = b.changes

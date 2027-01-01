@@ -58,33 +58,34 @@ paint_reach_covers_emitted_geometry :: proc(tt: ^testing.T) {
 				clear_y :: proc(a, b, top, bottom: f64) -> bool {
 					return b < top || a > bottom
 				}
-				y, end := f64(row.y), f64(row.y) + f64(row.height)
+				y, end := f64(row_top(v, index)), f64(row_top(v, index)) + f64(row.height)
 				ok := clear_y(y, end, top, bottom)
-				if row.caret.present {
-					caret := row.caret.value
+				if placed := row_caret(v, index); placed.present {
+					caret := placed.value
 					ok = ok && clear_y(f64(caret.y), f64(caret.y) + f64(caret.h), top, bottom)
 				}
-				for mark in row.marked {
+				for _, i in row.marked_local {
+					mark := row_marked_rect(v, index, i)
 					ok = ok && clear_y(f64(mark.y), f64(mark.y) + f64(mark.h), top, bottom)
-					strip := min(f64(row.baseline) + 1, end - PAINT_COMPOSITION_THICKNESS)
+					strip := min(f64(row_baseline(v, index)) + 1, end - PAINT_COMPOSITION_THICKNESS)
 					ok = ok && clear_y(strip, strip + PAINT_COMPOSITION_THICKNESS, top, bottom)
 				}
-				for piece in row.pieces {
+				for &piece, pi in row.pieces {
 					if piece.style.strike.present {
 						t := f64(piece.style.strike.value.thickness)
 						for glyph in piece.glyphs {
 							ascent := v.face_ascents[glyph.face]
-							a := f64(row.baseline) - f64(piece.rise) - 0.35 * ascent - t / 2
+							a := f64(row_baseline(v, index)) - f64(piece.rise) - 0.35 * ascent - t / 2
 							ok = ok && clear_y(a, a + t, top, bottom)
 						}
 					}
 					if piece.style.underline.present {
 						t := f64(piece.style.underline.value.thickness)
-						a := min(f64(row.baseline) + 1, end - t)
+						a := min(f64(row_baseline(v, index)) + 1, end - t)
 						ok = ok && clear_y(a, a + t, top, bottom)
 					}
-					for glyph in piece.glyphs {
-						pen := f64(glyph.origin.y)
+					for _, gi in piece.glyphs {
+						pen := f64(glyph_origin(v, index, pi, gi).y)
 						ok = ok && clear_y(pen, pen, top, bottom)
 					}
 				}

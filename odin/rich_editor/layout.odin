@@ -63,12 +63,13 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	p.text_clip = intersect(text_box, viewport.clip)
 	area := text_area(p)
 	p.vp_valid = area.w > 0 && area.h > 0 && p.text_clip.width > 0 && p.text_clip.height > 0
-	focus := viewport.focused && p.vp_valid
+	focus := viewport.focused && (p.vp_valid || was_focused)
 	p.focused = focus
 
 	if was_focused && !focus {
 		sel_before := rc.selection(owner(p))
 		r.err = merge(r.err, lose_focus(p, &r))
+		if r.err != .None && p.comp.active {p.focused = true}
 		if rc.selection(&p.cmds) != sel_before {
 			r.selection_changed = true // directed endpoints only
 		}
@@ -100,14 +101,19 @@ snapshot_of :: proc(p: ^Panel) -> Snapshot {
 // Focus loss: release capture, forget the preferred column and end composition by unmarking.
 @(private)
 lose_focus :: proc(p: ^Panel, r: ^Result) -> Error {
-	p.dragging = false
-	p.has_pref = false
-	blocks_cancel(p)
+	cancel_gestures(p)
 	r.input_changed = true
 	if p.comp.active {
 		return accept_composition(p, r, true)
 	}
 	return .None
+}
+
+// End transient pointer state without changing the text or composition.
+cancel_gestures :: proc(p: ^Panel) {
+	p.dragging = false
+	p.has_pref = false
+	blocks_cancel(p)
 }
 
 @(private)
@@ -299,7 +305,7 @@ reveal_target :: proc(p: ^Panel, view: rl.View) -> f32 {
 	row := view.rows[idx]
 	area := text_area(p)
 	vh := f32(area.h)
-	top := row.y - f32(area.y) + p.scroll_y
+	top := rl.row_top(view, idx) - f32(area.y) + p.scroll_y
 	bottom := top + row.height
 	switch {
 	case row.height > vh:

@@ -48,7 +48,7 @@ captured_line_starts_and_style_inputs :: proc(tt: ^testing.T) {
 			s := &measured.data
 			e := &s.measures.edit
 			testing.expect_value(tt, cap(plain.data.measures.edit.starts), 0)
-			if !testing.expect_value(tt, e.enabled, edit_scope(data, options)) {return}
+			if !testing.expect_value(tt, e.enabled, edit_scope(data)) {return}
 			if !testing.expect_value(tt, len(e.starts), len(s.heights) + 1) {return}
 			for start, line in e.starts {
 				rows, pieces, positions := 0, 0, 0

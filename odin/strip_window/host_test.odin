@@ -530,13 +530,13 @@ slots_defer_wake_once_and_conserve_obligations :: proc(t: ^testing.T) {
 	testing.expect_value(t, a3, Attempt.Defer)
 	testing.expect(t, h.lc.deferred)
 	before := r.fake.displays
-	host_tick(h)
+	host_tick(h, 10)
 	testing.expect_value(t, r.fake.displays, before) // still no capacity
 	// Complete out of order: slot of attempt 2 first.
 	_ = host_complete(h, i2, h.lc.slots[i2].inc, true)
-	host_tick(h)
+	host_tick(h, 10)
 	testing.expect_value(t, r.fake.displays, before + 1) // exactly one wake
-	host_tick(h)
+	host_tick(h, 10)
 	testing.expect_value(t, r.fake.displays, before + 1)
 	// A stale or duplicate completion cannot release another frame.
 	testing.expect_value(t, host_complete(h, i2, 12345, true), Complete_Result.Ignored)
@@ -578,7 +578,7 @@ idle_host_requests_nothing :: proc(t: ^testing.T) {
 	before := r.fake.displays
 	arms := r.fake.arms
 	for i in 0 ..< 2000 {
-		host_tick(&r.host)
+		host_tick(&r.host, 10)
 		host_timer(&r.host, u64(100 + i))
 	}
 	testing.expect_value(t, r.fake.displays, before)
@@ -640,7 +640,7 @@ failed_close_timeout_pins_storage :: proc(t: ^testing.T) {
 }
 
 @(test)
-child_failure_fails_the_attempt_and_releases_the_slot :: proc(t: ^testing.T) {
+child_failure_is_contained :: proc(t: ^testing.T) {
 	r := rig_ready(t, 3)
 	if r == nil {
 		return
@@ -649,12 +649,13 @@ child_failure_fails_the_attempt_and_releases_the_slot :: proc(t: ^testing.T) {
 	h := &r.host
 	r.probes[2].fail_draw = true
 	host_damage(h)
-	a, _ := host_begin_attempt(h, 1, 2, TEST_METRICS)
-	testing.expect_value(t, a, Attempt.Failed)
+	a, idx := host_begin_attempt(h, 1, 2, TEST_METRICS)
+	if !testing.expect_value(t, a, Attempt.Go) {return}
+	testing.expect(t, !h.lc.failed && h.hits_ok && r.fake.closes == 0)
+	testing.expect(t, host_encoded(h, idx))
+	host_end_attempt(h, 1)
+	rig_finish(r, 2)
 	testing.expect_value(t, lc_occupied(&h.lc), 0)
-	testing.expect(t, h.lc.failed)
-	testing.expect(t, !h.hits_ok) // an attempt that failed to publish leaves no fresh hits
-	testing.expect(t, r.fake.closes >= 1)
 	testing.expect_value(t, tc_pin_count(&h.cache), 0)
 }
 

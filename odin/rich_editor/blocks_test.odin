@@ -1192,3 +1192,94 @@ editable_save_oracle_refuses_incomplete_temporary_data :: proc(t: ^testing.T) {
 		if step == .Reference {testing.expectf(t, distinct_lines >= 4, "%d reference sites", distinct_lines)}
 	}
 }
+
+@(test)
+format_of_selection :: proc(t: ^testing.T) {
+	f: Fixture
+	testing.expect_value(t, format(&f.p), Format{})
+	if !fixture_init(t, &f, "first\nsecond", 1, true) {return}
+	defer fixture_destroy(t, &f)
+	testing.expect_value(t, format(&f.p), Format{align = .Left})
+	rc.set_selection(&f.p.cmds, {0, 5})
+	testing.expect(t, edit(&f.p, {kind = .Toggle_Style, style = .Bold}).changed)
+	testing.expect(t, edit(&f.p, {kind = .Toggle_Style, style = .Strike}).changed)
+	testing.expect(t, edit(&f.p, {kind = .Align, align = .Center}).changed)
+	testing.expect_value(t, format(&f.p), Format{styles = {.Bold, .Strike}, align = .Center})
+	rc.set_selection(&f.p.cmds, {6, 12})
+	testing.expect_value(t, format(&f.p), Format{align = .Left})
+}
+
+@(test)
+recovery_snapshot_includes_edited_canvases :: proc(t: ^testing.T) {
+	f: Fixture
+	b: Blocks
+	if !setup(t, &f, &b, {}, {rich.Canvas{canvas_id = 9, title = "Kept"}}) {return}
+	defer teardown(t, &f)
+	before, ok := saved_json(t, &f)
+	if !ok {return}
+	stroke(t, &f, 0, {10, 10}, {40, 20})
+	saved, saved_ok := saved_json(t, &f)
+	if !testing.expect(t, saved_ok && saved != before) {return}
+
+	snap: rc.Persistence_Snapshot
+	_, _, _, snapshot_err := recovery_snapshot(&f.p, &snap, context.allocator)
+	if !testing.expect_value(t, snapshot_err, Error.None) {return}
+	defer rc.snapshot_destroy(&snap)
+	stroke(t, &f, 0, {10, 50}, {40, 60})
+
+	out: codec.Encoded
+	defer codec.encoded_destroy(&out)
+	if !testing.expect_value(t, rc.snapshot_encode(&snap, &out, context.allocator).code, codec.Error.None) {return}
+	testing.expect_value(t, codec.json(&out), saved)
+	env: codec.Doc_Envelope
+	defer codec.destroy(&env)
+	if !testing.expect_value(t, codec.decode(&env, codec.json(&out)).code, codec.Error.None) {return}
+	wire := codec.view(&env)
+	if !testing.expect_value(t, len(wire.canvases), 1) {return}
+	testing.expect_value(t, len(d.shapes(&wire.canvases[0])), 1)
+}
+
+@(test)
+content_stamp_counts_content_only :: proc(t: ^testing.T) {
+	f: Fixture
+	blocks: Blocks
+	if !setup(t, &f, &blocks, {}, {rich.Canvas{canvas_id = 9, title = "Drawing"}}) do return
+	defer teardown(t, &f)
+	p := &f.p
+	baseline := content_stamp(p)
+	vp := p.vp
+	vp.focused = false
+	vp.bounds.width -= 8
+	testing.expect_value(t, configure(p, vp, p.style).err, Error.None)
+	testing.expect_value(t, content_stamp(p), baseline)
+	vp.focused = true
+	testing.expect_value(t, configure(p, vp, p.style).err, Error.None)
+	_ = dispatch(p, {kind = .Scroll, x = vp.bounds.x + 2, y = vp.bounds.y + 2, dy = -12, precise = true})
+	_ = dispatch(p, {kind = .Invalidate})
+	testing.expect_value(t, content_stamp(p), baseline)
+
+	testing.expect(t, dispatch(p, {kind = .Insert, text = "a"}).changed)
+	inserted := content_stamp(p)
+	testing.expect(t, inserted != baseline)
+	testing.expect(t, dispatch(p, {kind = .Key, key = "z", mods = {.Command}}).changed)
+	undone := content_stamp(p)
+	testing.expect(t, undone != inserted)
+	testing.expect_value(t, dispatch(p, {kind = .Mark, text = "あ"}).err, Error.None)
+	first_mark := content_stamp(p)
+	testing.expect(t, first_mark != undone && first_mark.active)
+	testing.expect_value(t, dispatch(p, {kind = .Mark, text = "い"}).err, Error.None)
+	second_mark := content_stamp(p)
+	testing.expect(t, second_mark != first_mark && second_mark.active)
+	_ = dispatch(p, {kind = .Cancel})
+	cancelled := content_stamp(p)
+	testing.expect(t, cancelled != second_mark && !cancelled.active)
+
+	// Lay out the original fixture again before hitting its live drawing.
+	testing.expect_value(t, configure(p, test_viewport(1), p.style).err, Error.None)
+	testing.expect_value(t, layout(p), Error.None)
+	stroke(t, &f, 0, {10, 10}, {40, 20})
+	first_stroke := content_stamp(p)
+	testing.expect(t, first_stroke != cancelled)
+	stroke(t, &f, 0, {10, 50}, {40, 60})
+	testing.expect(t, content_stamp(p) != first_stroke)
+}

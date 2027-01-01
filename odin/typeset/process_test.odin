@@ -734,7 +734,7 @@ put_file :: proc(path: string, data: []u8) {
 
 tamper_output :: proc(data: rawptr, dir: string) {
 	tm := (^Tamper)(data)
-	name := "page-1.png" if tm.page == 1 else "page-2.png"
+	name := "page-1-of-2.png" if tm.page == 1 else "page-2-of-2.png"
 	path := strings.concatenate({dir, "/out/", name})
 	defer delete(path)
 	raw, err := os.read_entire_file_from_path(path, context.allocator)
@@ -767,7 +767,7 @@ tamper_output :: proc(data: rawptr, dir: string) {
 		defer delete(extra)
 		put_file(extra, raw[:4])
 	case "gap":
-		extra := strings.concatenate({dir, "/out/page-7.png"})
+		extra := strings.concatenate({dir, "/out/page-7-of-2.png"})
 		defer delete(extra)
 		put_file(extra, raw)
 	case "missing":
@@ -814,10 +814,8 @@ corrupt_incomplete_or_linked_output_is_refused_atomically :: proc(t: ^testing.T)
 	}
 	defer delete(text)
 	defer m.destroy(&doc)
-	// A missing last page of a Typst document cannot be told from a shorter
-	// document: only a gap shows.
 	cases := []Tamper {
-		{kind = "signature", page = 1}, {kind = "truncated", page = 1}, {kind = "crc", page = 1}, {kind = "trailing", page = 1}, {kind = "extra", page = 1}, {kind = "gap", page = 1}, {kind = "missing", page = 1}, {kind = "symlink", page = 1},
+		{kind = "signature", page = 1}, {kind = "truncated", page = 1}, {kind = "crc", page = 1}, {kind = "trailing", page = 1}, {kind = "extra", page = 1}, {kind = "gap", page = 1}, {kind = "missing", page = 1}, {kind = "missing", page = 2}, {kind = "symlink", page = 1},
 		{kind = "hardlink", page = 1}, {kind = "oversized", page = 1}, {kind = "truncated", page = 2}, {kind = "crc", page = 2}, {kind = "symlink", page = 2}, {kind = "fifo", page = 1}, {kind = "fifo", page = 2},
 	}
 	for &c in cases {
@@ -864,7 +862,7 @@ fixed_size_checks_refuse_a_page_with_the_wrong_dimensions :: proc(t: ^testing.T)
 	defer delete(text)
 	defer m.destroy(&doc)
 	swap :: proc(data: rawptr, dir: string) {
-		path := strings.concatenate({dir, "/out/page-1.png"})
+		path := strings.concatenate({dir, "/out/page-1-of-1.png"})
 		defer delete(path)
 		// a valid but wrongly sized PNG: only the fixed 960 px width check refuses it
 		tiny := make_png([]u8{0, 128}, Png_Opts{w = 1, h = 1, ctype = 0})

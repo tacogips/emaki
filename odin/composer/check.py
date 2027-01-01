@@ -43,10 +43,10 @@ def main():
     model = P / 'composer.qnt'
     run(RAVEN, 'quint', 'check', model)
     run('quint', 'test', model, '--backend', 'rust', '--seed=12345',
-        '--match', '^(submitRetry|interleaved|allocationRetry|growthRetry|cancelUnfocused|finishUser)$',
+        '--match', '^(submitRetry|interleaved|allocationRetry|growthRetry|cancelUnfocused|finishUser|editRetry)$',
         '--out-itf', D / '{test}.itf.json')
     traces = [D / (name + '.itf.json') for name in
-              ('submitRetry', 'interleaved', 'allocationRetry', 'growthRetry', 'cancelUnfocused', 'finishUser')]
+              ('submitRetry', 'interleaved', 'allocationRetry', 'growthRetry', 'cancelUnfocused', 'finishUser', 'editRetry')]
     for trace in traces:
         if not trace.is_file() or not trace.stat().st_size:
             raise RuntimeError(f'missing witness: {trace}')
