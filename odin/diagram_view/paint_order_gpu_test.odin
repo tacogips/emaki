@@ -188,8 +188,11 @@ frame_operations_follow_the_rust_paint_pass_one_by_one :: proc(t: ^testing.T) {
 		square(23.25, 57.5, blue, "w"),
 		square(43.25, 18.5, blue, "rotate"),
 		{.Paths, blue, .Nonzero, {37.25, 36.5, 49.25, 48.5}, "port ring"},
-		// Connector: shaft, label, start head, end head.
-		{.Paths, cyan, .Nonzero, {93.25, 61.5, 173.25, 63.5}, "shaft"},
+		// Connector: the shaft on both sides of the label, label, start head, end head. The Rust
+		// program drew one shaft through the label. The gap is the 14 point C, about 10 wide,
+		// with 3 points of room on each side, around x 133.25.
+		{.Paths, cyan, .Nonzero, {93.25, 61.5, 125.25, 63.5}, "shaft before the label"},
+		{.Paths, cyan, .Nonzero, {141.25, 61.5, 173.25, 63.5}, "shaft after the label"},
 		{.Sprites, {}, .Even_Odd, {133.25, 62.5, 1, 40}, "connector label"},
 		{.Paths, cyan, .Nonzero, {93.25, 58.5, 101.25, 66.5}, "start head"},
 		{.Paths, cyan, .Nonzero, {165.25, 58.5, 173.25, 66.5}, "end head"},
