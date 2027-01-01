@@ -984,8 +984,20 @@ for bad in ("@rpath/unexpected.dylib", "/usr/lib/libSystem.B.dylib extra",
 # odin/silent_policy is a value-only native dependency: allowed and required in
 # the native and example closures, forbidden in the headless package and replay.
 deps_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "deps")
-native_extra = ast.literal_eval(next(n.value for n in ast.walk(deps_fn) if isinstance(n, ast.Assign)
-                                     and getattr(n.targets[0], "id", "") == "native_extra"))
+deps_sets = {n.targets[0].id: n.value for n in ast.walk(deps_fn)
+             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+
+
+def deps_set(node):
+    """The value of a set literal, of a name of one, or of a union of both."""
+    if isinstance(node, ast.Name):
+        return deps_set(deps_sets[node.id])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return deps_set(node.left) | deps_set(node.right)
+    return ast.literal_eval(node)
+
+
+native_extra = deps_set(deps_sets["native_extra"])
 assert "odin/silent_policy" in native_extra
 for label, flag in (("deps package", "--forbid"), ("deps replay", "--forbid"),
                     ("deps native", "--require"), ("deps example", "--require")):

@@ -12,6 +12,7 @@ import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import "emaki:composer"
+import "emaki:controls"
 import "emaki:document"
 import ed "emaki:editor"
 import re "emaki:rich_editor"
@@ -27,7 +28,8 @@ DRAW :: 0
 STREAM :: 1
 CODE :: 2
 SENTINEL :: max(uint)
-INSET :: 6.0
+INSET :: controls.EDGE
+INSET_Y :: controls.STANDARD_GAP
 ROW_HEIGHT :: 20.0
 FONT_SIZE :: 14.0
 
@@ -529,7 +531,7 @@ check_queries :: proc() {
 	set_draft("abc")
 	b := box(STREAM)
 	x := b.body.x + INSET
-	y := b.body.y + b.body.h/2 + INSET
+	y := b.body.y + b.body.h/2 + INSET_Y
 	actual := missing()
 	rect := first_rect(nsrange(1, 0), &actual)
 	want := screen(x + width("a"), y, 1, ROW_HEIGHT) // the caret is one point wide

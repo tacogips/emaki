@@ -104,7 +104,7 @@ rich_press_mark :: proc(a: ^native.Adapter, x, y: f64) -> bool {
 rich_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	a, c := &j.adapter, &j.controller
 	view := (^NS.Object)(a.native.view)
-	top, row := half + 6, rich_row()
+	top, row := half + native.PANE_PAD_Y, rich_row()
 	if !native.set_focus(a, true) || !replace_draft(c, strings.repeat("😀", 60, context.temp_allocator)) {return false}
 
 	// Find the first emoji on the second visual row of the one hard line.
@@ -120,7 +120,7 @@ rich_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 			previous_x = x
 		}
 	}
-	if first == 0 || abs(x - 6) > 0.01 || abs(y - (top + row)) > 0.01 {return false}
+	if first == 0 || abs(x - native.PANE_PAD) > 0.01 || abs(y - (top + row)) > 0.01 {return false}
 	_, _, refused, actual := ime_rect_at(a, first + 1)
 	if refused != 0 || uint(actual.location) != ime.NOT_FOUND {return false}
 	if index_at(a, x + 0.25, y + height / 2) != first {return false}
@@ -133,7 +133,7 @@ rich_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	if !replace_draft(c, "😀Xz") || !mark_range(a, "😀", NS._NSRange{2, 1}) {return false}
 	if !composer.controller_marked(c) || composer.controller_preview(c) != "😀😀z" || composer.controller_draft(c) != "😀Xz" {return false}
 	mx, my, mh, marked_actual := ime_rect_at(a, 4)
-	if mh <= 0 || mx <= 6 || abs(my - top) > 0.01 || uint(marked_actual.location) != 4 {return false}
+	if mh <= 0 || mx <= native.PANE_PAD || abs(my - top) > 0.01 || uint(marked_actual.location) != 4 {return false}
 	if index_at(a, mx + 0.25, my + mh / 2) != 4 {return false}
 	if !rich_press_mark(a, a.editor_x + 0.25, top + row / 2) {return false}
 	if composer.controller_marked(c) || composer.controller_draft(c) != "😀😀z" ||
@@ -217,14 +217,14 @@ caret_verify :: proc(j: ^Layout_Journey, image: win.Capture_Image, height: f64) 
 	if err != .None || advance.x <= 2 {return false}
 
 	scale := f64(image.info.height) / height
-	first, row := height / 2 + 6, rich_row()
+	first, row := height / 2 + native.PANE_PAD_Y, rich_row()
 	second := first + row
-	caret_x := 6 + (advance.x if marked else 0)
+	caret_x := native.PANE_PAD + (advance.x if marked else 0)
 	// The strip stays above the baseline, clear of the composition underline.
 	ink := any_pixel(image, scale, caret_x, caret_x + 2, second + 1, second + row / 2, dark)
 	visible := j.step == .Focused || j.step == .Reacquired || j.step == .Marked || j.step == .Marked_Reacquired
 	if ink != visible {return false}
-	if marked && !any_pixel(image, scale, 7, 5 + advance.x, second + 1, second + row, underline) {return false}
+	if marked && !any_pixel(image, scale, native.PANE_PAD + 1, native.PANE_PAD - 1 + advance.x, second + 1, second + row, underline) {return false}
 	selected := j.step == .Selected || j.step == .Selected_Resigned
-	return any_pixel(image, scale, 6, 11, first + 1, first + row - 1, selection) == selected
+	return any_pixel(image, scale, native.PANE_PAD, native.PANE_PAD + 5, first + 1, first + row - 1, selection) == selected
 }

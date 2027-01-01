@@ -11,6 +11,7 @@ import "core:os"
 import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
+import "emaki:controls"
 import "emaki:document"
 import ed "emaki:editor"
 import el "emaki:editable_lasso"
@@ -30,7 +31,7 @@ RICH :: 2
 SEED :: "A\U0001F600e\u0301Z"
 RICH_SEED :: "rich seed"
 ROW_HEIGHT :: 20.0
-GUTTER :: 34.0
+GUTTER :: controls.CODE_GUTTER_W
 SENTINEL :: max(uint)
 
 Reaction :: enum {Commit, Idle, Escape, Return_Commit, Blur_Cycle, To_Rich, Close}

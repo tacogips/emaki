@@ -24,10 +24,10 @@ canvas_label :: proc(c: ^Canvas, str: string, box: Rect, spec: controls.Spec, si
 		return controls.place(bounds, {}, spec, scale), true
 	}
 
-	KEY_BYTES :: 512
+	MAX_KEYED_BYTES :: 512
 	entry: ^Text_Entry
 	status: Text_Status
-	if len(str) <= KEY_BYTES {
+	if len(str) <= MAX_KEYED_BYTES {
 		entry, status = tc_get(c.cache, str, size, rgba, scale, c.slot, emphasis)
 		if status != .Ok do return label_failure(c, status)
 	}
@@ -38,8 +38,8 @@ canvas_label :: proc(c: ^Canvas, str: string, box: Rect, spec: controls.Spec, si
 			return label_failure(c, .Allocation if err == .Allocation else .Failed)
 		}
 		defer gtext.font_destroy(&font)
-		buffer: [KEY_BYTES + 16]u8
-		shown, _, shortened := measure.shorten(buffer[:], &font, str, room, byte_limit = KEY_BYTES)
+		buffer: [MAX_KEYED_BYTES + 16]u8
+		shown, _, shortened := measure.shorten(buffer[:], &font, str, room, byte_limit = MAX_KEYED_BYTES)
 		if !shortened do return label_failure(c, .Failed)
 		if len(shown) == 0 do return controls.place(bounds, {}, spec, scale), true
 		entry, status = tc_get(c.cache, shown, size, rgba, scale, c.slot, emphasis)

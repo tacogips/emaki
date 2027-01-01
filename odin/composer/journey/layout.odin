@@ -125,7 +125,7 @@ focus_checks :: proc(j: ^Layout_Journey, witness: ^NS.Object, half: f64) -> bool
 	refusing_refuses = false
 	if !native.set_focus(a, true) || first_responder(a) != view {return false}
 	x, top, height := ime_rect(a)
-	if height <= 0 || abs(x - 6) > 0.01 || abs(top - (half + 6)) > 0.01 {return false}
+	if height <= 0 || abs(x - native.PANE_PAD) > 0.01 || abs(top - (half + native.PANE_PAD_Y)) > 0.01 {return false}
 
 	// A stolen responder blocks edits although logical focus is still set.
 	if !hand_over(a, witness) || !composer.controller_focused(c) {return false}
@@ -200,7 +200,7 @@ route_checks :: proc(j: ^Layout_Journey, half: f64) -> bool {
 	for _ in 0 ..< 3 {
 		if !scroll_at(j, -sign * 1000, lower) || !scroll_at(j, -sign * 1000, upper) {return false}
 	}
-	if abs(a.editor_scroll_y - (a.editor_content_height - (half - 12))) > 1e-9 {return false}
+	if abs(a.editor_scroll_y - (a.editor_content_height - (half - 2 * native.PANE_PAD_Y))) > 1e-9 {return false}
 	if abs(layout.scroll_y - history_limit) > 1e-9 {return false}
 	for _ in 0 ..< 3 {
 		if !scroll_at(j, sign * 1000, lower) || !scroll_at(j, sign * 1000, upper) {return false}
@@ -317,7 +317,7 @@ layout_tick :: proc(j: ^Layout_Journey) {
 	}
 	if len(image.bgra) != image.info.width * image.info.height * 4 {layout_fail(j, "capture metadata mismatch"); return}
 	half := height / 2
-	if a.history_layout.history_height != half || a.editor_y != half + 6 {layout_fail(j, "pane metrics"); return}
+	if a.history_layout.history_height != half || a.editor_y != half + native.PANE_PAD_Y {layout_fail(j, "pane metrics"); return}
 	if j.phase == .Caret {
 		if !caret_verify(j, image, height) {layout_fail(j, fmt.tprintf("caret pixels %v", j.step)); return}
 		j.step = Caret_Step(int(j.step) + 1)
