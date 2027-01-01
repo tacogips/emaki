@@ -788,6 +788,7 @@ bridge_do_command :: proc(b: ^Bridge, sel: rawptr, is_cancel: bool) -> (handled:
 			#partial switch command.op {
 			case .Newline: c = .Newline
 			case .Tab: c = .Tab
+			case .Select_All: return true, {}
 			}
 		}
 		err, settled := bridge_control(b, c)

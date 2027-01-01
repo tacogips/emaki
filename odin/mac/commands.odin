@@ -6,8 +6,8 @@ package main
 // from performKeyEquivalent:, and the responder actions.
 //
 // Rules:
-//   * A mark is finished (kept as typed) before any command other than Save runs; Save is
-//     refused while a mark is active.
+//   * Commands settle marked text before acting. Select All and a save that cannot run
+//     leave the mark in place.
 //   * Engine-side transitions go through metalview, then one resync of the text client
 //     (after_restore for undo and redo, which also clears composition metadata).
 //   * Smoke mode never touches the disk or the pasteboard.
@@ -166,6 +166,16 @@ finish_mark :: proc(h: ^Host) -> bool {
 	return true
 }
 
+// Keep the marked text and move the caret past the input method's clause selection.
+@(private)
+finish_mark_at_end :: proc(h: ^Host) -> bool {
+	mark, active := editor.engine_composition(&h.eng)
+	if !finish_mark(h) {return false}
+	if !active {return true}
+	editor.engine_set_selection(&h.eng, document.selection_cursor(mark.to))
+	return after_engine_change(h, false)
+}
+
 // One resync of the text client and the common redraw bookkeeping after an engine-side
 // transition. `reveal` scrolls the caret into view first.
 after_engine_change :: proc(h: ^Host, reveal: bool) -> bool {
@@ -223,6 +233,7 @@ run_command :: proc(h: ^Host, req: Cmd_Req, from_selector := false) -> bool {
 		return true
 	}
 
+	if req.cmd == .Select_All && msync.composing(&h.sync) {return true}
 	if req.cmd == .Save {
 		return do_save(h)
 	}
@@ -392,14 +403,11 @@ do_save :: proc(h: ^Host) -> bool {
 		set_status(h, "save disabled in smoke")
 		return true
 	}
-	if msync.composing(&h.sync) {
-		set_status(h, "finish composition before saving")
-		return true
-	}
 	if h.path == "" {
 		set_status(h, "scratch buffer: pass a file to save")
 		return true
 	}
+	if !finish_mark_at_end(h) {return true}
 	refresh_dirty(h)
 	if !h.dirty {
 		set_status(h, "no changes")

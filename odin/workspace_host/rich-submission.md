@@ -42,7 +42,7 @@ The host must not decode a second chord or dispatch twice.
 | --- | --- |
 | Ordinary Rich, Command-Return or keypad Enter (36 or 76) | Handled submission on every delivery including repeat and extra modifiers. Direct strip delivery during composition still submits without resolving the mark. |
 | Ordinary Rich, Command-S or plain Enter | No submission. Command-S passes through. Enter retains normal composition resolution and newline behavior. |
-| Source mode or save shortcut enabled, Command-S or Command-Enter | Exact chord handled, submission suppressed while composing. Shift, Control or Option added to the chord leaves it unhandled. |
+| Source mode or save shortcut enabled, Command-S or Command-Enter | The focused panel commits a live mark and places the caret behind it before submitting. If the commit fails, submission is suppressed. The workspace’s native route consumes either key before panel delivery and keeps the mark. Shift, Control or Option added to the chord leaves it unhandled. |
 
 Classic Rich initialization exposes neither a read-only switch nor a mode
 selector. Preserve the editor's non-editing submit decision without a

@@ -309,3 +309,32 @@ selector_edits_are_queued_until_delivery_ends :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, panel_text(&f), "ab")
 	testing.expect(tt, !b.in_delivery, "delivery closed")
 }
+
+@(test)
+select_all_keeps_mark :: proc(t: ^testing.T) {
+	for native in ([2]bool{false, true}) {
+		f: Fixture
+		if !fixture_init(t, &f, "本文") {return}
+		defer fixture_destroy(t, &f)
+		b: Bridge
+		// lifetime: f owns the panel through bridge_destroy.
+		if !testing.expect_value(t, bridge_init(&b, &f.p, {}), Error.None) {return}
+		defer testing.expect_value(t, bridge_destroy(&b), Error.None)
+		history := state(&f.p).history
+		err, _ := bridge_mark(&b, "かな", {0, 1}, ime.MISSING)
+		if !testing.expect_value(t, err, ime.Error.None) {return}
+		if !testing.expect(t, marked_range(&f.p).present) {return}
+		selection := selected_range(&f.p)
+		if native {
+			handled, result := bridge_do_command(&b, rawptr(intrinsics.objc_find_selector("selectAll:")), false)
+			testing.expect(t, handled && !result.changed)
+		} else {
+			result := dispatch(&f.p, key("a", {.Command}))
+			testing.expect(t, result.handled && !result.changed)
+		}
+		testing.expect(t, marked_range(&f.p).present)
+		testing.expect_value(t, rc.text(&f.p.cmds), "本文")
+		testing.expect_value(t, state(&f.p).history, history)
+		testing.expect_value(t, selected_range(&f.p), selection)
+	}
+}

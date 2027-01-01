@@ -301,7 +301,11 @@ build_native :: proc(w: ^File_Window) -> bool {
 	intrinsics.objc_send(nil, window, "setReleasedWhenClosed:", bool(false))
 	intrinsics.objc_send(nil, window, "setRestorable:", bool(false))
 
-	scroll := intrinsics.objc_send(Id, class_id("NSTextView"), "scrollableTextView")
+	class := text_view_class()
+	if class == nil {
+		return false
+	}
+	scroll := intrinsics.objc_send(Id, class, "scrollableTextView")
 	if scroll == nil {
 		return false
 	}
@@ -578,7 +582,7 @@ has_marked :: proc(w: ^File_Window) -> bool {
 
 @(private)
 run_command :: proc(w: ^File_Window, cmd: fe.Command) -> (out: fe.Outcome, ran: bool) {
-	marked := has_marked(w)
+	marked := !commit_mark(w)
 	if w.phase != .Live || w.busy || marked {
 		w.vetoes += 1
 		if marked {
@@ -612,7 +616,7 @@ should_close :: proc(w: ^File_Window) -> bool {
 	defer w.depth -= 1
 	facts := Facts {
 		busy   = w.busy,
-		marked = has_marked(w),
+		marked = !commit_mark(w),
 	}
 	out: fe.Outcome
 	if !facts.busy && !facts.marked {

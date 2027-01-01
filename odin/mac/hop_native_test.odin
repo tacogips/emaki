@@ -2172,3 +2172,33 @@ marked_known_chords :: proc(t: ^testing.T) {
 		c->doCommandBySelector(intrinsics.objc_find_selector("cancelOperation:"))
 	}
 }
+
+@(test)
+select_all_keeps_mark :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	mark := ns_string("かな")
+	if !testing.expect(t, mark != nil) {return}
+	defer ns_release(mark)
+	for entry in ([4]string{"keyDown:", "performKeyEquivalent:", "selectAll:", "doCommandBySelector:"}) {
+		f, ok := fixture_make(t, hop_test_class(t), false, "Z")
+		if !ok {return}
+		defer fixture_destroy(f)
+		c := (^AK.TextInputClient)(f.view)
+		c->setMarkedText(NS.id(mark), {0, 1}, H_NF)
+		if !testing.expect(t, msync.composing(&f.h.sync)) {return}
+		selection := editor.engine_selection(&f.h.eng)
+		switch entry {
+		case "keyDown:":
+			h_key(f.view, "a", 0, H_CMD)
+		case "performKeyEquivalent:":
+			testing.expect(t, h_equivalent(f.view, "a", 0, H_CMD))
+		case "selectAll:":
+			intrinsics.objc_send(nil, (^NS.Object)(f.view), "selectAll:", rawptr(nil))
+		case "doCommandBySelector:":
+			c->doCommandBySelector(intrinsics.objc_find_selector("selectAll:"))
+		}
+		testing.expectf(t, msync.composing(&f.h.sync), "%s keeps the mark", entry)
+		testing.expect_value(t, editor.engine_text(&f.h.eng), "かなZ")
+		testing.expect_value(t, editor.engine_selection(&f.h.eng), selection)
+	}
+}

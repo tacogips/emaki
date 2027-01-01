@@ -399,6 +399,7 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
     #partial switch op.op {
     case .Newline: c = .Newline
     case .Tab: c = .Tab
+    case .Select_All: return .Handled
     }
    }
    _ = deliver_outcome(a, embedded_control(a, c))

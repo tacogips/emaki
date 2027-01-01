@@ -70,6 +70,8 @@ ALLOWED = {
         (1, "the offscreen Composer journey counts host ends and returns late input"),
     ("convert", "odin/composer/journey/rich.odin", "convertPointToScreen"):
         (1, "journey asks for the character under a screen point"),
+    ("context", "odin/file_window/mark_darwin.odin", "discardMarkedText"):
+        (1, "the file view is an NSTextView without a Gekko session"),
     ("selectors", "odin/file_window/host_darwin.odin", "copy: cut: paste: selectAll:"):
         (1, "responder actions of a read-only file view, not a text client"),
 }

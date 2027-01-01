@@ -43,7 +43,8 @@ Use [Gekko conversion](../../vendor/gekko/ime/appkit.odin) for NSString and attr
 | Command-Z while marked | Cancel the preview and collapse the caret at the mark start. Consume the key. |
 | Command-V while marked | Commit the mark, then paste. Consume the key if settlement is refused. |
 | Command-digit while marked | Commit the mark once before requesting focus. Consume the key even if the pane is missing or settlement is refused. |
-| Command-S while marked | Show the save note and leave the mark intact. Consume the key. |
+| Command-S while marked | The workspace writes no files. Show the save note, leave the mark intact and consume the key. |
+| Select All while marked | Consume the key or selector and preserve the mark and selection. |
 | Command-Q | Leave the equivalent to the menu. On a key-down fallback, ask the close hook to commit the mark and close. |
 | Other workspace Command chords while marked | Consume known bindings without changing the mark. An unknown printable chord goes to the next responder. |
 | Owner loss | Commit the preview once before changing owners. A refusal holds the mark. Key-window loss holds it without committing. |

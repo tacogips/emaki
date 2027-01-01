@@ -16,7 +16,6 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import pb "../../vendor/gekko/pasteboard"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
-import "../document"
 import "core:unicode/utf8"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -159,6 +158,8 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 			#partial switch req.cmd {
 			case .Newline: control_over_mark(h, .Newline); return .Handled
 			case .Insert_Tab: control_over_mark(h, .Tab); return .Handled
+			case .Select_All: return .Handled
+			case .Save: // do_save commits the mark if this save can run.
 			case: if !commit_control_mark(h) {return .Handled}
 			}
 		}
@@ -174,14 +175,9 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 
 @(private = "file")
 commit_control_mark :: proc(h: ^Host) -> bool {
-	mark, active := editor.engine_composition(&h.eng)
-	if !finish_mark(h) {
+	if !finish_mark_at_end(h) {
 		note_refusal(h, h.sess.last, false)
 		return false
-	}
-	if active {
-		editor.engine_set_selection(&h.eng, document.selection_cursor(mark.to))
-		return after_engine_change(h, false)
 	}
 	return true
 }

@@ -315,12 +315,27 @@ rich_submit_save_shortcut_modes :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, rec.rich, len(keys))
 
-		marked := re.dispatch(&b.panel, re.Event{kind = .Mark, text = "に"})
-		if !testing.expect(t, marked.err == .None && b.panel.comp.active) {return}
-		testing.expect(t, sw.host_key(h, keys[0], 13))
-		testing.expect(t, sw.host_key(h, keys[4], 14))
-		testing.expect(t, b.panel.comp.active)
-		testing.expect_value(t, rec.rich, len(keys))
+		// A save key that reaches the panel commits the mark once, puts the caret behind it
+		// and submits. The workspace's native route stops the key first and keeps the mark.
+		words := [2]string{"かな", "かに"}
+		for word, i in words {
+			_ = re.dispatch(&b.panel, re.Event{kind = .Key, key = "a", mods = {.Command}})
+			marked := re.dispatch(&b.panel, re.Event{kind = .Mark, text = word, relative = {true, {0, 1}}})
+			if !testing.expect(t, marked.err == .None && b.panel.comp.active) {return}
+			before := rc.revision(&b.panel.cmds)
+			code := u16(1) if i == 0 else u16(36)
+			testing.expect(t, workspace_key(nil, &app, win.Key{kind = .Down, key_code = code, modifiers = {.Command}}))
+			testing.expect(t, b.panel.comp.active)
+			testing.expect_value(t, rec.rich, len(keys) + i)
+			testing.expect_value(t, rc.revision(&b.panel.cmds), before)
+
+			testing.expect(t, sw.host_key(h, keys[0] if i == 0 else keys[4], u64(13 + i)))
+			testing.expect(t, !b.panel.comp.active)
+			testing.expect_value(t, rec.rich, len(keys) + i + 1)
+			testing.expect_value(t, rc.text(&b.panel.cmds), word)
+			sel := rc.selection(&b.panel.cmds)
+			testing.expect(t, sel.anchor == uint(len(word)) && sel.head == sel.anchor)
+		}
 		testing.expect_value(t, rec.code, 0)
 		testing.expect(t, !ws.failed)
 	}

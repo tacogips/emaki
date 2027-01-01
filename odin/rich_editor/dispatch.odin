@@ -345,7 +345,12 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 	if (p.source_mode || p.save_shortcut) && cmd && (key == "s" || key == "enter") {
 		if ctrl || alt || shift {return}
 		r.handled = true
-		r.submitted = !p.comp.active
+		if p.comp.active {
+			end := p.comp.ins.to
+			if !resolve_composition(p, r) {return}
+			rc.set_selection(&p.cmds, document.selection_cursor(end))
+		}
+		r.submitted = true
 		return
 	}
 	if cmd && key == "enter" {
@@ -357,7 +362,7 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 		switch key {
 		case "a":
 			r.handled = true
-			if !resolve_composition(p, r) {return}
+			if p.comp.active {return}
 			rc.set_selection(&p.cmds, document.Selection{0, document.document_len(&p.cmds.doc)})
 			p.has_pref = false
 		case "z":

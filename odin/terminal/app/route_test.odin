@@ -590,4 +590,30 @@ kana_vim_keeps_plain :: proc(t: ^testing.T) {
 	testing.expect_value(t, interprets, 0)
 }
 
+
+@(test)
+selector_keeps_mark :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	c := (^AK.TextInputClient)(f.view)
+	c->setMarkedText(NS.id(ns("かな")), {0, 1}, {NS.UInteger(ime.NOT_FOUND), 0})
+	if !testing.expect(t, f.h.view.proj.composing) {return}
+	before := c->selectedRange()
+	selection := term.session_selection(&f.h.sess)
+	selector := intrinsics.objc_find_selector("selectAll:")
+	c->doCommandBySelector(selector)
+	testing.expect(t, f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hi")
+	testing.expect_value(t, term.session_selection(&f.h.sess), selection)
+	testing.expect_value(t, c->selectedRange(), before)
+
+	c->unmarkText()
+	c->doCommandBySelector(selector)
+	testing.expect(t, !f.h.view.proj.composing)
+	testing.expect_value(t, input(&f), "echo hiかな")
+	testing.expect(t, c->selectedRange().length != 0)
+}
+
 }

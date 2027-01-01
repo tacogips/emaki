@@ -138,6 +138,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     table = [(name, rule[0], rule[1]) for name, rule in CONTROLS.items()]
     controls = fault_controls.wanted("verify:hand4", table)
+    return run_all(out, controls)
+
+
+def run_all(out, controls):
     modes = check_modes.modes()
     with ThreadPoolExecutor(max_workers=check_jobs.workers()) as pool:
         jobs = [pool.submit(run_suite, out, package, mode) for package in SUITES for mode in modes]

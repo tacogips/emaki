@@ -178,7 +178,8 @@ requires a detached panel. See the [macOS example](../../examples/rich_editor/RE
 Use `init_source` for a UTF-8 source window. It creates a text-only panel
 and consumes inline formatting commands without creating unsavable styles.
 Command-S and Command-Return send a single `Result.submitted` notification
-when the panel has focus and no marked text. During composition these
-shortcuts are consumed without committing or cancelling the preview.
-Modified variants pass through. The client owns storage and conflict
-handling. Ordinary rich panels retain their existing shortcuts.
+when the panel has focus. With a live mark, they first commit the preview and
+move the caret past the committed text. A failed commit suppresses submission
+and keeps the preview. Modified variants pass through. The client owns storage
+and conflict handling. Rich panels that enable the save shortcut use this rule
+too. Select All preserves marked text and its selection in every panel.

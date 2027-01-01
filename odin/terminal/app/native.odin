@@ -157,7 +157,7 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		delivery = .Session // the projection's command hook consumes newline and tab
 		if ime.has_marked_text(sess) {
 			name := ime.selector_name(m.selector)
-			if name == "noop:" {
+			if name == "noop:" || name == "selectAll:" {
 				delivery = .Handled
 			} else {
 				sess.last = ime.unmark(sess)

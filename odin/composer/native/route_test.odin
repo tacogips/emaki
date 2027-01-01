@@ -633,4 +633,21 @@ marked_known_chords :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.submitted, 0)
 }
 
+
+@(test)
+selector_keeps_mark :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	open(t, &f)
+	defer close(t, &f)
+	send_mark(f.view, "かな")
+	if !testing.expect(t, composer.controller_marked(&f.c)) {return}
+	c := (^AK.TextInputClient)(f.view)
+	before := c->selectedRange()
+	c->doCommandBySelector(intrinsics.objc_find_selector("selectAll:"))
+	testing.expect(t, composer.controller_marked(&f.c))
+	testing.expect_value(t, composer.controller_draft(&f.c), "")
+	testing.expect_value(t, c->selectedRange(), before)
+}
+
 }

@@ -191,6 +191,7 @@ code_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message, scope: code
 				#partial switch op.op {
 				case .Newline: c = .Newline
 				case .Tab: c = .Tab
+				case .Select_All: return
 				}
 			}
 			refusal = code_ime.control(&b.ime, scope, c)

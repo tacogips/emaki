@@ -631,36 +631,45 @@ source_save_respects_focus_and_composition :: proc(tt:^testing.T) {
 		testing.expect(tt,r.handled && !r.changed && !r.submitted)
 	}
 	testing.expect(tt,len(rc.spans(&p.cmds)) == 0)
-	_ = dispatch(&p,{kind=.Mark,text="かな"})
-	for name in ([2]string{"s","enter"}) {
-		r := dispatch(&p,key(name,{.Command}))
-		testing.expect(tt,r.handled && !r.submitted && marked_range(&p).present)
+	for name in ([2]string{"s", "enter"}) {
+		_ = dispatch(&p, key("a", {.Command}))
+		word := "かな" if name == "s" else "かに"
+		_ = dispatch(&p, {kind = .Mark, text = word, relative = {true, {0, 1}}})
+		testing.expect(tt, marked_range(&p).present)
+		r := dispatch(&p, key(name, {.Command}))
+		testing.expect(tt, r.handled && r.submitted && r.changed && !marked_range(&p).present)
+		testing.expect_value(tt, rc.text(&p.cmds), word)
+		selection := rc.selection(&p.cmds)
+		testing.expect(tt, selection.anchor == uint(len(word)) && selection.head == selection.anchor)
 	}
-	testing.expect_value(tt,rc.text(&p.cmds),"本文")
-	_ = dispatch(&p,key("escape"))
-	testing.expect(tt,dispatch(&p,save).submitted)
+	testing.expect(tt, dispatch(&p, save).submitted)
 }
 
 @(test)
-rich_save_keeps_formatting_and_blocks_composition :: proc(t:^testing.T) {
-	style,ok := test_style(t)
+rich_save_commits_composition :: proc(t: ^testing.T) {
+	style, ok := test_style(t)
 	if !ok {return}
 	p: Panel
-	if !testing.expect_value(t,init(&p,"本文",nil,style),Error.None) {return}
+	if !testing.expect_value(t, init(&p, "本文", nil, style), Error.None) {return}
 	defer destroy(&p)
 	p.save_shortcut = true
-	testing.expect_value(t,configure(&p,test_viewport(1),style).err,Error.None)
-	_ = dispatch(&p,key("a",{.Command}))
-	testing.expect(t,dispatch(&p,key("b",{.Command})).changed)
-	testing.expect(t,len(rc.spans(&p.cmds)) > 0)
-	_ = dispatch(&p,{kind=.Mark,text="入力"})
-	for name in ([2]string{"s","enter"}) {
-		r := dispatch(&p,key(name,{.Command}))
-		testing.expect(t,r.handled && !r.submitted && marked_range(&p).present)
+	testing.expect_value(t, configure(&p, test_viewport(1), style).err, Error.None)
+	_ = dispatch(&p, key("a", {.Command}))
+	testing.expect(t, dispatch(&p, key("b", {.Command})).changed)
+	testing.expect(t, len(rc.spans(&p.cmds)) > 0)
+	for name in ([2]string{"s", "enter"}) {
+		_ = dispatch(&p, key("a", {.Command}))
+		word := "入力" if name == "s" else "保存"
+		_ = dispatch(&p, {kind = .Mark, text = word, relative = {true, {0, 1}}})
+		testing.expect(t, marked_range(&p).present)
+		r := dispatch(&p, key(name, {.Command}))
+		testing.expect(t, r.handled && r.submitted && r.changed && !marked_range(&p).present)
+		testing.expect_value(t, rc.text(&p.cmds), word)
+		selection := rc.selection(&p.cmds)
+		testing.expect(t, selection.anchor == uint(len(word)) && selection.head == selection.anchor)
 	}
-	_ = dispatch(&p,key("escape"))
-	save := dispatch(&p,key("s",{.Command}))
-	testing.expect(t,save.submitted && !save.changed && len(rc.spans(&p.cmds)) > 0)
+	save := dispatch(&p, key("s", {.Command}))
+	testing.expect(t, save.submitted && !save.changed && len(rc.spans(&p.cmds)) > 0)
 }
 
 // Fail the probe setup if a builder cannot store the entire fixture.

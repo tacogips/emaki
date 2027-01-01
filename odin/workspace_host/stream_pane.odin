@@ -398,6 +398,7 @@ stream_client_edit :: proc(b: ^Pane_Box, self: rawptr, m: ime.Message) {
 			#partial switch op.op {
 			case .Newline: c = .Newline
 			case .Tab: c = .Tab
+			case .Select_All: if marked {return}
 			}
 		}
 		if marked || c != .Other {
