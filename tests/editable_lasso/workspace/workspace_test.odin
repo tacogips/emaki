@@ -31,6 +31,7 @@ import text "../../../vendor/gekko/text"
 import win "../../../vendor/gekko/window"
 
 FIRST :: "Aé猫. Next."
+ORIGIN_REFERENCE :: "Aé猫. Next "
 
 Seen :: struct {
 	count:       int,
@@ -74,7 +75,9 @@ scene_open :: proc(s: ^Scene, specs: []host.Pane_Spec, scale: int) -> bool {
 	NS.scoped_autoreleasepool()
 	if host.init(&s.ws, {}, specs) != .None {return false}
 	if gt.init(&s.f) != .Ok {return false}
-	s.app = new(sw.App)
+	app, app_err := new(sw.App)
+	if app_err != nil {return false}
+	s.app = app
 	s.app.renderer = gt.renderer(&s.f)
 	if text.painter_init(&s.app.tp, s.app.renderer) != .None {return false}
 	s.app.sprites = sc.Native{painter = &s.app.tp, allocator = context.allocator}
@@ -377,7 +380,170 @@ full_stop_ink :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, px: []u8, uni
 	   [4]int{left, top, right, bottom}, [4]int{x0, y0, x1, y1}) {
 		return {}, false
 	}
+	fmt.printfln("O1 %gx full stop at UTF-16 %d: ink %v (%d px) in search %v (%d px)", scale, unit,
+		[4]int{left, top, right, bottom}, right - left, [4]int{x0, y0, x1, y1}, x1 - x0)
 	return {f64(left) / scale, f64(top) / scale, f64(right) / scale, f64(bottom) / scale}, true
+}
+
+Origin_Placement :: struct {
+	metrics:     win.Metrics,
+	body, clip:  [4]f64,
+	scroll:      f64,
+	translation: f64,
+	caret:       uint,
+	first:       [4]f64,
+}
+
+Origin_Reference_Frame :: struct {
+	placement: Origin_Placement,
+	pixels:    []u8, // owned by the caller until this pair is compared
+}
+
+origin_reference_release :: proc(ref: ^Origin_Reference_Frame) {
+	delete(ref.pixels)
+	ref.pixels = nil
+}
+
+origin_placement :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, pixels: []u8, line: string, scroll: f64) -> (Origin_Placement, bool) {
+	frame, stamp, live := host.lasso_frame(&s.ws, h)
+	if !testing.expect(t, live && frame.revision != 0 && len(frame.targets) > 0) {return {}, false}
+	block, found := host.lasso_block_text(&s.ws, h, stamp, 1)
+	view, current := rich_editor.view(&b.panel)
+	selection := rich_editor.selected_range(&b.panel)
+	if !testing.expectf(t, found && block == line, "O1 %gx block at scroll %g: got %q, want %q", s.m.scale, scroll, block, line) ||
+	   !testing.expect_value(t, f64(b.panel.scroll_y), scroll) ||
+	   !testing.expect_value(t, b.panel.vp.metrics.scale, s.m.scale) ||
+	   !testing.expect(t, current && !s.app.host.failed && selection.from == selection.to && selection.to < 4) {
+		return {}, false
+	}
+	first, first_ok := full_stop_ink(t, s, b, pixels, 4)
+	if !first_ok {return {}, false}
+	tc := b.panel.text_clip
+	return {
+		metrics = s.m,
+		body = {b.body.x, b.body.y, b.body.w, b.body.h},
+		clip = {f64(tc.x), f64(tc.y), f64(tc.x) + f64(tc.width), f64(tc.y) + f64(tc.height)},
+		scroll = f64(b.panel.scroll_y), translation = view.translation, caret = selection.to, first = first,
+	}, true
+}
+
+ink_centre :: proc(ink: [4]f64) -> [2]f64 {
+	return {(ink[0] + ink[2]) / 2, (ink[1] + ink[3]) / 2}
+}
+
+// Pixel rectangles have exclusive right and bottom edges.
+origin_pixel_rect :: proc(r: rl.Rect, scale: f64) -> [4]int {
+	return {
+		int(math.floor(f64(r.x) * scale)), int(math.floor(f64(r.y) * scale)),
+		int(math.ceil(f64(r.x + r.w) * scale)), int(math.ceil(f64(r.y + r.h) * scale)),
+	}
+}
+
+origin_pixel :: proc(px: []u8, stride, x, y: int) -> [4]u8 {
+	i := (y * stride + x) * 4
+	return {px[i], px[i + 1], px[i + 2], px[i + 3]}
+}
+
+// Compare the full clipped row, including any neighboring glyphs. The search
+// rectangle limits the acceptable difference, so it cannot hide a moved glyph.
+paired_stop_ink :: proc(sample, ref: []u8, p: Origin_Placement, row: [4]int, search, letter: rl.Rect) -> (ink: [4]int, ok: bool) {
+	scale, stride := p.metrics.scale, p.metrics.pixel_w
+	x0, y0, x1, y1 := row[0], row[1], row[2], row[3]
+	if len(sample) != stride * p.metrics.pixel_h * 4 || len(ref) != len(sample) ||
+	   x0 < 0 || x0 >= x1 || x1 > stride || y0 < 0 || y0 >= y1 || y1 > p.metrics.pixel_h {
+		return {}, false
+	}
+	left, right := f64(search.x) - 1, f64(search.x + search.w) + 1
+	if left < p.clip[0] || right > p.clip[2] {return {}, false}
+	wide_left, wide_right := int(math.floor(left * scale)), int(math.ceil(right * scale))
+	narrow := origin_pixel_rect(search, scale)
+	tee := origin_pixel_rect(letter, scale)
+	bg_x := int(math.floor((p.clip[0] + 0.75 * (p.clip[2] - p.clip[0])) * scale))
+	if !(x0 <= wide_left && wide_left < wide_right && wide_right < bg_x && bg_x < x1 &&
+	     x0 <= tee[0] && tee[0] < tee[2] && tee[2] <= x1 &&
+	     narrow[1] == y0 && narrow[3] == y1 && tee[1] == y0 && tee[3] == y1) {
+		return {}, false
+	}
+	bg := origin_pixel(ref, stride, bg_x, y0)
+	ink = {x1, y1, x0, y0}
+	painted, tee_ink := true, false
+	for y in y0 ..< y1 {
+		for x in x0 ..< x1 {
+			a, b := origin_pixel(sample, stride, x, y), origin_pixel(ref, stride, x, y)
+			if a == b {
+				tee_ink = tee_ink || (tee[0] <= x && x < tee[2] && a != bg)
+				continue
+			}
+			painted = painted && a != bg
+			ink[0], ink[1] = min(ink[0], x), min(ink[1], y)
+			ink[2], ink[3] = max(ink[2], x + 1), max(ink[3], y + 1)
+		}
+	}
+	if !(painted && tee_ink && wide_left < ink[0] && ink[0] < ink[2] && ink[2] < wide_right &&
+	     ink[2] - ink[0] <= narrow[2] - narrow[0] &&
+	     f64(ink[3] - ink[1]) < f64(search.h) * scale / 4) {
+		return ink, false
+	}
+	for y in y0 ..< y1 {
+		if origin_pixel(sample, stride, ink[0] - 1, y) != origin_pixel(ref, stride, ink[0] - 1, y) ||
+		   origin_pixel(sample, stride, ink[2], y) != bg || origin_pixel(ref, stride, ink[2], y) != bg {
+			return ink, false
+		}
+	}
+	for x in ink[0] ..< ink[2] {
+		blank := true
+		for y in y0 ..< y1 {
+			blank = blank && origin_pixel(ref, stride, x, y) == bg
+		}
+		if blank {return ink, true}
+	}
+	return ink, false
+}
+
+log_origin_row :: proc(label: string, pixels: []u8, m: win.Metrics, row: [4]int) {
+	x0, y0, x1, y1 := row[0], row[1], row[2], row[3]
+	if len(pixels) != m.pixel_w * m.pixel_h * 4 ||
+	   x0 < 0 || x0 >= x1 || x1 > m.pixel_w || y0 < 0 || y0 >= y1 || y1 > m.pixel_h {return}
+	for y in y0 ..< y1 {
+		start, end := (y * m.pixel_w + x0) * 4, (y * m.pixel_w + x1) * 4
+		fmt.printfln("O1 %gx %s y=%d x=%d..%d BGRA=%02x", m.scale, label, y, x0, x1, string(pixels[start:end]))
+	}
+}
+
+origin_pair :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, ref: ^Origin_Reference_Frame, scroll: f64) -> (first, last: [4]f64, ok: bool) {
+	defer origin_reference_release(ref)
+	px, drawn := settled(s)
+	defer delete(px)
+	if !testing.expectf(t, drawn, "O1 %gx settled frame at scroll %g", s.m.scale, scroll) {return {}, {}, false}
+	p, placed := origin_placement(t, s, b, h, px, FIRST, scroll)
+	if !placed {return {}, {}, false}
+	stop, stop_found := rich_editor.bounds_for_range(&b.panel, {10, 11})
+	letter, letter_found := rich_editor.bounds_for_range(&b.panel, {9, 10})
+	if !testing.expectf(t, stop_found && letter_found, "O1 %gx paired search ranges at scroll %g", s.m.scale, scroll) {
+		return {}, {}, false
+	}
+	scale := s.m.scale
+	search := origin_pixel_rect(stop, scale)
+	row := [4]int{
+		int(math.floor(p.clip[0] * scale)), search[1], int(math.ceil(p.clip[2] * scale)), search[3],
+	}
+	fmt.printfln("O1 %gx scroll=%g first stop reference=%v sample=%v", scale, scroll, ref.placement.first, p.first)
+	matched := testing.expect_value(t, p, ref.placement)
+	ink, found := paired_stop_ink(px, ref.pixels, p, row, stop, letter)
+	_, identical := paired_stop_ink(px, px, p, row, stop, letter)
+	_, swapped := paired_stop_ink(ref.pixels, px, p, row, stop, letter)
+	_, wrong_search := paired_stop_ink(px, ref.pixels, p, row, letter, letter)
+	measured := testing.expectf(t, found && !identical && !swapped && !wrong_search,
+		"O1 %gx paired stop at scroll %g: found=%v identical=%v swapped=%v wrong search=%v",
+		scale, scroll, found, identical, swapped, wrong_search)
+	fmt.printfln("O1 %gx scroll=%g last stop ink=%v (%d px) search=%v (%d px) row=%v",
+		scale, scroll, ink, max(0, ink[2] - ink[0]), search, search[2] - search[0], row)
+	if !matched || !measured {
+		log_origin_row("sample", px, s.m, row)
+		log_origin_row("reference", ref.pixels, ref.placement.metrics, row)
+		return {}, {}, false
+	}
+	return p.first, {f64(ink[0]) / scale, f64(ink[1]) / scale, f64(ink[2]) / scale, f64(ink[3]) / scale}, true
 }
 
 // The published boxes only enter the assertions. The stroke uses window
@@ -402,27 +568,12 @@ stroke_ink :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, ink: [4]f64, want_text
 
 // Compare the settled projection and strokes with paint at this scroll
 // position. Copy only the ink coordinates out of the readback.
-rich_origin_frame :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, seen: ^Seen, scroll: f64) -> (wheel_at: [2]f64, ok: bool) {
-	px, drawn := settled(s)
-	defer delete(px)
-	if !testing.expectf(t, drawn, "O1 %gx settled frame at scroll %g", s.m.scale, scroll) {return {}, false}
+rich_origin_frame :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.Lasso_Handle, seen: ^Seen, ref: ^Origin_Reference_Frame, scroll: f64) -> (wheel_at: [2]f64, ok: bool) {
+	first, last, paired := origin_pair(t, s, b, h, ref, scroll)
+	if !paired {return {}, false}
 	frame, stamp, live := host.lasso_frame(&s.ws, h)
 	if !testing.expect(t, live && frame.revision != 0 && len(frame.targets) > 0) {return {}, false}
-	block, found := host.lasso_block_text(&s.ws, h, stamp, 1)
-	selection := rich_editor.selected_range(&b.panel)
-	if !testing.expect(t, found && block == FIRST) ||
-	   !testing.expect_value(t, f64(b.panel.scroll_y), scroll) ||
-	   !testing.expect_value(t, b.panel.vp.metrics.scale, s.m.scale) ||
-	   !testing.expect(t, !s.app.host.failed && selection.from == selection.to && selection.to < 4) {
-		return {}, false
-	}
-	first, first_ok := full_stop_ink(t, s, b, px, 4)
-	last, last_ok := full_stop_ink(t, s, b, px, 10)
-	if !first_ok || !last_ok {return {}, false}
-	centres := [2][2]f64 {
-		{(first[0] + first[2]) / 2, (first[1] + first[3]) / 2},
-		{(last[0] + last[2]) / 2, (last[1] + last[3]) / 2},
-	}
+	centres := [2][2]f64{ink_centre(first), ink_centre(last)}
 	covered: [2]bool
 	tc := b.panel.text_clip
 	clip := [4]f64{f64(tc.x), f64(tc.y), f64(tc.x) + f64(tc.width), f64(tc.y) + f64(tc.height)}
@@ -452,26 +603,71 @@ rich_origin_frame :: proc(t: ^testing.T, s: ^Scene, b: ^host.Pane_Box, h: host.L
 	return centres[0], true
 }
 
+open_origin_scene :: proc(t: ^testing.T, s: ^Scene, seen: ^Seen, scale: int, line, filler: string) -> (host.Lasso_Handle, bool) {
+	body, berr := strings.concatenate({"\n", line, "\n\n", filler})
+	if !testing.expect_value(t, berr, nil) {return {}, false}
+	defer delete(body)
+	specs := [1]host.Pane_Spec{{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body}}
+	if !testing.expect(t, scene_open(s, specs[:], scale)) {return {}, false}
+	key := s.ws.dec_keys[0]
+	if !testing.expect_value(t, host.focus(&s.ws, key, s.now), host.Error.None) {return {}, false}
+	h, err := host.attach_lasso(&s.ws, key, el.Sink{seen, collect})
+	if !testing.expect_value(t, err, host.Error.None) {return {}, false}
+	return h, true
+}
+
+origin_wheel :: proc(t: ^testing.T, s: ^Scene, at: [2]f64, step: f64) -> bool {
+	s.now += 100
+	return testing.expect(t, sw.host_wheel(&s.app.host, {pos = at, dy = -step, precise = true}, s.now))
+}
+
+// Only copied placement and the two owned readbacks survive the reference scene.
+read_origin_reference :: proc(t: ^testing.T, scale: int, filler: string, frames: ^[2]Origin_Reference_Frame) -> bool {
+	s: Scene
+	seen: Seen // lifetime: the sink is detached before this local goes out of scope
+	defer testing.expect(t, scene_close(&s))
+	h, opened := open_origin_scene(t, &s, &seen, scale, ORIGIN_REFERENCE, filler)
+	if !opened {return false}
+	defer testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)
+	if !testing.expect_value(t, host.set_lasso_overlay(&s.ws, h, true), host.Error.None) {return false}
+	b := s.ws.boxes[0]
+	step := 0.5 / s.m.scale
+	for scroll, i in ([2]f64{0, step}) {
+		px, drawn := settled(&s)
+		if !testing.expectf(t, drawn, "O1 %gx settled reference at scroll %g", s.m.scale, scroll) {
+			delete(px)
+			return false
+		}
+		p, placed := origin_placement(t, &s, b, h, px, ORIGIN_REFERENCE, scroll)
+		if !placed {
+			delete(px)
+			return false
+		}
+		frames[i] = {placement = p, pixels = px}
+		if i == 0 && !origin_wheel(t, &s, ink_centre(p.first), step) {return false}
+	}
+	return true
+}
+
 rich_painted_origin :: proc(t: ^testing.T, scale: int) {
 	filler, ferr := strings.repeat("filler line\n", 80)
 	if !testing.expect_value(t, ferr, nil) {return}
 	defer delete(filler)
-	body, berr := strings.concatenate({"\n", FIRST, "\n\n", filler})
-	if !testing.expect_value(t, berr, nil) {return}
-	defer delete(body)
-	specs := [1]host.Pane_Spec{{kind = .Rich, title = "Rich", width = strip.proportion(1, 3), rich_text = body}}
+	refs: [2]Origin_Reference_Frame
+	defer {
+		for &ref in refs {origin_reference_release(&ref)}
+	}
+	if !read_origin_reference(t, scale, filler, &refs) {return}
+
 	s: Scene
 	seen: Seen // lifetime: the sink is detached before this local goes out of scope
 	defer testing.expect(t, scene_close(&s))
-	if !testing.expect(t, scene_open(&s, specs[:], scale)) {return}
-	key := s.ws.dec_keys[0]
-	if !testing.expect_value(t, host.focus(&s.ws, key, s.now), host.Error.None) {return}
-	h, err := host.attach_lasso(&s.ws, key, el.Sink{&seen, collect})
-	if !testing.expect_value(t, err, host.Error.None) {return}
+	h, opened := open_origin_scene(t, &s, &seen, scale, FIRST, filler)
+	if !opened {return}
 	defer testing.expect_value(t, host.detach_lasso(&s.ws, h), host.Error.None)
 	if !testing.expect_value(t, host.set_lasso_overlay(&s.ws, h, true), host.Error.None) {return}
 	b := s.ws.boxes[0]
-	at, ready := rich_origin_frame(t, &s, b, h, &seen, 0)
+	at, ready := rich_origin_frame(t, &s, b, h, &seen, &refs[0], 0)
 	if !ready {return}
 
 	// Cross the first device-pixel boundary. The raw position is half a point
@@ -484,9 +680,8 @@ rich_painted_origin :: proc(t: ^testing.T, scale: int) {
 	}
 	revision := b.panel.plan.revision
 	step := 0.5 / s.m.scale
-	s.now += 100
-	if !testing.expect(t, sw.host_wheel(&s.app.host, {pos = at, dy = -step, precise = true}, s.now)) {return}
-	_, drawn := rich_origin_frame(t, &s, b, h, &seen, step)
+	if !origin_wheel(t, &s, at, step) {return}
+	_, drawn := rich_origin_frame(t, &s, b, h, &seen, &refs[1], step)
 	if !drawn {return}
 	next, next_current := rich_editor.view(&b.panel)
 	testing.expect(t, next_current && b.panel.plan.revision > revision)
