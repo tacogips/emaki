@@ -130,7 +130,7 @@ route_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
  a := (^Adapter)(user)
  if a == nil || a.controller == nil || a.busy {return}
  if active {return}
- if w != nil && !w.native_state.focus.key && composer.controller_marked(a.controller) {
+ if win.key_lost(w) && composer.controller_marked(a.controller) {
   history_cancel(a)
   history_vim_blur(a)
  } else {

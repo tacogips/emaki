@@ -542,7 +542,7 @@ when TRACE_READING {
 		cls := intrinsics.objc_find_class("NSApplication")
 		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
 		s.trace.lost_focus = true
-		s.trace.lost = w.native_state.focus
+		s.trace.lost = window.focus_state(w)
 		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
 	}
 }
@@ -567,7 +567,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
-	h.held_mark = !active && w != nil && !w.native_state.focus.key && h.panel.comp.active
+	h.held_mark = !active && window.key_lost(w) && h.panel.comp.active
 	if h.held_mark {cancel_gestures(h.panel)}
 	if h.in_handler {
 		// Reentrant focus from inside the reading handler: never

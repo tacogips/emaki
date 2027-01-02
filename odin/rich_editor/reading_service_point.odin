@@ -71,7 +71,7 @@ service_point_run :: proc(h: ^Host, w: ^window.Window) -> bool {
 	f.fired = true
 	f.keys_at_fire = sess.state.cursor
 	f.credits_at_fire = sess.state.credits
-	f.owned = h.win == w && w.native_state.window != nil && w.phase == .Live && !w.stopped
+	f.owned = h.win == w && window.native_window(w) != nil && w.phase == .Live && !w.stopped
 	if !f.owned {
 		return false
 	}
@@ -80,7 +80,7 @@ service_point_run :: proc(h: ^Host, w: ^window.Window) -> bool {
 	if !f.invisible {
 		return false // fail closed: never act on a window that is not inert
 	}
-	native := (^NS.Object)(rawptr(w.native_state.window))
+	native := (^NS.Object)(rawptr(window.native_window(w)))
 	f.bounds_before = intrinsics.objc_send(NS.Rect, native, "frame")
 	switch f.action {
 	case .None:

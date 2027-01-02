@@ -49,8 +49,8 @@ host_facts :: proc(h: ^Host, w: ^window.Window) -> sp.Facts {
 	f.idle = !h.busy && !h.in_handler && !h.frames.closing && !h.life.in_driver && h.panel != nil &&
 		h.panel.busy == 0 && !h.bridge.in_delivery
 	f.inert = window.unattended_process_inert()
-	f.hidden = w.native_state.window != nil && !st.visible && !st.key && !st.main
-	f.unfocused = !w.native_state.focus.effective && !h.active && (h.panel == nil || !h.panel.focused)
+	f.hidden = window.native_window(w) != nil && !st.visible && !st.key && !st.main
+	f.unfocused = !window.focus_state(w).effective && !h.active && (h.panel == nil || !h.panel.focused)
 	f.gpu_ok = snap.failed == 0 && w.failure == .None && sync.atomic_load(&w.gpu.err_state) == 0
 	f.settled = snap.settled
 	return f

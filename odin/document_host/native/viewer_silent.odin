@@ -43,8 +43,8 @@ viewer_facts :: proc(a: ^Viewer, w: ^win.Window, snap: win.Gpu_Snapshot) -> sp.F
 	f.depth_zero = d.depth == 0 && d.draw_depth == 0 && !d.in_draw
 	f.idle = !a.life.in_driver
 	f.inert = win.unattended_process_inert()
-	f.hidden = w.native_state.window != nil && !st.visible && !st.key && !st.main
-	f.unfocused = !w.native_state.focus.effective
+	f.hidden = win.native_window(w) != nil && !st.visible && !st.key && !st.main
+	f.unfocused = !win.focus_state(w).effective
 	f.gpu_ok = snap.failed == 0 && w.failure == .None && sync.atomic_load(&w.gpu.err_state) == 0
 	f.settled = snap.settled
 	return f

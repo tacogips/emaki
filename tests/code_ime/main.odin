@@ -385,11 +385,11 @@ check_read_only :: proc() {
 
 blur_mark :: proc() {
 	w := probe.app.win
-	key_before := w.native_state.focus.key
-	defer w.native_state.focus.key = key_before
-	w.native_state.focus.key = false
+	focus_before := win.focus_state(w)
+	defer win.focus_seed(w, focus_before.key, focus_before.responder)
+	win.focus_seed(w, false, focus_before.responder)
 	host.workspace_focus(w, probe.app, false)
-	w.native_state.focus.key = true
+	win.focus_seed(w, true, focus_before.responder)
 	host.workspace_focus(w, probe.app, true)
 	expect(has_mark())
 }

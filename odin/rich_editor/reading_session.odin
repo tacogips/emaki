@@ -528,7 +528,7 @@ run_reading_session :: proc(
 @(private)
 session_observe_inert :: proc(h: ^Host, w: ^window.Window) -> Inert_Observation {
 	o: Inert_Observation
-	if w == nil || h.win != w || w.native_state.window == nil {
+	if w == nil || h.win != w || window.native_window(w) == nil {
 		return o
 	}
 	ws := window.unattended_window_state(w)
@@ -541,7 +541,7 @@ session_observe_inert :: proc(h: ^Host, w: ^window.Window) -> Inert_Observation 
 		visible         = ws.visible,
 		key             = ws.key,
 		main            = ws.main,
-		effective_focus = w.native_state.focus.effective,
+		effective_focus = window.focus_state(w).effective,
 		host_active     = h.active,
 		panel_focused   = h.panel != nil && h.panel.focused,
 	}
@@ -597,7 +597,7 @@ session_service :: proc(h: ^Host) {
 	}
 	if session_expired(sess) {
 		when TRACE_READING {
-			sess.trace.deadline = {true, w.native_state.focus, w.metrics_stale, w.dirty, w.deferred_display}
+			sess.trace.deadline = {true, window.focus_state(w), w.metrics_stale, w.dirty, w.deferred_display}
 		}
 		sess.timed_out = true
 		if h.unattended {
@@ -652,7 +652,7 @@ session_service :: proc(h: ^Host) {
 		// Gekko re-reads key/responder from the native objects on every
 		// focus sync, so its published state is ground truth even when
 		// the hook delivery itself was lost or deferred while busy.
-		if w.native_state.focus.effective {
+		if window.focus_state(w).effective {
 			sess.seen_active = true
 			h.active = true
 			resample(h)

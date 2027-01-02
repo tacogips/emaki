@@ -133,7 +133,7 @@ h_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	if h.mode == .Smoke && !h.smoke.focus_from_window {
 		return // smoke drives focus itself
 	}
-	if !active && w != nil && !w.native_state.focus.key && h.sess.owner == .Composing {
+	if !active && window.key_lost(w) && h.sess.owner == .Composing {
 		h.view.drag = false
 		return
 	}

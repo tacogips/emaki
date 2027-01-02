@@ -534,7 +534,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
-	h.mark_held = !active && w != nil && !w.native_state.focus.key && msync.composing(&h.sync)
+	h.mark_held = !active && window.key_lost(w) && msync.composing(&h.sync)
 	if !active {
 		hop_cancel(h)
 		h.hop_own.valid = false

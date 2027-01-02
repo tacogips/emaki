@@ -211,7 +211,7 @@ MUTANTS = {
         "odin/composer/native/routing.odin", " if !commit_mark(a) {return}", " _ = cancel_mark(a)",
         "odin/composer/native", "routed_host_ends", "Code click: draft"),
     "rich-key-loss-transfers": (
-        "odin/rich_editor/window.odin", "!active && w != nil && !w.native_state.focus.key && h.panel.comp.active",
+        "odin/rich_editor/window.odin", "!active && window.key_lost(w) && h.panel.comp.active",
         "false", "odin/rich_editor", "routed_host_ends", "key loss keeps the mark"),
     "mac-refused-press-drops-mark": (
         "odin/mac/host.odin", "if e.kind == .Down && !vim_end_mark(h) {return}",

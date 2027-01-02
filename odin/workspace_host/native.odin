@@ -199,7 +199,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	owner := ws.text_client.owner
 	if !active && owner != nil && pane_composing(owner) {
-		if w != nil && !w.native_state.focus.key {owner.ime_held = true} else if !settle_mark(ws) {owner.ime_held = true}
+		if win.key_lost(w) {owner.ime_held = true} else if !settle_mark(ws) {owner.ime_held = true}
 	}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	if !active {middle_stop(ws); ws.pinch_owner = .None}

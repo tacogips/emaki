@@ -204,7 +204,7 @@ routed_host_ends :: proc(t: ^testing.T) {
 			w: window.Window
 			host_focus(&w, r.h, false)
 			testing.expect(t, bool(c->hasMarkedText()) && fake.calls == 0, "key loss keeps the mark")
-			w.native_state.focus.key = true
+			window.focus_seed(&w, true, window.focus_state(&w).responder)
 			host_focus(&w, r.h, true)
 			host_pointer(nil, r.h, {kind=.Down, x=PANEL_X + 30, y=PANEL_Y + 10})
 		case "refused press":

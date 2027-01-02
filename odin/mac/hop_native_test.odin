@@ -1896,7 +1896,7 @@ routed_host_ends :: proc(t: ^testing.T) {
 			send_mark(f.view, "か", 1)
 			testing.expect_value(t, editor.engine_text(&h.eng), "かabc\n")
 			send_mark(f.view, "かな", 2)
-			w.native_state.focus.key = true
+			window.focus_seed(&w, true, window.focus_state(&w).responder)
 			host_focus(&w, h, true)
 			testing.expect(t, finish_mark(h))
 		case "refused press":

@@ -153,7 +153,7 @@ viewport_error_outside_draw_keeps_the_window :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, dispatch(h.panel, {kind = .Mark, text = "に"}).err, Error.None) {return}
 	if !testing.expect(t, marked_range(h.panel).present) {return}
 	fault.fail_at = fault.count + 1
-	r.win.native_state.focus.key = true
+	window.focus_seed(&r.win, true, window.focus_state(&r.win).responder)
 	host_focus(&r.win, h, false)
 	testing.expect_value(t, h.configure_err, Error.Allocation)
 	testing.expect(t, !h.failed && !r.win.stopped && h.gate.refused && r.win.frame_deferral == .None)

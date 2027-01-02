@@ -355,12 +355,12 @@ routed_host_ends :: proc(t: ^testing.T) {
 			fake.armed = true
 			switch action {
 			case "blur":
-				f.w.native_state.focus.key = true
+				win.focus_seed(&f.w, true, win.focus_state(&f.w).responder)
 				route_focus(&f.w, &f.a, false)
 			case "key loss":
 				route_focus(&f.w, &f.a, false)
 				testing.expect(t, composer.controller_marked(&f.c) && fake.calls == 0)
-				f.w.native_state.focus.key = true
+				win.focus_seed(&f.w, true, win.focus_state(&f.w).responder)
 				route_focus(&f.w, &f.a, true)
 				route_pointer(&f.w, &f.a, {kind = .Down, x = 60, y = 200})
 			case "outside":
@@ -526,7 +526,7 @@ routed_equal_reconversion :: proc(t: ^testing.T) {
 			case "insert": send_insert(f.view, "日本")
 			case "unmark": c->unmarkText()
 			case "transfer":
-				f.w.native_state.focus.key = true
+				win.focus_seed(&f.w, true, win.focus_state(&f.w).responder)
 				route_focus(&f.w, &f.a, false)
 			}
 			testing.expectf(t, composer.controller_selection(&f.c) == document.selection_cursor(7),
