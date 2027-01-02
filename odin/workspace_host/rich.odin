@@ -90,10 +90,15 @@ rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, boo
 	return m, true
 }
 
+@(private)
+rich_content_inset :: proc(b: ^Pane_Box) -> f64 {
+	return min(controls.EDGE, b.body.w/2)
+}
+
 // Running text and embedded content share the horizontal edge of the pane chrome.
 @(private)
 rich_content_bounds :: proc(b: ^Pane_Box) -> dec.Rect {
-	inset := min(controls.EDGE, b.body.w/2)
+	inset := rich_content_inset(b)
 	return {b.body.x + inset, b.body.y, max(b.body.w-2*inset,0), b.body.h}
 }
 

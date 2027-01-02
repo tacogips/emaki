@@ -159,21 +159,24 @@ lasso_teardown :: proc(b: ^Pane_Box) {
 	}
 }
 
-// lasso_inputs samples every live input the projection depends on. The
-// layout generation is deliberately absent: bounds, clip, extents and scale
-// already change with any layout that matters and the engine revision and
-// scroll cover edits, so a new frame generation alone never kills a stamp.
+// lasso_inputs samples every live input the projection depends on. A new
+// strip frame generation alone never kills a stamp.
 lasso_inputs :: proc(b: ^Pane_Box) -> el.Inputs {
 	pl := b.placement
 	if b.kind == .Rich {
-		// layout_gen advances with every edit, selection, style and viewport
-		// change the layout depends on. Scroll is compared separately.
 		p := &b.panel
+		view, current := rich_editor.view(p)
+		source: u64
+		scroll: f64
+		if current {
+			source = p.plan.revision
+			scroll = f64(view.inputs.viewport.y) - view.translation
+		}
 		tc := p.text_clip
 		return el.Inputs {
-			source = p.layout_gen,
+			source = source,
 			layout = p.layout_gen,
-			scroll = f64(p.scroll_y),
+			scroll = scroll,
 			font = p.style.font_key,
 			bounds = {b.body.x, b.body.y, b.body.w, b.body.h},
 			clip = {f64(tc.x), f64(tc.y), f64(tc.width), f64(tc.height)},
@@ -284,11 +287,23 @@ lasso_row :: proc(p: ^Lasso_Projection, id: uint, text: string) {
 	append(&p.blocks, lasso.Block{u64(id), text})
 }
 
-// lasso_project_rich projects the current Rich layout publication. Targets of
-// the published revision are clipped to the effective text clip and block text
-// comes from the same publication, only for lines with a visible target. Plan
-// coordinates are relative to the pane body, the lasso local frame.
+// lasso_project_rich moves panel-local targets into the body-local lasso frame
+// before clipping. Block text comes from the same revision for lines with a
+// visible target.
 lasso_project_rich :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
+	if p.inputs.source == 0 {
+		p.failed = true
+		return
+	}
+	content := rich_content_bounds(b)
+	bounds := b.panel.vp.bounds
+	inset_points := rich_content_inset(b)
+	inset, whole := floor_i32(inset_points)
+	if bounds.x != content.x || bounds.y != content.y || bounds.width != content.w || bounds.height != content.h ||
+	   !whole || f64(inset) != inset_points {
+		p.failed = true
+		return
+	}
 	tc := b.panel.text_clip
 	x0, ok0 := ceil_i32(f64(tc.x) - b.body.x)
 	y0, ok1 := ceil_i32(f64(tc.y) - b.body.y)
@@ -307,6 +322,14 @@ lasso_project_rich :: proc(p: ^Lasso_Projection, b: ^Pane_Box) {
 	if ferr != .None || !present {
 		p.failed = true
 		return
+	}
+	for &target in frame.targets {
+		x := i64(target.rect.x) + i64(inset)
+		if x < i64(min(i32)) || x > i64(max(i32)) {
+			p.failed = true
+			return
+		}
+		target.rect.x = i32(x)
 	}
 	lasso_project_frame(p, b, frame, clip, lasso_rich_line)
 }
