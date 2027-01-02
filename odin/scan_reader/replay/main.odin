@@ -183,10 +183,11 @@ layer_text :: proc(src: page.Page_Source, index: u32) -> (text: string, present:
 apply_init :: proc(s: ^State, a: Action) -> bool {
 	s^ = {}
 	s.started = true
-	s.base = fx.env("SCAN_READER_TMP")
-	if len(s.base) == 0 {
-		s.base = "/tmp"
+	base, dir_err := os.make_directory_temp(fx.env("SCAN_READER_TMP"), "sr-replay-", context.allocator)
+	if dir_err != nil {
+		return false
 	}
+	s.base = base
 	s.phase = "closed"
 	s.status = "ok"
 	return a.op == "init"
@@ -320,6 +321,12 @@ cleanup :: proc(s: ^State) {
 	}
 	delete(s.files)
 	delete(s.dirs)
+	if s.base != "" {
+		if !fx.remove_dir(s.base) {
+			panic("scan-reader replay cleanup could not remove its directory")
+		}
+		delete(s.base)
+	}
 	s^ = {}
 }
 
