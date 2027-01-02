@@ -43,7 +43,7 @@ surface_set_markup :: proc(s: ^Surface, view: ^mv.View) -> Error {
 	s.warm_valid, s.has_stamp, s.prepared = false, false, false
 	s.markup = nil
 	// Cached plans may carry pads or shifts of an earlier view.
-	for &key in s.layout.cache_keys {key.valid = false}
+	for &key in s.layout.cache_keys {key.valid, key.measured = false, false}
 	if view == nil {return .None}
 	body, ok := host.text(s.host)
 	snap, live := host.snapshot(s.host)
@@ -81,37 +81,30 @@ line_shifts :: proc(m: ^mv.View, from, to: uint) -> []rl.Baseline_Shift {
 	return out
 }
 
-@(private)
-position_x :: proc(row: rl.Row, offset: uint) -> (f32, bool) {
-	for p in row.positions {
-		if p.offset == offset && !p.secondary {return p.x, true}
-	}
-	return 0, false
-}
-
 // Measures the natural cells of an unpadded plan into its key.
 @(private)
 measure_cells :: proc(k: ^Shape_Key, view: rl.View, cells: []mv.Cell, base: uint) -> bool {
 	clear(&k.widths)
+	clear(&k.words)
 	k.gap, k.indent, k.plain = 0, 0, len(view.rows) == 1
 	if !k.plain {return true}
 	row := view.rows[0]
 	for piece in row.pieces {
-		if piece.rtl {k.plain = false}
+		if piece.rtl {k.plain = false; return true}
 	}
+	position := 0
+	previous_end: f32
 	for cell, i in cells {
-		lo, lok := position_x(row, cell.from - base)
-		hi, hok := position_x(row, cell.to - base)
-		if !lok || !hok {
+		lo, hi, word, ok := longest_piece(row.positions, view.text, cell.from - base, cell.to - base, &position)
+		if !ok {
 			k.plain = false
 			return true
 		}
 		if _, err := append(&k.widths, max(hi - lo, 0)); err != nil {return false}
 		if i == 0 {k.indent = max(lo, 0)}
-		if i > 0 {
-			end, eok := position_x(row, cells[i - 1].to - base)
-			if eok {k.gap = max(k.gap, lo - end)}
-		}
+		if _, err := append(&k.words, word); err != nil {return false}
+		if i > 0 {k.gap = max(k.gap, lo - previous_end)}
+		previous_end = hi
 	}
 	return true
 }
@@ -128,7 +121,8 @@ align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, 
 	if status != .Ok {return false}
 	for table, ti in m.tables {
 		rows := m.rows[table.rows[0]:table.rows[1]]
-		widths := make([dynamic]f32, scratch)
+		widths, words: [dynamic]f32
+		widths.allocator, words.allocator = scratch, scratch
 		gap, indent: f32
 		plain, can_grid := true, true
 		for row in rows {
@@ -136,10 +130,12 @@ align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, 
 			cells := m.cells[row.cells[0]:row.cells[1]]
 			if len(cells) == 0 {can_grid = false; continue}
 			can_grid &&= len(key.blocks) == 0
-			// The widths belong to the unpadded plan. A padded plan keeps the ones it came from.
-			if !key.measured {
+			// Paragraph blocks can depend on width. If their retained plan carries table
+			// padding, build a fresh measurement plan before reading its positions.
+			if !key.measured || len(key.blocks) > 0 {
+				key.measured = false
 				view := views[row.line]
-				if len(view.rows) != 1 {
+				if len(view.rows) != 1 || key.lead != 0 || len(key.pads) > 0 {
 					options := line_options(s, &palette, font, key.marks[:])
 					options.inputs.wrap = false
 					data := rl.Content{text = string(key.display[:]), spans = key.spans[:], blocks = key.blocks[:], shifts = key.shifts[:]}
@@ -148,11 +144,13 @@ align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, 
 				}
 				if !measure_cells(key, view, cells, row.from) {return false}
 				key.measured = true
+				s.rows_measured += 1
 			}
 			plain &&= key.plain
 			gap = max(gap, key.gap)
 			indent = max(indent, key.indent)
 			if _, err := append(&widths, ..key.widths[:]); err != nil {return false}
+			if _, err := append(&words, ..key.words[:]); err != nil {return false}
 		}
 		fits, fe := make([]mv.Row_Fit, len(rows), scratch)
 		if fe != nil {return false}
@@ -167,7 +165,9 @@ align_tables :: proc(s: ^Surface, m: ^mv.View, views: []rl.View, froms: []uint, 
 			se: runtime.Allocator_Error
 			shared, se = make([]i64, table.columns, scratch)
 			if se != nil {return false}
-			grid = grid_columns(m, ti, widths[:], gap, indent, f32(s.width), columns, shared)
+			least, le := make([]i64, table.columns, scratch)
+			if le != nil {return false}
+			grid = grid_columns(m, ti, widths[:], words[:], gap, indent, f32(s.width), columns, shared, least)
 		}
 		for row, i in rows {
 			li := int(row.line)

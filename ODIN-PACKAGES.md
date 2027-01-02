@@ -348,4 +348,6 @@ The portable document host keeps its existing import boundary.
 surface combines those APIs with `rich_layout` for independent cell wrapping
 and with `document_host` for navigation within the resulting logical bands.
 Cell and caret painting use the pinned Gekko text and rendering APIs. The
-headless packages retain their original dependency direction.
+headless packages retain their original dependency direction. The native surface
+measures unbreakable pieces and passes their widths to `markup_view`, which
+computes column widths without importing native shaping.

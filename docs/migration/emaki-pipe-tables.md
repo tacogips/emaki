@@ -50,7 +50,9 @@ Reader
 Columns
 - C1. When the natural widths fit, the present pad path runs and its result is unchanged bit for bit.
 - C2. Otherwise the column widths add up to exactly the available units, no column is wider than its content, and a
-  column is narrowed only to the common cap (proved).
+  common cap preserves the measured word minimums when they fit (proved). When
+  they exceed the budget, it caps the minimums themselves. See
+  [Whole words in narrow tables](emaki-table-words.md).
 - C3. Column positions are the same in every row of a table.
 - C4. A table whose narrowed columns would get less than `MIN_COLUMN` keeps its natural rows, as today.
 

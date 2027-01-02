@@ -12,6 +12,14 @@ import rl "../../rich_layout"
 import gt "../../../vendor/gekko/gputest"
 import text "../../../vendor/gekko/text"
 
+@(private)
+position_x :: proc(row: rl.Row, offset: uint) -> (f32, bool) {
+	for p in row.positions {
+		if p.offset == offset && !p.secondary {return p.x, true}
+	}
+	return 0, false
+}
+
 GRID_SAMPLE :: "| Orbit | Altitude (km) | Period (min) |\n" +
 	"| --- | ---: | ---: |\n" +
 	"| Low Earth | 400 | 92.7 |\n" +
@@ -19,21 +27,21 @@ GRID_SAMPLE :: "| Orbit | Altitude (km) | Period (min) |\n" +
 	"| Geostationary | 35,786 | 1,436.1 |\n" +
 	"| 日本語の長い文章です日本語の長い文章です | 12,345 | 123.4 |"
 
-pipe_stage :: proc(t: ^testing.T, d: ^Djot_Stage, w, h: i32) -> bool {
+pipe_stage :: proc(t: ^testing.T, d: ^Djot_Stage, w, h: i32, src := string(GRID_SAMPLE)) -> bool {
 	spans: [6]mk.Span
-	src := string(GRID_SAMPLE)
 	from, n := 0, 0
-	for i in 0 ..< len(GRID_SAMPLE) {
+	for i in 0 ..< len(src) {
 		if src[i] == '\n' {
+			if n + 1 >= len(spans) {return false}
 			spans[n] = {from, i}
 			from = i + 1
 			n += 1
 		}
 	}
-	spans[n] = {from, len(GRID_SAMPLE)}
+	spans[n] = {from, len(src)}
 	tab: mk.Pipe_Table
 	defer mk.pipe_table_destroy(&tab)
-	found, e := mk.pipe_table_read(&tab, GRID_SAMPLE, spans[:])
+	found, e := mk.pipe_table_read(&tab, src, spans[:n + 1])
 	if !testing.expect(t, found && e == .None) {return false}
 	if !testing.expect_value(t, mv.init_pipe_table(&d.m, &tab, {}, context.allocator), mv.Error.None) {return false}
 	if !testing.expect_value(t, host.host_init(&d.h), host.Error.None) {return false}

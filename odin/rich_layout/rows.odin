@@ -16,7 +16,7 @@ import t "../typography"
 // outside the fit width. `break_after` holds the start byte of every
 // whitespace scalar. The result starts at the first stop (an empty input
 // gives [0]), ends at the terminal stop and advances by at least one stop.
-wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A) -> ([]uint, Error) {
+wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A, text := "") -> ([]uint, Error) {
 	if len(stops) == 0 {
 		out, ok := alloc_slice(uint, 1, a)
 		if !ok {
@@ -39,6 +39,10 @@ wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A) -> ([]
 	for stop, i in stops {
 		at := count_less(sorted_after, stop.offset)
 		hang[i] = at < len(sorted_after) && sorted_after[at] == stop.offset
+		if text != "" && hang[i] {
+			r, _ := utf8.decode_rune_in_string(text[stop.offset:])
+			hang[i] = t.breaking_space(r)
+		}
 	}
 	breaks, breaks_err := make([dynamic]uint, 0, len(stops), a)
 	if breaks_err != nil {
@@ -47,15 +51,17 @@ wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A) -> ([]
 	defer delete(breaks)
 	append(&breaks, stops[0].offset)
 	start := 0
+	settled: uint
 	for start + 1 < len(stops) {
 		index := start
 		last_break := -1
 		for index + 1 < len(stops) {
+			if text != "" && index > start && t.line_may_start(text, stops[index].offset) {last_break = index}
 			whitespace := hang[index]
 			if !whitespace && stops[index + 1].x - stops[start].x > width {
 				break
 			}
-			if whitespace {
+			if whitespace && text == "" {
 				last_break = index + 1
 			}
 			index += 1
@@ -69,6 +75,12 @@ wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A) -> ([]
 			end = max(index, start + 1)
 		}
 		append(&breaks, stops[end].offset)
+		offset := stops[end].offset
+		if text != "" && last_break < 0 && offset >= settled && t.inside_word(text, offset) {
+			word_end, moved := pull_tail(text, stops, breaks[:], width)
+			settled = max(settled, word_end)
+			if moved {end = stops_less(stops, breaks[len(breaks) - 1])}
+		}
 		start = end
 	}
 	out, ok := exact_copy(breaks[:], a)
@@ -76,6 +88,39 @@ wrap_breaks :: proc(stops: []Stop, break_after: []uint, width: f32, a: A) -> ([]
 		return nil, .Out_Of_Memory
 	}
 	return out, .None
+}
+
+// Rebalance a short tail only if every affected row can still keep three stops.
+@(private)
+pull_tail :: proc(text: string, stops: []Stop, breaks: []uint, width: f32) -> (settled: uint, moved: bool) {
+	cut := stops_less(stops, breaks[len(breaks) - 1])
+	if cut == len(stops) || stops[cut].offset != breaks[len(breaks) - 1] {return 0, false}
+	end, tail := cut, 0
+	for end + 1 < len(stops) {
+		offset := stops[end].offset
+		after, _ := utf8.decode_rune_in_string(text[offset:])
+		if t.breaking_space(after) || t.line_may_start(text, offset) {break}
+		end += 1
+		tail += 1
+		if tail >= 3 {return 0, false}
+	}
+	limit := end
+	first_move := len(breaks)
+	for j := len(breaks) - 1; j >= 0; j -= 1 {
+		index := stops_less(stops, breaks[j])
+		if limit - index >= 3 {break}
+		if j == 0 || !t.inside_word(text, breaks[j]) || limit < 3 {
+			return stops[end].offset, false
+		}
+		want := limit - 3
+		if stops[limit].x - stops[want].x > width {return stops[end].offset, false}
+		limit, first_move = want, j
+	}
+	for j in first_move ..< len(breaks) {
+		breaks[j] = stops[limit].offset
+		limit += 3
+	}
+	return stops[end].offset, first_move < len(breaks)
 }
 
 // ---------------------------------------------------------------------------

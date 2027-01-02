@@ -761,7 +761,9 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	is_justify := b.align == .Justify
 	fit_rows: []Total_Fit_Row
 	defer free_slice(fit_rows, a)
-	layout_key := tc.Layout_Key{wrap = b.wrap, width = b.width, sized = sized, justify = is_justify && b.wrap}
+	cell := b.in_column && b.wrap
+	cell_text := expanded.text if cell else ""
+	layout_key := tc.Layout_Key{wrap = b.wrap, width = b.width, sized = sized, justify = is_justify && b.wrap, cell = cell}
 	lookup := Lookup.Bypass
 	if b.cache != nil && w.sc.have_shape {
 		hit_err: Error
@@ -776,7 +778,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 				return stack, .Out_Of_Memory
 			}
 		} else if sized {
-			planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a)
+			planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a, cell_text)
 			if planned_err != .None {
 				return stack, planned_err
 			}
@@ -787,7 +789,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 				}
 			}
 			free_slice(planned, a)
-		} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks); err != .None {
+		} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks, cell_text, w.stops[:]); err != .None {
 			return stack, err
 		}
 		if is_justify && b.wrap {

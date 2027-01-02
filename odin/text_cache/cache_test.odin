@@ -285,8 +285,8 @@ collision_matrix_distinguishes_every_field :: proc(t: ^testing.T) {
 	// Layout layer: adjacent finite widths, wrap presence, sized, justify.
 	first, shape_status := acquire_shape(&f.cache, base)
 	testing.expect_value(t, shape_status, Status.Hit)
-	layouts := [?]Layout_Key{wrap_key(100), wrap_key(100.0001), {wrap = false}, {wrap = true, width = 100, sized = true}, {wrap = true, width = 100, justify = true}}
-	expected := [?]Status{.Hit, .Miss, .Miss, .Miss, .Miss}
+	layouts := [?]Layout_Key{wrap_key(100), wrap_key(100.0001), {wrap = false}, {wrap = true, width = 100, sized = true}, {wrap = true, width = 100, justify = true}, {wrap = true, width = 100, cell = true}}
+	expected := [?]Status{.Hit, .Miss, .Miss, .Miss, .Miss, .Miss}
 	for key, index in layouts {
 		got, got_status := acquire_layout(&f.cache, first, key)
 		testing.expect_value(t, got_status, expected[index])

@@ -348,6 +348,7 @@ Shape_Key :: struct {
 	columns: [dynamic]rl.Column_Box,
 	measured: bool,
 	widths: [dynamic]f32,
+	words: [dynamic]f32,
 	gap: f32,
 	indent: f32, // text before the first cell, such as quote markers
 	plain: bool, // the row can take pads: one visual row without right-to-left runs
@@ -355,12 +356,18 @@ Shape_Key :: struct {
 
 @(private)
 shape_matches :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark, shifts: []rl.Baseline_Shift = nil) -> bool {
-	return k.valid && slice.equal(k.shifts[:], shifts) && slice.equal(k.display[:], display) && slice.equal(k.spans[:], spans) &&
+	return k.valid && shape_inputs_equal(k, display, spans, blocks, marks, shifts)
+}
+
+@(private)
+shape_inputs_equal :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark, shifts: []rl.Baseline_Shift) -> bool {
+	return slice.equal(k.shifts[:], shifts) && slice.equal(k.display[:], display) && slice.equal(k.spans[:], spans) &&
 	       slice.equal(k.blocks[:], blocks) && slice.equal(k.marks[:], marks)
 }
 
 @(private)
 shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark, shifts: []rl.Baseline_Shift = nil) {
+	same := shape_inputs_equal(k, display, spans, blocks, marks, shifts)
 	clear(&k.display)
 	clear(&k.spans)
 	clear(&k.blocks)
@@ -374,10 +381,14 @@ shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, block
 	k.lead = 0
 	clear(&k.pads)
 	clear(&k.columns)
-	k.measured = false
-	clear(&k.widths)
+	if !same {
+		k.measured = false
+		clear(&k.widths)
+		clear(&k.words)
+	}
 	k.valid = len(k.shifts) == len(shifts) && len(k.display) == len(display) && len(k.spans) == len(spans) &&
 	          len(k.blocks) == len(blocks) && len(k.marks) == len(marks)
+	if !k.valid {k.measured = false}
 }
 
 @(private)

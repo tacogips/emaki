@@ -81,6 +81,7 @@ CONTROL_FILES = {
     "tests/markup_rest/check.py": "verify:emaki-rest-markup",
     "tests/markup_styles/check.py": "verify:markup-styles",
     "tests/pipe_tables/check.py": "verify:pipe-tables",
+    "tests/table_words/check.py": "verify:table-words",
     "tests/pdf_hit_outline/check.py": "verify:pdf-hit-outline",
     "tests/reading_media/check.py": "verify:reading-media",
     "tests/reading_session/check.py": "verify:reading-session",

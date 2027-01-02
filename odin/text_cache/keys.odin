@@ -56,6 +56,7 @@ Layout_Key :: struct {
 	width:   f32,
 	sized:   bool,
 	justify: bool,
+	cell:    bool, // wrapping table cells use distinct break rules
 }
 
 @(private)
@@ -223,6 +224,7 @@ layout_digest :: proc(parent_id: u64, key: Layout_Key) -> u64 {
 	}
 	x = mix_u64(x, u64(key.sized))
 	x = mix_u64(x, u64(key.justify))
+	if key.cell {x = mix_u64(x, 1)}
 	return x
 }
 
@@ -279,7 +281,7 @@ shape_key_equal :: proc(a, b: Shape_Key) -> bool {
 }
 
 layout_key_equal :: proc(a, b: Layout_Key) -> bool {
-	if a.wrap != b.wrap || a.sized != b.sized || a.justify != b.justify {
+	if a.wrap != b.wrap || a.sized != b.sized || a.justify != b.justify || a.cell != b.cell {
 		return false
 	}
 	return !a.wrap || f32_bits(a.width) == f32_bits(b.width)

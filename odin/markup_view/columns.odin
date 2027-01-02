@@ -4,27 +4,46 @@ import "core:math"
 
 MIN_COLUMN :: 24 * UNIT
 
-// share_units divides an available width by capping the widest columns.
-// See proofs/MarkupView.lean. The output must be distinct from natural.
-share_units :: proc(natural: []i64, available: i64, out: []i64) -> bool {
-	if available < 0 || len(natural) != len(out) {return false}
-	lo, hi := i64(0), i64(0)
-	for n in natural {
-		if n < 0 {return false}
-		hi = max(hi, n)
+// share_units divides an available width among columns with the natural widths `natural`.
+// Column i keeps at least min(natural[i], least[i]) while these least widths fit together, and the
+// rest goes to the narrower columns first. When they do not fit, the widest least widths are capped.
+// Empty `least` asks for nothing. See proofs/MarkupView.lean. `out` must not overlap the inputs.
+share_units :: proc(natural: []i64, available: i64, out: []i64, least: []i64 = nil) -> bool {
+	return share(natural, least, 0, available, out)
+}
+
+// As share_units, and no column falls below min(natural, MIN_COLUMN). False when that is impossible.
+share_columns :: proc(natural: []i64, available: i64, out: []i64, least: []i64 = nil) -> bool {
+	if !share(natural, least, MIN_COLUMN, available, out) {return false}
+	for n, i in natural {
+		if out[i] < min(n, MIN_COLUMN) {return false}
 	}
-	hi = min(hi, available)
+	return true
+}
+
+@(private)
+share :: proc(natural, least: []i64, floor, available: i64, out: []i64) -> bool {
+	if available < 0 || len(natural) != len(out) || (len(least) != 0 && len(least) != len(natural)) {return false}
+	top: i64
+	for n, i in natural {
+		if n < 0 || (len(least) != 0 && least[i] < 0) {return false}
+		top = max(top, n)
+	}
+	// At cap zero every column has its least width.
+	_, whole := capped_sum(natural, least, floor, true, 0, available)
+	lo, hi := i64(0), min(top, available)
 	for lo < hi {
 		difference := hi - lo
 		mid := lo + difference / 2 + difference % 2
-		_, fits := capped_sum(natural, mid, available)
+		_, fits := capped_sum(natural, least, floor, whole, mid, available)
 		if fits {lo = mid} else {hi = mid - 1}
 	}
-	total, _ := capped_sum(natural, lo, available)
+	total, _ := capped_sum(natural, least, floor, whole, lo, available)
 	extra := available - total
-	for n, i in natural {
-		out[i] = min(n, lo)
-		if n > lo && extra > 0 {
+	for _, i in natural {
+		from, to := column_band(natural, least, floor, whole, i)
+		out[i] = max(from, min(to, lo))
+		if from <= lo && lo < to && extra > 0 {
 			out[i] += 1
 			extra -= 1
 		}
@@ -32,23 +51,27 @@ share_units :: proc(natural: []i64, available: i64, out: []i64) -> bool {
 	return true
 }
 
+// The range of a column: from its least to its natural width when all least widths fit
+// (`whole`), else from zero to its least width.
 @(private)
-capped_sum :: proc(natural: []i64, cap, available: i64) -> (i64, bool) {
+column_band :: proc(natural, least: []i64, floor: i64, whole: bool, i: int) -> (from, to: i64) {
+	want := floor
+	if len(least) != 0 {want = max(want, least[i])}
+	want = min(want, natural[i])
+	if whole {return want, natural[i]}
+	return 0, want
+}
+
+@(private)
+capped_sum :: proc(natural, least: []i64, floor: i64, whole: bool, cap, available: i64) -> (i64, bool) {
 	total: i64
-	for n in natural {
-		width := min(n, cap)
+	for _, i in natural {
+		from, to := column_band(natural, least, floor, whole, i)
+		width := max(from, min(to, cap))
 		if width > available - total {return 0, false}
 		total += width
 	}
 	return total, true
-}
-
-share_columns :: proc(natural: []i64, available: i64, out: []i64) -> bool {
-	if !share_units(natural, available, out) {return false}
-	for n, i in natural {
-		if out[i] < min(n, MIN_COLUMN) {return false}
-	}
-	return true
 }
 
 // Measures the maximum natural width per column. Widths are in View row/cell order.

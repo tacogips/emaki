@@ -70,6 +70,7 @@ Surface :: struct {
 	provider_fallbacks: u64,
 	lines_compared: u64,
 	lines_reused:   u64,
+	rows_measured:  u64,
 	warm_reuses:    u64,
 	fast_reuses:    u64, // scroll/selection/scale-only republishes reusing shapes
 	// Warm-frame key: an unchanged prepare returns the live stamp with no

@@ -30,7 +30,7 @@ CONTROLS = (
      "tests/pipe_tables", "escaped_pipes"),
     ("uneven-header", "odin/markup/pipe_table.odin", "if have_header != have_delimiter {return 0}",
      "if have_header != have_delimiter {return count}", "tests/pipe_tables", "not_a_table"),
-    ("columns-grow", "odin/markup_view/columns.odin", "out[i] = min(n, lo)", "out[i] = min(n, lo + 1)",
+    ("columns-grow", "odin/markup_view/columns.odin", "out[i] = max(from, min(to, lo))", "out[i] = max(from, min(to, lo + 1))",
      "tests/pipe_tables", "columns_share_the_pane"),
     ("cells-stack", "odin/rich_layout/columns.odin", "layout_text(b, box.bytes, {})",
      "layout_text(b, box.bytes, stack)", "odin/rich_layout", "cells_wrap_inside_their_box"),

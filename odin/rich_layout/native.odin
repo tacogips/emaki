@@ -1115,12 +1115,13 @@ native_logical_stops :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, out: ^[dyna
 // and snaps each to the lattice, advancing by at least one stop. The result is
 // display bytes from 0 to the segment length.
 @(private)
-native_suggest_breaks :: proc(ns: ^Native_Segment, width: f32, out: ^[dynamic]uint) -> Error {
+native_suggest_breaks :: proc(ns: ^Native_Segment, width: f32, out: ^[dynamic]uint, text: string, stops: []Stop) -> Error {
 	clear(out)
 	if !push(out, 0) {
 		return .Out_Of_Memory
 	}
 	start := 0
+	settled: uint
 	for start < ns.total16 {
 		ns.probe.suggest += 1
 		count := int(ct_typesetter_suggest(ns.typesetter, CF.Index(start), CG.Float(width)))
@@ -1138,6 +1139,12 @@ native_suggest_breaks :: proc(ns: ^Native_Segment, width: f32, out: ^[dynamic]ui
 		finish = int(ns.lattice_units[k])
 		if !push(out, ns.lattice_bytes[k]) {
 			return .Out_Of_Memory
+		}
+		offset := ns.lattice_bytes[k]
+		if text != "" && offset >= settled && t.inside_word(text, offset) {
+			word_end, moved := pull_tail(text, stops, out^[:], width)
+			settled = max(settled, word_end)
+			if moved {finish = int(byte_to_unit(ns, out^[len(out^) - 1]))}
 		}
 		start = finish
 	}

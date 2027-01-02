@@ -2,21 +2,28 @@
 package document_host_native
 
 import "core:math"
+import "core:unicode/utf8"
 import "base:runtime"
 import host ".."
 import dv "../../document_view"
 import lasso "../../lasso"
 import mv "../../markup_view"
 import rl "../../rich_layout"
+import typo "../../typography"
 
 @(private)
-grid_columns :: proc(m: ^mv.View, table: int, widths: []f32, gap, indent, pane: f32,
-	natural, shared: []i64) -> bool {
+grid_columns :: proc(m: ^mv.View, table: int, widths, words: []f32, gap, indent, pane: f32,
+	natural, shared, least: []i64) -> bool {
 	t := m.tables[table]
 	if t.columns == 0 {return false}
 	if _, ok := mv.measure_columns(m, table, widths, gap, pane - indent, natural); !ok {return false}
 	available := i64(math.floor(f64(pane) * mv.UNIT)) - mv.units(indent) - mv.units(gap) * i64(t.columns - 1)
-	if !mv.share_columns(natural, available, shared) {return false}
+	if _, ok := mv.measure_columns(m, table, words, gap, pane - indent, least); !ok {return false}
+	// One unit covers rounding between caret pens and the native typesetter.
+	for &width in least {
+		if width < max(i64) {width += 1}
+	}
+	if !mv.share_columns(natural, available, shared, least) {return false}
 	for row in m.rows[t.rows[0]:t.rows[1]] {
 		cells := m.cells[row.cells[0]:row.cells[1]]
 		if len(cells) == 0 || (cells[0].from > row.from && indent == 0 && row.skipped == 0) {return false}
@@ -25,6 +32,32 @@ grid_columns :: proc(m: ^mv.View, table: int, widths: []f32, gap, indent, pane: 
 		}
 	}
 	return true
+}
+
+// lifetime: cursor belongs to measure_cells and advances through the row in cell order.
+@(private)
+longest_piece :: proc(positions: []rl.Position, text: string, from, to: uint, cursor: ^int) -> (f32, f32, f32, bool) {
+	lo, start, end, longest: f32
+	found := false
+	for cursor^ < len(positions) {
+		p := positions[cursor^]
+		if p.offset > to {break}
+		cursor^ += 1
+		if p.secondary || p.offset < from {continue}
+		if p.offset == from {
+			lo, start, end = p.x, p.x, p.x
+			found = true
+		} else if found {
+			before, _ := utf8.decode_last_rune_in_string(text[:p.offset])
+			if !typo.breaking_space(before) {end = p.x}
+			if typo.line_may_start(text, p.offset) {
+				longest = max(longest, end - start)
+				start, end = p.x, p.x
+			}
+		}
+		if p.offset == to {return lo, p.x, max(longest, end - start), found}
+	}
+	return 0, 0, 0, false
 }
 
 @(private)
