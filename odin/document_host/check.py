@@ -514,7 +514,7 @@ def deps():
                     "odin/text_cache", "odin/typography", "odin/silent_policy", "vendor/gekko/window", "vendor/gekko/gpu",
                     # Gekko window imports these for AppKit transparency and frame lifetime.
                     "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
-                    "vendor/gekko/text", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
+                    "vendor/gekko/text", "vendor/gekko/text_index", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
                     "vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/ui"}
     exact_dirs = {"package": headless,
                   "replay": headless | {str(PKG / "replay")},

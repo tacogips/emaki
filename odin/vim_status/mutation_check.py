@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
 import check_jobs  # noqa: E402
 COPY_DIRS = ('odin/controls', 'odin/vim_status', 'odin/vim', 'odin/document',
-             'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/atlas',
+             'vendor/gekko/gpu', 'vendor/gekko/text', 'vendor/gekko/text_index', 'vendor/gekko/atlas',
              'vendor/gekko/metal', 'vendor/gekko/paths', 'vendor/raven/quint-odin')
 # Modules of scripts/ that the copied drivers import.
 COPY_FILES = ('scripts/check_jobs.py', 'scripts/fault_controls.py', 'scripts/check_modes.py', 'scripts/raven_home.py', 'scripts/odin_paths.py')

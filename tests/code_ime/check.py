@@ -80,7 +80,7 @@ MUTATIONS = [
     ("owner-recheck", CORE,
      "return b.attached && !b.revoked && s.publication == b.publication",
      "return b.attached && !b.revoked", "handoffTest", "refused"),
-    ("split-surrogate", "vendor/gekko/text/index.odin",
+    ("split-surrogate", "vendor/gekko/text_index/index.odin",
      "return k, t.units[k] == u && u >= 0", "return k, u >= 0", "invalidTest", "refused"),
     ("drop-rollback", CORE,
      "case .Restore:\n\t\tdiscard(&b.preview)", "case .Restore:", "cancelTest", "shown"),
