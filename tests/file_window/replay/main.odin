@@ -9,6 +9,7 @@ package main
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import ed "../../../odin/editor"
 import fe "../../../odin/file_editor"
 import fw "../../../odin/file_window"
@@ -81,7 +82,7 @@ State :: struct {
 	choice:  int,
 	prompts: int,
 	// Independent write observation: the inode behind each name.
-	inodes:  [3]u64,
+	inodes:  [3]posix.ino_t,
 	writes:  int,
 	kind:    int,
 	err:     int,
@@ -135,26 +136,61 @@ confirm_discard :: proc(user: rawptr) -> fe.Choice {
 	return choice_of(st)
 }
 
-inode_of :: proc(st: ^State, name: string) -> u64 {
+// The caller's stack buffer owns the returned path.
+fixture_path :: proc(buf: []u8, root: string, name := "") -> cstring {
+	if len(root) >= len(buf) {
+		return nil
+	}
+	if name != "" && len(name) >= len(buf) - len(root) - 1 {
+		return nil
+	}
+	n := copy(buf, root)
+	if name != "" {
+		buf[n] = '/'
+		n += 1 + copy(buf[n + 1:], name)
+	}
+	buf[n] = 0
+	return cstring(raw_data(buf))
+}
+
+inode_snapshot :: proc(root: string) -> ([3]posix.ino_t, bool) {
 	buf: [1100]u8
-	copy(buf[:len(buf) - 1], st.root)
-	dir := fx.c_opendir(cstring(&buf[0]))
+	path := fixture_path(buf[:], root)
+	if path == nil {
+		return {}, false
+	}
+	// lifetime: this call owns the directory stream until closedir.
+	dir := posix.opendir(path)
 	if dir == nil {
-		return 0
+		return {}, false
 	}
-	defer fx.c_closedir(dir)
+	inodes: [3]posix.ino_t
+	ok := true
 	for {
-		entry := fx.c_readdir(dir)
+		posix.set_errno(nil)
+		// lifetime: dir owns entry until the next read or close.
+		entry := posix.readdir(dir)
 		if entry == nil {
-			return 0
+			if posix.errno() == .EINTR {
+				continue
+			}
+			ok = posix.errno() == nil
+			break
 		}
-		if string(cstring(&entry.name[0])) == name {
-			return entry.ino
+		name := string(cstring(raw_data(entry.d_name[:])))
+		for _, i in inodes {
+			if name == NAMES[i + 1] {
+				inodes[i] = entry.d_ino
+				break
+			}
 		}
 	}
+	closed := posix.closedir(dir) == .OK
+	return inodes, ok && closed
 }
 
 open_window :: proc(st: ^State) -> bool {
+	// lifetime: the driver owns st until cleanup releases the window and its callbacks.
 	options := fw.Options {
 		root = st.root,
 		argv = {"file-window", "A.txt"},
@@ -169,7 +205,7 @@ open_window :: proc(st: ^State) -> bool {
 			confirm_discard = confirm_discard,
 		},
 	}
-	return fw.window_open(&st.w, options) == .None
+	return fw.window_open(&st.w, options) == .None && fw.window_attached(&st.w)
 }
 
 apply_init :: proc(st: ^State, a: Action) -> bool {
@@ -184,9 +220,11 @@ apply_init :: proc(st: ^State, a: Action) -> bool {
 	if !fx.put(root, NAMES[1], VERSIONS[1]) || !fx.put(root, NAMES[2], VERSIONS[2]) {
 		return false
 	}
-	for i in 0 ..< 3 {
-		st.inodes[i] = inode_of(st, NAMES[i + 1])
+	inodes, observed := inode_snapshot(st.root)
+	if !observed {
+		return false
 	}
+	st.inodes = inodes
 	return open_window(st)
 }
 
@@ -259,7 +297,6 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 		if !fx.put(st.root, NAMES[a.ifi], VERSIONS[a.iv]) {
 			return false
 		}
-		st.inodes[a.ifi - 1] = inode_of(st, NAMES[a.ifi])
 	case "new":
 		if !command(st, .New) {
 			return false
@@ -289,8 +326,16 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 			return false
 		}
 	}
-	for i in 0 ..< 3 {
-		now := inode_of(st, NAMES[i + 1])
+	inodes, observed := inode_snapshot(st.root)
+	if !observed {
+		return false
+	}
+	// An external put is the only operation in this step. Attribute its target
+	// to the fixture before counting editor writes, and still check other names.
+	if a.op == "ext" {
+		st.inodes[a.ifi - 1] = inodes[a.ifi - 1]
+	}
+	for now, i in inodes {
 		if now != st.inodes[i] {
 			st.writes += 1
 			st.inodes[i] = now
@@ -309,20 +354,52 @@ version_of :: proc(text: string) -> int {
 	return 99
 }
 
-disk_version :: proc(st: ^State, name: string) -> int {
-	if !fx.exists(st.root, name) {
-		return -1
+disk_version :: proc(st: ^State, name: string) -> (int, bool) {
+	buf: [1100]u8
+	path := fixture_path(buf[:], st.root, name)
+	if path == nil {
+		return 99, false
 	}
-	bytes, ok := fx.get(st.root, name, context.temp_allocator)
-	return version_of(bytes) if ok else 99
+	fd := posix.open(path, {.NOFOLLOW, .NONBLOCK})
+	for fd < 0 && posix.errno() == .EINTR {
+		fd = posix.open(path, {.NOFOLLOW, .NONBLOCK})
+	}
+	if fd < 0 {
+		if posix.errno() == .ENOENT {
+			return -1, true
+		}
+		return 99, false
+	}
+	// One extra byte distinguishes a valid version from longer contents.
+	bytes: [len("日本語 ✓ 🎉\n") + 1]u8
+	used := 0
+	version := 99
+	for used < len(bytes) {
+		n := posix.read(fd, raw_data(bytes[used:]), uint(len(bytes) - used))
+		if n < 0 {
+			if posix.errno() == .EINTR {
+				continue
+			}
+			break
+		}
+		if n == 0 {
+			version = version_of(string(bytes[:used]))
+			break
+		}
+		used += int(n)
+	}
+	closed := posix.close(fd) == .OK
+	return version, closed && version != 99
 }
 
 compare :: proc(st: ^State, want: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	w := want.st
 	ok := true
-	ok = q.check_field(diffs, "s.da", w.da, disk_version(st, NAMES[1])) && ok
-	ok = q.check_field(diffs, "s.db", w.db, disk_version(st, NAMES[2])) && ok
-	ok = q.check_field(diffs, "s.dc", w.dc, disk_version(st, NAMES[3])) && ok
+	fields := [3]string{"s.da", "s.db", "s.dc"}
+	for expected, i in ([3]int{w.da, w.db, w.dc}) {
+		actual, observed := disk_version(st, NAMES[i + 1])
+		ok = q.check_field(diffs, fields[i], expected, actual) && observed && ok
+	}
 	ok = q.check_field(diffs, "s.prompts", w.prompts, st.prompts) && ok
 	ok = q.check_field(diffs, "s.writes", w.writes, st.writes) && ok
 	ok = q.check_field(diffs, "s.kind", w.kind, st.kind) && ok
@@ -352,7 +429,10 @@ compare :: proc(st: ^State, want: Expected, diffs: ^[dynamic]q.Field_Diff) -> bo
 	}
 	ok = q.check_field(diffs, "s.bound", w.bound, actual) && ok
 	name := "Untitled" if w.bound <= 0 || w.bound > 3 else NAMES[w.bound]
-	title := strings.concatenate({name, " •" if w.dirty else "", " — emaki"}, context.temp_allocator)
+	title, title_err := strings.concatenate({name, " •" if w.dirty else "", " — emaki"}, context.temp_allocator)
+	if title_err != nil {
+		return false
+	}
 	ok = q.check_field(diffs, "title", title, fw.window_title(&st.w)) && ok
 	return ok
 }
@@ -366,9 +446,13 @@ cleanup :: proc(st: ^State) {
 		if st.w.phase == .Live {
 			st.choice, st.prompts = 1, 0
 			fw.window_unmark(&st.w)
-			fw.window_invoke(&st.w, .Close)
+			if !fw.window_invoke(&st.w, .Close) {
+				panic("file-window replay cleanup could not request close")
+			}
 		}
-		fw.window_destroy(&st.w)
+		if fw.window_destroy(&st.w) != .None {
+			panic("file-window replay cleanup could not destroy the window")
+		}
 	}
 	if len(st.root) > 0 {
 		fx.remove_tree(st.root)

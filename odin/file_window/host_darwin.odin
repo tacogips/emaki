@@ -281,7 +281,8 @@ build_native :: proc(w: ^File_Window) -> bool {
 	w.delegate = delegate
 
 	frame := NS.Rect{origin = {0, 0}, size = {640, 480}}
-	window := intrinsics.objc_send(Id, alloc_of("NSWindow"), "initWithContentRect:styleMask:backing:defer:", frame, NS.UInteger(15), NS.UInteger(2), bool(false))
+	// A never-shown window can defer backing while keeping its real controls.
+	window := intrinsics.objc_send(Id, alloc_of("NSWindow"), "initWithContentRect:styleMask:backing:defer:", frame, NS.UInteger(15), NS.UInteger(2), w.hidden)
 	if window == nil {
 		return false
 	}

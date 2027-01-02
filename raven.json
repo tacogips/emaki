@@ -65,17 +65,24 @@
     "odin/editor/style_replay": {"inputs": []},
     "odin/editor/vim_replay": {"inputs": []},
     "odin/element_host/replay": {"inputs": []},
+    "odin/mac/hop_replay": {"inputs": []},
     "odin/mac/replay": {"inputs": []},
     "odin/mac/vim_replay": {"inputs": []},
     "odin/media_playback/reader_guard/replay": {"inputs": []},
     "odin/media_playback/replay": {"inputs": []},
+    "odin/metalview/style_replay": {"inputs": []},
     "odin/page_catalog/replay": {"inputs": []},
+    "odin/page_images/replay": {"inputs": []},
     "odin/pdf_bridge/replay": {"inputs": []},
     "odin/pdf_cache/replay": {"inputs": []},
+    "odin/pdf_source/replay": {"inputs": []},
     "odin/pdf_reader/replay": {"inputs": []},
     "odin/rich_commands/replay": {"inputs": []},
+    "odin/rich_editor/replay": {"inputs": []},
     "odin/rich_media/replay": {"inputs": []},
     "odin/rich_paint/replay": {"inputs": []},
+    "odin/scan_reader/replay": {"inputs": []},
+    "odin/space_editor/replay": {"inputs": []},
     "odin/sprite_cache/replay": {"inputs": []},
     "odin/stream/replay": {"inputs": []},
     "odin/stream_history/replay": {"inputs": []},
@@ -84,8 +91,10 @@
     "odin/typeset/replay": {"inputs": []},
     "odin/video_source/replay": {"inputs": []},
     "odin/window_commands/replay": {"inputs": []},
+    "odin/workspace_host/canvas_replay": {"inputs": []},
     "odin/workspace_host/code_ime_replay": {"inputs": []},
     "tests/file_editor/replay": {"inputs": []},
+    "tests/file_window/replay": {"inputs": []},
     "tests/reading_session/replay": {"inputs": []},
     "tests/viewer_source/replay": {"inputs": []},
     "odin/pdf_bridge/window_replay": {
@@ -105,6 +114,7 @@
       ]
     },
     "odin/workspace_host/clipboard_replay": {
+      "inputs": [],
       "models": [
         "odin/workspace_host/clipboard.qnt"
       ]
@@ -147,6 +157,7 @@
       ]
     },
     "tests/document_pdf/replay": {
+      "inputs": [],
       "models": [
         "odin/document_pdf/host.qnt"
       ],
@@ -155,6 +166,7 @@
       ]
     },
     "odin/terminal/emphasis/replay": {
+      "inputs": [],
       "models": [
         "odin/terminal/emphasis/cache.qnt"
       ],

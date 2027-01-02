@@ -387,12 +387,11 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	s.surv = make(map[int]Serial_Stats, 16, runtime.heap_allocator())
 	s.broken = make(map[int]bool, 16, runtime.heap_allocator())
 	s.checks = make([dynamic]Check, 0, 64, runtime.heap_allocator())
-	base := fx.env("PAGE_IMAGES_TMP")
-	if len(base) == 0 {
-		base = "/tmp"
+	dir, dir_err := os.make_directory_temp(fx.env("PAGE_IMAGES_TMP"), "pi-replay-", context.allocator)
+	if dir_err != nil {
+		return false
 	}
-	s.dir = fmt.aprintf("%s/pi-replay", base)
-	fx.make_dir(s.dir)
+	s.dir = dir
 	png := fx.png_solid(12, 16, 12, 34, 56, 255)
 	defer delete(png)
 	for i in 0 ..< PAGES {
@@ -833,8 +832,12 @@ cleanup :: proc(s: ^State) {
 		fx.remove_file(p)
 		delete(p)
 	}
-	fx.remove_dir(s.dir)
-	delete(s.dir)
+	if s.dir != "" {
+		if !fx.remove_dir(s.dir) {
+			panic("page-images replay cleanup could not remove its directory")
+		}
+		delete(s.dir)
+	}
 	delete(s.tracker.live)
 	delete(s.tracker.stats)
 	delete(s.published)

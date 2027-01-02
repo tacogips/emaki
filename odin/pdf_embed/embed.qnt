@@ -436,22 +436,25 @@ module embed {
     commit(mkAct("destroy", 0, 0, 0, 0, 0, false), done({ ...retireAll(st), released: true, destroyed: true }, quiet))
   }
 
-  action step = {
-    nondet i = 0.to(1).oneOf()
-    nondet r = 1.to(maxRev).oneOf()
-    nondet ka = 0.to(2).oneOf()
-    nondet kb = 0.to(2).oneOf()
-    nondet probe = 1.to(2).oneOf()
-    nondet n = 0.to(bookPages).oneOf()
-    nondet lay = 0.to(2).oneOf()
-    nondet flag = Set(true, false).oneOf()
-    nondet serial = 0.to(st.slots[0].cur.capSerial + 1).oneOf()
-    nondet k = 0.to(st.frames.length()).oneOf()
-    any {
-      doReport(r, ka, kb), doHostVisible(r, flag), doResolve(i, r, probe), doDeny(flag),
-      doLayout(i, lay), doSetVisible(i, flag), doSetTool(i, lay), doHighlights(i, lay),
-      doChoose(i, n), doWheel(i, flag), doDown, doMove(serial), doUp(serial), doCancel(i),
-      doPrepare(i), doComplete(k), doPoll, doRelease, doDestroy
+  action step = all {
+    not(st.destroyed),
+    {
+      nondet i = 0.to(1).oneOf()
+      nondet r = 1.to(maxRev).oneOf()
+      nondet ka = 0.to(2).oneOf()
+      nondet kb = 0.to(2).oneOf()
+      nondet probe = 1.to(2).oneOf()
+      nondet n = 0.to(bookPages).oneOf()
+      nondet lay = 0.to(2).oneOf()
+      nondet flag = Set(true, false).oneOf()
+      nondet serial = 0.to(st.slots[0].cur.capSerial + 1).oneOf()
+      nondet k = 0.to(st.frames.length()).oneOf()
+      any {
+        doReport(r, ka, kb), doHostVisible(r, flag), doResolve(i, r, probe), doDeny(flag),
+        doLayout(i, lay), doSetVisible(i, flag), doSetTool(i, lay), doHighlights(i, lay),
+        doChoose(i, n), doWheel(i, flag), doDown, doMove(serial), doUp(serial), doCancel(i),
+        doPrepare(i), doComplete(k), doPoll, doRelease, doDestroy
+      }
     }
   }
 
