@@ -130,7 +130,7 @@ def deps():
         raise SystemExit("strip_window dependency output does not name odin/sprite_cache exactly")
     # The local source closure must be exactly the allowed directories.
     required = {str(package), "odin/controls", "odin/controls/measure"}
-    native_dirs = required | {"vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/text"}
+    native_dirs = required | {"vendor/gekko/metal", "vendor/gekko/paths", "vendor/gekko/text", "vendor/gekko/text_index"}
     allowed = {
         str(package): native_dirs,
         str(package / "consumer"): native_dirs | {str(package / "consumer")},

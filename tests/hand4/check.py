@@ -89,6 +89,8 @@ def run_suite(out, package, mode, *, control=None):
     flags = ["-vet", f"-collection:emaki={root / 'odin'}", f"-o:{mode}",
              "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
              "-define:ODIN_TEST_RANDOM_SEED=12345"]
+    if package == "mac" and "marked_known_chords" in names:
+        flags.append("-define:EMAKI_SMOKE=true")  # The chord fixture suppresses real clipboard access.
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
                TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp), RAVEN_RUN_DIR=str(work))
     path = root / "odin" / package

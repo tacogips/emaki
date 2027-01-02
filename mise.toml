@@ -2918,7 +2918,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-mise exec -- python -B "$deps" odin/key_rules --require vendor/gekko/ime --forbid vendor/gekko/gpu --forbid vendor/gekko/gputest --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_editor --forbid odin/composer --forbid odin/mac --forbid odin/terminal --forbid-tests-under odin
+mise exec -- python -B "$deps" odin/key_rules --require vendor/gekko/ime --forbid vendor/gekko/text --forbid vendor/gekko/metal --forbid vendor/gekko/gpu --forbid vendor/gekko/gputest --forbid odin/strip_window --forbid odin/workspace_host --forbid odin/rich_editor --forbid odin/composer --forbid odin/mac --forbid odin/terminal --forbid-tests-under odin
 for p in odin/strip_window odin/workspace_host odin/rich_editor odin/composer/native odin/mac odin/terminal/app odin/document_host/native; do
   mise exec -- python -B "$deps" "$p" --collection emaki=odin --require odin/key_rules --forbid vendor/gekko/gputest
 done

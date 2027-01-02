@@ -1016,8 +1016,8 @@ def validate_closure(out):
     """Reject missing, duplicate, or noncanonical dependency evidence."""
     dirs = [line.strip() for line in out.splitlines() if line.strip()]
     allowed = {"odin/catalog_view", "odin/page_catalog", "odin/page", "odin/pdf_reader", "odin/pdf_cache",
-               "odin/pdf_viewport", "odin/heightmap", "vendor/gekko/gpu", "vendor/gekko/images",
-               "vendor/gekko/paths", "vendor/gekko/text", "vendor/gekko/metal", "vendor/gekko/ui"}
+               "odin/pdf_viewport", "odin/heightmap", "vendor/gekko/color", "vendor/gekko/gpu", "vendor/gekko/images",
+               "vendor/gekko/paths", "vendor/gekko/text", "vendor/gekko/text_index", "vendor/gekko/metal", "vendor/gekko/ui"}
     required = {"odin/catalog_view", "odin/page_catalog", "odin/page", "odin/pdf_reader", "odin/pdf_cache",
                 "vendor/gekko/gpu", "vendor/gekko/images", "vendor/gekko/paths", "vendor/gekko/text"}
     if len(dirs) != len(set(dirs)):
