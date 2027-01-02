@@ -31,7 +31,7 @@ def run(*args, reject=None):
 def closures():
     base = {W, G / "ui", Path("odin/controls")}
     paint = base | {W / "paint", Path("odin/decor"), Path("odin/document"), Path("odin/controls/measure")} | {
-        G / name for name in ("text", "shapes", "atlas", "gpu", "metal")}
+        G / name for name in ("text", "text_index", "shapes", "atlas", "gpu", "metal")}
     example = paint | {W / "example", G / "gputest", G / "gputest/lifecycle"}
     banned = {W / "replay", W / "tests", G / "window", G / "scene_paint", Path("vendor/raven")}
     for entry, required in ((W, base), (W / "paint", paint), (W / "example", example)):

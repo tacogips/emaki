@@ -142,7 +142,10 @@ def findings(rel, text):
     text = re.sub(r"(?m)//.*$", "", text)
     if text.lstrip().startswith("#+test"):
         return set()
-    names = [(m.start(), m.group(1)) for m in re.finditer(r"(?m)^(\w+)\s*::", text)]
+    # A file-level `when` block indents its declarations by one tab.
+    blocks = [m.span() for m in re.finditer(r"(?ms)^when [^\n]*\{\n.*?^\}", text)]
+    names = [(m.start(), m.group(2)) for m in re.finditer(r"(?m)^(\t?)(\w+)\s*::", text)
+             if not m.group(1) or any(a < m.start() < b for a, b in blocks)]
     out = set()
     for rule, pattern in RULES.items():
         for m in pattern.finditer(text):
